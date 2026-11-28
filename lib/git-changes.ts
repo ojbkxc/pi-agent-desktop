@@ -219,19 +219,25 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
   const repositoryRoot = await findFileRepositoryRoot(cwd, filePath);
   if (!repositoryRoot) return { supported: false };
   // Git names the repository by its real path, while the file and the cwd may be named
-  // through a link: compare real paths. A file whose real path leaves the repository
-  // stays out; the route has already checked that real path against the allowed roots.
+  // through a link: compare real paths. A path that is inside the repository by its
+  // given name is also accepted — the route has already resolved it (and the allowed
+  // roots) when it might leave the repository, so an explicitly allowed Windows
+  // junction target still gets its diff (app/api/git/diff/route.test.mjs).
   const realRoot = resolveExistingPath(repositoryRoot);
+  const resolvedFilePath = path.resolve(filePath);
   const realFilePath = resolveExistingPath(filePath);
-  if (!isWithinPath(realRoot, realFilePath)) return { supported: false };
+  const relativePath = isWithinPath(realRoot, realFilePath)
+    ? toGitPath(path.relative(realRoot, realFilePath))
+    : isWithinPath(realRoot, resolvedFilePath)
+      ? toGitPath(path.relative(realRoot, resolvedFilePath))
+      : null;
+  if (relativePath === null) return { supported: false };
   // Reading the index runs a repository-configured fsmonitor hook. Opening a
   // file in another checkout (one nested in the cwd, say) must not run its hook,
   // as expanding that folder in the file tree does not (lib/file-tree-visibility.ts);
   // the cwd's own repository keeps its fsmonitor.
   const gitConfig = isWithinPath(realRoot, resolveExistingPath(cwd)) ? [] : ["-c", "core.fsmonitor=false"];
 
-  const resolvedFilePath = path.resolve(filePath);
-  const relativePath = toGitPath(path.relative(realRoot, realFilePath));
   const entries = await readStatusEntries(repositoryRoot, gitConfig);
   const entry = entries.find((candidate) => candidate.path === relativePath);
   if (!entry) return { supported: false };
