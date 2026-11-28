@@ -16047,7 +16047,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
    icon buttons are sized for a pointer (24-30px), so on a touch screen they
    grow to 44px; the "…" in a session row follows --session-row-height. */
 /* Scoped under .app-sidebar so they outrank the base rules further up. */
-@media (pointer: coarse) {
+
 /* ==========================================================================
    Public access · phone pairing (components/ServerSection.tsx, app/pair).
    The QR block reuses .relay-qr (dark modules on a white plate); only the
