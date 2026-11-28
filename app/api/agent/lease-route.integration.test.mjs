@@ -47,7 +47,7 @@ test("a lease renewal resets the idle countdown and reports what is under way, w
   const idle = () => session.getDebugSnapshot().idle;
   const lease = async (sessionId) => {
     const response = await POST(
-      new Request(`http://localhost/api/agent/${encodeURIComponent(sessionId)}/lease`, { method: "POST" }),
+      new Request(`http://localhost/api/agent/${encodeURIComponent(sessionId)}/lease`, { method: "POST", headers: { host: "localhost" } }),
       { params: Promise.resolve({ id: sessionId }) },
     );
     return { status: response.status, body: await response.json() };

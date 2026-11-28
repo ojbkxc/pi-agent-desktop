@@ -98,12 +98,12 @@ test("d5-12：折叠目录在父级重取后对齐 props（重展开必重取，
 });
 
 test("d5-18：上传结果落地前比对发起时 cwd，切走则不写新项目视图", () => {
-  const start = fileExplorerSource.indexOf("const applyUploadResult = useCallback((data: UploadResponse, startedCwd: string) => {");
-  assert.ok(start !== -1, "applyUploadResult 必须携带发起时 cwd");
+  const start = fileExplorerSource.indexOf("const applyUploadResult = useCallback((data: UploadResponse, directory: string) => {");
+  assert.ok(start !== -1, "applyUploadResult 必须携带发起时 cwd（参数名 directory）");
   const body = fileExplorerSource.slice(start, fileExplorerSource.indexOf("const performUpload", start));
-  assert.match(body, /if \(cwdRef\.current !== startedCwd\) return;/, "cwd 已变时不得写摘要/高亮/刷新");
-  assert.match(body, /joinFilePath\(startedCwd, name\)/, "高亮路径用发起时 cwd（不用渲染闭包）");
+  assert.match(body, /if \(cwdRef\.current !== directory\) return;/, "cwd 已变时不得写摘要/高亮/刷新");
+  assert.match(body, /joinFilePath\(directory, name\)/, "高亮路径用发起时 cwd（不用渲染闭包）");
   // cwdRef 渲染期同步 + performUpload 传参。
   assert.match(fileExplorerSource, /cwdRef\.current = cwd;/);
-  assert.match(fileExplorerSource, /applyUploadResult\(data, cwd\);/);
+  assert.match(fileExplorerSource, /applyUploadResult\(data, directory\);/);
 });

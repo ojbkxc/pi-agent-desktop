@@ -34,7 +34,9 @@ test("d5-7：fork 落地带来源会话守卫——用户切走则放弃就地�
   const body = sliceBetween(
     shell,
     "const handleSessionForked = useCallback((newSessionId: string, sourceSessionId?: string) => {",
-    "const handleAskInNewChat",
+    // The merge replaced the fork's "Ask in new chat" with the upstream side-chat path;
+    // handleContinueArtifact is the next callback after handleSessionForked now.
+    "const handleContinueArtifact = useCallback(",
   );
   // 渲染期镜像 ref 存在（await 期间用户切换后回调可读到最新值）。
   assert.match(shell, /const selectedSessionIdRef = useRef<string \| null>\(null\);/);
