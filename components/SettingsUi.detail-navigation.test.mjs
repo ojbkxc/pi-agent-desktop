@@ -32,7 +32,11 @@ test("inside Settings a split view says which pane a phone shows; elsewhere it s
 
 test("a row or the add button opens the detail unless its handler prevented that", () => {
   for (const name of ["ConfigSidebarItem", "ConfigListAction"]) {
-    const block = uiSource.match(new RegExp(`export function ${name}\\([\\s\\S]*?\\n\\}\\n`))?.[0] ?? "";
+    // Slice from the declaration to the column-0 closing brace (the body has indented `}`).
+    const start = uiSource.indexOf(`export function ${name}(`);
+    assert.notEqual(start, -1, name);
+    const end = uiSource.indexOf("\n}\n", start);
+    const block = uiSource.slice(start, end === -1 ? undefined : end + 3);
     assert.match(block, /onClick=\{\(event\) => \{\s*onClick\?\.\(event\);\s*if \(!event\.defaultPrevented\) openDetail\(\);/, name);
     assert.match(block, /useReportDetailTitle\(active, ref\)/, name);
   }

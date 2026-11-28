@@ -27,7 +27,8 @@ test("updateCask is stable on a cask it already wrote", async () => {
 });
 
 test("updateCask keeps the rest of the cask", async () => {
-  const source = await readFile(CASK_PATH, "utf8");
+  // updateCask normalizes CRLF to LF (a Windows checkout hands it CRLF), so compare LF.
+  const source = (await readFile(CASK_PATH, "utf8")).replace(/\r\n/g, "\n");
   const next = updateCask(source, "9.8.7", ARM, INTEL);
   const tail = (text) => text.slice(text.indexOf('  name "Pi Agent"'));
   assert.equal(tail(next), tail(source).replace(/^  depends_on arch: :arm64\n/m, ""));

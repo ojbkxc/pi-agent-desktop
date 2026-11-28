@@ -14,10 +14,13 @@ export const CASK_PATH = fileURLToPath(new URL("../Casks/pi-agent.rb", import.me
 
 const SHA256 = /^[0-9a-f]{64}$/;
 
-export function updateCask(source, version, armSha256, intelSha256) {
+export function updateCask(rawSource, version, armSha256, intelSha256) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Invalid version: ${version}`);
   if (!SHA256.test(armSha256)) throw new Error(`Invalid arm64 sha256: ${armSha256}`);
   if (!SHA256.test(intelSha256)) throw new Error(`Invalid x86_64 sha256: ${intelSha256}`);
+  // Normalize CRLF: a Windows checkout (autocrlf) hands us CRLF, which would otherwise
+  // fail every `\n` anchor below. The cask stays LF to match the committed file.
+  const source = rawSource.replace(/\r\n/g, "\n");
   const head = /^(cask "pi-agent" do\n)[\s\S]*?\n(  name "Pi Agent"\n)/m;
   if (!head.test(source)) throw new Error("Casks/pi-agent.rb has no cask head to update");
   return source
