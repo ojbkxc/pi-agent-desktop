@@ -4,10 +4,11 @@ import { fileURLToPath } from "node:url";
 import { createJiti } from "jiti";
 
 // The hook runs against the React stand-in and a scripted fetch: each request
-// takes the next answer in line.
+// takes the next answer in line. jiti wants a filesystem path; `await import`
+// wants a file URL (a Windows `C:\...` path is rejected as protocol 'c:').
 const shimPath = fileURLToPath(new URL("./__fixtures__/react-hook-shim.mjs", import.meta.url));
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: shimPath } });
-const { renderHook } = await import(shimPath);
+const { renderHook } = await import(new URL("./__fixtures__/react-hook-shim.mjs", import.meta.url).href);
 const { useSessionUiState } = await jiti.import("./useSessionUiState.ts");
 
 const answers = [];

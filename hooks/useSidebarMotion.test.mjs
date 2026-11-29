@@ -5,10 +5,11 @@ import { createJiti } from "jiti";
 
 // The hook runs against a stand-in for React's hooks (one component,
 // effects after each render) and mocked timers, so a phase can be played
-// out to its end without a browser.
+// out to its end without a browser. jiti wants a filesystem path; `await
+// import` wants a file URL (a Windows `C:\...` path is rejected as protocol 'c:').
 const shimPath = fileURLToPath(new URL("./__fixtures__/react-hook-shim.mjs", import.meta.url));
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: shimPath } });
-const { renderHook } = await import(shimPath);
+const { renderHook } = await import(new URL("./__fixtures__/react-hook-shim.mjs", import.meta.url).href);
 const {
   SIDEBAR_MOTION_GRACE_MS,
   SIDEBAR_MOTION_MS,
