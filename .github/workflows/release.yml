@@ -17,6 +17,21 @@ jobs:
       max-parallel: 1
       matrix:
         include:
+          # max-parallel: 1 让矩阵条目串行执行，条目顺序即执行顺序。按用户要求：
+          # 先 Windows（本机主要分发平台，失败最早暴露），再 Linux，最后 macOS。
+          # Restored after the file-tracer fix in eacaca3/7f2a1c0: a literal
+          # homedir() reaching an fs call made @vercel/nft glob the whole
+          # Windows profile at build time, which failed on its junction loops.
+          # Verified through desktop:prepare by windows-build-debug.yml before
+          # re-enabling; Tauri bundling and signing are first exercised here.
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc --bundles nsis
+            apple_signing_identity: ""
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            args: --target x86_64-unknown-linux-gnu --bundles deb
+            apple_signing_identity: ""
           # macos-26 是硬要求（只有 SDK 26 才有新交通灯几何，见下面的 "Require the
           # macOS 26 SDK" 步骤）；macos-latest 只装 SDK 15。
           #
@@ -46,19 +61,6 @@ jobs:
             node_arch: x64
             mac_arch: x86_64
             asset_name_pattern: "[name]_[version]_macOS_[arch][ext]"
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            args: --target x86_64-unknown-linux-gnu --bundles deb
-            apple_signing_identity: ""
-          # Restored after the file-tracer fix in eacaca3/7f2a1c0: a literal
-          # homedir() reaching an fs call made @vercel/nft glob the whole
-          # Windows profile at build time, which failed on its junction loops.
-          # Verified through desktop:prepare by windows-build-debug.yml before
-          # re-enabling; Tauri bundling and signing are first exercised here.
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            args: --target x86_64-pc-windows-msvc --bundles nsis
-            apple_signing_identity: ""
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out pi-agent-desktop
