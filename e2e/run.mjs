@@ -13,6 +13,7 @@ import { checkFilePanel, filePanelFixture, filePanelStylesheet } from "./file-pa
 import { checkExtensionDialogs, extensionSource } from "./extension-dialog.mjs";
 import { checkChatAppearance } from "./chat-appearance.mjs";
 import { checkSidebarBreakpoint } from "./sidebar-breakpoint.mjs";
+import { checkSessionRowOpensWithoutPrefetch } from "./sidebar.mjs";
 import { checkMcpManager } from "./mcp-manager.mjs";
 import { checkMissingWorkspace, MISSING_WORKSPACE, missingWorkspaceReply } from "./missing-workspace.mjs";
 import { checkCodeBackground } from "./code-background.mjs";
@@ -392,8 +393,14 @@ try {
     }
     await page.screenshot({ path: join(artifacts, `history-${viewport.width}.png`) });
 
-    await page.goto(`${base}/?session=${BRANCH}`, { waitUntil: "domcontentloaded" });
-    await page.getByText("Active branch answer", { exact: true }).waitFor();
+    if (viewport.width > 600) {
+      await checkSessionRowOpensWithoutPrefetch(page, {
+        id: BRANCH, rowTitle: "Branch root", transcriptText: "Active branch answer",
+      });
+    } else {
+      await page.goto(`${base}/?session=${BRANCH}`, { waitUntil: "domcontentloaded" });
+      await page.getByText("Active branch answer", { exact: true }).waitFor();
+    }
     assert.equal(await page.getByText("Inactive branch answer", { exact: true }).count(), 0);
     const thinkingRequests = [];
     page.on("request", (request) => {

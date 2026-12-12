@@ -384,3 +384,39 @@ test("a response that arrives in time is not cut off mid-stream", async () => {
     mock.timers.reset();
   }
 });
+
+
+test("push ignores JSON null and other non-object data without throwing", () => {
+  for (const payload of [null, undefined, 42, "text", ["title"]]) {
+    assert.deepEqual(dispatchPush(payload, []).shown, []);
+  }
+});
+
+test("static assets ignore entries in caches belonging to other builds", async () => {
+  const checks = [];
+  globalThis.caches = {
+    match: async (_request, options) => {
+      checks.push(options);
+      return options?.cacheName === "pi-web-static-test" ? undefined : new Response("stale");
+    },
+  };
+  globalThis.fetch = async () => new Response("fresh");
+
+  const { pending } = dispatchFetch("https://pi.test/_next/static/chunks/app.js");
+  assert.equal(await (await pending).text(), "fresh");
+  assert.deepEqual(checks, [{ cacheName: "pi-web-static-test" }]);
+});
+
+test("unavailable Cache Storage does not break a static network response", async () => {
+  globalThis.caches = { match: async () => { throw new Error("cache storage unavailable"); } };
+  globalThis.fetch = async () => new Response("healthy upstream");
+  const { pending } = dispatchFetch("https://pi.test/_next/static/chunks/app.js");
+  assert.equal(await (await pending).text(), "healthy upstream");
+});
+
+test("an offline navigation retains a network error when cache lookup also fails", async () => {
+  globalThis.caches = { match: async () => { throw new Error("cache storage unavailable"); } };
+  globalThis.fetch = async () => { throw new Error("offline"); };
+  const { pending } = dispatchFetch("https://pi.test/", { mode: "navigate" });
+  assert.equal((await pending).type, "error");
+});

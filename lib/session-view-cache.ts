@@ -55,12 +55,38 @@ function cache(): Map<string, SessionViewSnapshot> {
 // compaction and session switch.
 const snapshotSizes = new WeakMap<SessionViewSnapshot, number>();
 
+function serializedUtf8Bytes(text: string): number {
+	let bytes = text.length;
+	if (bytes > MAX_TOTAL_BYTES) return bytes;
+	// Skip the ASCII prefix (usually the entire JSON) and do not allocate a
+	// second full copy just to count UTF-8 bytes.
+	const firstNonAscii = text.search(/[^\x00-\x7f]/);
+	if (firstNonAscii === -1) return bytes;
+	for (let i = firstNonAscii; i < text.length; i++) {
+		const unit = text.charCodeAt(i);
+		if (unit <= 0x7f) continue;
+		if (unit <= 0x7ff) {
+			bytes++;
+		} else {
+			bytes += 2;
+			// Two UTF-16 units already counted as two bytes contribute four in
+			// UTF-8, hence the same +2 correction as one three-byte unit.
+			if (unit >= 0xd800 && unit <= 0xdbff) {
+				const low = text.charCodeAt(i + 1);
+				if (low >= 0xdc00 && low <= 0xdfff) i++;
+			}
+		}
+		if (bytes > MAX_TOTAL_BYTES) return bytes;
+	}
+	return bytes;
+}
+
 function snapshotBytes(snapshot: SessionViewSnapshot): number {
 	const known = snapshotSizes.get(snapshot);
 	if (known !== undefined) return known;
 	let bytes: number;
 	try {
-		bytes = JSON.stringify(snapshot).length;
+		bytes = serializedUtf8Bytes(JSON.stringify(snapshot));
 	} catch {
 		// Circular or non-serializable payload — treat as oversize.
 		bytes = Number.MAX_SAFE_INTEGER;

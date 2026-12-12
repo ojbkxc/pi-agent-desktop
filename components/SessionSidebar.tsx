@@ -68,7 +68,6 @@ import { CampaignSidebarRow } from "./CampaignSidebarRow";
 import { MarketSidebarRow } from "./skill-market/MarketSidebarRow";
 import { AgentTeamsSidebarRow } from "./AgentTeams/AgentTeamsSidebarRow";
 import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
-import { prefetchSessionData } from "@/lib/session-data-cache";
 import { isImeComposing } from "@/lib/ime";
 import { appNotify } from "@/lib/notification-store";
 import { shortenPath } from "@/lib/display-path";
@@ -3450,13 +3449,7 @@ function SessionItem({
         requestDelete: beginDeleteConfirmation,
       })}
       onContextMenu={confirmDelete || renaming ? undefined : handleContextMenu}
-      onMouseEnter={() => {
-        setHovered(true);
-        if (!isRunning && !isSelected) prefetchSessionData(session.id);
-      }}
-      onPointerDown={() => {
-        if (!isRunning && !isSelected) prefetchSessionData(session.id);
-      }}
+      onMouseEnter={() => setHovered(true)}
       onFocus={() => setTreeFocused(true)}
       onMouseLeave={() => { setHovered(false); }}
       style={{

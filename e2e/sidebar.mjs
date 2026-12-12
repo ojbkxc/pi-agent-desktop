@@ -83,3 +83,36 @@ export async function checkFilesPlacement(page) {
   await fileSearch.click();
   await fileQuery.waitFor({ state: "detached" });
 }
+
+/**
+ * Moving the mouse over an unopened session used to load the transcript into
+ * a cache the actual session loader never consulted. Exercise the row and
+ * record the exact request prefix before the regular click path runs.
+ */
+export async function checkSessionRowOpensWithoutPrefetch(page, { id, rowTitle, transcriptText }) {
+  const showSidebar = page.getByRole("button", { name: "Show sidebar", exact: true });
+  if (await showSidebar.isVisible()) await showSidebar.click();
+  // The fork's session tree is always part of the desktop sidebar; unlike
+  // upstream layouts it has neither a Sessions tab nor .sidebar-brand.
+  const pathname = `/api/sessions/${encodeURIComponent(id)}`;
+  const requests = [];
+  const record = (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === pathname) requests.push(url);
+  };
+  page.on("request", record);
+  try {
+    const row = page.getByRole("treeitem").filter({ hasText: rowTitle });
+    await row.hover();
+    const afterHover = requests.length;
+    await row.click();
+    await page.getByText(transcriptText, { exact: true }).waitFor();
+    assert.equal(afterHover, 0, "Hover must not fetch an unopened session");
+    assert.ok(requests.some((url) => url.searchParams.get("tree") === "summary"),
+      "Click still uses the existing summary-window loader");
+    assert.ok(!requests.some((url) => url.searchParams.has("deferThinking") && !url.searchParams.has("tree")),
+      "Opening a session must not issue a duplicate body prefetch");
+  } finally {
+    page.off("request", record);
+  }
+}

@@ -86,6 +86,7 @@ export async function searchSessionContents(
       response.truncated = true;
       break;
     }
+    const projectName = session.projectRoot ? projectNames.get(session.projectRoot) : undefined;
     const stream = createReadStream(session.path, { encoding: "utf8", end: MAX_FILE_BYTES - 1, signal });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
     let found = false;
@@ -127,7 +128,6 @@ export async function searchSessionContents(
           blockOffset = blockEnd + 1;
           return start <= blockEnd;
         });
-        const projectName = session.projectRoot ? projectNames.get(session.projectRoot) : undefined;
         response.results.push({
           session,
           ...(typeof entry.id === "string" ? { entryId: entry.id } : {}),
@@ -167,6 +167,7 @@ export async function searchSessionContents(
           before: title.slice(0, titleHit.index),
           match: titleHit[0],
           after: title.slice(titleHit.index + titleHit[0].length),
+          ...(projectName ? { projectName } : {}),
         });
       }
     }

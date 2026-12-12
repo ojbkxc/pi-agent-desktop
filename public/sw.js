@@ -55,7 +55,7 @@ self.addEventListener("fetch", (event) => {
   if (request.mode === "navigate") {
     event.respondWith(
       fetchWithTimeout(request, NAVIGATION_TIMEOUT_MS).catch(async () => {
-        const fallback = await caches.match(OFFLINE_URL);
+        const fallback = await matchStaticCache(OFFLINE_URL);
         return fallback ?? Response.error();
       }),
     );
@@ -72,12 +72,13 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("push", (event) => {
-  let payload = {};
+  let payload;
   try {
-    payload = event.data ? event.data.json() : {};
+    payload = event.data?.json();
   } catch {
-    // Ignore malformed or missing push payloads.
+    return;
   }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
   const { title, body, url, tag } = payload;
   if (typeof title !== "string" || !title || typeof body !== "string" || !body) return;
 
@@ -178,8 +179,18 @@ async function fetchWithTimeout(request, timeoutMs) {
   }
 }
 
+async function matchStaticCache(request) {
+  // Use only this worker's cache. An unrelated cache or a previous version
+  // should never supply this build's assets. A cache read failure is a miss.
+  try {
+    return await caches.match(request, { cacheName: STATIC_CACHE });
+  } catch {
+    return undefined;
+  }
+}
+
 async function cacheFirst(request, event) {
-  const cached = await caches.match(request);
+  const cached = await matchStaticCache(request);
   if (cached) return cached;
 
   const response = await fetchWithTimeout(request, ASSET_TIMEOUT_MS);
