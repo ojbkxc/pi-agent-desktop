@@ -68,6 +68,7 @@ import { AutofixSidebarRow } from "./AutofixSidebarRow";
 import { CampaignSidebarRow } from "./CampaignSidebarRow";
 import { MarketSidebarRow } from "./skill-market/MarketSidebarRow";
 import { AgentTeamsSidebarRow } from "./AgentTeams/AgentTeamsSidebarRow";
+import { WorkspaceSidebarGroup } from "./WorkspaceSidebarGroup";
 import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
 import { isImeComposing } from "@/lib/ime";
 import { appNotify } from "@/lib/notification-store";
@@ -120,7 +121,7 @@ interface Props {
   onCheckoutSnapshotChange?: (snapshot: CheckoutSnapshot | null) => void;
   onProjectsChange?: (projectRoots: string[]) => void;
   headerControls?: ReactNode;
-  /** Opens the Scheduled page; the row under New Session is absent without it. */
+  /** Opens the Scheduled page; the Workspace group entry is absent without it. */
   onOpenScheduled?: () => void;
   scheduledOpen?: boolean;
   /** Opens the Auto Repair page; the row under Scheduled is absent without it. */
@@ -2293,14 +2294,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           </span>
           {t("sidebar.newChat")}
         </button>
-
-        {onOpenTasks && <TasksSidebarRow active={tasksOpen} runningCount={runningSessionIds.size} onOpen={onOpenTasks} />}
-        {onOpenMarket && <MarketSidebarRow active={marketOpen} onOpen={onOpenMarket} />}
-        {onOpenTeams && <AgentTeamsSidebarRow active={teamsOpen} onOpen={onOpenTeams} />}
-        {onOpenScheduled && <ScheduledSidebarRow active={scheduledOpen} onOpen={onOpenScheduled} />}
-        {onOpenAutofix && <AutofixSidebarRow active={autofixOpen} onOpen={onOpenAutofix} />}
-        {onOpenCampaigns && <CampaignSidebarRow active={campaignsOpen} onOpen={onOpenCampaigns} />}
-        {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
       </div>
       {/* Session search — keeps the original sidebar search styling and
           narrows the project tree to matching titles / first messages. Enter is
@@ -2697,6 +2690,27 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         )}
       </div>
       </SessionSearch>
+      {(onOpenTasks || onOpenMarket || onOpenTeams || onOpenScheduled || onOpenAutofix || onOpenCampaigns || onOpenArtifacts) && (
+        <WorkspaceSidebarGroup
+          activeLabel={tasksOpen ? t("sidebar.tasks")
+            : teamsOpen ? t("sidebar.teams")
+            : scheduledOpen ? t("sidebar.scheduled")
+            : artifactsOpen ? t("sidebar.artifacts")
+            : autofixOpen ? t("sidebar.autofix")
+            : campaignsOpen ? t("sidebar.campaigns")
+            : marketOpen ? t("sidebar.market") : undefined}
+          runningCount={onOpenTasks ? runningSessionIds.size : 0}
+          teamsRunning={Boolean(onOpenTeams && teamRunningSessionIds.size)}
+        >
+          {onOpenTasks && <TasksSidebarRow active={tasksOpen} runningCount={runningSessionIds.size} onOpen={onOpenTasks} />}
+          {onOpenTeams && <AgentTeamsSidebarRow active={teamsOpen} onOpen={onOpenTeams} />}
+          {onOpenScheduled && <ScheduledSidebarRow active={scheduledOpen} onOpen={onOpenScheduled} />}
+          {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
+          {onOpenAutofix && <AutofixSidebarRow active={autofixOpen} onOpen={onOpenAutofix} />}
+          {onOpenCampaigns && <CampaignSidebarRow active={campaignsOpen} onOpen={onOpenCampaigns} />}
+          {onOpenMarket && <MarketSidebarRow active={marketOpen} onOpen={onOpenMarket} />}
+        </WorkspaceSidebarGroup>
+      )}
       {chatsMenuOpen && chatsMenuPos && (
         <ChatsSectionMenu
           menuRef={chatsMenuRef}
