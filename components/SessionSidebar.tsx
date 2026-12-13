@@ -406,6 +406,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, []);
   const windowDrag = useWindowDrag();
   const [sessionQuery, setSessionQuery] = useState("");
+  const sessionSearchInputRef = useRef<HTMLInputElement>(null);
   // Content search (server-side, across every session) vs. the default title
   // filter over the loaded project tree. Enter engages it; clearing the box
   // (Escape or the clear button) drops back to the title filter.
@@ -2294,11 +2295,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         {onOpenCampaigns && <CampaignSidebarRow active={campaignsOpen} onOpen={onOpenCampaigns} />}
         {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
       </div>
-{/* Session search — keeps the original sidebar search styling and
+      {/* Session search — keeps the original sidebar search styling and
           narrows the project tree to matching titles / first messages. Enter is
           the confirmation for the server-side content search across every
-          session; there is no mode button, so Escape (or the clear button) is
-          the way back to the title filter. */}
+          session; the text button also exposes it without a keyboard. */}
       <div className="sidebar-search-wrap" data-no-drag data-tauri-drag-region={desktopPlatform ? "false" : undefined}>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="sidebar-search-icon">
           <circle cx="11" cy="11" r="7" />
@@ -2307,8 +2307,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         <input
           type="search"
           className="sidebar-search-input"
+          ref={sessionSearchInputRef}
           value={sessionQuery}
-          onChange={(e) => setSessionQuery(e.target.value)}
+          enterKeyHint="search"
+          onChange={(e) => {
+            const value = e.currentTarget.value;
+            setSessionQuery(value);
+            if (!value.trim()) setContentSearch(false);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               // Committing an IME candidate must not fire the search.
@@ -2336,6 +2342,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             onClick={() => {
               setSessionQuery("");
               setContentSearch(false);
+              sessionSearchInputRef.current?.focus();
             }}
             title={t("sidebar.clearSearch")}
             aria-label={t("sidebar.clearSearch")}
@@ -2347,6 +2354,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           </button>
         )}
       </div>
+      {sessionQuery.trim() && (
+        <button
+          type="button"
+          className="sidebar-search-content"
+          data-no-drag
+          data-tauri-drag-region={desktopPlatform ? "false" : undefined}
+          aria-pressed={contentSearch}
+          onClick={() => setContentSearch(!contentSearch)}
+        >
+          {t("sidebar.searchMessages")}
+        </button>
+      )}
       {/* Chats sit beside Projects: the same session model and event stream,
           but a model-only workspace that never enters project grouping. */}
       <SessionSearch

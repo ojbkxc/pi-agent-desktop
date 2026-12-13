@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { forkLocalePlugins, englishMessages } from "../lib/i18n/locale-plugins.ts";
 
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const searchSource = await readFile(new URL("./SessionSearch.tsx", import.meta.url), "utf8");
 const routeSource = await readFile(new URL("../app/api/sessions/search/route.ts", import.meta.url), "utf8");
-const { englishMessages } = await createJiti(import.meta.url).import("../lib/i18n/locale-plugins.ts");
 
 // The full-text session search was fully implemented upstream (component + API
 // route) but the fork's rewritten sidebar never mounted it, so the feature sat
@@ -31,20 +30,26 @@ test("the sidebar mounts the content-search wrapper around the project tree", ()
   );
 });
 
-test("the search row confirms content search with Enter, not a mode button", () => {
+test("search messages is accessible without a hardware keyboard", () => {
   assert.match(source, /const \[contentSearch, setContentSearch\] = useState\(false\)/);
-  // Enter escalates the typed query to the server-side content search. The 22px
-  // magnifier chip that used to sit beside the input read as a second search
-  // field, so the keyboard is the only way in and clearing the row is the way
-  // back out.
-  assert.doesNotMatch(source, /sidebar-search-mode/);
+  assert.match(source, /sessionQuery\.trim\(\) && \(\s*<button[\s\S]*?className="sidebar-search-content"[\s\S]*?aria-pressed=\{contentSearch\}[\s\S]*?onClick=\{\(\) => setContentSearch\(!contentSearch\)\}/);
   assert.match(source, /e\.key === "Enter"[\s\S]{0,240}?setContentSearch\(true\)/);
   assert.match(source, /e\.key === "Escape"[\s\S]{0,240}?setContentSearch\(false\)/);
   assert.match(source, /className="sidebar-search-clear"[\s\S]{0,400}?setContentSearch\(false\)/);
-  // Discoverability for the hidden gesture: the input itself carries the hint.
-  assert.match(source, /title=\{t\("sidebar\.searchAllHint"\)\}/);
   assert.match(englishMessages["sidebar.searchAllHint"], /Enter/);
-  assert.match(englishMessages["sidebar.searchSessions"], /Enter/);
+  assert.deepEqual(forkLocalePlugins.map(({ messages }) => messages["sidebar.searchMessages"]),
+    ["Search messages", "搜索对话内容", "搜尋對話內容"]);
+});
+
+test("clearing search restores title mode and leaves focus on the input", () => {
+  assert.match(source, /ref=\{sessionSearchInputRef\}[\s\S]{0,360}?if \(!value\.trim\(\)\) setContentSearch\(false\)/);
+  assert.match(source, /className="sidebar-search-clear"[\s\S]{0,400}?sessionSearchInputRef\.current\?\.focus\(\)/);
+  assert.match(source, /enterKeyHint="search"/);
+});
+
+test("search statuses are not suppressed by an aria-busy ancestor", () => {
+  assert.match(searchSource, /role="status"/);
+  assert.doesNotMatch(searchSource, /aria-busy/);
 });
 
 test("selecting a result carries the entry id so the chat can jump to the match", () => {
