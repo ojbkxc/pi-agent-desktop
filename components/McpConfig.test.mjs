@@ -1005,6 +1005,15 @@ test("the group switch names what it left undone under the heading", () => {
   assert.ok(whole.indexOf("config-sidebar-group-error") < whole.indexOf(">global<"), "under the Project heading");
 });
 
+test("Remove opens a scoped preview rather than sending the write from the detail header", async () => {
+  const preview = await readFile(new URL("./McpRemoveServer.tsx", import.meta.url), "utf8");
+  assert.match(source, /<McpRemoveServer[\s\S]*?onRemove=\{\(\) => onRemove\(server\)\}/);
+  assert.doesNotMatch(source, /onClick=\{\(\) => onRemove\(server\)\}/);
+  assert.match(preview, /onCancel=\{\(\) => setPreviewed\(null\)\}/);
+  assert.match(preview, /onConfirm=\{\(\) => \{[\s\S]*?onRemove\(\);/);
+  assert.doesNotMatch(preview, /server\.(?:url|command|args|headerNames|envNames)/);
+});
+
 test("a removal offers Undo until the route lets it go, and says why an undo failed", () => {
   const notice = (undo) => decode(writeView({ view: { undo: { token: "t", scope: "global", name: "lint", path: "/Users/me/.pi/agent/mcp.json", expiresInMs: 60_000, undoing: false, ...undo } } }))
     .match(/<div role="status" class="config-notice[^"]*">([\s\S]*?)<\/div>/)?.[1];

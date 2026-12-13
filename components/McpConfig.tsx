@@ -1,6 +1,7 @@
 "use client";
 
 import { AppSelect } from "./AppSelect";
+import { McpRemoveServer } from "./McpRemoveServer";
 
 import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import type { McpExposure } from "@earendil-works/pi-coding-agent";
@@ -1529,15 +1530,13 @@ function McpServerDetail({
           </ConfigDetailHeaderInfo>
           <ConfigDetailActions>
             <McpTestButton server={server} test={test} testBlock={testBlock} describedBy={testBlockId} onTest={onTest} />
-            <ConfigButton
-              variant="danger"
-              size="small"
+            <McpRemoveServer
+              server={server}
               disabled={controlsBusy || block !== undefined}
-              aria-describedby={block ? noteId : undefined}
-              onClick={() => onRemove(server)}
-            >
-              {busy === `remove:${key}` ? t("i18n.removing") : t("i18n.remove")}
-            </ConfigButton>
+              removing={busy === `remove:${key}`}
+              describedBy={block ? noteId : undefined}
+              onRemove={() => onRemove(server)}
+            />
             <ConfigSwitch
               checked={server.enabled}
               disabled={controlsBusy || block !== undefined || switchless || passwordKeepsOff}
