@@ -125,6 +125,7 @@ import { addSideTab, pruneSideTabs, readSideTabs, SIDE_TABS_KEY, writeSideTabs, 
 import { getLastSettingsSection, type SettingsSection } from "@/lib/settings-navigation";
 import { archivedProjectRootFor, restoreProjectRoot } from "@/lib/archived-projects";
 import { getProjectDisplayName } from "@/lib/project-display";
+import { chatWorkspaceHeader, type CheckoutSnapshot } from "@/lib/chat-workspace-header";
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
 /** A page covering the chat area, named by `?view=`. */
@@ -273,6 +274,7 @@ export function AppShell() {
   const [changesCollapsed, setChangesCollapsed] = useState(true);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
   const [availableProjectRoots, setAvailableProjectRoots] = useState<string[]>([]);
+  const [checkoutSnapshot, setCheckoutSnapshot] = useState<CheckoutSnapshot | null>(null);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
     setSessionCatalog(sessions);
     // The sidebar hydrates metadata after the selected session has already
@@ -2179,6 +2181,16 @@ export function AppShell() {
     : isChatWorkspaceActive
       ? translate("workspace.chatTitle")
       : activeCwdName ?? translate("appshell.subtitle");
+  const headerWorkspace = !pageOpen && projectTrustCwd
+    ? chatWorkspaceHeader(projectTrustCwd, selectedSession?.projectRoot, availableProjectRoots, workspaceAvailability, checkoutSnapshot)
+    : null;
+  const headerBranch = headerWorkspace?.branchState === "branch"
+    ? headerWorkspace.branch
+    : headerWorkspace?.branchState === "detached"
+      ? translate("workspace.detachedHead")
+      : headerWorkspace?.branchState === "unavailable"
+        ? translate("workspace.folderUnavailable")
+        : translate("workspace.branchUnavailable");
   const windowTitle = isChatWorkspaceActive
     ? `${topBarTitle} - ${PRODUCT_NAME}`
     : activeCwdName
@@ -2231,6 +2243,7 @@ export function AppShell() {
         selectedCwd={selectedSession?.cwd ?? newSessionCwd ?? null}
         onCwdChange={handleCwdChange}
         onProjectsChange={handleProjectsChange}
+        onCheckoutSnapshotChange={setCheckoutSnapshot}
         headerControls={sidebarHeaderControls}
         onOpenTerminal={handleOpenTerminal}
         onBackgroundTaskDone={handleBackgroundTaskDone}
@@ -2488,7 +2501,7 @@ export function AppShell() {
         {/* Top bar with sidebar toggle */}
         <div
           ref={topBarRef}
-          className={`app-topbar${macLightsOverTopbar ? " app-topbar--mac-inset" : ""}${!rightPanelOpen ? " app-topbar--panel-closed" : ""}`}
+          className={`app-topbar${macLightsOverTopbar ? " app-topbar--mac-inset" : ""}${!rightPanelOpen ? " app-topbar--panel-closed" : ""}${headerWorkspace ? " app-topbar--workspace" : ""}`}
           {...desktopChrome.dragRegionProps}
           {...windowDrag}
           style={{ display: "flex", alignItems: "center", flexShrink: 0, height: "calc(36px + env(safe-area-inset-top))", paddingTop: "env(safe-area-inset-top)", background: "var(--bg-panel)" }}
@@ -2511,9 +2524,17 @@ export function AppShell() {
               </svg>
             </button>
           )}
-          <div className="app-topbar-title" title={topBarTitle}>
+          <div className={`app-topbar-title${headerWorkspace ? " app-topbar-title--workspace" : ""}`} title={topBarTitle}>
             <span>{topBarTitle}</span>
-            <small>{topBarSubtitle}</small>
+            {headerWorkspace && projectTrustCwd ? (
+              <small className="app-topbar-workspace" title={`${projectTrustCwd} · ${headerBranch}`}>
+                <span>{headerWorkspace.projectLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span>{headerBranch}</span>
+              </small>
+            ) : (
+              <small className={showChat && !pageOpen ? "app-topbar-chat-context" : undefined}>{topBarSubtitle}</small>
+            )}
           </div>
           {/* 团队状态横幅与目标条一起走 ChatWindow 的会话头部（对齐 cc-haha：两者相邻、
               都是消息列上方的整宽横幅）。这里不再渲染顶栏 chip —— 那是「横幅对不上」的

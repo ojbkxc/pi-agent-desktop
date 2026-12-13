@@ -3540,6 +3540,23 @@ html:not(.dark) .session-item.is-selected .session-item-time {
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
 }
+.app-topbar-title > .app-topbar-workspace {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.app-topbar-workspace > span:not([aria-hidden]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  unicode-bidi: isolate;
+}
+
+.app-topbar-workspace > span:first-child {
+  max-width: 60%;
+}
+
 .native-icon-button,
 .native-toolbar-button {
   border: 0 !important;
@@ -5867,8 +5884,27 @@ html.dark {
     max-width: 160px;
   }
 
-  .app-topbar-title > small {
+  .app-topbar-title > small:not(.app-topbar-workspace, .app-topbar-chat-context),
+  .app-topbar-title--workspace + .app-topbar-usage {
     display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The regular subtitle lane can shrink to 72px beside touch controls.
+     A full-width context line keeps even lookalike project names legible. */
+  .app-topbar.app-topbar--workspace {
+    box-sizing: border-box;
+    height: 68px !important;
+    padding-bottom: 20px;
+  }
+
+  .app-topbar--workspace .app-topbar-workspace {
+    position: absolute;
+    left: 13px;
+    right: 13px;
+    bottom: 5px;
+    margin: 0;
   }
 }
 
