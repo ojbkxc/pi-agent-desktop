@@ -46,13 +46,22 @@ function lastNonSpaceVisibleCharIndex(text: string): number {
 }
 
 function trimEndVisibleSpaces(text: string): string {
-  let next = text;
-  while (true) {
-    const positions = visibleCharPositions(next);
-    const last = positions[positions.length - 1];
-    if (!last || last.char.trim() !== "") return next;
-    next = next.slice(0, last.start) + next.slice(last.end);
+  const positions = visibleCharPositions(text);
+  let firstTrailingSpace = positions.length;
+  while (firstTrailingSpace > 0 && positions[firstTrailingSpace - 1].char.trim() === "") {
+    firstTrailingSpace--;
   }
+  if (firstTrailingSpace === positions.length) return text;
+
+  // Drop the visible whitespace in one pass, but keep every escape sequence
+  // between the stripped characters (especially a trailing color reset).
+  const parts = [text.slice(0, positions[firstTrailingSpace].start)];
+  for (let i = firstTrailingSpace; i < positions.length; i++) {
+    const start = positions[i].end;
+    const end = positions[i + 1]?.start ?? text.length;
+    if (start < end) parts.push(text.slice(start, end));
+  }
+  return parts.join("");
 }
 
 export function normalizeCustomPanelLines(lines: string[]): string[] {

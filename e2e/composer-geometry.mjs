@@ -9,6 +9,14 @@ export async function checkComposerGeometry(page) {
   const previousSize = await card.evaluate(el => el.style.getPropertyValue('--chat-content-font-size'));
   const heights = [];
   try {
+    // Real keyboard focus changes the hairline without moving the composer.
+    await input.blur();
+    const unfocused = await card.evaluate((el) => getComputedStyle(el).borderTopColor);
+    await input.focus();
+    await page.waitForFunction((color) => {
+      const card = document.querySelector(".chat-composer");
+      return card?.matches(":focus-within") && getComputedStyle(card).borderTopColor !== color;
+    }, unfocused);
     // Empty placeholder, entered text and the first line of a tall draft must
     // stay centered on the SVG, across the supported font-size range.
     for (const size of [12, 14, 20, 24]) {
