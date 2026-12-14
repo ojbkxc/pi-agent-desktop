@@ -995,13 +995,13 @@ test("a group switch reads on once every server it can turn on is, so a click ca
 test("a change is posted to the MCP route with the project only when the listing covers one", async () => {
   assert.equal(MCP_ACTION_TIMEOUT_MS, 15_000);
   const done = fakeFetch([{ status: 200, body: { ...overview, undo: { scope: "global", name: "a", token: "t", path: "/p", expiresInMs: 60_000 } } }]);
-  const result = await postMcpAction({ action: "remove", scope: "global", name: "a" }, "/repo", done.fetchImpl);
+  const result = await postMcpAction({ action: "remove", scope: "global", name: "a", expectedConfigKey: "a".repeat(43) }, "/repo", done.fetchImpl);
   assert.equal(result.ok, true);
   assert.equal(result.data.undo.token, "t");
   assert.equal(done.calls[0].input, "/api/mcp");
   assert.equal(done.calls[0].init.method, "POST");
   assert.deepEqual(done.calls[0].init.headers, { "Content-Type": "application/json" });
-  assert.deepEqual(JSON.parse(done.calls[0].init.body), { action: "remove", scope: "global", name: "a", cwd: "/repo" });
+  assert.deepEqual(JSON.parse(done.calls[0].init.body), { action: "remove", scope: "global", name: "a", expectedConfigKey: "a".repeat(43), cwd: "/repo" });
 
   const global = fakeFetch([{ status: 200, body: overview }]);
   await postMcpAction({ action: "set-enabled", enabled: false, servers: [{ scope: "global", name: "a" }] }, null, global.fetchImpl);

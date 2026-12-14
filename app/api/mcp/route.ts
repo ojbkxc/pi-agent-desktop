@@ -28,6 +28,7 @@ import {
   type McpAddRefusal,
   type McpAddRequest,
 } from "@/lib/mcp-add";
+import { mcpEntryConfigKey } from "@/lib/mcp-config-key";
 import { readMcpOverview, readMcpServerConfigs, readMcpServerEntry } from "@/lib/mcp-config-read";
 import {
   isMcpEntryRefusal,
@@ -340,12 +341,20 @@ async function switchServers(
   return overviewResponse(agentDir, project, { results: servers.map((server) => results.get(key(server)) ?? server) });
 }
 
-async function removeServer(agentDir: string, project: Project | undefined, server: McpServerRef) {
+async function removeServer(
+  agentDir: string,
+  project: Project | undefined,
+  server: McpServerRef,
+  internals: PiSdkInternals,
+  expectedConfigKey?: string,
+) {
   const target = writeTarget(server.scope, project, agentDir);
   if (target instanceof Refusal) return target.response();
   let removed: Awaited<ReturnType<typeof removeMcpServer>>;
   try {
-    removed = await removeMcpServer(target, server.name);
+    removed = await removeMcpServer(target, server.name, expectedConfigKey === undefined
+      ? undefined
+      : (entry) => mcpEntryConfigKey(entry, internals.validateMcpServerConfig(server.name, entry)) === expectedConfigKey);
   } catch (error) {
     return writeRefusal(error).response();
   }
@@ -620,7 +629,13 @@ export async function POST(req: Request) {
         const scope = readScope(body.scope);
         const name = readName(body.name);
         if (!scope || name === undefined) return refusal(400, "invalid-request", "scope must be \"global\" or \"project\", and name a server name");
-        if (body.action === "remove") return await removeServer(agentDir, project, { scope, name });
+        if (body.action === "remove") {
+          const expectedKey = body.expectedConfigKey;
+          if (expectedKey !== undefined && (typeof expectedKey !== "string" || !/^[\w-]{43}$/.test(expectedKey))) {
+            return refusal(400, "invalid-request", "expectedConfigKey must be a valid configuration key");
+          }
+          return await removeServer(agentDir, project, { scope, name }, internals, expectedKey);
+        }
         if (body.action === "sign-out") return await signOutServer(agentDir, project, internals, { scope, name });
         return await switchServer(agentDir, project, internals, { scope, name }, body.action === "enable");
       }

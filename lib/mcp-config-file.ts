@@ -50,6 +50,8 @@ export type McpConfigWriteReason =
   | "invalid-shape"
   /** The file does not define the server (anymore). */
   | "server-missing"
+  /** The entry no longer matches what the caller previewed. */
+  | "entry-changed"
   /** The file already defines a server of that name. */
   | "name-taken"
   /** A project file that is a symbolic link to nothing. */
@@ -499,13 +501,20 @@ export interface McpRemovedServer {
 }
 
 /** Removes a server, as the SDK's `removeMcpServerConfig()` does; one the file does not define is refused. */
-export async function removeMcpServer(target: McpConfigFileTarget, name: string): Promise<McpConfigEditOutcome<McpRemovedServer>> {
+export async function removeMcpServer(
+  target: McpConfigFileTarget,
+  name: string,
+  matchesPreview?: (entry: unknown) => boolean,
+): Promise<McpConfigEditOutcome<McpRemovedServer>> {
   return editMcpConfigFile(target, ({ servers, path }) => {
     if (!servers || !Object.hasOwn(servers, name)) {
       throw new McpConfigWriteError("server-missing", path, `${path} does not define MCP server "${name}"`, name);
     }
     const index = Object.keys(servers).indexOf(name);
     const entry = servers[name];
+    if (matchesPreview && !matchesPreview(entry)) {
+      throw new McpConfigWriteError("entry-changed", path, `MCP server "${name}" changed after review; nothing was removed`, name);
+    }
     delete servers[name];
     return { changed: true, value: { entry, index } };
   });

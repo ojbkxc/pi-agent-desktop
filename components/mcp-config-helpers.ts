@@ -1159,7 +1159,8 @@ export function mcpGroupSwitchChecked(servers: readonly McpSwitchable[]): boolea
 
 /** What the panel asks `POST /api/mcp` to do. */
 export type McpActionRequest =
-  | { action: "enable" | "disable" | "remove" | "sign-out"; scope: McpScope; name: string }
+  | { action: "enable" | "disable" | "sign-out"; scope: McpScope; name: string }
+  | { action: "remove"; scope: McpScope; name: string; expectedConfigKey: string }
   | { action: "set-exposure"; scope: McpScope; name: string; exposure: NonNullable<McpServerInfo["exposure"]> }
   | { action: "set-in-project"; name: string; enabled: boolean }
   | { action: "set-enabled"; enabled: boolean; servers: McpServerRef[] }

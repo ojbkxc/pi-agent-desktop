@@ -23,7 +23,7 @@ await mkdir(outside, { recursive: true });
 
 const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
 const { allowFileRoot } = await jiti.import("../../../lib/file-access.ts");
-const { POST } = await jiti.import("./route.ts");
+const { GET, POST } = await jiti.import("./route.ts");
 allowFileRoot(cwd);
 
 after(async () => {
@@ -68,6 +68,36 @@ async function post(body, headers = {}) {
 
 const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
 const server = (body, scope, name) => body.servers.find((entry) => entry.scope === scope && entry.name === name);
+
+test("a removal confirmed against an old preview leaves the changed entry untouched", async () => {
+  const readOverview = async () => {
+    const response = await GET(new Request("http://localhost/api/mcp", { headers: { host: "localhost" } }));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const before = await readOverview();
+  const expectedConfigKey = server(before, "global", "lint").configKey;
+  assert.match(expectedConfigKey, /^[\w-]{43}$/);
+
+  const changed = JSON.parse(globalText);
+  changed.mcpServers.lint.args.push("--updated");
+  const changedText = `${JSON.stringify(changed, null, 2)}\n`;
+  await writeFile(globalPath, changedText);
+
+  const removal = { action: "remove", scope: "global", name: "lint", expectedConfigKey };
+  const stale = await post(removal);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.reason, "entry-changed");
+  assert.equal(stale.body.undo, undefined);
+  assert.equal(await readFile(globalPath, "utf8"), changedText);
+
+  const refreshed = await readOverview();
+  const confirmed = await post({ ...removal, expectedConfigKey: server(refreshed, "global", "lint").configKey });
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.body.undo.name, "lint");
+  assert.equal((await readJson(globalPath)).mcpServers.lint, undefined);
+  assert.ok(!JSON.stringify(confirmed.body).includes(SECRET));
+});
 
 test("a server is switched off and on in its file, and the answer is the overview after it", async () => {
   let { status, body } = await post({ action: "disable", scope: "global", name: "lint" });

@@ -633,7 +633,9 @@ export function McpConfig({
     const pressed = pressedButton();
     setActionError(null);
     setGroupStatus(null);
-    const result = await runAction({ action: "remove", scope: server.scope, name: server.name }, `remove:${key}`);
+    const result = await runAction({
+      action: "remove", scope: server.scope, name: server.name, expectedConfigKey: server.configKey,
+    }, `remove:${key}`);
     if (!result) return;
     if (!result.ok) {
       setActionError({ key, failure: result.error });
