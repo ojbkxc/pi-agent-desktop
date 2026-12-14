@@ -77,6 +77,8 @@ import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
 import { usePromptOptimize } from "@/hooks/usePromptOptimize";
 import { PromptOptimizeButton } from "./PromptOptimizeButton";
 import { isOptimizablePrompt } from "@/lib/prompt-optimize";
+import { isTauriDesktop, readClipboardImageFileNative } from "@/lib/desktop-native";
+import { choosePasteRoute } from "@/lib/paste-route";
 
 
 export interface AttachedImage {
@@ -182,6 +184,12 @@ interface Props {
    * `/` in a fresh composer is what shows a dialog session_start asks (#1678).
    */
   extensionUiOpen?: boolean;
+  /**
+   * An extension's dialog, panel or claimed web card waits on the person. Esc does not stop the
+   * run meanwhile: as in pi's TUI, where the extension's UI holds the keys, Esc is that UI's. A
+   * waiting card sits in the transcript, so unlike `extensionUiOpen` it leaves the menus alone.
+   */
+  extensionUiWaiting?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
   onAudioUnlock?: () => void;
@@ -228,7 +236,11 @@ interface Props {
 
 export interface ChatInputHandle {
   insertText: (text: string) => void;
-  /** Insert at the caret as a paragraph of its own: a blockquote must start a line. */
+  /** An extension's `setEditorText()`: the draft becomes `text`, as pi's editor `setText()` does. */
+  setText: (text: string) => void;
+  /** An extension's `pasteToEditor()`: `text` at the caret as typed, like a paste. */
+  pasteText: (text: string) => void;
+  /** C3: a quote at the caret, starting a paragraph of its own. */
   insertQuote: (text: string) => void;
   insertIfEmpty: (text: string) => void;
   replaceMessage: (message: UserMessage) => boolean;
@@ -944,7 +956,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   savedDefaultThinkingLevel, onSetDefaultThinkingLevel,
   retryInfo, onAbortRetry, routedModel, branchSummaryPending = false, onAbortBranchSummary, automation, onSetAutomation, queuedMessages, onQueuedMessageAction, inputHistory = [], onPromptSubmitted, onRecallQueue,
   slashCommands, slashCommandsLoading, onLoadSlashCommands,
-  extensionUiOpen = false,
+  extensionUiOpen = false, extensionUiWaiting = false,
   onBuiltinCommand,
   onAudioUnlock,
   onPromptWithStreamingBehavior,
@@ -1154,6 +1166,51 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   attachedImagesRef.current = attachedImages;
 
   useImperativeHandle(ref, () => ({
+    setText(text: string) {
+      // An extension's setEditorText(): pi's editor setText() replaces the draft (empty clears it).
+      // The DOM moves at once, not at the next render: a paste right after reads it.
+      const ta = textareaRef.current;
+      valueRef.current = text;
+      if (ta) {
+        ta.value = text;
+        ta.setSelectionRange(text.length, text.length);
+      }
+      setValue(text);
+      setAtQuery(null);
+      setHashQuery(null);
+      requestAnimationFrame(() => {
+        if (!ta) return;
+        ta.focus();
+        ta.style.height = "auto";
+        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      });
+    },
+    pasteText(text: string) {
+      // An extension's pasteToEditor(): text at the caret, as pi's TUI pastes it. An empty
+      // paste inserts nothing; over a selection it would delete it.
+      if (!text) return;
+      const ta = textareaRef.current;
+      if (!ta) {
+        setValue((v) => v + text);
+        return;
+      }
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      const next = ta.value.slice(0, start) + text + ta.value.slice(end);
+      const pos = start + text.length;
+      // Into the DOM at once: two pastes in a row arrive before React renders the first.
+      valueRef.current = next;
+      ta.value = next;
+      ta.setSelectionRange(pos, pos);
+      setValue(next);
+      setAtQuery(null);
+      setHashQuery(null);
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.style.height = "auto";
+        ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      });
+    },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
@@ -2240,7 +2297,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
       // @ file menu — skip while composing so IME candidate navigation
       // (arrows/Enter/Tab) is never intercepted.
-      if (hashMenuOpen && hashQuery !== null && !isComposing) {
+      if (hashMenuOpen && hashQuery !== null && !extensionUiOpen && !isComposing) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
           setHashActiveIndex((i) => Math.min(Math.max(0, hashMatches.length - 1), i + 1));
@@ -2286,8 +2343,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
 
-      // Esc stops the agent when no slash/@/history menu or IME composition is active.
-      if (e.key === "Escape" && !isComposing && isStreaming && onAbort) {
+      // Esc stops the agent when no slash/@/history menu or IME composition is active and no
+      // extension UI waits on the person.
+      if (e.key === "Escape" && !isComposing && isStreaming && onAbort && !extensionUiWaiting) {
         e.preventDefault();
         onAbort();
         return;
@@ -2302,7 +2360,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
     },
-    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, extensionUiOpen, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, inputHistory, onHistoryUp, onHistoryDown, value, setHashActiveIndex, setHashMenuOpen]
+    [isMobile, enterSendMode, isStreaming, onSteer, onFollowUp, onAbort, extensionUiOpen, extensionUiWaiting, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, hashMenuOpen, hashQuery, hashMatches, hashActiveIndex, applyHashCompletion, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, inputHistory, onHistoryUp, onHistoryDown, value, setHashActiveIndex, setHashMenuOpen]
   );
 
   const handleInput = useCallback(() => {
@@ -2314,16 +2372,41 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (!compact && imageItems.length) {
+    const html = e.clipboardData?.getData("text/html") ?? "";
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    const route = choosePasteRoute({
+      compact,
+      itemTypes: items.map((item) => item.type),
+      text,
+      html,
+      desktop: isTauriDesktop(),
+    });
+    if (route === "image-items") {
       e.preventDefault();
-      const files = imageItems.map((item) => item.getAsFile()).filter((f): f is File => f !== null);
+      const files = items
+        .filter((item) => item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((f): f is File => f !== null);
       processImageFiles(files);
       return;
     }
+    // WebKitGTK (Linux) delivers an empty clipboardData.items list on paste
+    // even when the clipboard holds an image (WebKit bug 320303). Fall back to
+    // the Tauri clipboard-manager readImage() only in the desktop shell, and
+    // only when the browser gave us neither items nor text: WebKitGTK also
+    // reports empty items for text another process wrote (#294).
+    if (route === "native-image") {
+      e.preventDefault();
+      void readClipboardImageFileNative()
+        .then((file) => {
+          if (file) processImageFiles([file]);
+        })
+        .catch(() => {
+          /* nothing to paste */
+        });
+      return;
+    }
 
-    const html = e.clipboardData.getData("text/html");
-    const text = e.clipboardData.getData("text/plain");
     if (!compact && text.length >= LONG_PASTE_MIN_CHARACTERS) {
       e.preventDefault();
       const result = createPastedTextAttachment(text, attachedFilesRef.current, t("chat.pastedTextName"));
@@ -2470,6 +2553,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       ?? routedModel.id
     : null;
 
+  // extensionUiOpen too: the menu mounts again once an extension's dialog closes.
   useLayoutEffect(() => {
     if (!slashMenuOpen || slashQuery === null || extensionUiOpen) {
       setSlashMenuMaxHeight(null);
@@ -3041,7 +3125,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             </div>
           )}
-          {hashMenuOpen && hashQuery !== null && (
+          {hashMenuOpen && hashQuery !== null && !extensionUiOpen && (
             <SessionMentionMenu
               loaded={sessionIndex !== null}
               matches={hashMatches}
@@ -3197,6 +3281,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           <textarea
             ref={textareaRef}
             className="chat-input-textarea"
+            dir="auto"
             aria-label={compact ? t("chat.askInSideChat") : undefined}
             value={value}
             onChange={(e) => {

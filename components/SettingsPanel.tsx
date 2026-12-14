@@ -54,6 +54,7 @@ import { ToolApprovalSettings } from "./ToolApprovalSettings";
 import { OutageSettings } from "./OutageSettings";
 import { PinnedSessionsSettings } from "./PinnedSessionsSettings";
 import { RelaySection } from "./RelaySection";
+import { TelemetrySettingsSection } from "./TelemetrySettingsSection";
 import { ChatsSettingsSection } from "./ChatsSettingsSection";
 import { CompactionSettingsSection } from "./CompactionSettingsSection";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -417,6 +418,8 @@ function GeneralSettings({
 
           <NetworkProxySection />
 
+          <TelemetrySettingsSection />
+
           {/* 三个 fork 分节各自自带 <section className="settings-general-section"> 与标题（含三语文案）。 */}
           <ToolApprovalSettings />
 
@@ -462,7 +465,6 @@ function GeneralSettings({
           )}
         </div>
       </div>
-
     </div>
   );
 }
@@ -608,10 +610,15 @@ export function SettingsPanel({
     shownPhoneLevelRef.current = phone.level;
     if (isPhone && from !== phone.level) animatePhoneLevelChange(mainRef.current, headerRef.current, from, phone.level);
   }, [isPhone, phone.level]);
+  // A signed desktop update installs and relaunches the app; the dialog must not
+  // be dismissible from under it (the Version & Updates block reports the phase).
+  // Every way out (×, Escape, backdrop, an embedded panel's Close) is onClose.
+  const [busy, setBusy] = useState(false);
   const onClose = useCallback(() => {
+    if (busy) return;
     dropHistory();
     closeSettings();
-  }, [closeSettings, dropHistory]);
+  }, [busy, closeSettings, dropHistory]);
   const sectionLabel = sections.find((item) => item.id === section)?.label ?? t("settings.title");
   // Named by the detail's active row (ConfigSidebarItem); none until one reports.
   const [detailTitle, setDetailTitle] = useState<string | null>(null);
@@ -627,9 +634,6 @@ export function SettingsPanel({
     },
     reportDetailTitle: setDetailTitle,
   }), [enterPhoneLevel, goUpPhoneLevel, phone.level, phoneLevelRef]);
-  // A signed desktop update installs and relaunches the app; the dialog must not
-  // be dismissible from under it (the Version & Updates block reports the phase).
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => setLastSettingsSection(initialSection), [initialSection]);
 

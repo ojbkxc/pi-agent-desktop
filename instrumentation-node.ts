@@ -1,13 +1,12 @@
-import { configureHttpDispatcher } from "@/lib/http-dispatcher";
+import { configureHttpDispatcher, installHttpDispatcher, readHttpIdleTimeoutMs } from "@/lib/http-dispatcher";
 import { applyNetworkProxy } from "@/lib/network-proxy";
 import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
-import { startScheduler } from "@/lib/scheduled-tasks";
-import { startAutofixSweepLoop } from "@/lib/autofix/runner";
-import { startCampaignSweep } from "@/lib/campaign/runner";
-import { startKeepalive } from "@/lib/keepalive";
-import { startUnattendedSweepLoop } from "@/lib/agent-teams-unattended-runtime";
 import { restartRelayFromConfig } from "@/lib/relay/runtime";
 import { restartPublicAccessFromConfig } from "@/lib/public-access/runtime";
+import { applyCodemodeWorkerDefault } from "@/lib/codemode-workers";
+import { recordErrorValue, recordUsage } from "@/lib/telemetry/store";
+import { startTelemetryUploader, stopTelemetryForShutdown } from "@/lib/telemetry/uploader";
+import { takeDesktopApiToken } from "@/lib/desktop-server-token";
 
 /**
  * 启动分段计时。
@@ -42,7 +41,18 @@ function timedAsync(name: string, run: () => Promise<unknown>): void {
 }
 
 export function registerNodeInstrumentation(): void {
-  timed("http-dispatcher", () => configureHttpDispatcher());
+  // Before anything can spawn: the desktop token moves from process.env into
+  // memory, so no subprocess (an extension's included) inherits it.
+  takeDesktopApiToken();
+
+  // Before any session can run a codemode script (lib/codemode-workers.ts).
+  applyCodemodeWorkerDefault();
+
+  // The pi CLI applies settings' `httpIdleTimeoutMs` to the same undici
+  // body/header timeouts, so a Web UI session gets the timeout the user
+  // configured. Without it the built-in five minutes aborts a provider stream
+  // that stays quiet for longer, which a CLI session tolerates.
+  timed("http-dispatcher", () => configureHttpDispatcher(readHttpIdleTimeoutMs()));
 
   // 网络代理（设置 › 通用 › 网络代理）：把保存的档位写进 HTTP_PROXY / HTTPS_PROXY / NO_PROXY，
   // 再 force 重装 dispatcher —— node 的 fetch 不读系统代理，模型请求要走出去得靠这一步。
@@ -51,23 +61,20 @@ export function registerNodeInstrumentation(): void {
   //
   // 这一项以前没计时，而它恰好是启动期最后一个大的同步块：Windows 上探测系统代理要读注册表
   // （WinINET 设置），实测 `preparing/started` 与 `Ready` 之间有 3.5 秒零日志的空档就落在这里。
-  timedAsync("network-proxy", () => applyNetworkProxy().catch((error) => {
-    console.error(
-      "[network-proxy] could not apply the saved setting:",
-      error instanceof Error ? error.message : error,
-    );
-  }));
-
-  // Scheduled tasks must fire without anyone having opened a page, and the
-  // packaged app keeps this server alive while its window is hidden in the tray.
-  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1") timed("scheduler", () => startScheduler());
-
-  // 自动修 Bug 的任务接续：进程重启后把孤儿任务重新驱动（每 60s 扫一次，同一开关族）。
-  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1") timed("autofix-sweep", () => startAutofixSweepLoop());
-
-  // 长时自主项目战役（campaign）的接续：进程重启后把孤儿战役重新驱动，到点的
-  // Provider 中断也在这里续跑（每 60s 扫一次，同一开关族）。
-  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1") timed("campaign-sweep", () => startCampaignSweep());
+  // 代理重装 dispatcher 时用的是 env 口径的默认超时，会盖掉上面那个 settings 口径的
+  // `httpIdleTimeoutMs`；所以代理落定后再 force 装一次，把 settings 的超时装回去（启动期
+  // 还没有任何请求，重装是安全的）。
+  timedAsync("network-proxy", () =>
+    applyNetworkProxy()
+      .then(() => {
+        installHttpDispatcher({ force: true, timeoutMs: readHttpIdleTimeoutMs() });
+      })
+      .catch((error) => {
+        console.error(
+          "[network-proxy] could not apply the saved setting:",
+          error instanceof Error ? error.message : error,
+        );
+      }));
 
   // Provider 中断自愈：扫描 ~/.pi/agent/pi-web/outages/ 里的挂起记录，按退避探测并在
   // 上游恢复后自动续跑（每 30s 扫一次；同一开关族）。懒加载调度器与 rpc-manager。
@@ -77,19 +84,6 @@ export function registerNodeInstrumentation(): void {
       .catch((error) => {
         console.error("[outage] scheduler did not start:", error instanceof Error ? error.message : error);
       });
-  }
-
-  // 挂机保活：每 15s 写心跳（外部 scripts/pi-supervisor.mjs 据此判假死）、重启后
-  // 接续进度、把「待接续/被打断」记进 ~/.pi/agent/keepalive/。进程级崩溃后的拉起
-  // 归外部守护脚本（本进程无法重启自己）。与调度同一开关族：测试/e2e 静默整段。
-  if (process.env.PI_WEB_DISABLE_KEEPALIVE !== "1" && process.env.PI_WEB_DISABLE_SCHEDULER !== "1") {
-    timed("keepalive", () => startKeepalive());
-  }
-
-  // 无人值守兜底：团队计划久等不批、成员执行失败时，提醒 lead 自己降级/重派/接管
-  // （桌面不替 AI 做决定）。默认开，与调度同一开关族；小循环独立于用户的 Scheduled 列表。
-  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1" && process.env.PI_WEB_DISABLE_TEAMS_FALLBACK !== "1") {
-    timed("unattended-sweep", () => startUnattendedSweepLoop());
   }
 
   // /goal 的「按计划重复」：间隔可能长达 1d，等待空档里没有任何会话事件（agent_settled
@@ -151,15 +145,36 @@ export function registerNodeInstrumentation(): void {
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when
   // the client disconnects, so close them here or the process never exits.
-  const shutdownStreams = () => closeAllAgentEventStreams();
+  const shutdownStreams = () => {
+    closeAllAgentEventStreams();
+    stopTelemetryForShutdown();
+  };
   process.on("SIGINT", shutdownStreams);
   process.on("SIGTERM", shutdownStreams);
 
+  // Settings › General › "Send error reports and usage data" (lib/telemetry/).
+  // The monitor only observes a crash; it never changes whether the process exits.
+  // An unhandled rejection is only listened to when something else already
+  // handles them, since a first listener would turn Node's crash into a log line.
+  recordUsage("app.start");
+  process.on("uncaughtExceptionMonitor", (error) => recordErrorValue("server", error, "uncaught"));
+  if (process.listenerCount("unhandledRejection") > 0) {
+    process.on("unhandledRejection", (reason) => recordErrorValue("server", reason, "unhandled-rejection"));
+  }
+  if (process.env.PI_WEB_DISABLE_TELEMETRY_UPLOAD !== "1") startTelemetryUploader();
+
+  // Everything above stays off the pi SDK (lib/startup-graph.test.mjs): Next
+  // awaits register() before it answers the first request, and that request is
+  // the desktop shell's identity probe, which gates creating the window. With
+  // the SDK in this graph the probe waited for about a thousand module files,
+  // tens of seconds on Windows with a virus scanner (#299). The work that needs
+  // the SDK starts a moment later instead, so the window and the page come up
+  // first; a route that needs the SDK sooner imports it itself.
+  setTimeout(startSdkBackgroundWork, SDK_BACKGROUND_WORK_DELAY_MS);
+
   // Next evaluates a route's code on its first request, so the first
   // /api/sessions used to pay for importing the whole pi SDK, seconds on
-  // Windows (#964). Start that import now, unawaited so register() stays fast:
-  // it overlaps the browser opening, and the routes reuse Node's cached module.
-  // A failure is left for the routes' own import to report.
+  // Windows (#964). A failure is left for the routes' own import to report.
   //
   // 但它和**首个请求**抢主线程：实测 identity 那条只读环境变量的极轻路由要 4655ms，期间
   // 事件循环被占 4431ms——那 4.4 秒不是路由自己的，是这个预热 import 的解码/编译在主线程上
@@ -203,5 +218,71 @@ export function registerNodeInstrumentation(): void {
       again.unref?.();
     };
     waitForFirstResponse();
+  }
+}
+
+/** Long enough for the shell's probe and the first page to be served first. */
+const SDK_BACKGROUND_WORK_DELAY_MS = 3_000;
+
+function startSdkBackgroundWork(): void {
+  // Scheduled tasks must fire without anyone having opened a page, and the
+  // packaged app keeps this server alive while its window is hidden in the tray.
+  // The scheduler's catch-up rules cover a slot that fell due in these seconds.
+  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1") {
+    void import("@/lib/scheduled-tasks")
+      .then(({ startScheduler }) => {
+        timed("scheduler", () => startScheduler());
+      })
+      .catch((error) => {
+        console.error("[scheduled-tasks] could not start:", error instanceof Error ? error.message : error);
+      });
+  }
+
+  // 自动修 Bug 的任务接续：进程重启后把孤儿任务重新驱动（每 60s 扫一次，同一开关族）。
+  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1") {
+    void import("@/lib/autofix/runner")
+      .then(({ startAutofixSweepLoop }) => {
+        timed("autofix-sweep", () => startAutofixSweepLoop());
+      })
+      .catch((error) => {
+        console.error("[autofix] sweep loop did not start:", error instanceof Error ? error.message : error);
+      });
+  }
+
+  // 长时自主项目战役（campaign）的接续：进程重启后把孤儿战役重新驱动，到点的
+  // Provider 中断也在这里续跑（每 60s 扫一次，同一开关族）。
+  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1") {
+    void import("@/lib/campaign/runner")
+      .then(({ startCampaignSweep }) => {
+        timed("campaign-sweep", () => startCampaignSweep());
+      })
+      .catch((error) => {
+        console.error("[campaign] sweep did not start:", error instanceof Error ? error.message : error);
+      });
+  }
+
+  // 挂机保活：每 15s 写心跳（外部 scripts/pi-supervisor.mjs 据此判假死）、重启后
+  // 接续进度、把「待接续/被打断」记进 ~/.pi/agent/keepalive/。进程级崩溃后的拉起
+  // 归外部守护脚本（本进程无法重启自己）。与调度同一开关族：测试/e2e 静默整段。
+  if (process.env.PI_WEB_DISABLE_KEEPALIVE !== "1" && process.env.PI_WEB_DISABLE_SCHEDULER !== "1") {
+    void import("@/lib/keepalive")
+      .then(({ startKeepalive }) => {
+        timed("keepalive", () => startKeepalive());
+      })
+      .catch((error) => {
+        console.error("[keepalive] could not start:", error instanceof Error ? error.message : error);
+      });
+  }
+
+  // 无人值守兜底：团队计划久等不批、成员执行失败时，提醒 lead 自己降级/重派/接管
+  // （桌面不替 AI 做决定）。默认开，与调度同一开关族；小循环独立于用户的 Scheduled 列表。
+  if (process.env.PI_WEB_DISABLE_SCHEDULER !== "1" && process.env.PI_WEB_DISABLE_TEAMS_FALLBACK !== "1") {
+    void import("@/lib/agent-teams-unattended-runtime")
+      .then(({ startUnattendedSweepLoop }) => {
+        timed("unattended-sweep", () => startUnattendedSweepLoop());
+      })
+      .catch((error) => {
+        console.error("[unattended] sweep did not start:", error instanceof Error ? error.message : error);
+      });
   }
 }

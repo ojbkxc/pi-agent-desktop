@@ -106,6 +106,67 @@ fn get_desktop_api_token(token: tauri::State<'_, DesktopApiToken>) -> String {
     token.0.clone()
 }
 
+#[cfg(target_os = "windows")]
+fn explorer_compatible_path(path: &Path) -> PathBuf {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    // Strip any `\\?\` verbatim prefix first, then convert forward slashes to
+    // backslashes: the web UI normalizes Windows paths to `/` for URLs, which
+    // Win32 file APIs accept in `Path::exists()` while `explorer.exe` rejects
+    // them and silently falls back to opening Home/Desktop. `std::path::absolute`
+    // resolves relative paths and `..` without dereferencing symlinks, and
+    // re-collecting `components()` drops trailing slashes on non-root dirs.
+    let simplified = dunce::simplified(path);
+    let normalized = if simplified
+        .as_os_str()
+        .encode_wide()
+        .take(4)
+        .eq(r"\\?\".encode_utf16())
+    {
+        simplified.to_path_buf()
+    } else {
+        let wide: Vec<u16> = simplified
+            .as_os_str()
+            .encode_wide()
+            .map(|unit| {
+                if unit == b'/' as u16 {
+                    b'\\' as u16
+                } else {
+                    unit
+                }
+            })
+            .collect();
+        PathBuf::from(OsString::from_wide(&wide))
+    };
+    let absolute = std::path::absolute(&normalized).unwrap_or(normalized);
+    dunce::simplified(&absolute).components().collect()
+}
+
+#[cfg(target_os = "windows")]
+fn explorer_select_arg(path: &Path) -> Result<std::ffi::OsString, String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+
+    if path
+        .as_os_str()
+        .encode_wide()
+        .any(|unit| unit == b'"' as u16 || unit == 0)
+    {
+        return Err(format!(
+            "Path cannot be revealed in Explorer: {}",
+            path.display()
+        ));
+    }
+    // Quote only the path after `/select,` via `raw_arg`: `explorer.exe` splits
+    // unquoted commas (e.g. `C:\dir\a,b.txt`), while Rust's `.arg()` would wrap
+    // the entire `/select,...` token only when whitespace is present.
+    let mut arg = OsString::from("/select,\"");
+    arg.push(path.as_os_str());
+    arg.push("\"");
+    Ok(arg)
+}
+
 fn open_path_with_default_app(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err(format!("Path does not exist: {}", path.display()));
@@ -122,11 +183,12 @@ fn open_path_with_default_app(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        let target = explorer_compatible_path(path);
         // explorer.exe applies the default file association without going
         // through the cmd parser, where `&` or `^` in an otherwise legal path
         // (`C:\src\R&D\notes.txt`) would be read as a command separator.
         Command::new("explorer.exe")
-            .arg(path)
+            .arg(&target)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|error| error.to_string())?;
@@ -163,8 +225,16 @@ fn reveal_path_in_file_manager(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.to_string_lossy()))
+        let target = explorer_compatible_path(path);
+        let mut command = Command::new("explorer.exe");
+        if target.parent().is_none() {
+            // A drive or UNC root (e.g. `D:\`, `\\server\share\`) has no parent
+            // to select inside and ends with `\`, which would escape a closing quote.
+            command.arg(&target);
+        } else {
+            command.raw_arg(explorer_select_arg(&target)?);
+        }
+        command
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|error| error.to_string())?;
@@ -199,9 +269,85 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Extensions the default application would run rather than show. A link in a
+/// rendered answer offers "open with the default app", and the path comes from
+/// whatever the page holds, so launching a program stays an explicit choice:
+/// reveal it in the file manager, or "Open With" a named app.
+const LAUNCHABLE_EXTENSIONS: &[&str] = &[
+    // macOS bundles, scripts and installers.
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "workflow",
+    "action",
+    "scpt",
+    "applescript",
+    "pkg",
+    "mpkg",
+    // Windows programs, scripts, shortcuts and installers.
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "scr",
+    "pif",
+    "cpl",
+    "hta",
+    "vbs",
+    "vbe",
+    "jse",
+    "wsf",
+    "wsh",
+    "ps1",
+    "psm1",
+    "lnk",
+    "reg",
+    "inf",
+    "url",
+    // Linux launchers and self-running packages.
+    "desktop",
+    "appimage",
+    "run",
+    // Java archives start a program on every platform with a JRE.
+    "jar",
+];
+
+/// Whether opening `path` with the default application would run it.
+fn is_launchable_path(path: &Path) -> bool {
+    let by_extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            LAUNCHABLE_EXTENSIONS
+                .iter()
+                .any(|launchable| launchable.eq_ignore_ascii_case(extension))
+        });
+    // Windows Script Host runs `.js` files; elsewhere they open in an editor.
+    #[cfg(target_os = "windows")]
+    let by_extension = by_extension
+        || path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("js"));
+    // Only the extension decides, never the mode bits: exFAT / FAT / NTFS
+    // volumes report every file as 0777, so an execute-bit check would refuse
+    // every PDF on a USB drive.
+    by_extension
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    open_path_with_default_app(Path::new(&path))
+    let path = Path::new(&path);
+    if is_launchable_path(path) {
+        return Err(format!(
+            "Not opening a program with the default app: {}. Reveal it in the file manager instead.",
+            path.display()
+        ));
+    }
+    open_path_with_default_app(path)
 }
 
 /// Opens the app log directory (`desktop.log`, `server.log`) in the file
@@ -410,19 +556,59 @@ async fn open_path_with(path: String, app: String) -> Result<(), String> {
 #[cfg(all(feature = "custom-protocol", unix))]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Variables the server reads that users usually export from their shell
+/// profile. An app opened from Finder or the Dock is started by launchd and
+/// never sees that profile, so they are taken from the login shell along with
+/// `PATH` (#319: `GITHUB_TOKEN` lifts the release check's GitHub quota).
+const LOGIN_SHELL_FORWARDED_VARS: [&str; 2] = ["GITHUB_TOKEN", "GH_TOKEN"];
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LoginShellEnv {
+    path: Option<String>,
+    forwarded: Vec<(&'static str, String)>,
+}
+
+/// Reads `PATH` and [`LOGIN_SHELL_FORWARDED_VARS`] from `env` output. The last
+/// assignment wins, and empty values count as unset.
+#[cfg_attr(not(all(feature = "custom-protocol", unix)), allow(dead_code))]
+fn parse_login_shell_env(stdout: &str) -> LoginShellEnv {
+    let last = |name: &str| {
+        let prefix = format!("{name}=");
+        stdout
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .map(str::to_string)
+            .filter(|value| !value.is_empty())
+    };
+    LoginShellEnv {
+        path: last("PATH"),
+        forwarded: LOGIN_SHELL_FORWARDED_VARS
+            .iter()
+            .filter_map(|name| last(name).map(|value| (*name, value)))
+            .collect(),
+    }
+}
+
 #[cfg(all(feature = "custom-protocol", unix))]
-fn login_shell_path() -> Option<String> {
+fn login_shell_env() -> LoginShellEnv {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-    let mut child = Command::new(shell)
+    let Ok(mut child) = Command::new(shell)
         .args(["-l", "-c", "/usr/bin/env"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+    else {
+        return LoginShellEnv::default();
+    };
     // Drain the pipe on a thread, so a chatty profile cannot block the child
     // on a full pipe while this thread only waits for it to exit.
-    let mut stdout_pipe = child.stdout.take()?;
+    let Some(mut stdout_pipe) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return LoginShellEnv::default();
+    };
     let reader = thread::spawn(move || {
         let mut buffer = Vec::new();
         let _ = stdout_pipe.read_to_end(&mut buffer);
@@ -442,30 +628,32 @@ fn login_shell_path() -> Option<String> {
     let status = match exited {
         Some(status) => status,
         // Still running past the deadline, or a wait error: stop it and fall
-        // back to the inherited PATH, as the Windows branch always does.
+        // back to the inherited environment, as the Windows branch always does.
         None => {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return LoginShellEnv::default();
         }
     };
     if !status.success() {
-        return None;
+        return LoginShellEnv::default();
     }
 
-    let stdout_bytes = reader.join().ok()?;
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
-    stdout
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("PATH="))
-        .map(str::to_string)
-        .filter(|path| !path.is_empty())
+    let Ok(stdout_bytes) = reader.join() else {
+        return LoginShellEnv::default();
+    };
+    parse_login_shell_env(&String::from_utf8_lossy(&stdout_bytes))
 }
 
+
 #[cfg(all(feature = "custom-protocol", windows))]
-fn login_shell_path() -> Option<String> {
-    env::var("PATH").ok().filter(|path| !path.is_empty())
+fn login_shell_env() -> LoginShellEnv {
+    // Windows GUI processes inherit the user's environment variables, so the
+    // forwarded variables already reach the server.
+    LoginShellEnv {
+        path: env::var("PATH").ok().filter(|path| !path.is_empty()),
+        forwarded: Vec::new(),
+    }
 }
 
 #[cfg(all(feature = "custom-protocol", target_os = "macos"))]
@@ -509,8 +697,7 @@ fn child_process_compatible_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(feature = "custom-protocol")]
-fn server_process_path(node_path: &Path) -> Option<std::ffi::OsString> {
-    let inherited = login_shell_path().unwrap_or_default();
+fn server_process_path(node_path: &Path, inherited: &str) -> Option<std::ffi::OsString> {
     let mut paths = vec![node_path.parent()?.to_path_buf()];
     paths.extend(env::split_paths(&inherited));
     env::join_paths(paths).ok()
@@ -900,8 +1087,17 @@ fn start_packaged_server_attempt(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
 
-    if let Some(path) = server_process_path(&node_path) {
+    let shell_env = login_shell_env();
+    if let Some(path) =
+        server_process_path(&node_path, shell_env.path.as_deref().unwrap_or_default())
+    {
         command.env("PATH", path);
+    }
+    // A value this process already has (launched from a terminal) wins.
+    for (name, value) in shell_env.forwarded {
+        if env::var_os(name).is_none_or(|current| current.is_empty()) {
+            command.env(name, value);
+        }
     }
 
     #[cfg(unix)]
@@ -934,6 +1130,83 @@ fn start_packaged_server_attempt(
 
     let url = format!("http://127.0.0.1:{port}").parse()?;
     Ok((url, DesktopServer::running(child)))
+}
+
+#[cfg(test)]
+mod launch_guard_tests {
+    use super::is_launchable_path;
+    use std::path::Path;
+
+    #[test]
+    fn programs_and_scripts_are_launchable() {
+        for name in [
+            "/tmp/x/Evil.app",
+            "/tmp/x/run.command",
+            "C:\\x\\setup.EXE",
+            "/tmp/x/a.bat",
+            "/tmp/x/a.ps1",
+            "/tmp/x/a.lnk",
+            "/tmp/x/a.desktop",
+            "/tmp/x/a.AppImage",
+            "/tmp/x/a.jar",
+            "/tmp/x/a.pkg",
+        ] {
+            assert!(is_launchable_path(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn documents_are_not_launchable() {
+        for name in [
+            "/tmp/x/notes.md",
+            "/tmp/x/report.pdf",
+            "/tmp/x/image.png",
+            "/tmp/x/page.html",
+            "/tmp/x/data.json",
+        ] {
+            assert!(!is_launchable_path(Path::new(name)), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_execute_bit_alone_does_not_block_a_document() {
+        // A removable drive reports every file as 0777.
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pi-launch-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let document = dir.join("report.pdf");
+        std::fs::write(&document, "%PDF-1.4\n").unwrap();
+        std::fs::set_permissions(&document, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!is_launchable_path(&document));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod login_shell_env_tests {
+    use super::{parse_login_shell_env, LoginShellEnv};
+
+    #[test]
+    fn reads_path_and_github_tokens_last_assignment_wins() {
+        let output = "HOME=/Users/me\nPATH=/usr/bin\nGITHUB_TOKEN=old\nPATH=/opt/homebrew/bin:/usr/bin\nGITHUB_TOKEN=ghp_new\nGH_TOKEN=gho_x\nOTHER_TOKEN=secret\n";
+        assert_eq!(
+            parse_login_shell_env(output),
+            LoginShellEnv {
+                path: Some("/opt/homebrew/bin:/usr/bin".into()),
+                forwarded: vec![
+                    ("GITHUB_TOKEN", "ghp_new".into()),
+                    ("GH_TOKEN", "gho_x".into())
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn empty_and_missing_values_are_not_forwarded() {
+        let env = parse_login_shell_env("PATH=\nGITHUB_TOKEN=\nMY_GITHUB_TOKEN=x\n");
+        assert_eq!(env, LoginShellEnv::default());
+    }
 }
 
 #[cfg(all(test, feature = "custom-protocol"))]
@@ -1111,6 +1384,42 @@ mod tests {
                 r"C:\Users\毕良霞\AppData\Local\Pi Agent\resources\server\desktop-server.cjs"
             )
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn normalizes_windows_paths_for_explorer() {
+        assert_eq!(
+            super::explorer_compatible_path(Path::new("C:/Projects/demo/docs/readme.md")),
+            PathBuf::from(r"C:\Projects\demo\docs\readme.md")
+        );
+        assert_eq!(
+            super::explorer_compatible_path(Path::new(r"\\?\C:\Projects\demo\docs\")),
+            PathBuf::from(r"C:\Projects\demo\docs")
+        );
+        assert_eq!(
+            super::explorer_compatible_path(Path::new("C:/Projects/a/../b/./c.md")),
+            PathBuf::from(r"C:\Projects\b\c.md")
+        );
+        assert_eq!(
+            super::explorer_compatible_path(Path::new("//server/share/dir/file.md")),
+            PathBuf::from(r"\\server\share\dir\file.md")
+        );
+        let root = super::explorer_compatible_path(Path::new("C:/"));
+        assert_eq!(root, PathBuf::from(r"C:\"));
+        assert!(root.parent().is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn builds_explorer_select_arg_with_quoted_windows_path() {
+        let target =
+            super::explorer_compatible_path(Path::new("C:/Projects/My App/a,b & notes.md"));
+        assert_eq!(
+            super::explorer_select_arg(&target).unwrap(),
+            std::ffi::OsString::from(r#"/select,"C:\Projects\My App\a,b & notes.md""#)
+        );
+        assert!(super::explorer_select_arg(Path::new(r#"C:\bad"name.md"#)).is_err());
     }
 
     #[cfg(not(windows))]

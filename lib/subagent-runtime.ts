@@ -26,6 +26,7 @@ import {
   SUBAGENT_RESULT_TYPE,
   selectSubagentExtensionTools,
   settleOrphanedSubagentStatus,
+  configuredPackageRoots,
   subagentExtensionLoaderOptions,
   subagentToolOptions,
   withSubagentExtensionTools,
@@ -35,8 +36,8 @@ import {
 } from "./subagents";
 import type { SessionEntry } from "./types";
 import type { DebugParentNotification, DebugSubagentRun } from "./debug-types";
-import { buildSubagentPromptPlan } from "./subagent-prompt";
-import { createExactSystemPromptExtension } from "./exact-system-prompt";
+import { buildSubagentPromptPlan, subagentPromptLoaderOptions } from "./subagent-prompt";
+import { isChatWorkspacePath } from "./chat-workspace";
 // v0.8.2 压缩策略：与 lib/rpc-manager.ts 的普通会话/成员恢复路径装配同一套。
 import { createCompactionSettingsManager } from "./compaction-policy";
 import { createCompactionModelExtension } from "./compaction-extension";
@@ -44,8 +45,9 @@ import { appendSubagentInputFiles, loadSubagentInputFiles, subagentInputLimits }
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { createSubagentSkillsBinding } from "./subagent-skills";
 import { createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
-import { createSubagentMcpPolicyExtension, READ_ONLY_MCP_POLICY_EXTENSION_NAME } from "./mcp-read-only-policy";
+import { createSubagentMcpPolicyExtension, isReadOnlySelection, isWriteCapableTool, READ_ONLY_MCP_POLICY_EXTENSION_NAME } from "./mcp-read-only-policy";
 import { MCP_HOST_EXTENSION_NAME } from "./mcp-host";
+import { readSessionToolSelection } from "./session-tool-selection";
 import { resolveShellTools } from "./powershell-settings";
 import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-settings";
 import { additionalForkSkillPaths } from "./fork-skill-paths";
@@ -55,7 +57,8 @@ import { LEAN_TOOL_NAMES } from "./lean-mode";
 import type { McpHost } from "./mcp-host";
 import { addWorktree, removeWorktree } from "./worktree";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 /** 子会话的 MCP 宿主：包装器在 prompt 前等它、关闭时释放它。 */
 type SubagentMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose">;
@@ -67,6 +70,7 @@ interface HostSession {
   isAlive(): boolean;
   isRunning(): boolean;
   waitUntilReady(): Promise<void>;
+  waitForCompactionContinuation?(): Promise<void> | undefined;
   /**
    * Connect the session's MCP servers before a run prompts the SDK session directly, past the
    * wrapper's `send()`; false when Stop or `signal` ended the wait and the run must not start.
@@ -80,7 +84,8 @@ export interface SubagentRuntimeDependencies {
     inner: AgentSessionLike,
     options?: { exactSystemPrompt?: () => string; chatOnly?: boolean; mcpHost?: SubagentMcpHost },
   ): HostSession | void;
-  reopenSession(sessionId: string, sessionFile: string): Promise<HostSession>;
+  /** `parentModelRuntime`: a child's, so it reopens on the runtime it was spawned on. */
+  reopenSession(sessionId: string, sessionFile: string, options?: { parentModelRuntime?: ModelRuntime }): Promise<HostSession>;
   resolveSessionPath(sessionId: string): Promise<string | null>;
   invalidateSessionList(): void;
   isBuiltInSubagentsEnabled?(): boolean;
@@ -103,8 +108,21 @@ type StoredSubagentExecution = {
   turnLimitReached?: boolean;
   /** 「排队中取消」的句柄（parent abort / subagent abort 工具依赖）：queued 态取消入队的执行。 */
   cancelQueued?: () => boolean;
+  /**
+   * Set once the run has used its turns (`turnCount >= max_turns`): a report steered in from here
+   * would buy a turn past the limit, and the limiter could then fail a run that had finished.
+   */
+  turnsUsed?: boolean;
   /** Ends the wait for the child's MCP servers before its prompt (`prepareChildMcp()`). */
   mcpWait?: AbortController;
+  /**
+   * Set right before the run prompts its session. Until then — queued, or starting behind the
+   * MCP wait — the run has asked nothing yet, so it cannot be a parked prompt: a revive must be
+   * refused as "already running" (upstream's two-parallel-resumes case). Once set and the
+   * wrapper reports not-running, the prompt is stuck (pi-team's `host.stop` parks a member) and
+   * a revive may settle the record (D3-1).
+   */
+  promptStarted?: boolean;
   /**
    * When this run (or resume) entered the run map, for the debug panel: a resumed run keeps the
    * first run's `createdAt`. Absent on a run stored before a hot reload.
@@ -139,6 +157,14 @@ const MEMBER_MCP_OVERLAP_EXTENSION_NAMES = new Set<string>([
   READ_ONLY_MCP_POLICY_EXTENSION_NAME,
 ]);
 
+/**
+ * A run prompts the SDK session its wrapper held at dispatch. The wrapper is idle while the run
+ * waits in the queue, and one closed meanwhile (a project trust rebuild; the idle timer spares a
+ * session with a run in the map) has disposed it: pi then persists none of the run's messages and
+ * `lastAssistantStop()` reads no error, so a failed request read as completed with no output (#1590).
+ */
+const CLOSED_BEFORE_RUN = "Subagent session was closed before its run started. Start a new subagent instead.";
+
 const TURN_LIMIT_INSTRUCTION = "You have reached your turn limit. Wrap up immediately and provide your final answer now.";
 
 /**
@@ -158,10 +184,122 @@ function lastAssistantStop(sessionManager: { getEntries?: () => unknown }): { ab
   return undefined;
 }
 
+type RunMessage = { role?: unknown; stopReason?: unknown; content?: unknown };
+
+function messageText(message: RunMessage): string {
+  if (!Array.isArray(message.content)) return typeof message.content === "string" ? message.content.trim() : "";
+  return message.content
+    .map((block: { type?: unknown; text?: unknown }) => (block?.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .join("").trim();
+}
+
+type RunEntry = { type?: unknown; id?: unknown; targetId?: unknown; replacement?: { content?: unknown } | null; message?: RunMessage };
+
+/**
+ * A run's report: the text of every assistant message the run appended (entries from `from` on)
+ * that ended its turn without tool calls, in order. A steer that reaches the child while it writes
+ * its answer starts another turn after it, and that turn's reply (often a short acknowledgement)
+ * alone would replace the report (#1726). Messages are read as pi projects them for the model: a
+ * `context_edit` with no replacement drops one (pi's own recovery omits a provider error before
+ * its retry and a `length`-truncated draft before its compaction retry), and one with a
+ * replacement rewrites its content, the latest edit winning. The run's last message counts
+ * however it ended, as `getLastAssistantText()` reads it, so a stopped or limited run keeps its
+ * partial output. The session's entries are append-only, so compaction during the run keeps
+ * earlier answers, and a resumed run never reports an earlier run's text.
+ */
+function runResultText(sessionManager: { getEntries?: () => unknown }, from: number): string | undefined {
+  const entries = sessionManager.getEntries?.();
+  if (!Array.isArray(entries)) return undefined;
+  const runEntries = (entries as RunEntry[]).slice(from);
+  // An edit always follows its target, so the run's own range holds every edit of its messages.
+  const edits = new Map<unknown, RunEntry["replacement"]>();
+  for (const entry of runEntries) if (entry?.type === "context_edit") edits.set(entry.targetId, entry.replacement);
+  const messages = runEntries.flatMap((entry): RunMessage[] => {
+    if (entry?.type !== "message" || entry.message?.role !== "assistant") return [];
+    if (!edits.has(entry.id)) return [entry.message];
+    const replacement = edits.get(entry.id);
+    if (!replacement) return [];
+    const content = typeof replacement.content === "string" ? [{ type: "text", text: replacement.content }] : replacement.content;
+    return [{ ...entry.message, content }];
+  });
+  let last = messages.length - 1;
+  // `getLastAssistantText()` passes over a request stopped before any output.
+  while (last >= 0 && messages[last].stopReason === "aborted" && Array.isArray(messages[last].content) &&
+    (messages[last].content as unknown[]).length === 0) last -= 1;
+  const texts = messages.flatMap((message, index) => {
+    const answer = index === last || (message.stopReason !== "error" && message.stopReason !== "aborted" &&
+      !(Array.isArray(message.content) && message.content.some((block: { type?: unknown }) => block?.type === "toolCall")));
+    const text = answer ? messageText(message) : "";
+    return text ? [text] : [];
+  });
+  return texts.length ? texts.join("\n\n") : undefined;
+}
+
 function turnLimitError(turnLimit: number, undelivered: readonly string[]): string {
   const error = `Subagent reached its turn limit (${turnLimit}) without completing the task.`;
   if (undelivered.length === 0) return error;
   return `${error} These queued messages were not delivered:\n${undelivered.map((text) => `- ${text}`).join("\n")}`;
+}
+
+type TurnLimitedSession = Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"];
+
+/**
+ * Holds a run to the profile's `max_turns` through the SDK's awaited `finishTurn` hook: one
+ * wrap-up turn when the SDK would otherwise continue, then `end`. Every run, a `resume`
+ * included, counts from zero. Returns undefined with no limit; `restore()` undoes the hooks.
+ */
+function installTurnLimiter(
+  inner: TurnLimitedSession,
+  stored: StoredSubagentExecution,
+  turnLimit: number | undefined,
+): { error(): string | undefined; restore(): void } | undefined {
+  if (!turnLimit) return undefined;
+  let turnCount = 0;
+  let maxTurnsReached = false;
+  let undelivered: string[] = [];
+  const previousFinishTurn = inner.agent.finishTurn;
+  const previousSteeringMode = inner.agent.steeringMode;
+  // Finalized events retain the SDK's terminate hint; tool-result messages do not.
+  const terminatingTools = new Set<string>();
+  const unsubscribeTools = inner.subscribe((event) => {
+    if (event.type === "tool_execution_end" && event.result?.terminate === true) {
+      terminatingTools.add(event.toolCallId);
+    }
+  });
+  inner.agent.finishTurn = async (turn, signal) => {
+    const decision = (await previousFinishTurn?.(turn, signal)) ?? undefined;
+    const toolsContinue = turn.toolResults.some((message) => !terminatingTools.has(message.toolCallId));
+    terminatingTools.clear();
+    turnCount += 1;
+    if (turnCount >= turnLimit) stored.turnsUsed = true;
+    if (signal?.aborted || decision?.action === "end" ||
+      turn.message.stopReason === "error" || turn.message.stopReason === "aborted") return decision;
+    const needsAnotherTurn = toolsContinue || decision?.action === "continue" || inner.agent.hasQueuedMessages();
+    if (!needsAnotherTurn || turnCount < turnLimit) return decision;
+    if (turnCount >= turnLimit + 1) {
+      maxTurnsReached = true;
+      stored.turnLimitReached = true;
+      // AgentSession starts another run for anything still queued, past an `end`
+      // decision, so the limit holds only once the queues are empty.
+      const { steering, followUp } = inner.clearQueue();
+      undelivered = [...undelivered, ...steering, ...followUp];
+      return { action: "end" };
+    }
+    // The awaited SDK boundary delivers the instruction before the wrap-up request.
+    // In one-at-a-time mode a steer queued earlier would take the wrap-up turn and
+    // leave the instruction for later, so that turn takes everything queued.
+    inner.agent.steeringMode = "all";
+    await inner.steer(TURN_LIMIT_INSTRUCTION);
+    return decision;
+  };
+  return {
+    error: () => (maxTurnsReached ? turnLimitError(turnLimit, undelivered) : undefined),
+    restore: () => {
+      inner.agent.finishTurn = previousFinishTurn;
+      inner.agent.steeringMode = previousSteeringMode;
+      unsubscribeTools();
+    },
+  };
 }
 
 /**
@@ -203,8 +341,9 @@ function dropSubagentRun(sessionId: string, stored: StoredSubagentExecution): bo
 
 /**
  * Runs whose completion `notifyParent()` is still delivering: the run has left the
- * run map, but the parent's turn starts only once the parent is ready and idle. An entry leaves
- * as soon as that turn starts, since the parent is running from then on.
+ * run map, but the report reaches the parent only at its next turn boundary, or once it is ready
+ * and idle. An entry leaves as soon as a parent run has taken the report (steered in) or the turn
+ * it starts is under way, since that run then stands for it.
  */
 function getParentNotifications(): Set<ParentNotification> {
   globalThis.__piSubagentParentNotifications ??= new Set();
@@ -227,8 +366,8 @@ function unsettledSubagentRuns(): ParentNotification[] {
 /**
  * Whether a subagent run under this session, at any depth, is still unsettled: its end can
  * start a turn there (`notifyParent()`, `triggerTurn`). A run counts from dispatch until its
- * result is written (the run map), then until the turn its parent notification triggers starts,
- * or the delivery is dropped or fails. A hidden page keeps the session's event stream while this
+ * result is written (the run map), then until its parent notification is steered into a running
+ * parent or starts a turn there, or the delivery is dropped or fails. A hidden page keeps the session's event stream while this
  * holds (#1283), and a main session's run that ends meanwhile announces no completion: the
  * turn a report starts decides that (#1434).
  */
@@ -326,6 +465,41 @@ function takeResultConsumed(run: SubagentRunIdentity): boolean {
   return true;
 }
 
+const PARENT_NOTIFICATION_TYPE = "pi-web:subagent-notification";
+
+function parentNotificationMessage(run: SubagentRunInfo) {
+  return {
+    customType: PARENT_NOTIFICATION_TYPE,
+    content: subagentNotificationText(run),
+    display: true,
+    details: subagentToolDetails(run),
+  };
+}
+
+/** The parent's copy of this run's notification: the details name the run, as the consumed mark does. */
+function isParentNotificationFor(message: unknown, run: SubagentRunIdentity): boolean {
+  const candidate = message as { role?: unknown; customType?: unknown; details?: { sessionId?: unknown; completedAt?: unknown } } | undefined;
+  return candidate?.role === "custom" && candidate.customType === PARENT_NOTIFICATION_TYPE
+    && candidate.details?.sessionId === run.sessionId && candidate.details.completedAt === run.completedAt;
+}
+
+/**
+ * Whether pi takes a steer queued at this `turn_end` before the parent's next model call. It
+ * does not after an error or aborted response, which end the run, or once Stop aborted it; nor
+ * into a parent that is itself a subagent and has used its turns (`max_turns`): a steer there
+ * would start a turn past the limit, or make AgentSession run again after the limiter's `end`,
+ * and a run that answered could end as failed. An earlier queued message goes first in
+ * the `one-at-a-time` steering mode, so the report waits for a turn whose queue is empty.
+ */
+function canSteerAfterTurn(parent: HostSession, parentSessionId: string, message: unknown): boolean {
+  const stopReason = (message as { stopReason?: unknown } | undefined)?.stopReason;
+  if (stopReason === "error" || stopReason === "aborted") return false;
+  if (parent.inner.agent.signal?.aborted) return false;
+  if (parent.inner.agent.hasQueuedMessages()) return false;
+  const stored = getSubagentRuns().get(parentSessionId);
+  return stored?.turnLimitReached !== true && stored?.turnsUsed !== true;
+}
+
 /**
  * A run lives in `getSubagentRuns()` from dispatch until its result entry is written, so a
  * persisted `running` / `queued` status reaching `get()` without that entry (and without a running
@@ -344,7 +518,10 @@ export function getLiveSubagentStatus(sessionId: string): SubagentRunInfo["statu
 
 function findSubagentModel(runtime: ModelRuntime, reference: string) {
   const slash = reference.indexOf("/");
-  if (slash > 0) return runtime.getModel(reference.slice(0, slash), reference.slice(slash + 1));
+  // `provider/modelId` is a hint, as in pi's `--model`: the whole text may also be one provider's
+  // own id that contains a slash (`zai/glm-5` on a gateway, OpenRouter's `anthropic/...` ids).
+  const named = slash > 0 ? runtime.getModel(reference.slice(0, slash), reference.slice(slash + 1)) : undefined;
+  if (named) return named;
   const matches = runtime.getModels().filter((model) => model.id === reference);
   if (matches.length > 1) throw new Error(`Subagent model is ambiguous; use provider/modelId: ${reference}`);
   return matches[0];
@@ -355,7 +532,7 @@ function findSubagentModel(runtime: ModelRuntime, reference: string) {
  * followed by `:<thinking level>`. The whole reference is tried first, so an id that itself
  * contains a colon (`qwen3:8b`) still matches; a suffix that is no thinking level never matches.
  */
-function parseSubagentModel(runtime: ModelRuntime, value: string | undefined) {
+export function parseSubagentModel(runtime: ModelRuntime, value: string | undefined) {
   if (!value?.trim()) return undefined;
   const requested = value.trim();
   const exact = findSubagentModel(runtime, requested);
@@ -390,6 +567,21 @@ function expectedSubagentModel(
   }
 }
 
+/**
+ * A session pinned to a read-only tool selection (the Read-only preset) keeps `Agent`, so it
+ * refuses a child whose tools can write files or run commands: the child would do what the
+ * pin keeps the parent from doing. Read-only profiles (explore, plan) and chat-only ones run.
+ */
+function refuseWriteCapableChild(parentContext: StartSubagentRequest["parentContext"], name: string, tools: () => readonly string[]): void {
+  // The SDK entry type and pi-web's structural one differ only in message content shapes.
+  const selection = readSessionToolSelection(parentContext.sessionManager.getEntries() as unknown as Parameters<typeof readSessionToolSelection>[0]);
+  if (!isReadOnlySelection(selection)) return;
+  // Looked up only under a read-only pin, so other parents never ask a reopened child for its tools.
+  const writing = tools().filter(isWriteCapableTool);
+  if (writing.length === 0) return;
+  throw new Error(`This session uses a read-only tool selection, so it cannot run the "${name}" subagent, whose tools can change files or run commands (${writing.join(", ")}). Use a read-only profile such as "explore" or "plan", or switch the session to a preset that allows changes.`);
+}
+
 function parentContextText(parent: HostSession): string {
   const messages = parent.inner.sessionManager.buildSessionContext().messages;
   const serialized = JSON.stringify(messages);
@@ -410,6 +602,8 @@ function persistChildSession(sessionManager: SessionManager): void {
   const header = sessionManager.getHeader();
   if (!sessionFile || !header || existsSync(sessionFile)) return;
   const lines = [header, ...sessionManager.getEntries()].map((entry) => JSON.stringify(entry));
+  // pi 1.8 no longer creates the session folder until its own first write.
+  mkdirSync(dirname(sessionFile), { recursive: true });
   writeFileSync(sessionFile, `${lines.join("\n")}\n`, { flag: "wx" });
   sessionManager.setSessionFile(sessionFile);
 }
@@ -446,6 +640,16 @@ function recordResult(sessionManager: SessionManager, run: SubagentRunInfo): Sub
   };
   sessionManager.appendCustomEntry(SUBAGENT_RESULT_TYPE, entry);
   return recorded;
+}
+
+/**
+ * The model runtime a child of `parent` runs on: its parent's, so the parent's model is there
+ * even when a provider only the parent's extensions registered serves it, which a child that
+ * loads no extensions could not register itself. Spawn uses it, and a resume that reopens the
+ * child passes it on (startRpcSession() takes it from an open parent otherwise).
+ */
+function childModelRuntime(parent: HostSession): ModelRuntime {
+  return (parent.inner as unknown as { modelRuntime: ModelRuntime }).modelRuntime;
 }
 
 export function createSubagentController(
@@ -487,10 +691,14 @@ export function createSubagentController(
               ...(request.loadSkills !== undefined ? { loadSkills: request.loadSkills } : {}),
               ...(request.loadExtensions !== undefined ? { loadExtensions: request.loadExtensions } : {}),
             };
+      // Upstream gate: a session pinned to a read-only tool selection refuses a child whose
+      // tools can write. Checked against the profile's *final* tools, so a lean run (narrowed
+      // to read-only tools above) is still allowed under a read-only parent.
+      refuseWriteCapableChild(request.parentContext, profile.name, () => profile.tools);
 
       const runInBackground = request.runInBackground ?? profile.runInBackground;
       const isolation = profile.isolation === "off" ? undefined : request.isolation ?? profile.isolation;
-      const parentModelRuntime = (parent.inner as unknown as { modelRuntime: ModelRuntime }).modelRuntime;
+      const parentModelRuntime = childModelRuntime(parent);
       // Sized by the window of the model expected to read the copy, and refused before a worktree
       // or child session exists.
       const inputFiles = loadSubagentInputFiles(parent.cwd, request.inputFiles ?? [], subagentInputLimits(
@@ -566,7 +774,10 @@ export function createSubagentController(
       // 团队成员拿到的内置扩展（codemode / tool-search / mcp / pi-lsp / pi-team）。
       // 与 rpc-manager 的恢复路径必须装配同一批，否则「跑一次→重开」行为不一致。
       // 成员身份经 teamIdentity 参数进工厂闭包。
-      const memberBuiltins = await createSubagentBuiltinExtensions({
+      // chat-only 子会话（tools: none）不装配：它们不加载任何扩展与工具（上游 #1849），
+      // 且成员内置的工具名会进 resourceSnapshot.tools，让「tools 为空 ⇒ chat-only」的
+      // 重开判定落空（老快照没有 exactSystemPrompt 可依）。
+      const memberBuiltins = chatOnly ? undefined : await createSubagentBuiltinExtensions({
         agentDir,
         lean: request.lean === true,
         ...((request.agentName || request.teamName)
@@ -582,7 +793,7 @@ export function createSubagentController(
       //  3) 成员内置无条件注入的 `mcp__*` 会让上游「白名单没点名 MCP 即排除 mcp__*」的闸门失效，
       //     于是 ext: 未选中的扩展里叫 `mcp__xxx` 的工具从 codemode 脚本可达（实测可执行，越权）。
       // 就地改写（而非新建变量）以保留 rpc-manager.test.mjs 钉住的源码形状。
-      if (mcpEnabled) {
+      if (mcpEnabled && memberBuiltins) {
         memberBuiltins.extensions = memberBuiltins.extensions.filter((extension) => (
           typeof extension === "function" || !MEMBER_MCP_OVERLAP_EXTENSION_NAMES.has(extension.name)
         ));
@@ -596,10 +807,12 @@ export function createSubagentController(
       //  - mcp__* 只在 `mcp: on` 时注入；否则上游「白名单没点名 MCP 即排除 mcp__*」的闸门会因
       //    这条通配而失效，使 ext: 未选中的扩展里叫 mcp__xxx 的工具从 codemode 脚本可达（实测
       //    可执行，越权）。mcp 档下上游 subagentToolOptions 自己会补 MCP_TOOL_PATTERNS。
-      memberBuiltins.toolNames = memberBuiltins.toolNames.filter((name) => (
-        !(name === "tool_search" && codemodeEnabled)
-        && !(name === "mcp__*" && !mcpEnabled)
-      ));
+      if (memberBuiltins) {
+        memberBuiltins.toolNames = memberBuiltins.toolNames.filter((name) => (
+          !(name === "tool_search" && codemodeEnabled)
+          && !(name === "mcp__*" && !mcpEnabled)
+        ));
+      }
       // v0.8.2 压缩策略：极简档按「不加载扩展」整体收窄，chat-only 子会话与 rpc-manager
       // 的 chatOnly 分支一致地不装配；其余成员（含 loadExtensions=false 的普通子代理）都装配。
       // 与恢复路径 lib/rpc-manager.ts 的 compactionEnabled 必须同规则。
@@ -621,41 +834,33 @@ export function createSubagentController(
         modelRuntime: parentModelRuntime,
         settingsManager,
         resourceLoaderOptions: {
-          noSkills: !profile.loadSkills,
+          // upstream：扩展来源按包根作用域化（ext: 覆盖只作用于已配置的包）。
+          ...subagentExtensionLoaderOptions({ ...profile, mcp: mcpEnabled }, configuredPackageRoots(childCwd, agentDir, settingsManager)),
           // 团队成员与普通会话加载同一批技能：额外接上 cc-haha 的用户级技能根。技能被 profile
-          // 关掉时（含极简档 lean）不传，避免绕过 noSkills 反而多加载。
+          // 关掉时（含极简档 lean）不传，避免绕过 noSkills 反而多加载（noSkills 本身由
+          // skillsBinding.loaderOptions 按 loadSkills 给出）。
           additionalSkillPaths: additionalForkSkillPaths(profile.loadSkills),
-          ...subagentExtensionLoaderOptions({ ...profile, mcp: mcpEnabled }),
           ...skillsBinding.loaderOptions,
-          noPromptTemplates: true,
-          noThemes: true,
-          noContextFiles: true,
-          ...(chatOnly || promptPlan.exactSystemPrompt !== undefined
-            ? {
-                systemPrompt: " ",
-                systemPromptOverride: () => undefined,
-              }
-            : {}),
-          appendSystemPrompt,
-...(extensionFactories.length > 0
-            || memberBuiltins.extensions.length > 0
-            || promptPlan.exactSystemPrompt !== undefined
+          ...(extensionFactories.length > 0
+            || (memberBuiltins?.extensions.length ?? 0) > 0
             || compactionEnabled
             ? {
                 extensionFactories: [
                   // 成员内置扩展（codemode / tool-search / mcp / pi-lsp / pi-team）。
-                  ...memberBuiltins.extensions,
-                  // The exact prompt is sent through before_agent_start; see lib/exact-system-prompt.ts.
-                  ...(promptPlan.exactSystemPrompt !== undefined
-                    ? [createExactSystemPromptExtension(() => promptPlan.exactSystemPrompt)]
-                    : []),
+                  ...(memberBuiltins?.extensions ?? []),
                   // v0.8.2：只路由本次摘要请求；全部候选失败返回 undefined 交回 SDK。
                   ...(compactionEnabled ? [createCompactionModelExtension()] : []),
-                  // upstream：codemode / mcp / 技能投影的扩展工厂。
+                  // upstream：codemode / mcp / 技能投影（含 exact 提示投影）的扩展工厂。
                   ...extensionFactories,
                 ],
               }
             : {}),
+          ...subagentPromptLoaderOptions({
+            appendSystemPrompt,
+            exactSystemPrompt: promptPlan.exactSystemPrompt,
+          }),
+          // A chat stays context-file-free for its children too (fork-chat-workspace.md).
+          ...(isChatWorkspacePath(childCwd) ? { noContextFiles: true } : {}),
         },
         ...((profile.loadExtensions || profile.loadSkills || codemodeEnabled || mcpEnabled)
           // 隔离工作树没有自己的信任决定：它随其所属仓库受信（fork 既定规则）。上游的
@@ -678,7 +883,7 @@ export function createSubagentController(
         // `codemode` rides the switch (line below pushes it when enabled), not the always-on
         // built-in list — a snapshot naming it without the `codemode` switch is rejected by
         // readSubagentSessionResources, so the writer must match that gate.
-        ...memberBuiltins.toolNames.filter((name) => name !== "codemode"),
+        ...(memberBuiltins?.toolNames.filter((name) => name !== "codemode") ?? []),
         ...(profile.loadExtensions
           ? profile.extensionTools !== undefined
             ? selectSubagentExtensionTools(
@@ -759,8 +964,8 @@ export function createSubagentController(
           ? { exactSystemPrompt: skillsBinding.getExactSystemPrompt }
           : {}),
         chatOnly,
-...(memberBuiltins.mcpHost ?? mcp?.mcpHost
-          ? { mcpHost: (memberBuiltins.mcpHost ?? mcp?.mcpHost)! }
+        ...((memberBuiltins?.mcpHost ?? mcp?.mcpHost)
+          ? { mcpHost: (memberBuiltins?.mcpHost ?? mcp?.mcpHost)! }
           : {}),
       });
 
@@ -829,55 +1034,20 @@ export function createSubagentController(
         sessionManager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "running" });
         request.onUpdate?.(stored.run);
         dependencies.invalidateSessionList();
-        let turnCount = 0;
-        let maxTurnsReached = false;
-        let undelivered: string[] = [];
-        const previousFinishTurn = inner.agent.finishTurn;
-        const previousSteeringMode = inner.agent.steeringMode;
-        let unsubscribeTools: (() => void) | undefined;
-        if (turnLimit) {
-          // Finalized events retain the SDK's terminate hint; tool-result messages do not.
-          const terminatingTools = new Set<string>();
-          unsubscribeTools = inner.subscribe((event) => {
-            if (event.type === "tool_execution_end" && event.result?.terminate === true) {
-              terminatingTools.add(event.toolCallId);
-            }
-          });
-          inner.agent.finishTurn = async (turn, signal) => {
-            const decision = (await previousFinishTurn?.(turn, signal)) ?? undefined;
-            const toolsContinue = turn.toolResults.some((message) => !terminatingTools.has(message.toolCallId));
-            terminatingTools.clear();
-            turnCount += 1;
-            if (signal?.aborted || decision?.action === "end" ||
-              turn.message.stopReason === "error" || turn.message.stopReason === "aborted") return decision;
-            const needsAnotherTurn = toolsContinue || decision?.action === "continue" || inner.agent.hasQueuedMessages();
-            if (!needsAnotherTurn || turnCount < turnLimit) return decision;
-            if (turnCount >= turnLimit + 1) {
-              maxTurnsReached = true;
-              stored.turnLimitReached = true;
-              // AgentSession starts another run for anything still queued, past an `end`
-              // decision, so the limit holds only once the queues are empty.
-              const { steering, followUp } = inner.clearQueue();
-              undelivered = [...undelivered, ...steering, ...followUp];
-              return { action: "end" };
-            }
-            // The awaited SDK boundary delivers the instruction before the wrap-up request.
-            // In one-at-a-time mode a steer queued earlier would take the wrap-up turn and
-            // leave the instruction for later, so that turn takes everything queued.
-            inner.agent.steeringMode = "all";
-            await inner.steer(TURN_LIMIT_INSTRUCTION);
-            return decision;
-          };
-        }
+        const limiter = installTurnLimiter(inner, stored, turnLimit);
         let result: SubagentRunInfo;
+        const runStart = sessionManager.getEntries().length;
         try {
+          if (childSession && !childSession.isAlive()) throw new Error(CLOSED_BEFORE_RUN);
           await prepareChildMcp(childSession, stored);
+          stored.promptStarted = true;
           await inner.prompt(delegatedTask, { source: "rpc" });
-          const text = inner.getLastAssistantText()?.trim();
+          const continuation = childSession?.waitForCompactionContinuation?.();
+          if (continuation) await continuation;
+          const text = runResultText(sessionManager, runStart);
           const stop = stored.abortRequested ? undefined : lastAssistantStop(sessionManager);
           const aborted = stored.abortRequested || stop?.aborted === true;
-          const errorMessage = aborted ? undefined : stop?.error ??
-            (maxTurnsReached && turnLimit ? turnLimitError(turnLimit, undelivered) : undefined);
+          const errorMessage = aborted ? undefined : stop?.error ?? limiter?.error();
           result = {
             ...initialRun,
             status: aborted ? "aborted" : errorMessage ? "failed" : "completed",
@@ -886,7 +1056,7 @@ export function createSubagentController(
             ...(errorMessage ? { error: errorMessage } : {}),
           };
         } catch (error) {
-          const text = inner.getLastAssistantText()?.trim();
+          const text = runResultText(sessionManager, runStart);
           const aborted = stored.abortRequested || request.signal?.aborted;
           result = {
             ...initialRun,
@@ -898,11 +1068,7 @@ export function createSubagentController(
               : {}),
           };
         } finally {
-          if (turnLimit) {
-            inner.agent.finishTurn = previousFinishTurn;
-            inner.agent.steeringMode = previousSteeringMode;
-          }
-          unsubscribeTools?.();
+          limiter?.restore();
           request.signal?.removeEventListener("abort", handleParentAbort);
         }
 
@@ -997,18 +1163,23 @@ export function createSubagentController(
     const existing = await get(request.sessionId);
     if (!existing) throw new Error(`Subagent not found: ${request.sessionId}`);
     if (existing.parentSessionId !== parentSessionId) throw new Error("Subagent does not belong to this parent session");
-    // pi-team parks a member through `host.stop`, but the desktop run record can
-    // stay at active/running when the wrapper was already gone (its `prompt()`
-    // never settles). Every later revive would then be refused as "already
-    // running". Refuse only when the session is genuinely running now; otherwise
-    // settle the stale entry so the revive can proceed.
+    // pi-team parks a member through `host.stop`: the wrapper reports not-running while the
+    // desktop run record stays active/running and its `prompt()` never settles. Every later
+    // revive would then be refused as "already running". Refuse only when the session is
+    // genuinely running now; otherwise settle the stale entry so the revive can proceed — but
+    // only when the entry can actually be a parked prompt: its wrapper is gone, or it already
+    // called `prompt()` (stuck inside it). A run that is merely queued, or in its starting gap
+    // between `status = "running"` and the `prompt()` call (the MCP wait), has neither — it is
+    // about to ask, and settling it would delete a live run (upstream's two-parallel-resumes
+    // case). Falling through lets the re-check below reject the second resume with
+    // "already running".
     const staleRun = getSubagentRuns().get(request.sessionId);
     const wrapperBefore = dependencies.getSession(request.sessionId);
     const genuinelyRunning = Boolean(wrapperBefore?.isAlive() && wrapperBefore.isRunning());
     if ((existing.status === "running" || existing.status === "queued") && genuinelyRunning) {
       throw new Error("Subagent is already running");
     }
-    if (staleRun && !genuinelyRunning) {
+    if (staleRun && !genuinelyRunning && (staleRun.promptStarted === true || !wrapperBefore?.isAlive())) {
       staleRun.abortRequested = true;
       staleRun.active = false;
       staleRun.run = settleOrphanedRun(staleRun.run);
@@ -1021,9 +1192,16 @@ export function createSubagentController(
     const sessionPath = existing.sessionPath || await dependencies.resolveSessionPath(request.sessionId);
     if (!sessionPath) throw new Error(`Subagent session file not found: ${request.sessionId}`);
     let wrapper = dependencies.getSession(request.sessionId);
-    if (!wrapper?.isAlive()) wrapper = await dependencies.reopenSession(request.sessionId, sessionPath);
+    if (!wrapper?.isAlive()) {
+      wrapper = await dependencies.reopenSession(request.sessionId, sessionPath, { parentModelRuntime: childModelRuntime(parent) });
+    }
     if (!wrapper.isAlive()) throw new Error("Subagent session is no longer available");
     if (wrapper.isRunning()) throw new Error("Subagent is already running");
+    // Checked again after the awaits above: two parallel `resume` calls of one child both read it
+    // settled, and the second would replace the first's stored run and prompt the session twice.
+    // Nothing below awaits before dispatchRun() stores this run.
+    if (getSubagentRuns().has(request.sessionId)) throw new Error("Subagent is already running");
+    refuseWriteCapableChild(request.parentContext, existing.profile, () => wrapper.inner.getActiveToolNames());
     // The run prompts the SDK session directly, past the wrapper's `send()`, so refuse here as
     // `send()` does: an isolated child's worktree is removed when its run ends, and a run in the
     // missing folder would only let the model's tools fail (and `write` recreate it outside git).
@@ -1047,6 +1225,12 @@ export function createSubagentController(
       resumed: true,
     };
     const manager = wrapper.inner.sessionManager;
+    // A spawn names the child after its description; a resume with a new one renames it (#1735),
+    // through `setSessionName()` as pi's `/name` does, since the wrapper holds the session.
+    const resumedDescription = request.description.trim();
+    if (resumedDescription && resumedDescription !== manager.getSessionName()) {
+      wrapper.inner.setSessionName(resumedDescription);
+    }
     let resolveCompletion!: (run: SubagentRunInfo) => void;
     const completion = new Promise<SubagentRunInfo>((resolve) => { resolveCompletion = resolve; });
     const stored: StoredSubagentExecution = { run: initialRun, completion, abortRequested: false, active: true, dispatchedAt: Date.now() };
@@ -1088,28 +1272,43 @@ export function createSubagentController(
       manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "running" });
       request.onUpdate?.(stored.run);
       let result: SubagentRunInfo;
+      // Earlier runs' messages are on the same branch; only this run's answers are its result.
+      const runStart = manager.getEntries().length;
+      // The profile's turn limit holds for a resumed run as for the first, from zero again.
+      const limiter = installTurnLimiter(
+        wrapper!.inner as unknown as TurnLimitedSession,
+        stored,
+        resolveSubagentProfile(parent.cwd, existing.profile)?.maxTurns,
+      );
       try {
+        if (!wrapper!.isAlive()) throw new Error(CLOSED_BEFORE_RUN);
         await prepareChildMcp(wrapper, stored);
+        stored.promptStarted = true;
         await wrapper!.inner.prompt(request.task, { source: "rpc" });
-        const text = wrapper!.inner.getLastAssistantText()?.trim();
+        const continuation = wrapper!.waitForCompactionContinuation?.();
+        if (continuation) await continuation;
+        const text = runResultText(manager, runStart);
         const stop = stored.abortRequested ? undefined : lastAssistantStop(manager);
         const aborted = stored.abortRequested || stop?.aborted === true;
-        const providerError = aborted ? undefined : stop?.error;
+        const errorMessage = aborted ? undefined : stop?.error ?? limiter?.error();
         result = {
           ...initialRun,
-          status: aborted ? "aborted" : providerError ? "failed" : "completed",
+          status: aborted ? "aborted" : errorMessage ? "failed" : "completed",
           completedAt: new Date().toISOString(),
           ...(text ? { result: text } : {}),
-          ...(providerError ? { error: providerError } : {}),
+          ...(errorMessage ? { error: errorMessage } : {}),
         };
       } catch (error) {
+        const text = runResultText(manager, runStart);
         result = {
           ...initialRun,
           status: stored.abortRequested || request.signal?.aborted ? "aborted" : "failed",
           completedAt: new Date().toISOString(),
+          ...(text ? { result: text } : {}),
           ...(!stored.abortRequested && !request.signal?.aborted ? { error: error instanceof Error ? error.message : String(error) } : {}),
         };
       } finally {
+        limiter?.restore();
         request.signal?.removeEventListener("abort", handleParentAbort);
       }
       result = recordResult(manager, result);
@@ -1220,26 +1419,60 @@ export function createSubagentController(
       parent = await dependencies.reopenSession(run.parentSessionId, sessionFile);
     }
     await parent.waitUntilReady();
-    // The parent may still be inside the `get_subagent_result` call that collects this result,
-    // and `deliverAs: "followUp"` would only queue the message until that turn ends anyway.
-    // Hold the notification until the parent is idle and re-check the mark, so a result the
-    // parent already consumed never triggers a duplicate turn.
+    // A running parent takes the report into its current run (`steerIntoRun()`); one whose run
+    // ends before the report got in is woken below once idle, as an idle parent is at once.
     while (parent.isAlive() && parent.isRunning()) {
-      if (takeResultConsumed(run)) return;
-      await new Promise<void>((resolve) => { setTimeout(resolve, PARENT_IDLE_POLL_MS); });
+      const outcome = await steerIntoRun(parent, run);
+      if (outcome === "consumed") return;
+      // The parent's run stands for this result from here: its end must not see it as pending.
+      if (outcome === "delivered") return onTurnStarted();
     }
     if (takeResultConsumed(run)) return;
     if (!parent.isAlive()) throw new Error(`Parent session is no longer available: ${run.parentSessionId}`);
-    const delivery = parent.inner.sendCustomMessage({
-      customType: "pi-web:subagent-notification",
-      content: subagentNotificationText(run),
-      display: true,
-      details: subagentToolDetails(run),
-    }, { deliverAs: "followUp", triggerTurn: true });
+    const delivery = parent.inner.sendCustomMessage(parentNotificationMessage(run), { deliverAs: "followUp", triggerTurn: true });
     // pi starts the turn before its first await, and resolves only once that turn settled. From
     // here the parent's own run stands for this result: its end must not see the result as pending.
     if (parent.isRunning()) onTurnStarted();
     await delivery;
+  }
+
+  /**
+   * Hand the report to a running parent as a steer, so its next model call in this run sees it.
+   * The steer is queued only at a turn boundary (`turn_end`, after the tool batch), when pi polls
+   * steering right away: a `get_subagent_result` call in that batch has returned and marked the
+   * result consumed by then, so the parent never gets the report twice, and no Stop or
+   * `clear_queue` can drop the queued message unseen. It is a custom message, which pi keeps out of
+   * the composer's queue rows (they list steer texts), so it is never recalled as the user's text.
+   * Resolves `delivered` once pi put it into the parent's context, `consumed` when the parent
+   * collected the result itself, and `idle` when the run ended before the report got in (Stop,
+   * an error, the report arriving after the run's last turn): the caller then wakes the parent.
+   */
+  function steerIntoRun(parent: HostSession, run: SubagentRunInfo): Promise<"delivered" | "consumed" | "idle"> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (outcome: "delivered" | "consumed" | "idle") => {
+        if (settled) return;
+        settled = true;
+        clearInterval(idleCheck);
+        // pi's emit loop walks its listener array, which unsubscribing splices: leaving inside the
+        // handler would make the next listener (another child's report) miss this event.
+        queueMicrotask(unsubscribe);
+        resolve(outcome);
+      };
+      const unsubscribe = parent.inner.subscribe((event) => {
+        if (settled) return;
+        if (event.type === "message_end" && isParentNotificationFor(event.message, run)) return finish("delivered");
+        if (event.type !== "turn_end") return;
+        if (takeResultConsumed(run)) return finish("consumed");
+        if (!canSteerAfterTurn(parent, run.parentSessionId, event.message)) return;
+        parent.inner.sendCustomMessage(parentNotificationMessage(run), { deliverAs: "steer" }).catch((error) => {
+          console.error("[pi-web] failed to steer subagent completion:", error instanceof Error ? error.message : error);
+        });
+      });
+      const idleCheck = setInterval(() => {
+        if (!parent.isAlive() || !parent.isRunning()) finish("idle");
+      }, PARENT_IDLE_POLL_MS);
+    });
   }
 
   async function abort(sessionId: string): Promise<void> {

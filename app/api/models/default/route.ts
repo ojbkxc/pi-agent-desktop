@@ -1,6 +1,7 @@
 import { stat } from "fs/promises";
-import { resolve } from "path";
+import { join, resolve } from "path";
 import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { createAppModelRuntime } from "@/lib/app-model-runtime";
 import {
   isThinkingLevel,
   projectSettingsPath,
@@ -88,6 +89,7 @@ export async function PUT(req: Request) {
       agentDir,
       // Same reason as the picker: llama.cpp's models come from its inline
       // extension factory, so a default on one has to be visible here.
+      modelRuntime: await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
       resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });

@@ -69,8 +69,9 @@ test("a rejected submission preserves a different run reported by the server", (
   );
 
   assert.match(reconcileSource, /sessionIdRef\.current !== sid/);
-  assert.match(reconcileSource, /if \(busy\) \{[\s\S]*?sdkAgentActiveRef\.current = Boolean\(state\.isStreaming\)/);
-  assert.match(reconcileSource, /rpcPromptPendingRef\.current = Boolean\(state\.isPromptRunning\)/);
+  assert.match(reconcileSource, /const activity = readAgentRunActivity\(data\);/);
+  assert.match(reconcileSource, /if \(activity\.busy && state\) \{[\s\S]*?sdkAgentActiveRef\.current = activity\.runActive/);
+  assert.match(reconcileSource, /rpcPromptPendingRef\.current = activity\.promptPending/);
   assert.match(reconcileSource, /if \(!agentRunningRef\.current\) return;[\s\S]*?finishPromptWithoutStream/);
 });
 
@@ -145,7 +146,9 @@ test("fresh sessions use the preference while persisted and live sessions restor
     preferenceSource,
     /const existingSessionId = session\?\.id;[\s\S]*?useLayoutEffect\(\(\) => \{\s*if \(chatWorkspace\) \{\s*setToolPresetState\("none"\);\s*return;\s*\}\s*if \(!existingSessionId && \(!isNew \|\| sessionIdRef\.current\)\) return;[\s\S]*?const preferred = getPreferredToolPreset\(\);[\s\S]*?preferred === CONFIGURED_TOOL_PRESET && !hasExplicitToolPresetChoice\(\)[\s\S]*?\? DEFAULT_NEW_SESSION_TOOL_PRESET[\s\S]*?: preferred,/,
   );
-  assert.match(source, /if \(agentState\?\.running\) \{\s*loadTools\(session\.id\)/);
+  // The mount and a hidden page's return apply a loaded state the same way.
+  assert.match(source, /if \(agentState\?\.running\) \{\s*loadTools\(sid\)/);
+  assert.match(source, /applyLoadedAgentState\(session\.id, loadedAgentState\)/);
   assert.match(
     source,
     /setToolPresetState\(chatWorkspace\s*\? "none"\s*: d\.toolNames !== undefined\s*\? getPresetFromToolNames\(d\.toolNames\)\s*: CONFIGURED_TOOL_PRESET\)/,
@@ -267,7 +270,7 @@ test("the selector prefers the live wrapper model over persisted response metada
   assert.match(source, /model\?: \{ provider: string; id: string \}/);
   assert.match(source, /const currentModel = currentModelOverride \?\? liveModel \?\? data\?\.context\.model \?\? pendingModel \?\? null/);
   assert.match(source, /syncLiveModel\(liveState\)/);
-  assert.match(source, /syncLiveModel\(state\);[\s\S]*?const busy = data\.running/);
+  assert.match(source, /syncLiveModel\(state\);[\s\S]*?const activity = readAgentRunActivity\(data\)/);
 });
 
 test("existing-session prompts rely on the persisted tool selection", () => {
@@ -366,7 +369,7 @@ test("built-in clone switches to the independent child session", () => {
   );
 
   assert.match(builtinSource, /case "clone"/);
-  assert.match(builtinSource, /type: "clone",\s+leafId: activeLeafId/);
+  assert.match(builtinSource, /type: "clone",\s+leafId: appended\?\.base === activeLeafId && appended\.lastEntryId === entryIdsRef\.current\.at\(-1\)\s+\? appended\.leafId\s+: activeLeafId/);
   assert.match(builtinSource, /agentRunningRef\.current \|\| bashRunningRef\.current/);
   // #52：d5-7 有意加宽签名——fork/clone 落地必须携带来源会话 id（宿主据此判断
   // 用户是否已切走）。期望值改钉新形态（含 `, sid`），强度不低于原断言、非放宽。
@@ -426,7 +429,7 @@ test("uses server pagination state instead of guessing from rendered rows", () =
   assert.doesNotMatch(chatWindowSource, /rendered\.length >= visibleCount/);
 });
 
-test("keeps the selected session warm while idle and renews its lease", () => {
+test("keeps the selected session's stream open while idle and renews its lease", () => {
   assert.match(source, /sessionRunning\?: boolean/);
   assert.match(
     source,
@@ -435,8 +438,11 @@ test("keeps the selected session warm while idle and renews its lease", () => {
   assert.match(source, /sessionPropIdRef\.current === sid/);
   assert.match(source, /SESSION_LEASE_RENEW_INTERVAL_MS = 30_000/);
   assert.match(source, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}\/lease`/);
-  assert.match(source, /setInterval\(\(\) => void renewLease\(\), SESSION_LEASE_RENEW_INTERVAL_MS\)/);
-  assert.match(source, /result\.renewed === 0[\s\S]*?closeEvents\(\)[\s\S]*?maintainEventsConnected\(sid\)/);
+  assert.match(source, /setInterval\(\(\) => void renew\(\), SESSION_LEASE_RENEW_INTERVAL_MS\)/);
+  // The lease reply says what is under way; a dead stream is the heartbeat
+  // watchdog's to notice (the reply has no `renewed` count any more).
+  assert.match(source, /staleAfterMs: EVENT_STREAM_STALE_MS,/);
+  assert.doesNotMatch(source, /result\.renewed === 0/);
   assert.match(source, /if \(sessionPropIdRef\.current === sid\) \{[\s\S]*?cancelEventStreamGrace\(\);[\s\S]*?return;/);
   assert.match(source, /maintainEventsConnected\(sid\)/);
   assert.doesNotMatch(source, /void connectEvents\(/);
@@ -454,10 +460,10 @@ test("opens the selected session's event stream even when Strict Mode re-runs ef
   // or shouldMaintain() refuses to open the stream on mount and on every
   // switch back to a running session.
   const warmSource = source.slice(
-    source.indexOf("  // Keep the selected session warm even while its agent is idle."),
-    source.indexOf("    const renewLease = async () => {"),
+    source.indexOf("  // Keep the selected session's stream open even while its agent is idle."),
+    source.indexOf("  const requestLease = useCallback"),
   );
-  assert.match(warmSource, /sessionHookMountedRef\.current = true;\s*maintainEventsConnected\(sid\);/);
+  assert.match(warmSource, /sessionHookMountedRef\.current = true;\s*eventStreamReleasedRef\.current = false;\s*maintainEventsConnected\(sid\);/);
   assert.ok(
     warmSource.indexOf("sessionHookMountedRef.current = true;")
       < warmSource.indexOf("maintainEventsConnected(sid);"),
@@ -497,7 +503,11 @@ test("keeps one reducer-owned assistant partial and consumes Pi JSON deltas", ()
   assert.match(source, /type ClientAssistantMessageEvent/);
   assert.doesNotMatch(source, /streamingMessageRef/);
   assert.match(connectedSource, /dispatch\(\{ type: "end" \}\)/);
-  assert.match(connectedSource, /event\.isStreaming === true/);
+  // The server's runState through readConnectedRunActivity(): a run marks the page running, a
+  // compaction outside one only shows compacting.
+  assert.match(connectedSource, /const activity = readConnectedRunActivity\(/);
+  assert.match(connectedSource, /if \(activity\.promptActive\) \{/);
+  assert.match(connectedSource, /if \(activity\.known\) setIsCompacting\(activity\.compacting\)/);
   assert.match(connectedSource, /agentRunningRef\.current = true/);
   assert.match(streamSource, /msg\?\.role === "assistant"[\s\S]*dispatch\(\{ type: "snapshot", message: msg \}\)/);
   assert.match(streamSource, /event\.assistantMessageEvent as ClientAssistantMessageEvent/);
@@ -521,11 +531,12 @@ test("keeps one reducer-owned assistant partial and consumes Pi JSON deltas", ()
 
 test("restoring a running session does not clear an SSE snapshot", () => {
   const mountSource = source.slice(
-    source.indexOf("// Load session on mount"),
+    source.indexOf("  const applyLoadedAgentState = useCallback"),
     source.indexOf("useEffect(() => {\n    onSystemPromptChange"),
   );
 
   assert.match(mountSource, /dispatch\(\{ type: "resume" \}\)/);
+  assert.match(mountSource, /applyLoadedAgentState\(session\.id, loadedAgentState\)/);
   assert.doesNotMatch(mountSource, /dispatch\(\{ type: "start" \}\)/);
 });
 
@@ -592,7 +603,7 @@ test("keeps calls a tool made itself out of the running tools", () => {
     assert.notEqual(guard, -1, `${from} must skip nested tool events`);
     assert.ok(guard < caseSource.indexOf("const id = event.toolCallId"), `${from} must skip them before using the id`);
   }
-  assert.match(source, /import \{ isNestedToolExecutionEvent, isSystemMessageEvent \} from "@\/lib\/agent-event-wire";/);
+  assert.match(source, /import \{ AGENT_EVENT_HEARTBEAT_MS, isNestedToolExecutionEvent, isSystemMessageEvent \} from "@\/lib\/agent-event-wire";/);
 });
 
 test("plays the enabled sound once when an extension dialog appears over an empty slot", () => {
@@ -912,4 +923,18 @@ test("the model list is requested after the session's opening read, with a bound
   const loadAt = modelsSource.indexOf("await loadModels(controller.signal)");
   assert.ok(raceAt !== -1 && loadAt !== -1, "both anchors must exist");
   assert.ok(raceAt < loadAt, "the bounded wait must precede the model load");
+});
+
+test("the session load has a deadline and re-seeds a run already streaming", () => {
+  // A hung first attempt left "loading session" on screen forever; fetchWithRetry
+  // abandons it and retries once, but only while the session is still the current one.
+  const loadSource = source.slice(
+    source.indexOf("  const loadSession = useCallback"),
+    source.indexOf("  const loadContext = useCallback"),
+  );
+  assert.match(loadSource, /await fetchWithRetry\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\?\$\{params\}`, \{\s*shouldRetry: isCurrent,/);
+  assert.doesNotMatch(loadSource, /await fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\?/);
+  // Opening a session mid-run (or refreshing the page) must show the partial
+  // output the wrapper holds in memory, not an empty bubble until the next delta.
+  assert.match(loadSource, /if \(agentState\.running && liveState\?\.isStreaming\) \{\s*seedStreamingSnapshot\(liveState\.streamingMessage\);/);
 });

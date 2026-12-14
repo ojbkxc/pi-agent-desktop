@@ -11,9 +11,12 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useDiffViewMode } from "@/hooks/useDiffViewMode";
 import { useProcessThinking } from "@/hooks/useProcessThinking";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
-import { getAssistantErrorMessage, getThinkingPreview, hasAssistantAnswer, isAssistantTruncated, isEmptyThinkingBlock, showsStepThinking } from "@/lib/message-display";
+import { getAssistantErrorMessage, getThinkingPreview, hasAssistantAnswer, isAssistantAborted, isAssistantTruncated, isEmptyThinkingBlock, showsStepThinking } from "@/lib/message-display";
 import { isThinkingLevelRefusal, refusalAllowedValues } from "@/lib/thinking-level-error";
 import { diffGapLabel, parseUnifiedPatch, type SplitDiffCell, type SplitDiffFile, type SplitDiffGap } from "@/lib/patch";
+import type { FileLinkTarget } from "@/lib/file-links";
+import { stripAnsi } from "@/lib/ansi";
+import { shortenPath } from "@/lib/display-path";
 import { applyPatchPreviewToFiles, applyPatchResultHasFailures, extractApplyPatchPaths, getApplyPatchInputText, parseApplyPatchInput } from "@/lib/apply-patch";
 import { editPreviewFile } from "@/lib/edit-preview";
 import { toolFieldsOfInput, type ToolField } from "@/lib/tool-fields";
@@ -201,6 +204,12 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 interface Props {
   message: AgentMessage;
   isStreaming?: boolean;
+  /**
+   * The run this message belongs to is still going: a tool call without a
+   * result yet is waiting or executing (the assistant message ends before its
+   * parallel tools finish), not interrupted.
+   */
+  toolsPending?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   /** All toolCallIds present in committed assistant messages. An orphaned
    * tool_result (no matching toolCall — e.g. a late arrival after abort) has no
@@ -208,7 +217,7 @@ interface Props {
   knownToolCallIds?: Set<string>;
   modelNames?: Record<string, string>;
   cwd?: string;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   entryId?: string;
   searchBlock?: AssistantContentBlock;
@@ -311,12 +320,12 @@ function haveSameRelevantToolResults(
   return true;
 }
 
-export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, knownToolCallIds, modelNames, cwd, onOpenFile, onOpenSession, entryId, searchBlock, onFork, forking, onEditContent, editDisabled, onCancelEdit, isEditing, showTimestamp, hideModel, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError, onOpenModelSettings }: Props) {
+export const MessageView = memo(function MessageView({ message, isStreaming, toolsPending, toolResults, knownToolCallIds, modelNames, cwd, onOpenFile, onOpenSession, entryId, searchBlock, onFork, forking, onEditContent, editDisabled, onCancelEdit, isEditing, showTimestamp, hideModel, prevTimestamp, sessionId, writtenFiles, turnDurationMs, onCompact, isCompacting, compactError, onOpenModelSettings }: Props) {
   if (message.role === "user") {
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onEditContent={onEditContent} editDisabled={editDisabled} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} hideModel={hideModel} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} onOpenModelSettings={onOpenModelSettings} />;
+    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolsPending={toolsPending} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} showTimestamp={showTimestamp} hideModel={hideModel} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} turnDurationMs={turnDurationMs} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} onOpenModelSettings={onOpenModelSettings} />;
   }
   if (message.role === "toolResult") {
     // Paired tool_results render inline under their toolCall — skip standalone
@@ -345,6 +354,7 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
 }, (prev, next) => {
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming
+    && prev.toolsPending === next.toolsPending
     && haveSameRelevantToolResults(prev.message, prev.toolResults, next.toolResults)
     && prev.knownToolCallIds === next.knownToolCallIds
     && prev.modelNames === next.modelNames
@@ -389,7 +399,7 @@ function openTeamsWorkspace(): void {
 function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, onEditContent, editDisabled, onCancelEdit, isEditing }: {
   message: UserMessage;
   cwd?: string;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   entryId?: string;
   /** `message` as the composer takes it back: pi's /fork puts the forked message in the editor. */
   onFork?: (entryId: string, message: UserMessage) => void;
@@ -704,6 +714,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
 function AssistantMessageView({
   message,
   isStreaming,
+  toolsPending,
   toolResults,
   modelNames,
   cwd,
@@ -724,10 +735,11 @@ function AssistantMessageView({
 }: {
   message: AssistantMessage;
   isStreaming?: boolean;
+  toolsPending?: boolean;
   toolResults?: Map<string, ToolResultMessage>;
   modelNames?: Record<string, string>;
   cwd?: string;
-  onOpenFile?: (filePath: string, page?: number) => void;
+  onOpenFile?: (filePath: string, target?: FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   showTimestamp?: boolean;
   hideModel?: boolean;
@@ -762,6 +774,7 @@ function AssistantMessageView({
   const providerError = getAssistantErrorMessage(message, { isStreaming });
   const levelRefused = isThinkingLevelRefusal(providerError);
   const refusedAllowed = levelRefused ? refusalAllowedValues(providerError) : [];
+  const aborted = isAssistantAborted(message, { isStreaming });
   const truncated = isAssistantTruncated(message, { isStreaming });
   const unansweredTruncation = truncated && !hasAssistantAnswer(message);
   const { copied, failed, copy } = useCopyFeedback();
@@ -823,7 +836,9 @@ function AssistantMessageView({
     .join("\n");
 
   const copyContent = () => {
-    void copy(textContent);
+    // The rendered text is ANSI-stripped (stripAnsi in TextBlock); copy what the
+    // user sees. useCopyFeedback never rejects and shows failure feedback.
+    void copy(stripAnsi(textContent));
   };
   // A step that calls a tool is part of the work, not an answer: its text is a
   // line like "let me check the config", and a Copy row under each of a turn's
@@ -887,7 +902,7 @@ function AssistantMessageView({
     return () => clearInterval(id);
   }, [isStreaming]);
 
-  if (blocks.length === 0 && !isStreaming && !providerError && !truncated) return null;
+  if (blocks.length === 0 && !isStreaming && !providerError && !truncated && !aborted) return null;
 
   return (
     <div
@@ -951,7 +966,7 @@ function AssistantMessageView({
             onOpenSession={onOpenSession}
           />
         ) : (
-          <BlockView key={`${entryId ?? "stream"}-${item.originalIndex}`} block={item.block} searchTarget={item.block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} streamingDuration={streamingDurations.get(item.originalIndex) ?? (item.block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} entryId={entryId} blockIndex={item.originalIndex} />
+          <BlockView key={`${entryId ?? "stream"}-${item.originalIndex}`} block={item.block} searchTarget={item.block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} toolsPending={toolsPending} streamingDuration={streamingDurations.get(item.originalIndex) ?? (item.block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} entryId={entryId} blockIndex={item.originalIndex} />
         ))}
       </div>
 
@@ -973,6 +988,12 @@ function AssistantMessageView({
           }}
         >
           Error: {providerError}
+        </div>
+      )}
+
+      {aborted && (
+        <div style={{ marginTop: blocks.length > 0 ? 8 : 0, color: "var(--text-dim)", fontSize: "var(--fs-caption)" }}>
+          {t("chat.operationAborted")}
         </div>
       )}
 
@@ -1188,7 +1209,7 @@ function ToolGroupBlock({ calls, searchTarget, toolResults, isStreaming, toolCal
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, searchTarget, toolResults, isStreaming, toolsPending, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; toolsPending?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
   }
@@ -1228,16 +1249,20 @@ function BlockView({ block, searchTarget, toolResults, isStreaming, streamingDur
       const deletedName = typeof rawName === "string" && rawName.trim() ? rawName : undefined;
       return <AgentTeamDeleteCard teamName={deletedName} isError={result?.isError} hasResult={!!result} />;
     }
-    // A loaded (non-streaming) message whose toolCall has no paired result
-    // means the run was interrupted before the tool finished — render that
-    // honestly instead of the success styling.
-    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} aborted={!isStreaming && !result} />;
+    // No paired result while the run goes on: the tool is waiting or executing
+    // (parallel tools outlive the assistant message). Once the run is over, a
+    // missing result means it was interrupted — render that honestly instead
+    // of the success styling.
+    const pending = !result && (isStreaming || toolsPending);
+    return <ToolCallBlock block={tc} result={result} duration={duration} onOpenSession={onOpenSession} pending={pending} aborted={!result && !pending} />;
   }
   return null;
 }
 
-function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void }) {
-  return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} artifacts>{block.text}</SafeMarkdownBody>;
+function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void }) {
+  // pi's TUI hands the text to the terminal, which draws a model's escape sequences as styling;
+  // a browser would show them as raw "[38;5;5m" (#1753).
+  return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} artifacts>{stripAnsi(block.text)}</SafeMarkdownBody>;
 }
 
 export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
@@ -1346,7 +1371,7 @@ export function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex 
             overflowWrap: "anywhere",
           }}
         >
-           {loading ? t("i18n.loadingThinking") : error ?? (block.deferred ? content : block.thinking)}
+           {loading ? t("i18n.loadingThinking") : error ?? stripAnsi((block.deferred ? content : block.thinking) ?? "")}
         </div>
       )}
       {duration !== undefined && (
@@ -1362,7 +1387,7 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   return details.kind === "pi-web-subagent" && typeof details.sessionId === "string";
 }
 
-function ToolCallBlock({ block, result, duration, aborted, defaultExpanded, onOpenSession }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; aborted?: boolean; defaultExpanded?: boolean; onOpenSession?: (sessionId: string) => void }) {
+function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpanded, onOpenSession }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; pending?: boolean; aborted?: boolean; defaultExpanded?: boolean; onOpenSession?: (sessionId: string) => void }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => defaultExpanded ?? isToolCallExpanded(block.toolCallId));
   const toggleExpanded = () => {
@@ -1472,6 +1497,11 @@ function ToolCallBlock({ block, result, duration, aborted, defaultExpanded, onOp
               </>
             ) : verbLabel ?? block.toolName}
           </span>
+          {pending && (
+            <span title={t("chat.toolRunning")} style={{ flexShrink: 0, fontSize: "var(--fs-micro)", color: "var(--text-dim)", border: "var(--hairline) solid var(--border)", borderRadius: "var(--radius-xs)", padding: "1px 5px" }}>
+              {t("chat.toolRunning")}
+            </span>
+          )}
           {aborted && (
             <span title={t("chat.toolCancelled")} style={{ flexShrink: 0, fontSize: "var(--fs-micro)", color: "var(--text-dim)", border: "var(--hairline) solid var(--border)", borderRadius: "var(--radius-xs)", padding: "1px 5px" }}>
               {t("chat.toolCancelled")}
@@ -2342,7 +2372,7 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
   );
 }
 
-function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessage; cwd?: string; onOpenFile?: (filePath: string, page?: number) => void }) {
+function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessage; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void }) {
   const { t, locale } = useI18n();
   const isHiddenDisplay = message.display === false;
   const [contentExpanded, setContentExpanded] = useState(!isHiddenDisplay);
@@ -2614,6 +2644,9 @@ function previewText(text: string): string {
 }
 
 
+/** pi's built-in tools whose cards show their path with the home folder as `~`. */
+const HOME_SHORTENED_TOOLS = new Set(["read", "edit", "write", "ls"]);
+
 export function getToolPreview(block: ToolCallContent): string {
   const input = block.input;
   if (!input || typeof input !== "object") return "";
@@ -2622,8 +2655,11 @@ export function getToolPreview(block: ToolCallContent): string {
 
   // Common tool input patterns
   if ("command" in input) return String(input.command).slice(0, 120);
-  if ("path" in input) return String(input.path).slice(0, 120);
-  if ("file_path" in input) return String(input.file_path).slice(0, 120);
+  // pi's own read, edit, write and ls cards show the home folder as `~`
+  // (its TUI's renderToolPath() -> shortenHomePath()); other tools keep the path as written.
+  const shorten = (path: string) => HOME_SHORTENED_TOOLS.has(block.toolName) ? shortenPath(path) : path;
+  if ("path" in input) return shorten(String(input.path)).slice(0, 120);
+  if ("file_path" in input) return shorten(String(input.file_path)).slice(0, 120);
   if ("pattern" in input) return String(input.pattern).slice(0, 120);
   if ("query" in input) return String(input.query).slice(0, 120);
 

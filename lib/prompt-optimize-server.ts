@@ -16,6 +16,7 @@ import {
   PROMPT_OPTIMIZE_MAX_CHARS,
   type PromptOptimizeRequest,
 } from "@/lib/prompt-optimize";
+import { createAppModelRuntime } from "@/lib/app-model-runtime";
 import {
   getLatestModelChange,
   openSessionManager,
@@ -231,7 +232,7 @@ async function resolveSessionModel(
   }
 
   const agentDir = getAgentDir();
-  const modelRuntime = await ModelRuntime.create({
+  const modelRuntime = await createAppModelRuntime({
     authPath: join(agentDir, "auth.json"),
     modelsPath: join(agentDir, "models.json"),
     refreshOnCreate: false,

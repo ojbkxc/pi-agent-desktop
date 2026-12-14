@@ -4,6 +4,8 @@ import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-ma
 import { getComposerQueueVersion, getPendingComposerMessages } from "@/lib/composer-queue";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
+import { readRelayMark } from "@/lib/relay/mark";
+import { recordUsage } from "@/lib/telemetry/store";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -25,6 +27,8 @@ export async function POST(
     if (!read.ok) return read.response;
     const body = read.body as { type: string; [key: string]: unknown };
     commandType = typeof body.type === "string" ? body.type : undefined;
+    // A paired phone (Settings › Remote relay) sending a prompt; proxy.ts already refused forged marks.
+    if (commandType === "prompt" && readRelayMark(req)) recordUsage("relay.prompt");
     const requestedToolNames = body.toolNames;
     if (
       requestedToolNames !== undefined
@@ -73,13 +77,14 @@ export async function POST(
   } catch (error) {
     // Read by its fields: the wrapper that threw may come from another route's bundle.
     const missingCwd = missingCwdFromBody(error);
+    const status = (error as { status?: number })?.status;
     return NextResponse.json({
       error: error instanceof Error ? error.message : String(error),
       ...(missingCwd ? cwdMissingBody(missingCwd) : {}),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: 500 });
+    }, { status: status === 404 ? status : 500 });
   }
 }
 

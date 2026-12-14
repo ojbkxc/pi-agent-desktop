@@ -1664,3 +1664,10 @@ test("submitResolvedMessage：单飞、保留提交快照、陈旧完成不解�
   const queuedBody = source.slice(queuedStart, queuedStart + 2400);
   assert.match(queuedBody, /submitResolvedMessage\(/, "sendQueued 必须经同一把闸门");
 });
+
+test("the draft takes its text's direction (#1895)", () => {
+  // `dir="auto"`: a Persian or Arabic draft aligns and punctuates from the right,
+  // an English one as before.
+  const html = renderWithI18n(React.createElement(ChatInput, { onSend() {}, onAbort() {} }));
+  assert.match(html, /<textarea[^>]*\bdir="auto"/);
+});

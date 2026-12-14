@@ -2,8 +2,8 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from "fs";
-import { join, resolve } from "path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "fs";
+import { dirname, join, resolve } from "path";
 import { isDeepStrictEqual } from "util";
 import { validateAgentImages } from "./image-attachments";
 import { splitAttachedFiles } from "./chat-attachments";
@@ -11,7 +11,9 @@ import { stripAgentTeamRequest } from "./agent-team-request";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
 import { cwdMissingError } from "./missing-cwd";
+import { recordUsage } from "./telemetry/store";
 import { invalidateModelsCache } from "./models-cache";
+import { createAppModelRuntime } from "./app-model-runtime";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
 import { findDeferredModel, findDeferredStartupModel, rememberProviderModels } from "./deferred-provider-models";
@@ -22,7 +24,7 @@ import {
   preferUserBashExtension,
   preferUserPowerShellExtension,
 } from "./project-command-env";
-import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
+import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { notifySessionEvent } from "./web-push";
@@ -63,9 +65,11 @@ import {
 import {
   listSubagentProfiles,
   hasSubagentResourceSnapshot,
+  readSubagentParentSessionId,
   readSubagentRun,
   readSubagentSessionResources,
   settleOrphanedSubagentStatus,
+  configuredPackageRoots,
   subagentExtensionLoaderOptions,
   subagentToolOptions,
   SUBAGENT_CONTROL_TOOL_NAMES,
@@ -103,8 +107,12 @@ import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension } from "./mcp-read-only-policy";
 import { createSubagentSkillsBinding } from "./subagent-skills";
+import { subagentPromptLoaderOptions } from "./subagent-prompt";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
-import { collectLiveAssistantNotices, readShowCacheMissNotices, withSessionPrices } from "./transcript-notices-server";
+import { AgentEventLog, type LoggedAgentEvent } from "./agent-event-log";
+import type { AgentRunStateFields } from "./agent-run-state";
+import { collectStartupIssues, extensionErrorMessage, limitStartupNotices, type StartupIssue } from "./startup-issues";
+import { anyNoticeShown, collectLiveAssistantNotices, filterTranscriptNotices, readNoticeSettings, withSessionPrices } from "./transcript-notices-server";
 import {
   appendClearedSessionToolSelection,
   appendSessionToolSelection,
@@ -147,7 +155,8 @@ export interface AgentEvent {
   [key: string]: unknown;
 }
 
-type EventListener = (event: AgentEvent) => void;
+/** `seq` is the event's number in the session's event log; replayed held requests have none. */
+type EventListener = (event: AgentEvent, seq?: number) => void;
 
 /**
  * A prompt parked while a manual compaction runs. pi's SDK refuses prompts then
@@ -248,6 +257,8 @@ type ActiveCustomUi = {
   settled: boolean;
 };
 
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 type ExtensionUiRequestBody = Record<string, unknown> & {
   method: ExtensionUiRequest["method"];
   timeout?: number;
@@ -282,12 +293,24 @@ mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose">;
   /** Chat only: the extension-provided model the session wanted, named when a prompt finds no model. */
   chatOnlyExtensionModel?: { provider: string; id: string };
   sideChat?: boolean;
+  /**
+   * The notices of what went wrong as the session started (lib/startup-issues.ts), told to every
+   * stream it opens. Left out (a subagent, a side chat), the wrapper keeps none: its parent's page said them.
+   */
+  startupIssues?: readonly StartupIssue[];
+  /** The deferred model (#1240) and level afterSessionStart switches to; see pendingStartupModel(). */
+  deferredStartupModel?: StartupModelTarget;
 };
+
+type StartupModelTarget = { provider: string; id: string; thinkingLevel?: string };
 
 /** An extension's dialog on a wrapper already disposed, which no page can answer. */
 function closedSessionUiError(): Error {
   return new Error("The session has closed; no dialog can be shown");
 }
+
+/** Startup notices kept for later streams: the loader's (capped), the model, then session_start errors. */
+const STARTUP_NOTICE_LIMIT = 20;
 
 /**
  * Chat only loads no extensions, so a provider one registers is missing from its runtime (#804).
@@ -387,6 +410,11 @@ export interface RpcSessionStartOptions {
    * 没人能点确认，确认框挂住就是故障；见 lib/pi-extension-builtins.ts 的同名选项。
    */
   skipToolApproval?: boolean;
+  /**
+   * A subagent child's parent's model runtime, which the child runs on as at spawn. Without it,
+   * a child whose parent is open takes the parent's from the registry.
+   */
+  parentModelRuntime?: ModelRuntime;
 }
 
 const CODING_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
@@ -404,6 +432,11 @@ const THINKING_LEVEL_NAMES = new Set<ThinkingLevel>(["off", "minimal", "low", "m
 const SDK_DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 
 const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
+
+// `ctx.mode` for extensions. pi's docs tell authors to guard `custom()` with
+// `ctx.mode === "tui"`, and pi's RPC mode answers `custom()` with nothing; this
+// page renders it, so extensions are told they run in the TUI.
+const EXTENSION_MODE = "tui" as const;
 
 // Tools that belong to the session, not to a branch of it: the ones that reach other tools,
 // and pi-web's subagent tools, which the built-in subagent setting switches on for the whole
@@ -468,11 +501,24 @@ function isCompactionInProgressError(error: unknown): boolean {
 // Wraps AgentSession with the same interface the rest of the app expects
 // ============================================================================
 
+
+/**
+ * Commands a person chose to run, counted per day for "Send error reports and
+ * usage data" (lib/telemetry/). Status reads and dialog plumbing are left out.
+ */
+const COUNTED_COMMAND_TYPES = new Set([
+  "prompt", "steer", "follow_up", "abort", "bash", "compact", "fork", "fork_branch", "clone",
+  "navigate_tree", "set_model", "set_thinking_level", "set_tools", "set_session_name", "reload",
+  "set_auto_compaction", "set_auto_retry",
+]);
+
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
   // closes on session_shutdown, and splicing an array mid-iteration made the
   // next stream miss that same event.
   private listeners = new Set<EventListener>();
+  // Numbers every emitted event and keeps what a page reconnecting mid-run missed (lib/agent-event-log.ts).
+  private readonly eventLog = new AgentEventLog();
   private activeToolEvents = new Map<string, AgentEvent>();
   private pendingUiResponses = new Map<string, PendingUiResponse>();
   private pendingUiRequests = new Map<string, AgentEvent>();
@@ -492,6 +538,8 @@ export class AgentSessionWrapper {
   private agentRunNeedsCompletion = false;
   // Whether the last run ended because it was stopped (pi 1.1's `agent_settled.aborted`), not finished.
   private lastRunAborted = false;
+  private readonly manualCompactionWork = new Set<Promise<void>>();
+  private readonly compactWithoutContinuation: AgentSessionLike["compact"] | undefined;
   private promptAdmissionTail: Promise<void> = Promise.resolve();
   private extensionsBound = false;
   private extensionBindingPromise: Promise<void> | null = null;
@@ -517,6 +565,10 @@ export class AgentSessionWrapper {
   private readonly mcpHost?: WrapperMcpHost;
   private readonly chatOnlyExtensionModel?: { provider: string; id: string };
   private readonly sideChat: boolean;
+  private deferredStartupModel: StartupModelTarget | null;
+  // What the session was built on, so a model or level picked before the deferred switch stands.
+  private readonly builtOnModel: string | undefined;
+  private readonly builtOnThinkingLevel: string | undefined;
   private mcpHostDisposed = false;
   // The MCP wait of the prompt being admitted; Stop ends it.
   private mcpPromptWait: { controller: AbortController; done: Promise<void> } | null = null;
@@ -528,7 +580,12 @@ export class AgentSessionWrapper {
   private onDestroyCallback: (() => void) | null = null;
   private shutdownPromise: Promise<void> | null = null;
   private sessionShutdownEmitted = false;
+  private extensionShutdownRequested = false;
+  private extensionShutdownComplete = false;
   private forceShutdownOnIdle = false;
+  // What went wrong as the session started, told to each stream under the same ids (the page
+  // shows each once); null on a subagent's or side chat's wrapper.
+  private readonly startupNotices: AgentEvent[] | null;
   // The armed idle timer is the forced cleanup Stop scheduled.
   private forcedIdleTimerArmed = false;
   private _alive = true;
@@ -582,6 +639,62 @@ export class AgentSessionWrapper {
     });
     this.chatOnlyExtensionModel = options.chatOnlyExtensionModel;
     this.sideChat = options.sideChat === true;
+    this.afterSessionStart = options.afterSessionStart;
+    this.deferredStartupModel = options.deferredStartupModel ?? null;
+    this.builtOnModel = inner.model && `${inner.model.provider}/${inner.model.id}`;
+    this.builtOnThinkingLevel = inner.agent?.state?.thinkingLevel;
+    this.startupNotices = options.startupIssues ? [] : null;
+    for (const issue of options.startupIssues ?? []) this.notifyIssue(issue);
+
+    // An extension's ctx.compact() calls the public SDK method, and its onComplete may
+    // start the next turn. Observe the call itself: agent_settled and the interrupted
+    // prompt can finish before compaction_start, so neither can tell us whether the
+    // abort is terminal. The wrapper's own `compact` command has no completion callback
+    // and keeps the untracked method: prompts parked meanwhile report their own prompt_done.
+    const compact = inner.compact?.bind(inner);
+    this.compactWithoutContinuation = compact;
+    if (compact) inner.compact = (...args) => this.trackManualCompactionWork(compact(...args));
+    const prompt = inner.prompt?.bind(inner);
+    if (prompt) inner.prompt = (...args) => {
+      // A completion callback can submit a prompt whose async input/auth preflight
+      // has not set isStreaming yet. Follow that promise as well as active runs.
+      const duringCompaction = this.manualCompactionWork.size > 0 && !inner.isCompacting;
+      const operation = prompt(...args);
+      return duringCompaction ? this.trackManualCompactionWork(operation) : operation;
+    };
+  }
+
+  private trackManualCompactionWork<T>(operation: Promise<T>): Promise<T> {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.manualCompactionWork.add(promise);
+    const finish = () => {
+      this.manualCompactionWork.delete(promise);
+      resolve();
+      this.notifyAgentRunCompleteIfIdle();
+      this.checkExtensionShutdown();
+    };
+    // Attach after the caller: the SDK's await in ctx.compact() must get to run
+    // onComplete (or onError) before we decide whether its session will continue.
+    queueMicrotask(() => { void operation.then(finish, finish); });
+    return operation;
+  }
+
+  waitForCompactionContinuation(): Promise<void> | undefined {
+    if (this.manualCompactionWork.size === 0) return;
+    return this.drainManualCompactionWork();
+  }
+
+  private async drainManualCompactionWork(): Promise<void> {
+    for (;;) {
+      if (this.manualCompactionWork.size > 0) {
+        await Promise.all(this.manualCompactionWork);
+      } else if (this.inner.isStreaming) {
+        // sendCustomMessage({ triggerTurn: true }) starts a run without prompt().
+        await this.inner.waitForIdle();
+      } else {
+        return;
+      }
+    }
   }
 
   get sessionId(): string {
@@ -613,6 +726,26 @@ export class AgentSessionWrapper {
     return this._alive && !this.closing;
   }
 
+  /** Explicit exit keeps its stream through cleanup, even when it starts during binding. */
+  isExtensionShutdownRequested(): boolean {
+    return this.extensionShutdownRequested;
+  }
+
+  /**
+   * What is under way, as the page reads it (lib/agent-run-state.ts): get_state and every event
+   * stream's `connected` frame send exactly this, so the two never describe a session differently.
+   */
+  runState(): AgentRunStateFields {
+    return {
+      isRunning: this.isRunning(),
+      isAgentRunActive: this.inner.isStreaming || (this.inner.isIdle === false && !this.inner.isCompacting),
+      isStreaming: this.inner.isStreaming,
+      isPromptRunning: this.pendingPromptCount > 0,
+      isCompacting: this.inner.isCompacting,
+      isBashRunning: this.inner.isBashRunning,
+    };
+  }
+
   isRunning(): boolean {
     // `isIdle` (pi ≥ 0.86) spans the whole post-run pipeline — auto-retry
     // backoff, branch summaries, queued continuations — which the four flags
@@ -624,28 +757,30 @@ export class AgentSessionWrapper {
       || this.inner.isStreaming
       || this.inner.isCompacting
       || this.inner.isBashRunning
+      || this.manualCompactionWork.size > 0
       || sdkIdle === false
     );
   }
 
   /**
-* A run parked on an extension's dialog (a select/confirm/input/editor the
+   * A run parked on an extension's dialog (a select/confirm/input/editor the
    * person must answer): still running, but the spinner misleads — it is not
    * working. Never true for an idle session: a custom overlay that outlives
    * its turn is not a parked run.
    */
   isAwaitingInput(): boolean {
-    if (!this.isRunning()) return false;
-    for (const event of this.pendingUiRequests.values()) {
-      const body = event as unknown as { method?: unknown; closed?: unknown };
-      if (body.method === "select" || body.method === "confirm" || body.method === "input" || body.method === "editor") return true;
-      if (body.method === "custom" && body.closed !== true) return true;
+    return this.isRunning() && this.hasBlockingUiRequest();
+  }
+
+  private hasBlockingUiRequest(): boolean {
+    for (const request of this.pendingUiRequests.values()) {
+      if (isBlockingExtensionUiRequest(request as unknown as ExtensionUiRequest)) return true;
     }
     return false;
   }
 
   /**
-* A page that has this session selected renews it (POST /api/agent/[id]/lease): the idle
+   * A page that has this session selected renews it (POST /api/agent/[id]/lease): the idle
    * countdown starts over at the full timeout, so a closed tab's session is reaped one idle
    * timeout after its last renewal. Not a command: lastCommand and the mutating count stay as
    * they are. A closing wrapper gets no new timer, and resetIdleTimer() leaves Stop's forced
@@ -875,6 +1010,7 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
           console.error("[pi-web] outage settle hook failed:", error instanceof Error ? error.message : error);
         });
       }
+      this.checkExtensionShutdown();
     });
     this.resetIdleTimer();
     // A reopened wrapper may already be running (restored mid-run); make
@@ -885,7 +1021,7 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
 
   /**
    * An assistant `message_end` with the notices pi's TUI shows under
-   * `showCacheMissNotices` (#1265), as `transcriptNotices` beside the message.
+   * its `notices.*` settings (#1265), as `transcriptNotices` beside the message.
    * The message itself is left alone: pi writes that object to the file.
    */
   private withTranscriptNotices(event: AgentEvent): AgentEvent {
@@ -893,14 +1029,15 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
     if (this.listeners.size === 0 || message?.role !== "assistant") return event;
     try {
       const manager = this.inner.sessionManager;
-      if (!readShowCacheMissNotices(manager.getCwd())) return event;
+      const settings = readNoticeSettings(manager.getCwd());
+      if (!anyNoticeShown(settings)) return event;
       const entries = manager.getEntries() as unknown as SessionEntry[];
-      const notices = collectLiveAssistantNotices(
+      const notices = filterTranscriptNotices(collectLiveAssistantNotices(
         entries,
         manager.getBranch() as unknown as SessionEntry[],
         message,
         withSessionPrices(entries, this.inner.modelRuntime),
-      );
+      ), settings);
       return notices.length > 0 ? { ...event, transcriptNotices: notices } : event;
     } catch (error) {
       console.warn("[pi-web] transcript notices failed:", error instanceof Error ? error.message : error);
@@ -1183,6 +1320,8 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
           release();
         },
       });
+      const continuation = this.waitForCompactionContinuation();
+      if (continuation) await continuation;
     } catch (error) {
       failure = error;
     }
@@ -1219,22 +1358,53 @@ this.emit(this.promptDoneEvent());
   }
 
   /**
+   * The deferred model (#1240) the session still switches to once session_start has run, null
+   * once it has. A model picked meanwhile (a session_start dialog may hold the binding, #1678)
+   * stands, so there is none; a level picked meanwhile replaces the target's.
+   */
+  pendingStartupModel(): StartupModelTarget | null {
+    const target = this.deferredStartupModel;
+    // By name: pi refreshes the model object itself when an extension registers providers.
+    const model = this.inner.model;
+    if (!target || (model && `${model.provider}/${model.id}`) !== this.builtOnModel) return null;
+    const thinkingLevel = this.inner.agent.state?.thinkingLevel;
+    return thinkingLevel === this.builtOnThinkingLevel ? target : { ...target, thinkingLevel };
+  }
+
+  /** The model and level the session runs on, or will once its deferred switch is made. */
+  startupModel(): { model?: { provider: string; id: string }; thinkingLevel?: string } {
+    const pending = this.pendingStartupModel();
+    const model = pending ?? this.inner.model;
+    return {
+      ...(model ? { model: { provider: model.provider, id: model.id } } : {}),
+      thinkingLevel: pending?.thinkingLevel ?? this.inner.agent.state?.thinkingLevel,
+    };
+  }
+
+  /**
    * A subagent run prompts the SDK session directly (`lib/subagent-runtime.ts`), past `send()`:
-   * connect the session's MCP servers first, as a sent prompt does, once session_start has bound
-   * the host. Stop (`abort`) ends the wait as it ends a sent prompt's, and so does `signal`.
-   * Resolves whether the run may start.
+   * wait for session_start first, as a sent prompt does (a resumed child's deferred model is
+   * switched to at its end, and one of its dialogs may hold it, #1678), then connect the
+   * session's MCP servers. Stop (`abort`) ends the wait as it ends a sent prompt's, and so does
+   * `signal`. Resolves whether the run may start.
    */
   async prepareMcpForRun(signal: AbortSignal): Promise<boolean> {
     const mcpHost = this.mcpHost;
-    if (!mcpHost || this.inner.isStreaming) return !signal.aborted;
+    if (this.inner.isStreaming || (!mcpHost && (this.extensionsBound || !this.extensionBindingPromise))) {
+      return !signal.aborted;
+    }
     const controller = new AbortController();
     const stop = () => controller.abort();
     if (signal.aborted) stop();
     signal.addEventListener("abort", stop, { once: true });
+    const stopped = new Promise<void>((resolve) => {
+      if (controller.signal.aborted) resolve();
+      else controller.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
     // Registered before the binding is awaited, so a Stop meanwhile already ends it.
     const waited = (async () => {
-      await this.waitForExtensionsBound();
-      if (!controller.signal.aborted) await mcpHost.prepareForPrompt(controller.signal);
+      await Promise.race([this.waitForExtensionsBound(), stopped]);
+      if (mcpHost && !controller.signal.aborted) await mcpHost.prepareForPrompt(controller.signal);
     })().catch((error: unknown) => {
       console.error("[pi-web] MCP servers could not be prepared:", error instanceof Error ? error.message : error);
     });
@@ -1260,22 +1430,19 @@ this.emit(this.promptDoneEvent());
       if (typeof this.inner.bindExtensions === "function") {
         const bindExtensions = this.inner.bindExtensions as (bindings: {
           uiContext?: ExtensionUiContextLike;
-          mode?: "rpc";
+          mode?: typeof EXTENSION_MODE;
           commandContextActions?: ExtensionCommandContextActionsLike;
           shutdownHandler?: () => void;
           onError?: (error: { extensionPath: string; event: string; error: string }) => void;
         }) => Promise<void>;
         await bindExtensions.call(this.inner, {
           uiContext,
-          mode: "rpc",
+          mode: EXTENSION_MODE,
           commandContextActions: this.createExtensionCommandContextActions(),
-          shutdownHandler: () => this.emit({
-            type: "extension_ui_request",
-            id: randomUUID(),
-            method: "notify",
-            notifyType: "warning",
-            message: `Extension requested shutdown, but shutdown is not supported in ${PRODUCT_NAME}.`,
-          } as ExtensionUiRequest as AgentEvent),
+          shutdownHandler: () => {
+            this.extensionShutdownRequested = true;
+            this.checkExtensionShutdown();
+          },
           onError: (error) => this.emit({
             type: "extension_error",
             extensionPath: error.extensionPath,
@@ -1284,7 +1451,7 @@ this.emit(this.promptDoneEvent());
           }),
         });
       } else {
-        this.inner.extensionRunner.setUIContext?.(uiContext, "rpc");
+        this.inner.extensionRunner.setUIContext?.(uiContext, EXTENSION_MODE);
       }
       // Not on a closing wrapper: what it would write lands in a session being shut down,
       // perhaps after a replacement took the file.
@@ -1294,9 +1461,23 @@ this.emit(this.promptDoneEvent());
     })().catch((err) => {
       this.extensionBindingError = err;
       throw err;
+    }).finally(() => {
+      this.deferredStartupModel = null;
+      this.checkExtensionShutdown();
     });
 
     return this.extensionBindingPromise;
+  }
+
+  /** Defer out of the extension callback, including session_start, before awaiting binding. */
+  private checkExtensionShutdown(): void {
+    if (!this.extensionShutdownRequested) return;
+    queueMicrotask(() => {
+      if (!this.isAlive() || this.isRunning() || this.activeMutatingCommands > 0) return;
+      void this.shutdown().catch((error) => {
+        console.error("[pi-web] extension-requested shutdown failed:", error);
+      });
+    });
   }
 
   private async waitForExtensionsBound(): Promise<void> {
@@ -1330,10 +1511,11 @@ this.emit(this.promptDoneEvent());
    * session_start handlers left, but not past a blocking dialog one of them waits on: the dialog
    * reaches the page only through the event stream, which a fresh composer opens once
    * /api/agent/new has answered with this state (#1678). It then reports the state as it is.
+   * startRpcSession() waits the same way for a deferred model's switch.
    */
   async waitForStateRead(): Promise<void> {
     if (this.extensionsBound || !this.extensionBindingPromise) return this.waitForExtensionsBound();
-    if (this.isAwaitingInput()) return;
+    if (this.hasBlockingUiRequest()) return;
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     this.blockingUiWaiters.add(release);
@@ -1427,6 +1609,14 @@ this.emit(this.promptDoneEvent());
   }
 
   private emit(event: AgentEvent): void {
+    // A session_start handler that throws as the session starts is one of its startup issues, as
+    // pi's TUI shows it then: every stream the page opens hears it, not only one open at that moment.
+    if (event.type === "extension_error" && event.event === "session_start" && this.startupNotices && !this.extensionsBound) {
+      const message = extensionErrorMessage(event.extensionPath, String(event.error));
+      console.warn(`[pi-web] session ${this.sessionId}: ${message}`);
+      this.notifyIssue({ type: "error", message });
+      return;
+    }
     if (
       event.type === "extension_ui_request"
       && this.blockingUiWaiters.size > 0
@@ -1434,9 +1624,10 @@ this.emit(this.promptDoneEvent());
     ) {
       for (const release of this.blockingUiWaiters) release();
     }
+    const seq = this.eventLog.append(event);
     for (const listener of this.listeners) {
       try {
-        listener(event);
+        listener(event, seq);
       } catch (error) {
         console.error(
           `[pi-web] failed to deliver ${event.type} event:`,
@@ -1482,7 +1673,7 @@ this.emit(this.promptDoneEvent());
     }
     this.idleDeadlineAt = this.idleLastResetAt + timeoutMs;
     this.idleTimer = setTimeout(() => {
-this.idleDeadlineAt = null;
+      this.idleDeadlineAt = null;
       // Same "still in use" judgement as `idleCapCandidate()`, deliberately: the
       // timer used to look only at `isRunning()` and a liveness provider, so a
       // session an SSE client was streaming, an extension dialog was waiting on,
@@ -1490,10 +1681,13 @@ this.idleDeadlineAt = null;
       // (rpc-manager 审计 D5 — the two eviction paths disagreed about what
       // "in use" means). A watched session stays alive; the client's lease and
       // `onEvent` keep it honest.
+      // A subagent run that waits for a slot (or its MCP servers) holds this SDK session and will
+      // prompt it: disposing it now would leave that run on a dead session that records nothing (#1590).
       if (
         !this.forceShutdownOnIdle
         && (
           this.isRunning()
+          || getLiveSubagentStatus(this.sessionId) !== undefined
           || this.listeners.size > 0
           || this.pendingUiRequests.size > 0
           || this.activeCustomUis.size > 0
@@ -1524,6 +1718,8 @@ this.idleDeadlineAt = null;
     const content = [header, ...manager.getEntries()]
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n";
+    // pi 1.8 no longer creates the session folder until its own first write.
+    mkdirSync(dirname(sessionFile), { recursive: true });
     writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
 
     // Pi delays the first flush until a user or assistant message exists.
@@ -1533,20 +1729,48 @@ this.idleDeadlineAt = null;
     cacheSessionPath(this.inner.sessionId, sessionFile);
   }
 
-  onEvent(listener: EventListener): () => void {
+  /**
+   * `replayHeld: false` is for a stream that resumes from the event log (eventsSince()): the page
+   * already has the dialogs, running tools and startup notices, so they are not told again.
+   */
+  onEvent(listener: EventListener, options: { replayHeld?: boolean } = {}): () => void {
+    if (this.extensionShutdownComplete) {
+      listener({ type: "session_ended", sessionId: this.sessionId });
+      return () => {};
+    }
     this.listeners.add(listener);
     this.lastUsedAt = Date.now();
     // A subscriber means the session is in use *now*: re-arm the idle deadline so
     // a stream that just attached is not immediately reaped by a timer armed
     // before it arrived (rpc-manager 审计 D5).
     this.resetIdleTimer();
+    if (options.replayHeld === false) return this.listenerRemover(listener);
     for (const event of this.pendingUiRequests.values()) listener(event);
     for (const event of this.activeToolEvents.values()) listener(event);
+    for (const event of this.startupNotices ?? []) listener(event);
+    return this.listenerRemover(listener);
+  }
+
+  private listenerRemover(listener: EventListener): () => void {
     return () => {
       if (!this.listeners.delete(listener)) return;
       this.lastUsedAt = Date.now();
       if (this.listeners.size === 0) this.onUnwatchedCallback?.();
     };
+  }
+
+  /** The event log's name and last number, for a stream's `connected` frame. */
+  get eventEpoch(): string {
+    return this.eventLog.epoch;
+  }
+
+  get lastEventSeq(): number {
+    return this.eventLog.lastSeq;
+  }
+
+  /** The logged events after a page's last seen one, or null when it must start over from a snapshot. */
+  eventsSince(epoch: string, seq: number): LoggedAgentEvent[] | null {
+    return this.eventLog.since(epoch, seq);
   }
 
   onUnwatched(cb: () => void): void {
@@ -1583,7 +1807,7 @@ this.idleDeadlineAt = null;
 
   /**
    * Resolves `true` once the SDK session is disposed, or `false` after `timeoutMs`:
-   * shutdown() waits for extension binding without a deadline.
+   * session_shutdown hooks are bounded, but a dispose() may still not return.
    */
   waitUntilDisposed(timeoutMs: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1633,6 +1857,7 @@ this.idleDeadlineAt = null;
       this.lastCommandType = typeof type === "string" ? type : null;
       this.lastCommandAt = Date.now();
     }
+    if (COUNTED_COMMAND_TYPES.has(type)) recordUsage(`cmd.${type}`);
     const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
     if (this.sessionReplacement && !allowedDuringReplacement) {
       throw new Error("Session is being copied to a new session");
@@ -1746,6 +1971,7 @@ this.idleDeadlineAt = null;
             notifyRunningChange();
             this.composerQueue.wake();
             this.notifyAgentRunCompleteIfIdle();
+            this.checkExtensionShutdown();
           };
 
           this.pendingPromptCount += 1;
@@ -1814,10 +2040,12 @@ this.idleDeadlineAt = null;
             throw error;
           }
 
-          void prompt.then(() => {
+          void prompt.then(async () => {
             // Compatibility fallback if a future SDK resolves without invoking
             // the internal callback. This waits for the run, but never acks early.
             acceptPreflight();
+            const continuation = this.waitForCompactionContinuation();
+            if (continuation) await continuation;
             finishPrompt();
             if (!streamingBehavior) this.emit(this.promptDoneEvent());
           }, (error) => {
@@ -1885,7 +2113,7 @@ this.idleDeadlineAt = null;
           wait.controller.abort();
           await wait.done;
         }
-// pi's TUI clears every queue before it aborts (Esc, `restoreQueuedMessagesToEditor`)
+        // pi's TUI clears every queue before it aborts (Esc, `restoreQueuedMessagesToEditor`)
         // and puts the texts in the editor: left queued, a steer the stopped run would
         // take at its next turn boundary was still sent, and the rest went out with the
         // next prompt. Prompts parked behind a compaction come back too: Stop ends the
@@ -1963,11 +2191,9 @@ this.idleDeadlineAt = null;
         return {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
-          isStreaming: this.inner.isStreaming,
           streamingMessage: this.inner.agent.state?.streamingMessage,
-          isPromptRunning: this.pendingPromptCount > 0,
-          isBashRunning: this.inner.isBashRunning,
-          isCompacting: this.inner.isCompacting,
+          // isRunning, isAgentRunActive, isStreaming, isPromptRunning, isCompacting, isBashRunning.
+          ...this.runState(),
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,
           steeringMode: this.inner.steeringMode,
@@ -2154,7 +2380,7 @@ this.idleDeadlineAt = null;
       case "compact": {
         try {
           return await this.withFinalIdleReset(() =>
-            this.inner.compact(command.customInstructions as string | undefined)
+            (this.compactWithoutContinuation ?? this.inner.compact.bind(this.inner))(command.customInstructions as string | undefined)
           );
         } finally {
           invalidateSessionListCache();
@@ -2231,7 +2457,7 @@ this.idleDeadlineAt = null;
         ));
         const active = new Set<string>(this.inner.getActiveToolNames());
         // The definition's description is not always what the model gets: `prepareLoadout`
-        // hooks rewrite the declared ones (codemode lists its nested tools and the MCP types).
+        // hooks rewrite the declared ones (codemode adds what a script's call resolves to).
         const declared = new Map((this.inner.agent.state?.tools ?? []).map((t) => [t.name, t.description]));
         // Active and callable, but requests leave the declaration out: codemode's "only" mode
         // does this to active `direct` tools. The set is private to pi 0.99's AgentSession.
@@ -2301,11 +2527,12 @@ this.idleDeadlineAt = null;
         this.resetExtensionWidgetsForReload();
         this.syncProjectTrust();
         await this.inner.reload();
+        this.reportReloadIssues();
         // pi rebuilds from the tools active before, then extensions adjust them as they start
         // again; carry that result so a tool one switched off during reload stays off.
         this.setActiveToolSelection(activeToolNames);
         if (typeof this.inner.bindExtensions !== "function") {
-          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), EXTENSION_MODE);
         }
         invalidateModelsCache();
         // /reload is how an edited extension is picked up; the provider lists' runtime follows.
@@ -2347,7 +2574,9 @@ this.idleDeadlineAt = null;
         if (this.chatWorkspace) {
           throw new Error("Shell commands are unavailable in chats. Open a project to run one.");
         }
-        if (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
+        // isRunning(), the one definition of busy, rather than a second list of flags that can
+        // drift from it (it also covers a manual compaction's queued work).
+        if (this.isRunning()) {
           throw new Error("Cannot run a shell command while the session is busy");
         }
         const execution = this.inner.executeBash(
@@ -2386,6 +2615,7 @@ this.idleDeadlineAt = null;
       }
     } finally {
       if (tracksMutation) this.activeMutatingCommands = Math.max(0, this.activeMutatingCommands - 1);
+      this.checkExtensionShutdown();
     }
   }
 
@@ -2412,7 +2642,7 @@ this.idleDeadlineAt = null;
     this.disposeMcpHost();
     // Tell attached SSE listeners to drop this instance so the browser
     // EventSource errors and reconnects instead of staying OPEN on a dead wrapper.
-    this.emit({ type: "session_shutdown" });
+    if (!this.extensionShutdownRequested) this.emit({ type: "session_shutdown" });
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
@@ -2454,6 +2684,13 @@ try {
         }
         // Here rather than in the registry's onDestroy callback, which a replacement swaps out.
         recordSessionClosed(this);
+        if (this.extensionShutdownRequested) {
+          invalidateSessionPathCache(this.sessionId);
+          if (this.sessionFile) invalidateSessionManagerCache(this.sessionFile);
+          invalidateSessionListCache();
+          this.extensionShutdownComplete = true;
+          this.emit({ type: "session_ended", sessionId: this.sessionId });
+        }
         this.resolveDisposed();
       }
     };
@@ -2495,31 +2732,17 @@ try {
 
     this.shutdownPromise = (async () => {
       try {
-        // A session_start handler waiting on a dialog would hold the binding as long as nobody
-        // answers it, and idle cleanup runs when nobody is there (#1678): it gets the cancelled
-        // answer destroy() gives. Whatever else holds the binding gets the hooks' deadline.
-        if (this.extensionBindingPromise && !this.extensionsBound) {
-          this.cancelExtensionUi();
-        }
-        // Binding has no deadline of its own: a session_start handler that never
-        // resolves would hold destroy()/disposeMcpHost() forever and leak the SDK
-        // session and its MCP children. Race it against the same deadline the
-        // session_shutdown event gets.
-        let bindTimer: ReturnType<typeof setTimeout> | undefined;
-        const bindDeadline = new Promise<"timeout">((resolve) => {
-          bindTimer = setTimeout(() => resolve("timeout"), SESSION_SHUTDOWN_DEADLINE_MS);
-          // A quitting process must not wait for a hung binding.
-          bindTimer.unref?.();
-        });
         try {
-          const outcome = await Promise.race([
-            this.waitForExtensionsBound().then(() => "bound" as const),
-            bindDeadline,
-          ]);
-          if (outcome === "timeout") {
-            console.warn(
-              `[pi-web] extension binding for session ${this.sessionId} did not finish within ${SESSION_SHUTDOWN_DEADLINE_MS} ms; disposing it anyway`,
-            );
+          // A session_start handler waiting on a dialog would hold the binding as long as nobody
+          // answers it, and idle cleanup runs when nobody is there (#1678): it gets the cancelled
+          // answer destroy() gives. Whatever else holds the binding gets the hooks' deadline.
+          if (this.extensionBindingPromise && !this.extensionsBound) {
+            this.cancelExtensionUi();
+            if (await this.raceShutdownDeadline(this.waitForExtensionsBound()) === "timeout") {
+              console.warn(
+                `[pi-web] extensions did not finish session_start for session ${this.sessionId} within ${SESSION_SHUTDOWN_DEADLINE_MS} ms; shutting it down anyway`,
+              );
+            }
           }
         } catch (error) {
           console.error(
@@ -2527,7 +2750,6 @@ try {
             error instanceof Error ? error.message : error,
           );
         } finally {
-          clearTimeout(bindTimer);
           // Release any get_state still waiting on the binding before the runner goes away.
           for (const release of this.blockingUiWaiters) release();
           this.blockingUiWaiters.clear();
@@ -2993,10 +3215,13 @@ try {
     request: ExtensionUiRequestBody,
     defaultValue: T,
     parseResponse: (response: ExtensionUiResponse) => T,
-    timeout?: number,
+    rawTimeout?: number,
     signal?: AbortSignal,
   ): Promise<T> {
     if (signal?.aborted) return Promise.resolve(defaultValue);
+    // As pi's TUI (`opts.timeout > 0`, counted down in seconds): only a positive number is a
+    // deadline, and a huge one (Infinity, Number.MAX_SAFE_INTEGER) waits for the person.
+    const timeout = typeof rawTimeout === "number" && rawTimeout > 0 && Number.isFinite(rawTimeout) ? rawTimeout : undefined;
     // Past destroy() nobody can answer: a session_start the shutdown deadline cut short goes on,
     // and is refused at once, as after Stop. A cancelled answer would let a handler that asks
     // until it is answered spin the server forever.
@@ -3034,11 +3259,12 @@ try {
       autopilotSession: this.isAutopilotSession(),
       settings: readAutopilotSettings(),
     });
+    const deadline = Date.now() + (effectiveTimeout ?? 0);
     const fullRequest = {
       type: "extension_ui_request",
       id,
       ...request,
-      ...(effectiveTimeout ? { timeout: effectiveTimeout, expiresAt: Date.now() + effectiveTimeout } : {}),
+      ...(effectiveTimeout ? { timeout: effectiveTimeout, expiresAt: deadline } : {}),
     };
 
     return new Promise((resolve, reject) => {
@@ -3060,7 +3286,14 @@ try {
       };
       const onAbort = () => settle(defaultValue);
 
-      if (effectiveTimeout) timeoutId = setTimeout(() => settle(defaultValue), effectiveTimeout);
+      // setTimeout fires after 1 ms past 2^31 - 1 ms, so a long deadline is waited in steps.
+      const armTimeout = () => {
+        const left = deadline - Date.now();
+        timeoutId = left <= MAX_TIMER_MS
+          ? setTimeout(() => settle(defaultValue), Math.max(0, left))
+          : setTimeout(armTimeout, MAX_TIMER_MS);
+      };
+      if (effectiveTimeout) armTimeout();
       abortSignal.addEventListener("abort", onAbort, { once: true });
 
       this.pendingUiRequests.set(id, fullRequest as AgentEvent);
@@ -3076,28 +3309,28 @@ try {
   private createExtensionUiContext(): ExtensionUiContextLike {
     return {
       select: (title, options, opts) => this.requestExtensionUi(
-        { method: "select", title, options, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "select", title, options },
         undefined,
         (response) => "value" in response ? response.value : undefined,
         opts?.timeout,
         opts?.signal,
       ),
       confirm: (title, message, opts) => this.requestExtensionUi(
-        { method: "confirm", title, message, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "confirm", title, message },
         false,
         (response) => "confirmed" in response ? response.confirmed : false,
         opts?.timeout,
         opts?.signal,
       ),
       input: (title, placeholder, opts) => this.requestExtensionUi(
-        { method: "input", title, ...(placeholder !== undefined ? { placeholder } : {}), ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "input", title, ...(placeholder !== undefined ? { placeholder } : {}) },
         undefined,
         (response) => "value" in response ? response.value : undefined,
         opts?.timeout,
         opts?.signal,
       ),
       editor: (title, prefill, opts) => this.requestExtensionUi(
-        { method: "editor", title, ...(prefill !== undefined ? { prefill } : {}), ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
+        { method: "editor", title, ...(prefill !== undefined ? { prefill } : {}) },
         undefined,
         (response) => "value" in response ? response.value : undefined,
         opts?.timeout,
@@ -3172,13 +3405,10 @@ try {
         } as ExtensionUiRequest as AgentEvent);
       },
       custom: <T = unknown>(factory: unknown, options?: unknown) => this.requestExtensionCustomUi<T>(factory, options),
+      // pi's RPC mode has no paste and sends set_editor_text; its TUI inserts at the
+      // caret. The page is the TUI's editor here, so it gets an event of its own.
       pasteToEditor: (text) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "set_editor_text",
-          text,
-        } as ExtensionUiRequest as AgentEvent);
+        this.emit({ type: "editor_paste", text });
       },
       setEditorText: (text) => {
         this.emit({
@@ -3244,13 +3474,48 @@ try {
         this.syncProjectTrust();
         await this.inner.reload({
           beforeSessionStart: () => {
-            this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+            this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), EXTENSION_MODE);
           },
         });
+        this.reportReloadIssues();
         // As the `reload` command: the provider lists' runtime follows.
         invalidateModelRuntimeWithExtensions();
       },
     };
+  }
+
+  /** A startup issue found once the wrapper exists (the model it could not restore); none for a subagent or side chat. */
+  addStartupIssue(issue: StartupIssue): void {
+    if (this.startupNotices) this.notifyIssue(issue);
+  }
+
+  /** Tells the streams open now; a session's own wrapper keeps the notice for the ones opened later. */
+  private notifyIssue(issue: StartupIssue): void {
+    const notice = {
+      type: "extension_ui_request",
+      id: randomUUID(),
+      method: "notify",
+      notifyType: issue.type,
+      message: issue.message,
+    } as ExtensionUiRequest as AgentEvent;
+    if (this.startupNotices && this.startupNotices.length < STARTUP_NOTICE_LIMIT) this.startupNotices.push(notice);
+    this.emit(notice);
+  }
+
+  /**
+   * pi's TUI lists `[Extension issues]` again after `/reload`: an edited extension that broke says
+   * so to every stream on the session, and they replace the startup notices later streams get.
+   */
+  private reportReloadIssues(): void {
+    let issues: StartupIssue[];
+    try {
+      issues = collectStartupIssues({ extensions: this.inner.resourceLoader?.getExtensions?.() });
+    } catch {
+      return; // The reload itself went through; its report is best effort.
+    }
+    for (const issue of issues) console.warn(`[pi-web] session ${this.sessionId} reload: ${issue.message}`);
+    if (this.startupNotices) this.startupNotices.length = 0;
+    for (const issue of limitStartupNotices(issues)) this.notifyIssue(issue);
   }
 
   private syncProjectTrust(): void {
@@ -3423,8 +3688,10 @@ const SUBAGENT_CONTROLLER = createSubagentController({
     registerRpcWrapper(wrapper);
     return wrapper;
   },
-  reopenSession: async (sessionId, sessionFile) =>
-    (await startRpcSession(sessionId, sessionFile, undefined)).session,
+  reopenSession: async (sessionId, sessionFile, options) =>
+    (await startRpcSession(sessionId, sessionFile, undefined, {
+      ...(options?.parentModelRuntime ? { parentModelRuntime: options.parentModelRuntime } : {}),
+    })).session,
   resolveSessionPath,
   invalidateSessionList: invalidateSessionListCache,
   isBuiltInSubagentsEnabled,
@@ -3475,10 +3742,11 @@ const closingSessionWaits = new WeakMap<AgentSessionWrapper, { done: boolean; pr
  * left to wait for. Until it is disposed the closing wrapper still owns the session: an
  * extension's session_shutdown may append to the file, which a replacement opened earlier
  * would branch away from, and dispose() releases provider resources (a Codex websocket) by
- * session id, which the replacement shares. The wait is bounded so a shutdown stuck in
- * extension binding cannot keep the session from starting again. One wait per closing
- * wrapper: its bound runs from the first caller and later callers share it, so a
- * shutdown still binding extensions can be overtaken.
+ * session id, which the replacement shares. The wait covers shutdown()'s two deadlines (the
+ * binding, then session_shutdown) and is bounded itself, so a dispose that never returns
+ * cannot keep the session from starting again. One wait per closing wrapper: its bound runs
+ * from the first caller and later callers share it, so a shutdown that began before the
+ * first caller asked can be overtaken.
  */
 function closingRpcSessionWait(sessionId: string): Promise<void> | null {
   const closing = getRegistry().get(sessionId);
@@ -3526,6 +3794,16 @@ function trackStartingSession(cwd: string): () => void {
 
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   return getRegistry().get(sessionId);
+}
+
+/**
+ * The session's wrapper while it is alive, for reads that should come from its in-memory
+ * `SessionManager` rather than the file. A closing wrapper is left out: its replacement may
+ * already be reading the file.
+ */
+export function getLiveRpcSession(sessionId: string): AgentSessionWrapper | undefined {
+  const rpc = getRpcSession(sessionId);
+  return rpc?.isAlive() ? rpc : undefined;
 }
 
 /**
@@ -3585,6 +3863,11 @@ export async function setRpcSessionTools(
       await pending.catch(() => undefined);
       return setRpcSessionTools(sessionId, sessionFile, requestedToolNames);
     }
+    if (!existsSync(sessionFile)) {
+      invalidateSessionPathCache(sessionId);
+      invalidateSessionListCache();
+      throw Object.assign(new Error("Session not found"), { status: 404 });
+    }
     const manager = SessionManager.open(sessionFile, undefined);
     if (isChatWorkspacePath(manager.getCwd())) {
       throw new Error("Chats have no tools. Open a project to change the tool preset.");
@@ -3631,8 +3914,12 @@ export async function setRpcSessionTools(
     ? existing.sessionFile
     : undefined;
   const sessionCwd = existing.cwd;
-  const model = existing.inner.model;
-  const currentThinkingLevel = existing.inner.agent.state?.thinkingLevel;
+  // The deferred model it was about to switch to, while a session_start dialog held the switch
+  // (#1678): the shutdown below ends that session_start without it. A wrapper from before a hot
+  // reload may lack startupModel().
+  const { model, thinkingLevel: currentThinkingLevel } = typeof existing.startupModel === "function"
+    ? existing.startupModel()
+    : { model: existing.inner.model, thinkingLevel: existing.inner.agent.state?.thinkingLevel };
   await existing.shutdown();
 
   if (persistedFile) {
@@ -4092,13 +4379,19 @@ export async function resolveTeamMemberIdentity(
  * thinking pin, and SDK scopedModels share one settings snapshot.
  * Pass options.toolNames to pre-configure active tools (empty = all disabled).
  */
+/** The model runtime of a subagent child's parent, while the parent's session is open here. */
+function openParentModelRuntime(entries: readonly SessionEntry[]): ModelRuntime | undefined {
+  const parentId = readSubagentParentSessionId(entries);
+  const parent = parentId ? getRegistry().get(parentId) : undefined;
+  return parent?.isAlive() ? parent.inner.modelRuntime as ModelRuntime : undefined;
+}
+
 export async function startRpcSession(
   sessionId: string,
   sessionFile: string,
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
-  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
   const requestedToolNames = options.toolNames === undefined
     ? undefined
     : validateSessionToolSelection(options.toolNames);
@@ -4122,6 +4415,7 @@ export async function startRpcSession(
     return waiting;
   }
 
+  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
   // Claim the slot **before the first await**. `createChatFolder()` / `ensureChatCwd()`
   // below suspend, and until this point the only thing standing between two concurrent
   // starts was the `locks.get` check above — which both passed, both built a wrapper for
@@ -4157,6 +4451,13 @@ export async function startRpcSession(
   async function startOwned(): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
   let sessionManager: SessionManager;
   if (sessionFile) {
+    // A shutdown hook can delete the file while this start waits for disposal.
+    // SDK open() creates a fresh session for a missing path, so check after that wait.
+    if (!existsSync(sessionFile)) {
+      invalidateSessionPathCache(sessionId);
+      invalidateSessionListCache();
+      throw Object.assign(new Error("Session not found"), { status: 404 });
+    }
     sessionManager = SessionManager.open(sessionFile, undefined);
   } else {
     if (!cwd) throw new Error("cwd is required for a new session");
@@ -4184,6 +4485,12 @@ export async function startRpcSession(
   if (hasPersistedSubagentSnapshot && !subagentResources) {
     throw new Error("Invalid subagent resource snapshot");
   }
+  // A child runs on its parent's model runtime, as at spawn (lib/subagent-runtime.ts): the
+  // parent's model may come from a provider only the parent's extensions registered. A child
+  // whose parent is not open (after a restart) builds its own, as any session does.
+  const parentModelRuntime = subagentResources
+    ? options.parentModelRuntime ?? openParentModelRuntime(sessionEntries)
+    : undefined;
   const persistedToolNames = subagentResources
     ? undefined
     : readSessionToolSelection(sessionEntries);
@@ -4334,50 +4641,50 @@ export async function startRpcSession(
           codemode: subagentResources.codemode === true,
         })
       : undefined;
+    const subagentExactPrompt = subagentResources
+      ? subagentResources.exactSystemPrompt
+        ?? (chatOnly ? subagentResources.appendSystemPrompt[0] ?? "" : undefined)
+      : undefined;
     const skillsBinding = subagentResources ? createSubagentSkillsBinding({
       loadSkills: subagentResources.loadSkills,
       skills: subagentResources.skills,
-      exactSystemPrompt: subagentResources.exactSystemPrompt
-        ?? (chatOnly ? subagentResources.appendSystemPrompt[0] ?? "" : undefined),
+      exactSystemPrompt: subagentExactPrompt,
     }) : undefined;
+    const subagentExtensionFactories = [
+      // A shared runtime has the provider already, from the parent's own load.
+      ...(parentModelRuntime ? [] : [llamaCppExtension]),
+      // 与 lib/subagent-runtime.ts 的新建路径装配同一批（成员内置扩展里已经含只读
+      // MCP 策略）。builtins 为 undefined 时（chat-only 子会话、或早于成员扩展的
+      // 老快照）保持原样；压缩策略是隐藏扩展、不注册工具，老快照为此单独放宽守卫
+      // （lean 快照除外，它按「不加载扩展」整体收窄）。
+      ...(builtins?.extensions ?? []),
+      ...(usesExactSystemPrompt ? [exactSystemPromptExtension] : []),
+      ...(compactionEnabled ? [createCompactionModelExtension()] : []),
+      ...(subagentCodemode ? [subagentCodemode] : []),
+      ...(subagentMcp && subagentResources
+        ? [...subagentMcp.extensions, createSubagentMcpPolicyExtension(() => subagentResources)]
+        : []),
+      ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
+    ];
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
+      modelRuntime: parentModelRuntime ?? await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
       settingsManager,
       resourceLoaderOptions: lean
         ? { ...LEAN_RESOURCE_LOADER_OPTIONS }
         : subagentResources
         ? {
-...subagentExtensionLoaderOptions(subagentResources),
+            ...subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager)),
             ...skillsBinding!.loaderOptions,
-            noSkills: !subagentResources.loadSkills,
             additionalSkillPaths: additionalForkSkillPaths(subagentResources.loadSkills),
-            noPromptTemplates: true,
-            noThemes: true,
-            noContextFiles: true,
-            ...(chatOnly
-              ? {
-                  systemPrompt: " ",
-                  systemPromptOverride: () => undefined,
-                }
-              : {}),
-            appendSystemPrompt: subagentResources.appendSystemPrompt,
-// 与 lib/subagent-runtime.ts 的新建路径装配同一批（成员内置扩展里已经含只读
-            // MCP 策略）。builtins 为 undefined 时（chat-only 子会话、或早于成员扩展的
-            // 老快照）保持原样；压缩策略是隐藏扩展、不注册工具，老快照为此单独放宽守卫
-            // （lean 快照除外，它按「不加载扩展」整体收窄）。
-            // llama.cpp provider 与上游一致：成员会话也注册（只是一个 provider）。
-            extensionFactories: [
-              llamaCppExtension,
-              ...(builtins?.extensions ?? []),
-              ...(usesExactSystemPrompt ? [exactSystemPromptExtension] : []),
-              ...(compactionEnabled ? [createCompactionModelExtension()] : []),
-              ...(subagentCodemode ? [subagentCodemode] : []),
-              ...(subagentMcp && subagentResources
-                ? [...subagentMcp.extensions, createSubagentMcpPolicyExtension(() => subagentResources)]
-                : []),
-              ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
-            ],
+            extensionFactories: subagentExtensionFactories,
+            ...subagentPromptLoaderOptions({
+              appendSystemPrompt: subagentResources.appendSystemPrompt,
+              exactSystemPrompt: subagentExactPrompt,
+            }),
+            // A chat stays context-file-free for its children too (fork-chat-workspace.md).
+            ...(chatWorkspace ? { noContextFiles: true } : {}),
           }
         : chatWorkspace
           ? {
@@ -4566,7 +4873,7 @@ export async function startRpcSession(
         ? findDeferredModel(services.modelRuntime, defaultProvider, defaultModelId)
         : undefined)
       : undefined;
-    const { session: inner } = await createAgentSessionFromServices({
+    const { session: inner, modelFallbackMessage } = await createAgentSessionFromServices({
       services,
       sessionManager,
       ...(startupModel ? { model: startupModel } : {}),
@@ -4606,6 +4913,41 @@ export async function startRpcSession(
         : undefined;
     exactSystemPromptRef.current = exactSystemPrompt;
     const mcpHost = builtins?.mcpHost ?? subagentMcp?.mcpHost;
+    const startupIssues = collectStartupIssues({
+      diagnostics: services.diagnostics,
+      extensions: services.resourceLoader.getExtensions(),
+    });
+    for (const issue of startupIssues) console.warn(`[pi-web] session ${inner.sessionId}: ${issue.message}`);
+    // pi's "Could not restore model X. Using Y" holds unless the deferred switch below reaches X.
+    // Without any model (pi's placeholder) its text sends to /login, a TUI command, and the model
+    // picker already says "No models".
+    const builtOnModel = inner.model && services.modelRuntime.getModel(inner.model.provider, inner.model.id);
+    const restoreFallback = builtOnModel ? modelFallbackMessage : undefined;
+    let restoreFallbackReported = false;
+    const reportRestoreFallback = () => {
+      if (!restoreFallback || restoreFallbackReported) return;
+      restoreFallbackReported = true;
+      console.warn(`[pi-web] session ${inner.sessionId}: ${restoreFallback}`);
+      wrapper.addStartupIssue({ type: "warning", message: restoreFallback });
+    };
+    // Inside the binding, not after it: a session_start dialog may hold the binding until the page
+    // shows it, which it can only once the start has answered (#1678).
+    const switchToDeferredModel = deferredModel && !chatOnly
+      ? async () => {
+        // A model picked while session_start ran stands.
+        const target = wrapper.pendingStartupModel();
+        if (!target) return;
+        let restored = false;
+        try {
+          await wrapper.send({ type: "set_model", provider: target.provider, modelId: target.id });
+          restored = true;
+          if (target.thinkingLevel) await wrapper.send({ type: "set_thinking_level", level: target.thinkingLevel });
+        } catch (error) {
+          console.error(`[pi-web] could not switch to ${target.provider}/${target.id}:`, error instanceof Error ? error.message : error);
+        }
+        if (!restored) reportRestoreFallback();
+      }
+      : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
       exactSystemPrompt,
       chatOnly,
@@ -4644,25 +4986,28 @@ export async function startRpcSession(
       ...(mcpHost ? { mcpHost } : {}),
       ...(chatOnlyExtensionModel ? { chatOnlyExtensionModel } : {}),
       sideChat: isSideChat,
+      // A subagent's or side chat's tab would say again what its parent's page said.
+      ...(subagentResources || isSideChat ? {} : { startupIssues: limitStartupNotices(startupIssues) }),
+      ...(switchToDeferredModel && deferredModel
+        ? {
+          afterSessionStart: switchToDeferredModel,
+          deferredStartupModel: { provider: deferredModel.provider, id: deferredModel.id, thinkingLevel: deferredThinkingLevel },
+        }
+        : {}),
     });
     const realSessionId = inner.sessionId as string;
     registerRpcWrapper(wrapper);
     recordStartRegisteredId(sessionId, realSessionId);
 
+    if (!switchToDeferredModel) reportRestoreFallback();
     if (!chatOnly) {
-      if (deferredModel) {
-        try {
-          await wrapper.waitUntilReady();
-          await wrapper.send({ type: "set_model", provider: deferredModel.provider, modelId: deferredModel.id });
-          if (deferredThinkingLevel) await wrapper.send({ type: "set_thinking_level", level: deferredThinkingLevel });
-        } catch (error) {
-          console.error(`[pi-web] could not switch to ${deferredModel.provider}/${deferredModel.id}:`, error instanceof Error ? error.message : error);
-        }
-      }
-      // Bound extensions may have registered providers a later model listing will not see.
+      // The start answers with the deferred model switched to, unless session_start waits on a dialog.
+      if (switchToDeferredModel) await wrapper.waitForStateRead().catch(() => undefined);
+      // Bound extensions may have registered providers a later model listing will not see. A
+      // binding that failed never switched to the deferred model.
       void wrapper.waitUntilReady()
         .then(() => rememberProviderModels(inner.modelRuntime as ModelRuntime))
-        .catch(() => undefined);
+        .catch(() => reportRestoreFallback());
     }
 
     // Release before settling: from here the registry is the authority, and a stale

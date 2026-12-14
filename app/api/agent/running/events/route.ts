@@ -1,5 +1,6 @@
 import { getAwaitingInputRpcSessionIds, getRunningRpcSessionIds, subscribeRunningSessions } from "@/lib/rpc-manager";
 import { getSessionListVersion } from "@/lib/session-reader";
+import { getSessionUiStateRevision } from "@/lib/session-ui-state";
 
 export const dynamic = "force-dynamic";
 
@@ -40,15 +41,24 @@ export async function GET(req: Request) {
       // through the gap between snapshot and subscription. Every frame carries
       // the session-list version: renames/deletes/creates in other windows bump
       // it, letting connected sidebars refetch without waiting for focus.
+      // sessionUiStateRevision lets the sidebar pick up pins/archive changed in
+      // another window (one stat while the state file is unchanged).
+      const frame = (ids: string[]) => ({
+        type: "running",
+        runningSessionIds: ids,
+        awaitingInputSessionIds: getAwaitingInputRpcSessionIds(),
+        sessionListVersion: getSessionListVersion(),
+        sessionUiStateRevision: getSessionUiStateRevision(),
+      });
       const nextUnsubscribe = subscribeRunningSessions((ids) => {
-        encode({ type: "running", runningSessionIds: ids, awaitingInputSessionIds: getAwaitingInputRpcSessionIds(), sessionListVersion: getSessionListVersion() });
+        encode(frame(ids));
       });
       if (closed) nextUnsubscribe();
       else unsubscribe = nextUnsubscribe;
 
       // Initial snapshot so the client renders the correct state immediately.
       // (A duplicate frame here is harmless: the client just sets the same set.)
-      encode({ type: "running", runningSessionIds: getRunningRpcSessionIds(), awaitingInputSessionIds: getAwaitingInputRpcSessionIds(), sessionListVersion: getSessionListVersion() });
+      encode(frame(getRunningRpcSessionIds()));
 
       // Heartbeat keeps the connection alive through proxies/timeouts, and it must
       // carry the CURRENT snapshot rather than a bare SSE comment: the sidebar treats
@@ -58,7 +68,7 @@ export async function GET(req: Request) {
       // re-establishes the truth even when nothing changed server-side.
       if (!closed) heartbeat = setInterval(() => {
         if (closed) return;
-        const sent = encode({ type: "running", runningSessionIds: getRunningRpcSessionIds(), awaitingInputSessionIds: getAwaitingInputRpcSessionIds(), sessionListVersion: getSessionListVersion() });
+        const sent = encode(frame(getRunningRpcSessionIds()));
         if (!sent) return;
         // A trailing comment still keeps intermediaries from idling the socket.
         try { controller.enqueue(encoder.encode(":\n\n")); }

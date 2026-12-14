@@ -9,6 +9,7 @@ import {
   type LoadExtensionsResult,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
+import { isDesktopServerEnvironment, isDesktopServerVariable, isHostSecretVariable } from "./host-env.ts";
 
 const HOST_EXTENSION_NAME = "pi-web-project-command-environment";
 const HOST_EXTENSION_PATH = `<inline:${HOST_EXTENSION_NAME}>`;
@@ -40,18 +41,10 @@ function isHostRuntimeVariable(name: string, platform: NodeJS.Platform): boolean
   return comparableName === "PORT"
     || comparableName === "NODE_ENV"
     || comparableName.startsWith("NEXT_")
-    // The browser login password guards this server; commands run on behalf of
-    // a project (and the model reading their output) have no use for it.
-    || comparableName === "PI_WEB_PASSWORD"
-    // The desktop shell's filesystem credential (`src-tauri` injects both into
-    // this server's env). Every project-side child process inherits the host
-    // environment, and one `env` would put the token in a transcript — the same
-    // threat model that keeps the relay mark secret on globalThis
-    // (lib/relay/mark.ts) instead of in process.env. `/api/desktop/save`'s raw
-    // byte branch writes any absolute path with it, so it must not reach a
-    // transcript a loopback browser page can read back.
-    || comparableName === "PI_DESKTOP_API_TOKEN"
-    || comparableName === "PI_DESKTOP_INSTANCE_ID";
+    // The browser login password and the desktop token guard this server;
+    // commands run on behalf of a project (and the model reading their output)
+    // have no use for them.
+    || isHostSecretVariable(name, platform);
 }
 
 export function sanitizeProjectCommandEnvironment(
@@ -59,8 +52,11 @@ export function sanitizeProjectCommandEnvironment(
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const environment = { ...baseEnvironment };
+  const desktop = isDesktopServerEnvironment(baseEnvironment, platform);
   for (const name of Object.keys(environment)) {
-    if (isHostRuntimeVariable(name, platform)) delete environment[name];
+    if (isHostRuntimeVariable(name, platform) || (desktop && isDesktopServerVariable(name, platform))) {
+      delete environment[name];
+    }
   }
   return environment;
 }

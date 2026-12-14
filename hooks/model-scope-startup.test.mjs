@@ -17,8 +17,10 @@ test("new-session startup sends only explicit browser overrides", () => {
 });
 
 test("new-session startup adopts server state only while explicit overrides are unchanged", () => {
+  // The rule lives in applyNewSessionStartState(), shared by /api/agent/new's answer
+  // and the get_state read after a session_start dialog (#1678).
   const ensureSource = source.slice(
-    source.indexOf("const ensureNewSession"),
+    source.indexOf("const applyNewSessionStartState"),
     source.indexOf("const loadSlashCommands"),
   );
   // 7e2a1c1c pulled the adoption into applyNewSessionStartState() so the
@@ -28,6 +30,7 @@ test("new-session startup adopts server state only while explicit overrides are 
     source.indexOf("const ensureNewSession"),
   );
 
+  assert.match(ensureSource, /applyNewSessionStartState\(result, selectedModel, selectedThinkingLevel\)/);
   assert.match(
     applySource,
     /state\.model && newSessionModelOverrideRef\.current === selectedModel/,

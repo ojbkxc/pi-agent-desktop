@@ -83,6 +83,13 @@ function harness() {
     dispatch() {},
     cancelEventStreamGrace() {},
     sdkAgentActiveRef: { current: false },
+    endedSessionRef: { current: null },
+    rpcPromptPendingRef: { current: false },
+    // The merged `connected` case reads the run through lib/agent-run-state; the
+    // recorded-event shapes here only carry `isStreaming`, which maps to a run.
+    readConnectedRunActivity: (event) => (event.isStreaming === true
+      ? { busy: true, runActive: true, promptActive: true, streaming: true, promptPending: false, compacting: false, known: false }
+      : { busy: false, runActive: false, promptActive: false, streaming: false, promptPending: false, compacting: false, known: false }),
     bashRunningRef,
     agentRunningRef,
     sessionIdRef,

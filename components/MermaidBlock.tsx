@@ -6,6 +6,8 @@ import { calmCodeTheme } from "@/lib/code-theme";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
+import { usePrismLanguage } from "@/hooks/usePrismLanguages";
+import { prismLanguageName } from "@/lib/prism-languages";
 import { isImeComposing } from "@/lib/ime";
 import { getActiveArtifactSession, requestArtifactFix, useActiveArtifactSession, useArtifactFixSessionId } from "@/lib/artifact-store";
 import { formatPreviewErrors } from "./HtmlPreviewErrorBar";
@@ -411,7 +413,7 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false, fit = 
     );
 
   return (
-    <div className="markdown-code-block">
+    <div className="markdown-code-block" dir="ltr">
       <div className="markdown-code-header">
         <span className="markdown-code-lang">mermaid</span>
         <div className="markdown-code-actions">
@@ -497,9 +499,15 @@ interface CodeBlockProps {
  * headerAction) props are stable across parent re-renders. While the owning
  * message is still streaming, the block renders as plain monospace text —
  * highlighting a growing block re-tokenizes all of it on every chunk.
+ * Its Prism language loads as it mounts, streaming or not (lib/prism-languages.ts),
+ * so a streamed reply usually finds it ready when it ends; until then the block
+ * renders through the same highlighter as plain text.
  */
 export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isStreaming }: CodeBlockProps) {
   const { t } = useI18n();
+  // Re-renders the memoized block once its language has registered in the
+  // shared PrismLight instance; until then the block renders as plain text.
+  usePrismLanguage(lang);
   // Long lines wrap by default, as pi's TUI shows them (C10, upstream #1369).
   const [wrap, setWrap] = useState(true);
   const [expanded, setExpanded] = useState(false);
@@ -519,7 +527,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
   };
 
   return (
-    <div className="markdown-code-block">
+    <div className="markdown-code-block" dir="ltr">
       <div className="markdown-code-header">
         <span className="markdown-code-lang">{lang || "text"}</span>
         <div className="markdown-code-actions">
@@ -555,7 +563,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
         </pre>
       ) : (
         <SyntaxHighlighter
-          language={lang || "text"}
+          language={prismLanguageName(lang)}
           style={calmCodeTheme}
           showLineNumbers={showLineNumbers}
           lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal" }}

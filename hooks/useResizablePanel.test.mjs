@@ -97,3 +97,12 @@ test("只有用户操作的分支会写 localStorage", () => {
   assert.equal(calls.length, 2, "writeStoredWidth 只允许出现在声明与用户提交分支");
   assert.match(source, /if \(plan\.persist\) writeStoredWidth\(storageKey, plan\.applied\)/);
 });
+
+test("persistClamp: false（terminal dock 的调用）由共享规则承载", () => {
+  // 上游 TerminalDock 传 persistClamp: false，意为「窗口强制的尺寸不得写回」。
+  // 合并后的规则对所有面板都是如此（上面的 resolvePanelWidthCommit 用例）；
+  // hook 必须继续接受这个选项，调用方才能保持其意图。
+  assert.match(source, /persistClamp\?: boolean;/);
+  // 非用户路径没有任何直接写回：writeStoredWidth 仍只有用户提交分支一处调用。
+  assert.doesNotMatch(source, /storedWidth !== restoredWidth/);
+});

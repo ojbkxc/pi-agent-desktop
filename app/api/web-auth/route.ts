@@ -67,11 +67,6 @@ export async function POST(request: NextRequest) {
   }
 
   const isLocal = isLocalRequest(request);
-  const retryAfterMs = getAuthRetryAfterMs(isLocal ? "local" : "shared", isLocal ? "local" : "remote");
-  if (retryAfterMs > 0) {
-    return tooManyAttempts(retryAfterMs);
-  }
-
   let body: { password?: unknown } | null;
   try {
     body = await parseJsonWithinLimit(request, MAX_LOGIN_BODY_BYTES) as { password?: unknown } | null;
@@ -81,8 +76,17 @@ export async function POST(request: NextRequest) {
     }
     body = null;
   }
+  // Checked after the body is read: from here to recordAuthFailure() nothing
+  // awaits, so attempts sent together cannot all pass the check before the
+  // first failure is recorded. The per-bucket split keeps a remote attacker
+  // from locking out the local operator (and vice versa).
+  const bucket = isLocal ? "local" : "shared";
+  const retryAfterMs = getAuthRetryAfterMs(bucket, isLocal ? "local" : "remote");
+  if (retryAfterMs > 0) {
+    return tooManyAttempts(retryAfterMs);
+  }
   if (!body || typeof body.password !== "string" || !isValidWebPassword(body.password)) {
-    const delayMs = recordAuthFailure(isLocal ? "local" : "shared");
+    const delayMs = recordAuthFailure(bucket);
     console.warn(`[web-auth] Password authentication failed; next attempt blocked for ${delayMs}ms`);
     return NextResponse.json(
       { error: "Invalid password", retryAfterMs: delayMs },

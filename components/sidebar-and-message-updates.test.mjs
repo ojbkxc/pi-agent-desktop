@@ -4,6 +4,7 @@ import test from "node:test";
 
 const sidebarSource = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const messageSource = readFileSync(new URL("./MessageView.tsx", import.meta.url), "utf8");
+const chatSource = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 
 test("session rows keep the action menu reachable on touch devices", () => {
   assert.match(sidebarSource, /matchMedia\?\.\("\(hover: none\)"\)/);
@@ -34,8 +35,10 @@ test("rename and delete failures surface an error instead of being swallowed", (
 });
 
 test("interrupted tool calls render a cancelled marker instead of success styling", () => {
-  // Loaded (non-streaming) message + no paired result ⇒ aborted.
-  assert.match(messageSource, /aborted=\{!isStreaming && !result\}/);
+  // No paired result once the run is over ⇒ aborted; while the run goes on
+  // (streaming, or parallel tools outliving their assistant message) ⇒ pending.
+  assert.match(messageSource, /const pending = !result && \(isStreaming \|\| toolsPending\);/);
+  assert.match(messageSource, /aborted=\{!result && !pending\}/);
   assert.match(messageSource, /t\("chat\.toolCancelled"\)/);
   // Aborted styling is neutral (text-dim marker, border token), distinct from the
   // green success border. The literal slate rgba that pinned this before was
@@ -44,4 +47,9 @@ test("interrupted tool calls render a cancelled marker instead of success stylin
   assert.match(messageSource, /aborted \? "var\(--text-dim\)"/);
   assert.match(messageSource, /t\("chat\.toolCancelled"\)[\s\S]{0,240}solid var\(--border\)/);
   assert.doesNotMatch(messageSource, /chat\.toolCancelled"\)[\s\S]{0,240}(success|--accent)/);
+  // Upstream's pending-state coverage: a still-running tool shows "running", not success,
+  // and the parent re-renders the row only when that flag flips.
+  assert.match(messageSource, /t\("chat\.toolRunning"\)/);
+  assert.match(messageSource, /prev\.toolsPending === next\.toolsPending/);
+  assert.match(chatSource, /toolsPending=\{agentRunning && idx > lastUserIdx\}/);
 });

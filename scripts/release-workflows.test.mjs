@@ -104,14 +104,18 @@ test("the signed release workflow is manual-only", async () => {
   assert.doesNotMatch(release, /\bpush:/);
 });
 
-test("the same-version overwrite re-release is explicit, not a default", async () => {
-  // 0.8.7 的发版口径是同号覆盖重发：release.yml 必须显式设 PI_OVERWRITE_RELEASE=1，
-  // verify 脚本据此跳过「必须比最新 Release 新」。两处必须同时存在——只改一侧
-  // 要么发版必红（verify 拦下同号），要么闸门永久失效（没人记得它是重发口径）。
+test("the same-version overwrite re-release is opt-in at dispatch time, not a default", async () => {
+  // 普通发版不设 PI_OVERWRITE_RELEASE：release.yml 里不能写死 "1"，否则 verify 的
+  // 「必须比最新 Release 新」闸门永久失效。同号覆盖重发要靠手动 dispatch 时显式设
+  // PI_OVERWRITE_RELEASE=1；verify 仍要认得这个开关（另一侧不能删）。
   const release = await readText(join(root, ".github", "workflows", "release.yml"), "utf8");
-  assert.match(release, /PI_OVERWRITE_RELEASE: "1"/, "release.yml must set the overwrite flag for this fork's re-release flow");
+  assert.doesNotMatch(
+    release,
+    /PI_OVERWRITE_RELEASE/,
+    "release.yml must not hardcode the overwrite flag; set it on a manual dispatch instead",
+  );
   const verify = await readText(join(root, "scripts", "verify-release-components.mjs"), "utf8");
-  assert.match(verify, /PI_OVERWRITE_RELEASE === "1"/, "verify must honor the flag");
+  assert.match(verify, /PI_OVERWRITE_RELEASE === "1"/, "verify must honor the flag when a re-release opts in");
   // 默认路径不能松：未设开关时同号仍然报错（普通发版 tag 已存在，tauri-action 会 already_exists）。
   assert.match(verify, /!overwriteRelease\s*\n\s*&& remote\["pi-agent-desktop"\]/);
 });
@@ -130,7 +134,7 @@ test("npm test covers every test directory, recursively", async () => {
   // fork-owned tests under components/desktop/.
   const pkg = JSON.parse(await readText(join(root, "package.json"), "utf8"));
   assert.doesNotMatch(pkg.scripts.test, /'[^']*\.test\.mjs'/, "Windows cmd passes single quotes literally, silently running zero tests");
-  for (const dir of ["app", "bin", "lib", "scripts", "components", "hooks", "relay", "relay-shell"]) {
+  for (const dir of ["app", "bin", "lib", "scripts", "components", "hooks", "relay", "relay-shell", "telemetry-server"]) {
     assert.match(
       pkg.scripts.test,
       new RegExp(`${dir}/\\*\\*/\\*\\.test\\.mjs`),
@@ -146,11 +150,11 @@ test("no test file is left out of npm test", async () => {
     .split("\n")
     .filter(Boolean);
 
-  const covered = tracked.filter((file) => /^(app|bin|lib|scripts|components|hooks|relay|relay-shell|public)\//.test(file));
+  const covered = tracked.filter((file) => /^(app|bin|lib|scripts|components|hooks|relay|relay-shell|telemetry-server|public)\//.test(file));
   assert.deepEqual(
     tracked.filter((file) => !covered.includes(file)),
     [],
-    "a .test.mjs file lives outside app/, bin/, lib/, scripts/, components/, hooks/, relay/, relay-shell/ and public/ — extend npm test",
+    "a .test.mjs file lives outside app/, bin/, lib/, scripts/, components/, hooks/, relay/, relay-shell/, telemetry-server/ and public/ — extend npm test",
   );
 });
 

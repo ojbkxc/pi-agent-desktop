@@ -1743,6 +1743,17 @@ html.dark .conversation-navigator-preview {
   font-size: var(--fs-small);
 }
 
+/* The lines a file link pointed at (`app.ts:42`, `:10-20`), ported from
+   upstream #1821. The gutter's own background is inline, so its mark is a bar,
+   not a tint. */
+.file-source-line.is-link-target {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.file-source-line.is-link-target > :first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 
 
 
@@ -6000,6 +6011,20 @@ html.dark {
   color: color-mix(in srgb, var(--text) 88%, var(--text-muted));
 }
 
+/* Mixed-direction text (#1895): each bidi paragraph takes its first strong
+   character, including after a hard break; MarkdownBody marks lists, quotes and
+   tables dir="auto" and keeps code, math and bare URLs LTR isolates. */
+.markdown-bidi :is(p, h1, h2, h3, h4, h5, h6, li, th, td):not([dir]) {
+  unicode-bidi: plaintext;
+  text-align: start;
+}
+/* Text order is local, but alignment follows the marker or column.
+   Chromium only accepts the prefixed value. */
+.markdown-bidi :is(li, li > p, th, td):not([dir]) {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+
 .markdown-body h6 {
   font-weight: var(--fw-semibold);
   margin: 18px 0 8px;
@@ -6009,11 +6034,13 @@ html.dark {
   color: color-mix(in srgb, var(--text) 88%, var(--text-muted));
 }
 .markdown-body ul, .markdown-body ol {
-  padding-left: 24px;
+  /* Logical sides (#1895): reset the physical one globals.css sets first. */
+  padding-left: 0;
+  padding-inline-start: 24px;
   margin: 6px 0 10px;
   list-style-position: outside;
 }
-.markdown-body li { margin: 4px 0; padding-left: 3px; }
+.markdown-body li { margin: 4px 0; padding-left: 0; padding-inline-start: 3px; }
 .markdown-body li > ul, .markdown-body li > ol {
   margin: 4px 0;
 }
@@ -6094,19 +6121,22 @@ html.dark {
 }
 .markdown-body .contains-task-list {
   padding-left: 0;
+  padding-inline-start: 0;
   list-style: none;
 }
 .markdown-body .task-list-item {
   display: block;
   position: relative;
-  padding-left: 25px;
+  padding-left: 0;
+  padding-inline-start: 25px;
 }
 .markdown-body .task-list-item::marker { content: ""; }
 .markdown-body .task-list-item > input[type="checkbox"],
 .markdown-body .task-list-item > p:first-child > input[type="checkbox"]:first-child {
   appearance: none;
   position: absolute;
-  left: 0;
+  left: auto;
+  inset-inline-start: 0;
   top: 0.35em;
   width: 14px;
   height: 14px;
@@ -6134,8 +6164,11 @@ html.dark {
 .markdown-body blockquote {
   margin: 8px 0;
   padding: 8px 12px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 34%, var(--border));
-  border-radius: 2px 8px 8px 2px;
+  border-left: 0;
+  border-inline-start: 2px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+  border-radius: 8px;
+  border-start-start-radius: 2px;
+  border-end-start-radius: 2px;
   background: color-mix(in srgb, var(--surface) 48%, transparent);
   color: color-mix(in srgb, var(--text) 82%, var(--text-muted));
 }
@@ -6161,7 +6194,7 @@ html.dark {
   border: 0;
   border-bottom: var(--hairline) solid var(--separator);
   padding: 6px 10px;
-  text-align: left;
+  text-align: start;
   vertical-align: top;
   /* `anywhere` (not `break-word`) also shrinks min-content sizing: without it
      one column of long unbreakable tokens (paths, identifiers) claims its full
@@ -16857,3 +16890,63 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 .thinking-refusal-action:hover { background: var(--bg-hover); }
 .thinking-refusal-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+
+/* Terminals (components/TerminalHost.tsx, TerminalDock.tsx): each lives in a
+   .terminal-host that moves between the .terminal-slot of the right panel and
+   the one of the dock below the chat. */
+.terminal-slot { flex: 1 1 0; min-height: 0; overflow: hidden; }
+.terminal-host { width: 100%; height: 100%; }
+.terminal-slot[hidden], .terminal-host[hidden], .terminal-dock[hidden] { display: none; }
+.center-content {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+/* The caps repeat lib/panel-layout.ts, for a column that shrinks without a
+   window resize. min-height wins, so a very short column keeps a usable dock. */
+.terminal-dock {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: var(--terminal-dock-height, 280px);
+  min-height: 140px;
+  max-height: calc(100% - 240px);
+  border-top: var(--hairline) solid var(--separator);
+  background: var(--surface);
+  overflow: hidden;
+}
+.terminal-dock-bar {
+  display: flex;
+  flex: 0 0 38px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+}
+.terminal-dock-bar > .file-workbench-icon-button { flex-shrink: 0; }
+/* In the dock the tab row carries the menu, so the shell needs no header row. */
+.terminal-panel.is-headerless { grid-template-rows: auto minmax(0, 1fr); }
+.terminal-menu-trigger[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+/* The shared side handle, laid on its side over the dock's top border. */
+.terminal-dock-resize-handle {
+  z-index: 3;
+  flex: 0 0 12px;
+  width: auto;
+  height: 12px;
+  margin: -6px 0;
+  cursor: row-resize;
+}
+.terminal-dock-resize-handle::after {
+  top: 6px;
+  right: 0;
+  bottom: auto;
+  left: 0;
+  width: auto;
+  height: 1px;
+}
+/* The file panel toggle follows: the first of the two does the pushing. */
+.terminal-toggle ~ .main-file-toggle { margin-left: 0; }

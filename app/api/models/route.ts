@@ -1,7 +1,8 @@
 import { existsSync } from "fs";
 import { stat } from "fs/promises";
-import { resolve } from "path";
+import { join, resolve } from "path";
 import { createAgentSessionServices, getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAppModelRuntime } from "@/lib/app-model-runtime";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
   loadModelsWithCache,
@@ -38,6 +39,7 @@ async function loadModels(cwd: string): Promise<ModelsData> {
     agentDir,
     // llama.cpp is registered by an inline factory, not a file extension; the
     // picker needs its models like the session and auth routes have them.
+    modelRuntime: await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
     resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
     ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
   });

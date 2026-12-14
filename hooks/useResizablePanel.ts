@@ -30,6 +30,13 @@ interface UseResizablePanelOptions {
   growthDirection: "left" | "right" | "up" | "down";
   maxWidth: number;
   minWidth: number;
+  /**
+   * Upstream's TerminalDock 用 `false` 表达「窗口强制的尺寸不得写回」。
+   * 本 hook 的提交规则对所有面板一律如此（见 resolvePanelWidthCommit：
+   * 只有用户拖拽 / 键盘 / 复位才持久化），所以两种取值行为相同；
+   * 选项保留只为承接调用方的意图与类型。
+   */
+  persistClamp?: boolean;
   storageKey: string;
   widthRef: MutableRefObject<number>;
 }
