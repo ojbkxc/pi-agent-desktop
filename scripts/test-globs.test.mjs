@@ -10,7 +10,7 @@ import { join, relative } from "node:path";
 import test from "node:test";
 
 const root = process.cwd();
-const TEST_ROOTS = ["app", "bin", "lib", "scripts", "components", "hooks", "relay", "relay-shell", "public"];
+const TEST_ROOTS = ["app", "bin", "lib", "scripts", "components", "hooks", "relay", "relay-shell", "telemetry-server", "public"];
 /** Directories that hold generated output or fixtures, never test sources. */
 const SKIP = new Set(["node_modules", ".next", ".git", "demo", "src-tauri", "desktop", "assets", "Casks", "docs"]);
 

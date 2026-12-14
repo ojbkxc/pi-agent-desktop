@@ -102,7 +102,20 @@ export async function checkSessionRowOpensWithoutPrefetch(page, { id, rowTitle, 
   };
   page.on("request", record);
   try {
-    const row = page.getByRole("treeitem").filter({ hasText: rowTitle });
+    const row = page.getByRole("treeitem").filter({ hasText: rowTitle }).first();
+    if (!(await row.isVisible().catch(() => false))) {
+      // A project group lists at most MAX_VISIBLE_PROJECT_SESSIONS rows before
+      // its "Show N more" button. This check is about the hover prefetch, not
+      // about where the row sits in the group, so expand the groups first.
+      // (The archived toggle shares the class; expanding it would open a
+      // different list, so leave it alone.)
+      const showMore = page.locator(".sidebar-project-tree-show-more:not(.sidebar-chats-archived-toggle)");
+      for (const button of await showMore.all()) {
+        if (await button.isVisible().catch(() => false)) {
+          await button.click({ timeout: 2000 }).catch(() => {});
+        }
+      }
+    }
     await row.hover();
     const afterHover = requests.length;
     await row.click();
