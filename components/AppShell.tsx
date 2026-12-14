@@ -757,7 +757,12 @@ export function AppShell() {
       if (!inside) setActiveTopPanel(null);
     };
     const handleEscape = (event: KeyboardEvent) => {
-      closeTopLayerOnEscape(event, () => setActiveTopPanel(null));
+      closeTopLayerOnEscape(event, () => {
+        setActiveTopPanel(null);
+        if (activeTopPanel === "branches") {
+          topMoreRef.current?.querySelector<HTMLButtonElement>(".app-topbar-more-trigger")?.focus();
+        }
+      });
     };
 
     document.addEventListener("mousedown", handlePointerDown);

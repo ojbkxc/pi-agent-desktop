@@ -191,116 +191,113 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
       ? (labelEntry as { message: { role: string } }).message.role
       : null;
 
+  const RowContent = onSelect ? "button" : "div";
+
   return (
     <div>
       {/* This node row */}
-      <div
-        className="branch-tree-row"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          height: 24,
-          cursor: onSelect ? "pointer" : "default",
-        }}
-        onClick={onSelect ? () => onSelect(rep.entry.id) : undefined}
-      >
-        {/* Indent guide lines */}
-        {parentLines.map((hasLine, i) => (
-          <div key={i} style={{ width: 16, flexShrink: 0, position: "relative", height: "100%", alignSelf: "stretch" }}>
-            {hasLine && (
-              <div style={{
-                position: "absolute",
-                left: 7,
-                top: 0,
-                bottom: 0,
-                width: 1,
-                background: "var(--border)",
-              }} />
-            )}
-          </div>
-        ))}
+      <div className="branch-tree-row">
+        <RowContent
+          className="branch-tree-select"
+          type={onSelect ? "button" : undefined}
+          aria-current={isActive || undefined}
+          onClick={onSelect ? () => onSelect(rep.entry.id) : undefined}
+        >
+          {/* Indent guide lines */}
+          {parentLines.map((hasLine, i) => (
+            <span aria-hidden="true" key={i} style={{ width: 16, flexShrink: 0, position: "relative", height: "100%", alignSelf: "stretch" }}>
+              {hasLine && (
+                <span style={{
+                  position: "absolute",
+                  left: 7,
+                  top: 0,
+                  bottom: 0,
+                  width: 1,
+                  background: "var(--border)",
+                }} />
+              )}
+            </span>
+          ))}
 
-        {/* Branch connector */}
-        <div style={{ width: 16, flexShrink: 0, position: "relative", height: "100%", alignSelf: "stretch" }}>
-          {/* vertical line up (to parent) */}
-          <div style={{
-            position: "absolute",
-            left: 7,
-            top: 0,
-            bottom: isLast ? "50%" : 0,
-            width: 1,
-            background: "var(--border)",
+          {/* Branch connector */}
+          <span aria-hidden="true" style={{ width: 16, flexShrink: 0, position: "relative", height: "100%", alignSelf: "stretch" }}>
+            {/* vertical line up (to parent) */}
+            <span style={{
+              position: "absolute",
+              left: 7,
+              top: 0,
+              bottom: isLast ? "50%" : 0,
+              width: 1,
+              background: "var(--border)",
+            }} />
+            {/* horizontal line to node */}
+            <span style={{
+              position: "absolute",
+              left: 7,
+              top: "50%",
+              width: 9,
+              height: 1,
+              background: "var(--border)",
+            }} />
+          </span>
+
+          {/* Node dot */}
+          <span aria-hidden="true" style={{
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            flexShrink: 0,
+            background: isActive ? "var(--accent)" : isOnPath ? "var(--text-muted)" : "var(--border)",
+            border: isActive ? "none" : "1px solid var(--text-dim)",
+            marginRight: 6,
+            transition: "background var(--dur-fast) var(--ease-native)",
           }} />
-          {/* horizontal line to node */}
-          <div style={{
-            position: "absolute",
-            left: 7,
-            top: "50%",
-            width: 9,
-            height: 1,
-            background: "var(--border)",
-          }} />
-        </div>
 
-        {/* Node dot */}
-        <div style={{
-          width: 7,
-          height: 7,
-          borderRadius: "50%",
-          flexShrink: 0,
-          background: isActive ? "var(--accent)" : isOnPath ? "var(--text-muted)" : "var(--border)",
-          border: isActive ? "none" : "1px solid var(--text-dim)",
-          marginRight: 6,
-          transition: "background var(--dur-fast) var(--ease-native)",
-        }} />
+          {/* Role badge */}
+          {role && (
+            <span aria-hidden="true" style={{
+              fontSize: "var(--fs-micro)",
+              fontFamily: "var(--font-mono)",
+              color: role === "user" ? "var(--accent)" : "var(--text-dim)",
+              background: role === "user" ? "var(--accent-soft, var(--user-bg))" : "var(--bg-hover)",
+              border: `1px solid ${role === "user" ? "var(--accent-border, var(--border))" : "var(--border)"}`,
+              borderRadius: "var(--radius-xs)",
+              padding: "0 4px",
+              marginRight: 5,
+              flexShrink: 0,
+              lineHeight: "16px",
+            }}>
+              {role === "user" ? "U" : "A"}
+            </span>
+          )}
 
-        {/* Role badge */}
-        {role && (
+          {/* Skipped indicator */}
+          {skipped > 0 && (
+            <span aria-hidden="true" style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", marginRight: 5, flexShrink: 0 }}>
+              +{skipped}
+            </span>
+          )}
+
+          {/* Label */}
           <span style={{
             fontSize: "var(--fs-micro)",
-            fontFamily: "var(--font-mono)",
-            color: role === "user" ? "var(--accent)" : "var(--text-dim)",
-            background: role === "user" ? "var(--accent-soft, var(--user-bg))" : "var(--bg-hover)",
-            border: `1px solid ${role === "user" ? "var(--accent-border, var(--border))" : "var(--border)"}`,
-            borderRadius: "var(--radius-xs)",
-            padding: "0 4px",
-            marginRight: 5,
-            flexShrink: 0,
-            lineHeight: "16px",
+            color: isActive ? "var(--text)" : isOnPath ? "var(--text-muted)" : "var(--text-dim)",
+            fontWeight: isActive ? 500 : 400,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            flex: 1,
+            minWidth: 0,
           }}>
-            {role === "user" ? "U" : "A"}
+            {label}
           </span>
-        )}
-
-        {/* Skipped indicator */}
-        {skipped > 0 && (
-          <span style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", marginRight: 5, flexShrink: 0 }}>
-            +{skipped}
-          </span>
-        )}
-
-        {/* Label */}
-        <span style={{
-          fontSize: "var(--fs-micro)",
-          color: isActive ? "var(--text)" : isOnPath ? "var(--text-muted)" : "var(--text-dim)",
-          fontWeight: isActive ? 500 : 400,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
-          flex: 1,
-          minWidth: 0,
-        }}>
-          {label}
-        </span>
+        </RowContent>
         {summary && !isOnPath && summary.targetId !== rep.entry.id && (
           <button
             type="button"
             className="branch-summary-action"
             title={t("i18n.branchSummarizeHint")}
-            onClick={(event) => {
-              event.stopPropagation();
-              summary.open(rep.entry.id);
-            }}
+            onClick={() => summary.open(rep.entry.id)}
           >
             {t("i18n.branchSummarizeAction")}
           </button>
@@ -335,6 +332,11 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
   const [openInternal, setOpenInternal] = useState(false);
   const open = openProp !== undefined ? openProp : openInternal;
   const btnRef = useRef<HTMLButtonElement>(null);
+  const focusExternalDropdown = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel || !hideInlineButton) return;
+    // The More menu item disappears on open, so its focus cannot lead into the list.
+    (panel.querySelector<HTMLButtonElement>("button.branch-tree-select") ?? panel).focus();
+  }, [hideInlineButton]);
   const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number; width: number } | null>(null);
 
   useEffect(() => {
@@ -432,13 +434,13 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
           onMouseLeave={(e) => { e.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
            title={t("i18n.branches")}
            aria-label={t("i18n.branches")}
-          aria-pressed={open}
+          aria-expanded={open}
         >
           {branchIcon}
            {!compact && <span>{t("i18n.branches")}</span>}
         </button>
         {open && dropdownPos && (
-          <div className="native-popover app-menu branch-menu" style={{
+          <div ref={focusExternalDropdown} tabIndex={hideInlineButton ? -1 : undefined} className="native-popover app-menu branch-menu" style={{
             position: "fixed",
             top: dropdownPos.top,
             left: dropdownPos.left,
@@ -479,6 +481,7 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
       {/* Header toggle */}
       <button
         onClick={() => setOpenInternal((v) => !v)}
+        aria-expanded={open}
         style={{
           display: "flex",
           alignItems: "center",

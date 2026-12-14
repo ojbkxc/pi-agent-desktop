@@ -22,7 +22,7 @@ test("顶栏两层浮层的 Esc 通过共用 helper 标记 handled", () => {
     "顶栏浮层的 Esc handler 必须 preventDefault 后再关闭",
   );
   assert.match(source, /closeTopLayerOnEscape\(event, \(\) => setTopMoreOpen\(false\)\)/);
-  assert.match(source, /closeTopLayerOnEscape\(event, \(\) => setActiveTopPanel\(null\)\)/);
+  assert.match(source, /closeTopLayerOnEscape\(event, \(\) => \{\s*setActiveTopPanel\(null\);[\s\S]*?activeTopPanel === "branches"[\s\S]*?\.app-topbar-more-trigger"\)\?\.focus\(\)/);
   // 回归哨兵：旧的「只改 state、不标 handled」写法不得回来。
   assert.doesNotMatch(source, /if \(event\.key === "Escape" && !isImeComposing\(event\)\) set[A-Za-z]+\(/);
 });

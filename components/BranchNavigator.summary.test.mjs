@@ -19,6 +19,15 @@ test("a plain click stays a plain switch; the summarized switch is its own actio
   assert.match(themeSource, /@media \(hover: none\) \{\s*\.branch-summary-action \{ opacity: 1; \}/);
 });
 
+test("the plain switch is a native keyboard action and stays separate from summary", () => {
+  assert.match(navigatorSource, /const RowContent = onSelect \? "button" : "div";/);
+  assert.match(navigatorSource, /<RowContent[\s\S]*?aria-current=\{isActive \|\| undefined\}[\s\S]*?<\/RowContent>\s*\{summary &&/);
+  assert.match(navigatorSource, /const selectBranch = locked \? undefined : handleSelect;/);
+  assert.match(navigatorSource, /className="branch-summary-action"[\s\S]*?onClick=\{\(\) => summary.open\(rep.entry.id\)\}/);
+  assert.match(navigatorSource, /panel.querySelector<HTMLButtonElement>\("button.branch-tree-select"\) \?\? panel/);
+  assert.match(themeSource, /button\.branch-tree-select:focus-visible \{\s*outline:/);
+});
+
 test("the summary runs server-first, can be stopped, and holds the composer", () => {
   assert.match(branchSummarySource, /type: "navigate_tree",\s*targetId: leafId,\s*summarize: true,/);
   assert.match(branchSummarySource, /sendAgentCommand\(sid, \{ type: "abort_branch_summary" \}\)/);

@@ -8585,6 +8585,29 @@ span.linenumber {
   }
 }
 
+/* Keep plain and summarized switching as sibling controls. */
+.branch-tree-row,
+.branch-tree-select {
+  display: flex;
+  align-items: center;
+  height: 24px;
+}
+.branch-tree-select {
+  flex: 1;
+  min-width: 0;
+}
+.branch-menu button.branch-tree-select {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+.branch-menu button.branch-tree-select:focus-visible {
+  outline: 2px solid var(--menu-focus-ring);
+  outline-offset: -2px;
+}
+
 /* ---- Branch navigator: summarized switch -------------------------------------
    Rows of other branches offer "Summarize & switch" next to the plain click. It
    appears on hover (always on touch, where there is no hover) so browsing the
@@ -8605,6 +8628,7 @@ span.linenumber {
   transition: opacity var(--dur-fast);
 }
 .branch-tree-row:hover .branch-summary-action,
+.branch-tree-select:focus-visible + .branch-summary-action,
 .branch-summary-action:focus-visible {
   opacity: 1;
 }
