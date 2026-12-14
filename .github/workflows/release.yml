@@ -162,13 +162,16 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.8.7 (fork)
+            ## Pi Agent Desktop 0.8.8 (fork)
 
             ### 更新内容
 
-            - 输入框下方的输出速度（TPS）现在与 DeepSeek Harness 完全同一口径：改成**会话累计**（所有已完成步的 `Σoutput / ΣdecodeMs`），而不是只算当前这一轮。此前两边数字不同，就是因为 dsh 的读数被历史轮次摊平、而这里只反映当轮。
-            - 修掉一个真缺陷：每轮开始/重连都会走的 `snapshot` 把累计统计清掉了，导致累计退化成单轮——这正是「数字一直对不上」的直接原因。
-            - 没有 usage 的轮次（被取消、provider 不报）不再改动分母，避免把平均值稀释。
+            - **吸收上游 abcwyc/pi-agent-desktop 0.9.4**（197 个提交）：pi SDK 1.5.2 → 1.10.0（codemode、命令传输、会话目录适配）。
+            - 新增**底部终端 dock**：聊天区下方的终端面板，入口在顶栏与标签菜单。
+            - 新增**遥测与隐私设置**（设置页新增分节，可随时关闭）。
+            - 代码围栏与文件查看器支持全部 Prism 语言（含 Verilog/VHDL），文件语言按扩展名在客户端识别。
+            - 上游 2026-12 安全健康检查修复（open_path 白名单、drift 注册表、调度锁等）。
+            - fork 特性全部保留：Agent Teams、只验密码登录、模型测试 key 回退、团队模型自动切换、outage 恢复、后台任务、常驻会话等。
 
             > 直接覆盖安装即可；配置、会话与任务记录在 `~/.pi/agent/`，不受影响。
           releaseDraft: true
