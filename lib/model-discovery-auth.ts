@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { createAppModelRuntime } from "./app-model-runtime";
 
 export interface ModelDiscoveryAuth {

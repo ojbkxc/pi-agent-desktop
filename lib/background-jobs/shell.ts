@@ -16,18 +16,25 @@
  * 兜底不是静默降级：`degraded` 与 `reason` 会带出去，`runtime.ts` 打一行 warn，
  * 用户才知道为什么 `$?`、管道、`&&` 这些 bash 语法在他们的命令里可能不成立。
  */
-import { getPowerShellConfig, getShellConfig } from "@earendil-works/pi-coding-agent";
+import { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR } from "@earendil-works/pi-coding-agent";
 import { detectBashPath } from "../windows-bash-fallback";
+
+/** SDK 的 `SHELL_COMMAND_ENV_VAR`：`env` 传输下命令所在的变量名（`PI_BASH_COMMAND`）。 */
+export { SHELL_COMMAND_ENV_VAR };
 
 export interface JobShell {
   shell: string;
   args: string[];
   /**
-   * `stdin`：命令要从标准输入喂进去（SDK 对旧版 WSL 的 `bash.exe` 用 `-s`）。
-   * 忽略它会让这类环境里的 job 起来就等一个不会到来的脚本，永远 running。
-   * `argv`（或缺失）= 命令已经在 `args` 里。
+   * 命令怎么交给 shell：
+   * - `arg`（或缺失）：命令拼在 `args` 末尾；
+   * - `stdin`：命令从标准输入喂进去（SDK 对旧版 WSL 的 `bash.exe` 用 `-s`）。
+   *   忽略它会让这类环境里的 job 起来就等一个不会到来的脚本，永远 running；
+   * - `env`：pi 1.8 起 Windows 上 Git Bash 等 `bash.exe` 的传输方式——`args` 里
+   *   自带一段 runner，命令必须放进 `SHELL_COMMAND_ENV_VAR` 才会被 eval；
+   *   照旧拼到 `args` 会让 runner 报 "the command was not passed in PI_BASH_COMMAND"。
    */
-  commandTransport?: "argv" | "stdin";
+  commandTransport?: "argv" | "stdin" | "env";
 }
 
 export interface JobShellResolution extends JobShell {

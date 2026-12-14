@@ -16,7 +16,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { childProcessEnvironment } from "../project-command-env";
-import { resolveJobShell } from "./shell";
+import { resolveJobShell, SHELL_COMMAND_ENV_VAR, type JobShell } from "./shell";
 import {
   appendOutput,
   createOutputFile,
@@ -129,6 +129,26 @@ export function killProcessTree(pid: number): void {
   }
 }
 
+/**
+ * 把 `resolveJobShell()` 的结果展开成 spawn 的实参与环境。
+ *
+ * pi 1.8 起 Windows 上 Git Bash 等 `bash.exe` 用 `commandTransport: "env"`：
+ * `args` 里自带一段 runner，命令必须放进 `SHELL_COMMAND_ENV_VAR`
+ * （`PI_BASH_COMMAND`）才会被 eval；照旧把命令拼到 `args` 会让 runner 报
+ * "the command was not passed in PI_BASH_COMMAND"，job 起来即失败。
+ * `argv`/`stdin` 保持原行为（命令拼在 `args` 末尾；`stdin` 另写管道）。
+ * 环境一律经 `childProcessEnvironment()` 剥离宿主运行时变量。
+ */
+export function jobSpawnSpec(shell: JobShell, command: string): { args: string[]; env: NodeJS.ProcessEnv } {
+  if (shell.commandTransport === "env") {
+    return {
+      args: [...shell.args],
+      env: childProcessEnvironment({ [SHELL_COMMAND_ENV_VAR]: command }),
+    };
+  }
+  return { args: [...shell.args, command], env: childProcessEnvironment() };
+}
+
 export function startBackgroundJob(request: StartJobRequest): StartJobResult {
   const command = request.command?.trim();
   if (!command) throw new BackgroundJobError("validation", "command must not be empty");
@@ -146,7 +166,9 @@ export function startBackgroundJob(request: StartJobRequest): StartJobResult {
 
   let child: ChildProcess;
   try {
-    child = spawn(shell.shell, [...shell.args, command], {
+    // env / argv / stdin 三种命令传输都在这里展开（见 jobSpawnSpec）。
+    const spawnSpec = jobSpawnSpec(shell, command);
+    child = spawn(shell.shell, spawnSpec.args, {
       cwd: request.cwd,
       // 进程组：stop 时能连子孙一起杀（与 SDK 前台 bash 同策略）。
       detached: process.platform !== "win32",
@@ -159,7 +181,7 @@ export function startBackgroundJob(request: StartJobRequest): StartJobResult {
       // 并可被会话与浏览器读回，desktop token 任何一个 `env` 就等于把
       // `/api/desktop/save` 的任意路径写权交出去。与 worktree / file-index / export
       // 三处子进程同一口径。
-      env: childProcessEnvironment(),
+      env: spawnSpec.env,
     });
   } catch (error) {
     // 输出文件已经建好，删掉它，别留孤儿文件。只清内存计数是不够的：这条路径上
