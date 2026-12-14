@@ -26,7 +26,8 @@ const logoutRoute = await jiti.import("./route.ts");
 
 const SECRET = "sk-ant-test-ab12cd34ef56gh78ij90kl12mn34";
 const params = (provider) => ({ params: Promise.resolve({ provider }) });
-const logout = (provider) => logoutRoute.POST(new Request("http://localhost/", { method: "POST" }), params(provider));
+// Host: a real server request always carries one; the fork's origin guard reads it.
+const logout = (provider) => logoutRoute.POST(new Request("http://localhost/", { method: "POST", headers: { Host: "localhost" } }), params(provider));
 const readAuth = async () => JSON.parse(await readFile(authPath, "utf8"));
 
 beforeEach(async () => {

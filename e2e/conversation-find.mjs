@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
+import { pinLocale } from "./helpers/locale.mjs";
 
 const out = "test-results/conversation-find";
 await mkdir(out, { recursive: true });
@@ -18,6 +19,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIG
 try {
   for (const theme of ["light", "dark"]) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await pinLocale(page);
     const errors = []; page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.evaluate((theme) => document.documentElement.classList.toggle("dark", theme === "dark"), theme);

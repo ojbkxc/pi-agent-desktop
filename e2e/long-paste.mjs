@@ -3,6 +3,7 @@ import { build } from "esbuild";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
+import { pinLocale } from "./helpers/locale.mjs";
 
 const out = "test-results/long-paste";
 await mkdir(out, { recursive: true });
@@ -18,6 +19,7 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}) });
 try {
   const page = await browser.newPage();
+  await pinLocale(page);
   const errors = []; page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}`);
   const composer = page.locator("textarea").first();

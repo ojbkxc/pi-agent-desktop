@@ -3,6 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
 import ts from "typescript";
+// The merged poll reads the reply through lib/agent-run-state; use the real
+// mapping so the harness pins it (a missing global would be swallowed by the
+// loop's catch and read as "still busy").
+import { readAgentRunActivity } from "../lib/agent-run-state.ts";
 
 // The two non-SSE settlement paths of useAgentSession: the fallback that
 // finishes a prompt whose terminal event never arrived (finishPromptWithoutStream)
@@ -142,6 +146,7 @@ function makeWaitHarness({ screenSession, fetchRunning = false }) {
   };
   const wait = waitForPromptSettlementSrc.runInNewContext({
     ...refs,
+    readAgentRunActivity,
     delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     syncLiveModel: () => { calls.synced += 1; },
     finishPromptWithoutStream: async (sid, runId) => { calls.settleArgs.push([sid, runId]); },

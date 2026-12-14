@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { pinLocale } from "./helpers/locale.mjs";
 import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
 
 // Real ChatWindow, session hook and Markdown rendering. Only incoming SSE is
@@ -61,10 +62,10 @@ try {
   browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
   for (const width of [1280, 390]) {
     page = await browser.newPage({ viewport: { width, height: 800 }, reducedMotion: "no-preference" });
+    await pinLocale(page);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
-      localStorage.setItem("pi-locale", "en");
       const NativeEventSource = window.EventSource;
       window.EventSource = class extends NativeEventSource {
         constructor(url, options) {

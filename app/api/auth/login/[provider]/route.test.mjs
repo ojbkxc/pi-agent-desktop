@@ -64,7 +64,8 @@ test("the login route refuses Google AI Ultra before any sign-in step", async ()
 });
 
 test("the logout route refuses it too, and the stored credential stays as it was", async () => {
-  const response = await logoutRoute.POST(new Request("http://localhost/", { method: "POST" }), params);
+  // Host: a real server request always carries one; the fork's origin guard reads it.
+  const response = await logoutRoute.POST(new Request("http://localhost/", { method: "POST", headers: { Host: "localhost" } }), params);
   assert.equal(response.status, 400);
   assert.equal(await readFile(authPath, "utf8"), stored);
 });

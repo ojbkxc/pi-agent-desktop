@@ -1934,7 +1934,6 @@ pre, code {
 }
 
 .app-sidebar {
-  background: var(--bg-panel) !important;
   background: var(--canvas-background) !important;
   border-right: var(--hairline) solid var(--separator) !important;
   /* No backdrop-filter: the sidebar paints an opaque background, so a blur

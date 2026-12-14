@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { pinLocale } from "./helpers/locale.mjs";
 import { openSettingsSection } from "./settings-navigation.mjs";
 
 const themes = ["light", "dark", "auto"];
@@ -51,6 +52,9 @@ export async function checkThemes({ browser, base }) {
   await mkdir(artifacts, { recursive: true });
   for (const width of [1440, 390, 320]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, locale: "en-US", colorScheme: "light", reducedMotion: "reduce" });
+    // The context's `locale` option does not pin the app's UI language (the i18n
+    // provider reads only the stored locale preference), so seed it here too.
+    await pinLocale(context);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));

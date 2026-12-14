@@ -837,9 +837,10 @@ export function createSubagentController(
           // upstream：扩展来源按包根作用域化（ext: 覆盖只作用于已配置的包）。
           ...subagentExtensionLoaderOptions({ ...profile, mcp: mcpEnabled }, configuredPackageRoots(childCwd, agentDir, settingsManager)),
           // 团队成员与普通会话加载同一批技能：额外接上 cc-haha 的用户级技能根。技能被 profile
-          // 关掉时（含极简档 lean）不传，避免绕过 noSkills 反而多加载（noSkills 本身由
-          // skillsBinding.loaderOptions 按 loadSkills 给出）。
+          // 关掉时（含极简档 lean）不传，避免绕过 noSkills 反而多加载（noSkills 的取值与
+          // skillsBinding.loaderOptions 同一判据；这里显式钉在装配点，SDK 1.10 仍按它收窄）。
           additionalSkillPaths: additionalForkSkillPaths(profile.loadSkills),
+          noSkills: !profile.loadSkills,
           ...skillsBinding.loaderOptions,
           ...(extensionFactories.length > 0
             || (memberBuiltins?.extensions.length ?? 0) > 0

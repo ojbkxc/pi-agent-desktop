@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pinLocale } from "./helpers/locale.mjs";
 
 // The one path every other feature hangs off, end to end with nothing mocked but the model:
 // a prompt goes in through the real API, pi runs it in this server, the reply streams over SSE
@@ -78,6 +79,9 @@ export async function checkSendReply(browser, base, { agentDir, cwd }) {
   assert.deepEqual(body.model, { provider: FAUX_PROVIDER, modelId: FAUX_MODEL }, "the session runs on the faux model");
 
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+  // The context's `locale` option does not pin the app's UI language (the i18n
+  // provider reads only the stored locale preference), so seed it here too.
+  await pinLocale(context);
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(30_000);
