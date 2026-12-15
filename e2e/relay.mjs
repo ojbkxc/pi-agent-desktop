@@ -177,9 +177,14 @@ try {
     step("reload reconnects with the stored device key, no new pairing");
 
     // A link from anywhere can open the shell with ?path=; it frames only app pages.
+    // A refused path falls back to "/", which lands on the dashboard without
+    // loading the frame; the app opens only after the explicit tap.
     await page.goto(`${entry}/__shell/?path=${encodeURIComponent("/api/relay")}`);
+    await page.locator("#screen-home").waitFor({ timeout: 30_000 });
+    assert.equal(await page.locator("#app-frame").getAttribute("src"), null, "?path=/api/… is not framed");
+    await page.locator("#home-open").click();
     await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
-    assert.equal(await page.locator("#app-frame").getAttribute("src"), "/", "?path=/api/… is not framed");
+    assert.equal(await page.locator("#app-frame").getAttribute("src"), "/", "?path=/api/… resolves to the app root");
     step("an outside ?path= frames only app pages");
 
     // A pairing link on an already paired phone must not silently replace the pairing.
