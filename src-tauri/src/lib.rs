@@ -645,7 +645,6 @@ fn login_shell_env() -> LoginShellEnv {
     parse_login_shell_env(&String::from_utf8_lossy(&stdout_bytes))
 }
 
-
 #[cfg(all(feature = "custom-protocol", windows))]
 fn login_shell_env() -> LoginShellEnv {
     // Windows GUI processes inherit the user's environment variables, so the

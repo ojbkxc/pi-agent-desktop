@@ -247,7 +247,21 @@ export function startBackgroundJob(request: StartJobRequest): StartJobResult {
     finish(id, "failed", { exitCode: null, signal: null, error: error.message });
   });
   child.once("exit", (exitCode, signal) => {
-    finish(id, statusFromExit(exitCode, signal), { exitCode, signal });
+    // `exit` 可能在 stdio 还没读干净时就触发（Linux 管道在并发负载下实测：命令
+    // 输出落盘为空、通知 tail 也会丢尾）。先等 `close`（stdout/stderr 全部关闭）
+    // 再结算；若后台子孙进程继承了管道让 `close` 迟迟不来，用短宽限兜底，保持
+    // 「命令已退出就结算」的原语义。
+    const settle = () => finish(id, statusFromExit(exitCode, signal), { exitCode, signal });
+    const onClose = () => settle();
+    const grace = setTimeout(() => {
+      child.off("close", onClose);
+      settle();
+    }, 250);
+    grace.unref?.();
+    child.once("close", () => {
+      clearTimeout(grace);
+      onClose();
+    });
   });
 
   return { job };
