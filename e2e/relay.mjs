@@ -14,6 +14,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, devices, webkit } from "playwright";
 import { createRelay } from "../relay/server.mjs";
+import { pinLocale } from "./helpers/locale.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const engines = process.argv.slice(2).length ? process.argv.slice(2) : ["chromium", "webkit"];
@@ -64,6 +65,7 @@ let piServer;
 let relay;
 let shellServer;
 let failed = false;
+let browser = null;
 let currentPage = null;
 let piLog = "";
 const consoleLines = [];
@@ -109,8 +111,9 @@ try {
 
   for (const engine of engines) {
     console.log(`[${engine}]`);
-    const browser = await (engine === "webkit" ? webkit : chromium).launch();
+    browser = await (engine === "webkit" ? webkit : chromium).launch();
     const context = await browser.newContext(engine === "webkit" ? { ...devices["iPhone 14"] } : { viewport: { width: 390, height: 844 }, isMobile: true });
+    await pinLocale(context);
     const page = await context.newPage();
     currentPage = page;
     page.on("console", (m) => consoleLines.push(`[${engine}] ${m.type()}: ${m.text()}`.slice(0, 240)));
@@ -136,7 +139,7 @@ try {
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     await page.locator("#home-open").click();
     const frame = page.frameLocator("#app-frame");
-    await frame.getByText("New Session").first().waitFor({ timeout: 60_000 });
+    await frame.getByText("How can I help?").first().waitFor({ timeout: 60_000 });
     const app = page.frames().find((f) => f !== page.mainFrame());
     assert.equal(await app.evaluate(() => Boolean(navigator.serviceWorker.controller)), true);
     step("the Pi app loaded through the encrypted tunnel");
@@ -170,12 +173,12 @@ try {
     // Reload lands on the dashboard again; the app one tap away, as on pairing.
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     await page.locator("#home-open").click();
-    await page.frameLocator("#app-frame").getByText("New Session").first().waitFor({ timeout: 60_000 });
+    await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
     step("reload reconnects with the stored device key, no new pairing");
 
     // A link from anywhere can open the shell with ?path=; it frames only app pages.
     await page.goto(`${entry}/__shell/?path=${encodeURIComponent("/api/relay")}`);
-    await page.frameLocator("#app-frame").getByText("New Session").first().waitFor({ timeout: 60_000 });
+    await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
     assert.equal(await page.locator("#app-frame").getAttribute("src"), "/", "?path=/api/… is not framed");
     step("an outside ?path= frames only app pages");
 
@@ -191,7 +194,7 @@ try {
     // full app stays one tap away.
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     await page.locator("#home-open").click();
-    await page.frameLocator("#app-frame").getByText("New Session").first().waitFor({ timeout: 60_000 });
+    await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
     step("a pairing link on a paired phone needs an explicit replace");
 
     // A page on another site posts a form to the entry host: the tunnel worker refuses it.
@@ -214,6 +217,7 @@ try {
     step("a removed phone is shut out");
 
     await browser.close();
+    browser = null;
   }
   console.log("PASS");
 } catch (error) {
@@ -230,6 +234,7 @@ try {
   console.error(consoleLines.slice(-25).join("\n"));
   console.error("Pi server log (tail):\n" + piLog.split("\n").slice(-15).join("\n"));
 } finally {
+  await browser?.close().catch(() => {});
   piServer?.kill();
   shellServer?.close();
   await relay?.close();
