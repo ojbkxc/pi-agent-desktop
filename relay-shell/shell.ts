@@ -258,6 +258,10 @@ navigator.serviceWorker?.addEventListener("message", (event) => {
 // ---- connection lifecycle ----
 
 let config: PhoneConfig | null = null;
+// The desktop rejected this phone's key (4001); the unpaired message must stay
+// on screen. startApp() resumes after connect() and would otherwise cover it
+// with the home/app screen.
+let unpaired = false;
 let retryMs = 1000;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let connecting = false;
@@ -298,6 +302,7 @@ async function connect(): Promise<void> {
 }
 
 function showUnpaired(): void {
+  unpaired = true;
   setStatus("offline", "this phone was removed");
   show("message", "This phone is no longer paired with your computer. Pair it again from Settings › Remote relay on the computer.");
 }
@@ -573,6 +578,7 @@ async function startApp(stored: StoredConfig): Promise<void> {
   $("status").hidden = false;
   await registerWorker();
   await connect();
+  if (unpaired) return;
   if (requestedPath === "/") {
     // Show the dashboard shell at once; its first fetch resolves as soon as the
     // tunnel is up (tunnelReady inside fetchAttention), and connect() refreshes
