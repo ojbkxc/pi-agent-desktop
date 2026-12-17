@@ -7,14 +7,15 @@
  * 可关闭。`replaceable: true` 允许用户用同名工具/命令的第三方扩展顶替。
  *
  * 接线到两处（都在 lib/rpc-manager.ts 与 lib/subagent-runtime.ts）：
- *   - **普通会话**：六个扩展全给（normal-session 分支）。
+ *   - **普通会话**：九个扩展全给（normal-session 分支）。
  *   - **团队成员（子会话）**：只给 pi-lsp 与 pi-team，且 pi-team **不带 controller** ——
  *     成员因此只有邮箱，派发在宿主层结构性抛错（见 lib/builtin-extensions.ts 的
  *     `createSubagentBuiltinExtensions`）。成员也**不给** pi-memory（注入会污染成员提示词，
- *     且成员没有设置页去管理条目）与 pi-tool-approval（成员没有可点确认的 UI）。
- *     chat-only 与 workspace chat 仍然一个都不给：团队工具会派发子会话，属于 agent
- *     委派能力，不应出现在聊天策略下；LSP 也只在真正的项目会话里才有意义；pi-purge 的
- *     `/purge` 命令在聊天策略下没有意义。
+ *     且成员没有设置页去管理条目）、pi-tool-approval 与 pi-desktop-control（成员没有可点
+ *     确认的 UI，桌面控制对无 UI 必须 fail-closed）。无人值守普通会话（`skipToolApproval`）
+ *     同样不挂 pi-tool-approval 与 pi-desktop-control。chat-only 与 workspace chat 仍然
+ *     一个都不给：团队工具会派发子会话，属于 agent 委派能力，不应出现在聊天策略下；LSP 也
+ *     只在真正的项目会话里才有意义；pi-purge 的 `/purge` 命令在聊天策略下没有意义。
  */
 import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
@@ -28,6 +29,7 @@ import { createMemoryStore } from "./memory/store";
 import { createToolApprovalExtension } from "./tool-approval/extension";
 import { createBackgroundJobsExtension } from "./background-jobs/extension";
 import { createPinnedSessionsExtension } from "./pinned-sessions/extension";
+import { createDesktopControlExtension } from "./desktop-control/extension";
 import { PI_EXTENSION_BUILTIN_NAMES } from "./pi-extension-names";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import type { SubagentController } from "./subagent-runtime";
@@ -62,6 +64,7 @@ const [
   TOOL_APPROVAL_BUILTIN_NAME,
   BACKGROUND_JOBS_BUILTIN_NAME,
   PINNED_SESSIONS_BUILTIN_NAME,
+  DESKTOP_CONTROL_BUILTIN_NAME,
 ] = PI_EXTENSION_BUILTIN_NAMES;
 
 function builtin(name: string, factory: (pi: ExtensionAPI) => void | Promise<void>): InlineExtension {
@@ -295,6 +298,15 @@ function pinnedSessionsBuiltin(): InlineExtension {
   return { ...pinnedExtension, name: PINNED_SESSIONS_BUILTIN_NAME, builtin: true, replaceable: true };
 }
 
+/**
+ * 桌面控制扩展：截图与鼠标键盘工具。**只给普通交互会话**——成员子会话、
+ * chat-only / lean 与无人值守无 UI 会话（skipToolApproval 标记）都不装配；
+ * 每次执行还重读设置，默认关闭，且输入类动作 fail-closed 等用户确认。
+ */
+function desktopControlBuiltin(): InlineExtension {
+  return builtin(DESKTOP_CONTROL_BUILTIN_NAME, createDesktopControlExtension());
+}
+
 export interface PiExtensionBuiltinsOptions {
   /** 既有 subagent controller；缺省（子 agent 被关闭）时团队桥降级为不可派发。 */
   subagentController?: SubagentController;
@@ -303,14 +315,14 @@ export interface PiExtensionBuiltinsOptions {
   /** 测试用：只想要某个扩展时传名字集合。 */
   include?: readonly string[];
   /**
-   * 无人值守运行（scheduled 定时任务 / autofix 修复会话）：不挂 pi-tool-approval ——
-   * 没人能点确认，挂住就是故障。扩展自身在无 UI 时也 fail-open，但那是兜底；
-   * 显式不装配才不会把确认框排进后台会话的事件流。
+   * 无人值守运行（scheduled 定时任务 / autofix 修复会话）：不挂 pi-tool-approval 与
+   * pi-desktop-control —— 没人能点确认，挂住就是故障；桌面控制对无 UI 会话更要
+   * fail-closed，显式不装配才不会把确认框排进后台会话的事件流。
    */
   skipToolApproval?: boolean;
 }
 
-/** 返回八个 `builtin:` 扩展，顺序与 PI_EXTENSION_BUILTIN_NAMES 一致。 */
+/** 返回九个 `builtin:` 扩展，顺序与 PI_EXTENSION_BUILTIN_NAMES 一致。 */
 export function createPiExtensionBuiltins(options: PiExtensionBuiltinsOptions = {}): InlineExtension[] {
   const include = options.include ? new Set(options.include) : undefined;
   const wants = (name: string) => !include || include.has(name);
@@ -325,6 +337,7 @@ export function createPiExtensionBuiltins(options: PiExtensionBuiltinsOptions = 
     ...(wants(TOOL_APPROVAL_BUILTIN_NAME) && !options.skipToolApproval ? [toolApprovalBuiltin()] : []),
     ...(wants(BACKGROUND_JOBS_BUILTIN_NAME) ? [backgroundJobsBuiltin()] : []),
     ...(wants(PINNED_SESSIONS_BUILTIN_NAME) ? [pinnedSessionsBuiltin()] : []),
+    ...(wants(DESKTOP_CONTROL_BUILTIN_NAME) && !options.skipToolApproval ? [desktopControlBuiltin()] : []),
   ];
 }
 

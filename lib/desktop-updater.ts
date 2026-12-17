@@ -5,6 +5,10 @@ export interface DesktopUpgradeProgress {
   downloadedBytes?: number;
   totalBytes?: number;
   targetVersion?: string;
+  /** Version currently running, when the updater reported it. */
+  currentVersion?: string;
+  /** Release notes shipped in the updater manifest, when present. */
+  notes?: string;
 }
 
 export interface DesktopUpgradeResult {
@@ -55,6 +59,17 @@ export async function installLatestDesktopRelease(
   const update = await check({ timeout: 30_000, ...(proxy ? { proxy } : {}) });
   if (!update) return { installed: false };
 
+  const versionInfo = {
+    targetVersion: update.version,
+    ...(typeof update.currentVersion === "string" && update.currentVersion
+      ? { currentVersion: update.currentVersion }
+      : {}),
+    ...(typeof update.body === "string" && update.body.trim() ? { notes: update.body } : {}),
+  };
+  // Report the found release before the download starts, so the startup gate
+  // can distinguish "no update / check failed" from a later download failure.
+  onProgress({ phase: "downloading", downloadedBytes: 0, ...versionInfo });
+
   let downloadedBytes = 0;
   let totalBytes: number | undefined;
   await update.downloadAndInstall((event) => {
@@ -64,7 +79,7 @@ export async function installLatestDesktopRelease(
         phase: "downloading",
         downloadedBytes,
         totalBytes,
-        targetVersion: update.version,
+        ...versionInfo,
       });
     } else if (event.event === "Progress") {
       downloadedBytes += event.data.chunkLength;
@@ -72,14 +87,14 @@ export async function installLatestDesktopRelease(
         phase: "downloading",
         downloadedBytes,
         totalBytes,
-        targetVersion: update.version,
+        ...versionInfo,
       });
     } else {
-      onProgress({ phase: "installing", targetVersion: update.version });
+      onProgress({ phase: "installing", ...versionInfo });
     }
   });
 
-  onProgress({ phase: "installing", targetVersion: update.version });
+  onProgress({ phase: "installing", ...versionInfo });
   await relaunch();
   return { installed: true, targetVersion: update.version };
 }

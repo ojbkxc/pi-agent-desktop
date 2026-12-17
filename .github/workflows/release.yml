@@ -162,11 +162,13 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.8.8 (fork)
+            ## Pi Agent Desktop 0.9.4 (fork)
 
             ### 更新内容
 
-            - **吸收上游 abcwyc/pi-agent-desktop 0.9.4**（197 个提交）：pi SDK 1.5.2 → 1.10.0（codemode、命令传输、会话目录适配）。
+            - **新增核心桌面控制**（移植自 Opensky）：`desktop_screenshot` 屏幕截图，以及 `desktop_click` / `desktop_move` / `desktop_scroll` / `desktop_type` / `desktop_key` 鼠标键盘控制；默认关闭，在 设置 › 桌面控制 开启，敏感操作需用户确认。
+            - **新增启动强制更新检查**：桌面端启动时检查签名更新，发现新版本会自动下载、安装并重启，检查失败时不影响正常启动。
+            - 吸收上游 abcwyc/pi-agent-desktop 0.9.4（197 个提交）：pi SDK 1.5.2 → 1.10.0（codemode、命令传输、会话目录适配）。
             - 新增**底部终端 dock**：聊天区下方的终端面板，入口在顶栏与标签菜单。
             - 新增**遥测与隐私设置**（设置页新增分节，可随时关闭）。
             - 代码围栏与文件查看器支持全部 Prism 语言（含 Verilog/VHDL），文件语言按扩展名在客户端识别。

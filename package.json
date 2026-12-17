@@ -90,6 +90,7 @@
     "croner": "^10.0.1",
     "diagrammatic": "0.0.4",
     "js-yaml": "^5.4.2",
+    "koffi": "3.5.0",
     "lsp-mcp": "git+https://github.com/ojbkxc/lsp-mcp.git#main",
     "mammoth": "^1.12.0",
     "next": "16.4.6",

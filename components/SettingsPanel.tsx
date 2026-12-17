@@ -55,6 +55,7 @@ import { OutageSettings } from "./OutageSettings";
 import { PinnedSessionsSettings } from "./PinnedSessionsSettings";
 import { RelaySection } from "./RelaySection";
 import { TelemetrySettingsSection } from "./TelemetrySettingsSection";
+import { DesktopControlSettings } from "./DesktopControlSettings";
 import { ChatsSettingsSection } from "./ChatsSettingsSection";
 import { CompactionSettingsSection } from "./CompactionSettingsSection";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -419,6 +420,8 @@ function GeneralSettings({
           <NetworkProxySection />
 
           <TelemetrySettingsSection />
+
+          <DesktopControlSettings />
 
           {/* 三个 fork 分节各自自带 <section className="settings-general-section"> 与标题（含三语文案）。 */}
           <ToolApprovalSettings />

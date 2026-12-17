@@ -16973,3 +16973,5 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 /* The file panel toggle follows: the first of the two does the pushing. */
 .terminal-toggle ~ .main-file-toggle { margin-left: 0; }
+/* Startup update gate: the arrow glyph inside its 44px brand tile. */
+.startup-update-brand { font-size: 20px; }
