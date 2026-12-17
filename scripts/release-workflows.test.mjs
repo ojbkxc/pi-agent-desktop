@@ -345,6 +345,18 @@ test("desktop staging ships the Amazon Bedrock SDK the file tracer cannot see", 
   assert.match(prepareSource, /https-proxy-agent/);
 });
 
+test("desktop staging keeps koffi external and ships its platform native package", async () => {
+  const prepareSource = await readText(new URL("./prepare-desktop.mjs", import.meta.url), "utf8");
+  const nextConfig = await readText(new URL("../next.config.ts", import.meta.url), "utf8");
+  // webpack cannot parse koffi's .node binding; the server bundle must leave it
+  // to Node (serverExternalPackages) instead of inlining it.
+  assert.match(nextConfig, /serverExternalPackages:\s*\[[\s\S]*?"koffi"/);
+  // koffi loads @koromix/koffi-<platform> through an optional dependency the
+  // tracer cannot follow, so packaging stages the resolved closure itself.
+  assert.match(prepareSource, /node_modules", "koffi", "package\.json"\)/);
+  assert.match(prepareSource, /specifiers: \["koffi"\]/);
+});
+
 test("the Tauri crates stay on the npm packages' major/minor", async () => {
   // `tauri build` aborts six minutes into every platform of a signed release
   // with "Found version mismatched Tauri packages" when a `tauri-plugin-*`

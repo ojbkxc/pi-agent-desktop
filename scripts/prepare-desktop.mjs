@@ -294,6 +294,17 @@ async function assembleServer() {
     stagedNodeModulesDir,
   });
 
+  // koffi（桌面控制 FFI）在运行时按平台 require 可选依赖
+  // `@koromix/koffi-<platform>-<arch>` 里的 .node 原生绑定。Next 的 tracer
+  // 跟不进可选依赖，standalone 里只会剩 koffi 本身；把解析闭包一并 stage，
+  // 否则打包版的桌面截图/输入工具会在创建 FFI 时失败。
+  await stageResolvedClosure({
+    importer: join(rootDir, "node_modules", "koffi", "package.json"),
+    specifiers: ["koffi"],
+    sourceRoot: rootDir,
+    stagedNodeModulesDir,
+  });
+
   await copyFile(
     join(rootDir, "desktop", "server-launcher.cjs"),
     join(serverResourcesDir, "desktop-server.cjs"),
