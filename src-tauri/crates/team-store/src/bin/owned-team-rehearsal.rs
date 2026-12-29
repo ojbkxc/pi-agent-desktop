@@ -17,6 +17,7 @@ use team_domain::{
 };
 use team_store::{
     actor::{ReceiptError, Writer},
+    reader::inspect,
     Genesis, StoreError, TeamStore,
 };
 
@@ -293,7 +294,11 @@ fn run_database(path: &Path, fixture: &Fixture, expected: Team) -> Result<Value,
     if observed != expected {
         return Err(Failure::EvidenceMismatch);
     }
-    let projection = project_team(&observed).map_err(|_| Failure::EvidenceMismatch)?;
+    drop(reopened);
+    let projection = inspect(path, &fixture.genesis).map_err(|_| Failure::EvidenceMismatch)?;
+    if projection != project_team(&expected).map_err(|_| Failure::EvidenceMismatch)? {
+        return Err(Failure::EvidenceMismatch);
+    }
     let projection_json =
         encode_projection_json(&projection).map_err(|_| Failure::EvidenceMismatch)?;
     let projection_json: Value =

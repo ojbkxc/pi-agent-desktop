@@ -1,0 +1,155 @@
+/** Read-only, platform-local dependency evidence. Not a legal opinion, SBOM,
+ * license classifier, installed-byte integrity check, or packaging command. */
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createIndependentInventory } from "./independent-release-inventory.mjs";
+
+const project = fileURLToPath(new URL("../", import.meta.url));
+const cargoManifests = ["src-tauri/Cargo.toml", "src-tauri/crates/team-domain/Cargo.toml", "src-tauri/crates/team-store/Cargo.toml"];
+const identity = /^[A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*$/;
+const version = /^[A-Za-z0-9.+-]{1,100}$/;
+const licenseText = /^[A-Za-z0-9. +()_:-]{1,300}$/;
+const noticeName = /^(?:licen[cs]e|notice|copying|copyright|third[-_ ]party[-_ ](?:notices|licenses))(?:$|[-_. ].*)/i;
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const relativeSafe = (s) => typeof s === "string" && identity.test(s) && !s.split("/").some(p => p === "." || p === "..");
+const declaration = (s) => typeof s === "string" && licenseText.test(s) ? s : null;
+const digest = (b) => createHash("sha256").update(b).digest("hex");
+function within(root, path) {
+  if (!relativeSafe(path)) throw new Error("invalid relative path");
+  const candidate = resolve(root, path);
+  if (!candidate.startsWith(root + sep) || realpathSync(candidate) !== candidate) throw new Error("redirected path");
+  return candidate;
+}
+function bytes(root, path) {
+  const file = within(root, path);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size === 0 || stat.size > 8 * 1024 * 1024) throw new Error("not a bounded regular file");
+  return readFileSync(file);
+}
+function hashFile(root, path) {
+  try { const buffer = bytes(root, path); return { path, bytes: buffer.length, sha256: digest(buffer) }; }
+  catch { return { path, status: "missing-or-unreadable" }; }
+}
+function evidence(root, additional = []) {
+  // Only top-level conventional license/NOTICE names, and a manifest-declared
+  // relative license-file. Never walk arbitrary runtime or user directories.
+  const names = new Set(additional.filter(relativeSafe));
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (entry.isFile() && relativeSafe(entry.name) && noticeName.test(entry.name)) names.add(entry.name);
+  }
+  return [...names].sort(compare).map(name => hashFile(root, name));
+}
+function manifestLicense(manifest) {
+  const field = key => new RegExp(`^${key} = "([^"\\n\\r]+)"$`, "m").exec(manifest)?.[1];
+  return { name: field("name"), version: field("version"), license: declaration(field("license")), licenseFile: field("license-file") };
+}
+function npmEvidence(root, lock) {
+  const direct = lock.packages[""];
+  let installedRoot;
+  try { installedRoot = realpathSync(resolve(root, "node_modules")); } catch { /* lock-only */ }
+  return Object.entries(lock.packages).filter(([path]) => path).sort(([a], [b]) => compare(a, b)).map(([path, pkg]) => {
+    if (!relativeSafe(path) || !path.startsWith("node_modules/") || !version.test(pkg.version)) throw new Error("invalid npm lock identity");
+    const name = path.split("node_modules/").at(-1);
+    const rootEntry = path === `node_modules/${name}`;
+    const relationship = rootEntry && Object.hasOwn(direct.dependencies || {}, name) ? "direct-runtime"
+      : rootEntry && Object.hasOwn(direct.devDependencies || {}, name) ? "direct-development"
+      : rootEntry && Object.hasOwn(direct.optionalDependencies || {}, name) ? "direct-optional" : "transitive";
+    const row = { packagePath: path, name, version: pkg.version, relationship, devOnly: pkg.dev === true,
+      optional: pkg.optional === true, lockLicense: declaration(pkg.license), installed: "not-observed", installedLicense: null, notices: [] };
+    if (!installedRoot) return row;
+    try {
+      const dir = within(installedRoot, path.slice("node_modules/".length));
+      const meta = JSON.parse(bytes(dir, "package.json"));
+      if (meta.name !== (pkg.name || name) || meta.version !== pkg.version) return { ...row, installed: "identity-mismatch" };
+      return { ...row, installed: "matched-identity", installedLicense: declaration(meta.license), notices: evidence(dir, [typeof meta.license === "string" ? /^SEE LICENSE IN (.+)$/i.exec(meta.license)?.[1] : null]) };
+    } catch { return row; }
+  });
+}
+function cargoEntries(lock) {
+  return lock.split(/^\[\[package\]\]\s*$/m).slice(1).map(block => {
+    const field = key => new RegExp(`^${key} = "([^"\\r\\n]+)"$`, "m").exec(block)?.[1];
+    const name = field("name"), ver = field("version"), source = field("source");
+    if (!relativeSafe(name) || name.includes("/") || !version.test(ver)) throw new Error("invalid crate identity");
+    const dependencies = /^dependencies = \[\n([\s\S]*?)^\]/m.exec(block)?.[1] || "";
+    // Cargo.lock lists ambiguous dependencies as \"name version (source)\".
+    const refs = [...dependencies.matchAll(/^ "([^"\r\n]+)",?$/gm)].map(m => m[1].split(" ").slice(0, 2).join(" "));
+    return { name, version: ver, source: source === "registry+https://github.com/rust-lang/crates.io-index" ? "crates.io" : source ? "other-source" : "workspace", refs };
+  });
+}
+function cargoEvidence(root, cargoHome) {
+  let registryRoots = [];
+  try {
+    const base = realpathSync(resolve(cargoHome, "registry/src"));
+    registryRoots = readdirSync(base).filter(n => /^index\.crates\.io-[a-f0-9]+$/.test(n)).sort(compare).flatMap(n => {
+      try { return [within(base, n)]; } catch { return []; }
+    });
+  } catch { /* absent local registry */ }
+  return cargoManifests.map(path => {
+    const lockPath = path.replace("Cargo.toml", "Cargo.lock");
+    const entries = cargoEntries(bytes(root, lockPath).toString("utf8"));
+    const rootMeta = manifestLicense(bytes(root, path).toString("utf8"));
+    const refs = entries.find(e => e.source === "workspace" && e.name === rootMeta.name && e.version === rootMeta.version)?.refs || [];
+    const rows = entries.map(({ name, version, source }) => {
+      const row = { name, version, source, relationship: name === rootMeta.name && source === "workspace" ? "root" :
+        refs.includes(name) || refs.includes(`${name} ${version}`) ? "direct" : "transitive", localSource: "not-observed", license: null, notices: [] };
+      if (source === "workspace") {
+        const manifest = cargoManifests.find(p => {
+          const meta = manifestLicense(bytes(root, p).toString("utf8"));
+          return meta.name === name && meta.version === version;
+        });
+        if (!manifest) return row;
+        const meta = manifestLicense(bytes(root, manifest).toString("utf8"));
+        return { ...row, localSource: "matched-identity", license: meta.license, notices: [hashFile(root, "LICENSE")] };
+      }
+      if (source !== "crates.io") return row;
+      const matches = [];
+      for (const registry of registryRoots) {
+        try {
+          const dir = within(registry, `${name}-${version}`);
+          const meta = manifestLicense(bytes(dir, "Cargo.toml").toString("utf8"));
+          if (meta.name === name && meta.version === version) matches.push({ ...row, localSource: "matched-identity", license: meta.license,
+            notices: evidence(dir, [meta.licenseFile]) });
+        } catch { /* not fetched or unreadable */ }
+      }
+      return matches.length === 1 ? matches[0] : matches.length > 1 ? { ...row, localSource: "ambiguous-cache" } : row;
+    });
+    return { path: lockPath, packages: rows };
+  });
+}
+// Reviewed against prepare-desktop.mjs and committed notices, not a generated
+// bundle manifest. Missing mappings are explicit rather than guessed at.
+export const attribution = [
+  { component: "pi-web and adapted desktop tree", evidence: ["LICENSE"], staging: "root-license-not-explicitly-staged", gap: "retain upstream copyright and confirm independent modifications/desktop provenance" },
+  { component: "Kero palette/wash, streamdown, remend and Noto Sans Mono", evidence: ["public/THIRD_PARTY_NOTICES.txt", "public/licenses/noto-sans-mono-OFL.txt"], staging: "resources/server/public", gap: "verify correspondence to redistributed code and fonts" },
+  { component: "Catppuccin file icons", evidence: ["public/icons/catppuccin/LICENSE"], staging: "resources/server/public/icons/catppuccin", gap: "verify icons and other public/native artwork provenance" },
+  { component: "Opensky adapted logic and platform drivers", evidence: ["lib/desktop-control/NOTICE.md", "lib/desktop-control/platform/NOTICE.md"], staging: "notices-not-explicitly-staged", gap: "include notices in distribution; source snapshot identity still needs verification" },
+  { component: "testcase-playbook", evidence: ["builtin-skills/testcase-playbook/LICENSE"], staging: "resources/server/builtin-skills", gap: "confirm all skill assets" },
+  { component: "redteam optional skill", evidence: ["optional-skills/redteam/LICENSE", "optional-skills/redteam/NOTICE.md"], staging: "resources/server/optional-skills", gap: "audit referenced upstream and test material actually redistributed" },
+  { component: "owned team engine", evidence: [], staging: "server compiled and traced output", gap: "confirm team-engine historical origin and retained third-party notices" },
+  { component: "Node and bundled npm", evidence: [], staging: "resources/node or resources/Pi Agent Server.app", gap: "distribution runtime binary, npm package tree and bundled dependency license texts outside project lock" },
+  { component: "pi SDK and dynamically staged closure", evidence: [], staging: "resources/server/node_modules", gap: "trace exact emitted bundle, complete dist copies, deduped transitive closures and native/WASM assets; lock is not payload" },
+  { component: "desktop native binary and OS dependencies", evidence: [], staging: "platform-specific final installer", gap: "linked Rust crates, native libraries, installer and platform-specific assets require built-payload audit" },
+];
+export function createLicenseAudit({ root = project, cargoHome = process.env.CARGO_HOME || resolve(homedir(), ".cargo"), source = createIndependentInventory().source } = {}) {
+  root = realpathSync(root);
+  const npm = npmEvidence(root, JSON.parse(bytes(root, "package-lock.json")));
+  const cargo = cargoEvidence(root, cargoHome);
+  return {
+    schemaVersion: 1, source, platform: process.platform, architecture: process.arch,
+    evidenceScope: "locked-and-platform-local-source-identities-not-payload", releaseStatus: "blocked", licenseStatus: "unverified",
+    npm, cargo,
+    attribution: attribution.map(row => ({ ...row, evidence: row.evidence.map(path => hashFile(root, path)) })),
+    stagingRecipe: ["scripts/prepare-desktop.mjs", "scripts/stage-package.mjs", "scripts/sdk-bundle.mjs", "src-tauri/tauri.conf.json"].map(path => hashFile(root, path)),
+    requiredBeforeRelease: ["resolve-missing-or-mismatched-license-evidence", "review-actual-license-terms-and-distribution-obligations", "retain-attributions-in-final-platform-payload", "audit-built-payload-and-native-linked-closure", "verify-independent-brand-assets-and-rights"],
+  };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  if (process.argv.length !== 2) { console.error("License audit takes no paths or credential arguments"); process.exitCode = 1; }
+  else {
+    try { console.log(JSON.stringify(createLicenseAudit(), null, 2)); }
+    catch { console.error("License audit could not read the expected public source manifests"); process.exitCode = 1; }
+  }
+}

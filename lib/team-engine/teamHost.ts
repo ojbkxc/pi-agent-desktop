@@ -29,6 +29,8 @@ export interface MemberSpawnRequest {
 
 export interface MemberReviveRequest {
   sessionId: string;
+  teamName?: string;
+  agentName?: string;
   sessionFile?: string;
   name?: string;
   task?: string;
@@ -37,6 +39,9 @@ export interface MemberReviveRequest {
 
 export interface MemberRunHandle {
   sessionId: string;
+  /** Optional scope from the host start/revive request, not inferred from display names. */
+  teamName?: string;
+  agentName?: string;
   sessionFile?: string;
   status: MemberRunStatus;
   result?: string;

@@ -707,3 +707,105 @@ test("duplicate approval delivery 409 shows receipt reason, not an editing confl
   assert.equal(h.current.approveError, "delivery uncertain");
   assert.equal(h.current.conflict, false);
 });
+
+const EDITS = { members: [{ id: "m1", agentType: "reviewer" }], tasks: [] };
+const OTHER = { ...PLAN, teamName: "other", planId: "p-other", incarnationId: "inc-other" };
+
+for (const transition of ["other", null, "ABA", "unmount"]) {
+  test(`pending A save stops later approval after ${transition}`, async (t) => {
+    const env = installDeferredEnv();
+    t.after(restoreEnv);
+    const h = mount(useTeamPlan, "demo", 0);
+    h.flush();
+    env.pending[0].resolve(mkResponse(200, { plan: PLAN }));
+    await flush();
+    const old = h.current.saveAndApprove(EDITS, PLAN);
+    assert.equal(env.calls[1].init.method, "PATCH");
+    if (transition === "unmount") h.unmount();
+    else {
+      h.setArgs(transition === "ABA" ? "other" : transition);
+      assert.equal(h.current.plan, null, "no stale render");
+      assert.equal(h.current.busy, false);
+      h.flush();
+      if (transition === "ABA") {
+        h.setArgs("demo");
+        h.flush();
+        env.pending.at(-1).resolve(mkResponse(200, { plan: PLAN }));
+        await flush();
+      } else if (transition === "other") {
+        env.pending.at(-1).resolve(mkResponse(200, { plan: OTHER }));
+        await flush();
+      }
+    }
+    const renders = h.renders;
+    env.pending[1].resolve(mkResponse(200, { plan: { ...PLAN, revision: 4 } }));
+    assert.equal((await old).ok, false);
+    assert.equal(env.calls.filter(c => c.init?.method === "POST").length, 0);
+    assert.equal(h.renders, renders, "old response does not change state");
+    if (transition === "other") assert.equal(h.current.plan.teamName, "other");
+    if (transition === "ABA") assert.equal(h.current.plan.revision, 3);
+  });
+}
+
+test("late A POST cannot reset B busy, receipt, error or mutation", async (t) => {
+  const env = installDeferredEnv();
+  t.after(restoreEnv);
+  const h = mount(useTeamPlan, "demo", 0);
+  h.flush();
+  env.pending[0].resolve(mkResponse(200, { plan: PLAN }));
+  await flush();
+  const a = h.current.approve(PLAN);
+  h.setArgs("other"); h.flush();
+  env.pending[2].resolve(mkResponse(200, { plan: OTHER }));
+  await flush();
+  const b = h.current.approve(OTHER);
+  env.pending[1].resolve(mkResponse(200, { ok: true, requestId: "desktop-approve-p-1-r3", approvalDelivery: "delivered", plan: { ...PLAN, revision: 4 } }));
+  assert.equal((await a).ok, false);
+  assert.equal(h.current.plan.teamName, "other");
+  assert.equal(h.current.delivered, null);
+  assert.equal(h.current.busy, true);
+  assert.equal((await h.current.approve(OTHER)).ok, false, "B mutation remains guarded");
+  env.pending[3].resolve(mkResponse(200, { ok: true, requestId: "desktop-approve-p-other-r3", approvalDelivery: "delivered" }));
+  assert.equal((await b).ok, true);
+  assert.deepEqual(h.current.delivered, { teamName: "other", planId: "p-other", sessionId: "s-lead", incarnationId: "inc-other", revision: 3 });
+});
+
+test("stale review or wrong PATCH receipt cannot send approval", async (t) => {
+  const env = installDeferredEnv();
+  t.after(restoreEnv);
+  const h = mount(useTeamPlan, "demo", 0);
+  h.flush();
+  env.pending[0].resolve(mkResponse(200, { plan: PLAN }));
+  await flush();
+  assert.equal((await h.current.saveAndApprove(EDITS, {...PLAN, revision: 2})).ok, false);
+  assert.equal((await h.current.approve({...PLAN, incarnationId: "old"})).ok, false);
+  assert.equal(env.calls.length, 1);
+  const pending = h.current.saveAndApprove(EDITS, PLAN);
+  env.pending[1].resolve(mkResponse(200, { plan: {...PLAN, incarnationId: "new", revision: 4} }));
+  assert.equal((await pending).ok, false);
+  assert.equal(h.current.conflict, true);
+  assert.equal(env.calls.filter(c => c.init?.method === "POST").length, 0);
+  assert.equal(h.current.plan.incarnationId, PLAN.incarnationId);
+});
+
+test("wrong approval receipt is not delivered; explicit reload clears conflict only after read", async (t) => {
+  const env = installDeferredEnv();
+  t.after(restoreEnv);
+  const h = mount(useTeamPlan, "demo", 0);
+  h.flush();
+  env.pending[0].resolve(mkResponse(200, { plan: PLAN }));
+  await flush();
+  const approval = h.current.approve(PLAN);
+  env.pending[1].resolve(mkResponse(200, { ok: true, requestId: "wrong", approvalDelivery: "unknown" }));
+  assert.equal((await approval).ok, false);
+  assert.equal(h.current.delivered, null);
+  const save = h.current.save(EDITS, PLAN);
+  env.pending[2].resolve(mkResponse(409, { error: "conflict" }));
+  assert.equal((await save).ok, false);
+  h.current.refresh(); h.flush();
+  assert.equal(h.current.conflict, true);
+  env.pending.at(-1).resolve(mkResponse(200, { plan: { ...PLAN, revision: 4 } }));
+  await flush();
+  assert.equal(h.current.conflict, false);
+  assert.equal(h.current.plan.revision, 4);
+});

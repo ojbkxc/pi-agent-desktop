@@ -182,3 +182,35 @@ guarantee are claimed. The abandonment test deliberately drains before
 restart; it does not simulate a process kill. Subprocess regression tests compare
 both fixture transports and exercise input rejection, size limits, fixed error
 codes, no path acceptance, and real cleanup.
+
+## Explicit read-only snapshot prototype
+
+`team_store::reader::inspect(&path, &expected_genesis)` returns the actual
+`TeamExecutionSnapshotV1` from a new SQLite **READ_ONLY** connection, or a
+sanitized, serializable snake-case `InspectError`. It requires a caller-owned
+existing regular file and separately trusted expected team/incarnation/capacity.
+There is no default path, migration, live data search, writer, IPC or filesystem
+permission change. The synthetic rehearsal additionally compares this projection
+against the expected fixture.
+
+The reader uses a bounded deferred SQLite transaction (2s busy timeout), exact
+v1 schema checks, one genesis row, the same capped full authoritative event
+replay as the writer (including wire/identity/CAS/idempotency verification),
+128 MiB physical file cap, and the existing 8,192-event/16 MiB logical caps.
+Readers can overlap normal atomic rollback-journal commits and see only a
+consistent committed prefix. They neither modify the database nor set any
+on-disk PRAGMA. WAL header/mode is rejected rather than allowing SQLite's
+read-only mode to create WAL sidecars; immutable mode is deliberately not used.
+An unreadable/hot-journal/busy/corrupt store yields an error, not guessed empty
+state. A projection is durable evidence; it is not a live process probe.
+
+The API is not a hostile-path sandbox. Final symlinks are rejected and ordinary
+path replacement during inspection is checked by device/inode on Unix
+(best-effort creation time elsewhere). Callers must restrict paths to a trusted
+owned directory and must not independently change journaling mode or replace
+files while reading; adversarial path ABA, cross-process path substitution and
+malicious filesystems are not proven safe. No UI or native command accepts paths
+from users. Physical file bytes and mtime, WAL sidecar rejection, missing/wrong
+identity, malformed/extra schema, corrupt revision/command ID/oversize logs,
+Unix path replacement and atomic concurrent snapshots are covered in synthetic
+temporary database tests.

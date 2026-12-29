@@ -260,3 +260,58 @@ establish the external signer trust or the historical truth of quiescence,
 and `importAuthorized` remains false. Offline source re-verification, backup,
 destination selection and explicit user review/confirmation are still required
 before any future import.
+
+### Synthetic baseline registration rehearsal (no native replay or import)
+
+`lib/team-contract/baseline-rehearsal.ts` turns only a clean, verified staging
+report into a **synthetic fixture** registration-input draft for human review.
+The staging verifier registers successful baseline reports in a private
+in-process WeakMap after its final file checks, then freezes the complete
+report. The rehearsal can obtain the exact captured baseline and signer/freeze
+evidence identity from this provenance. A deserialized report, copied flags,
+mutable look-alike object, or signed but blocked assessment cannot establish that
+provenance. It is deliberately process-local, not a cryptographic token for
+transferring approval or proof of external signer authority.
+
+The caller must explicitly specify `mode: "synthetic-fixture-only"`, a
+`fixture-...` identifier, the independently pinned source team/incarnation
+and manifest digest matching the verified report, and a proposed synthetic
+target with initial revision 0 and capacity 1. Source identifiers must be
+`<fixtureId>-source-team` and `<fixtureId>-source-inc-<token>`; target
+identifiers must be `<fixtureId>:rehearsal-team` and
+`<fixtureId>:rehearsal-inc:<new-token>`. They cannot equal the source
+identity. No target path is accepted. Target identity freshness is only a
+synthetic proposal, not an allocation or database existence check.
+
+The draft preserves auditable source IDs and stable synthetic roster/task
+mappings. Dependencies are remapped and ordered topologically; duplicate IDs,
+unknown/cross-source dependencies, cycles and inventory bounds block the draft.
+Only v1 `register_task` command envelopes for individually synthetic tasks are
+generated. Their expected revisions start at zero and advance contiguously;
+command/task IDs are unique and every dependency is registered earlier in the
+proposed sequence. The existing strict TS event-wire codec checks each envelope.
+This is *registration input sequence validation*, not native aggregate replay,
+committed event creation, or persistence. It generates no Event, AdmitAttempt,
+delivery, host, result, acceptance, launch, approval or execution data.
+
+The current Rust RegisterTask command accepts only a task ID; worker-roster
+metadata and dependency edges are **not** enforced by that command and remain
+explicit unsupported-native metadata. We do not claim a complete migration
+or that these drafts alone preserve all original behavior. The report exposes
+these gaps, requires explicit user confirmation, and always has
+`importAuthorized: false` and `executionAuthorized: false`.
+
+`verifySyntheticBaselineRehearsal(report, request, candidate)` reconstructs
+the deterministic draft from the original verified report and compares the
+candidate's exact own-data shape. Missing/extra fields, altered command
+revision, wrong team/incarnation, duplicated commands, unknown IDs and
+fabricated replay success are rejected; the verifier never executes a
+getter/serializer on candidate properties or any command. Even a valid
+comparison is not consent to import. Real offline import, independent backup
+verification, destination allocation, native roster/dependency support and
+user approval remain separate future work.
+
+Tests use only synthetic staging metadata and ephemeral test signatures;
+`tests/fixtures/synthetic-baseline-rehearsal-v1.json` fixes the deterministic
+mapping. No owner dataset, actual session/store, task launch or target file
+is read or changed by the rehearsal.

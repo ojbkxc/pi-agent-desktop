@@ -33,6 +33,32 @@ export interface StagedMigrationReportV1 {
   importAuthorized: false;
 }
 
+
+/** In-memory provenance only. A serialized report or caller-constructed flags
+ * cannot stand in for a report returned by the actual staged verifier. Keep the
+ * trust details private and the successful report immutable. This is not a
+ * persisted authorization token, identity proof, or future importer API. */
+const verifiedBaselineReports = new WeakMap<StagedMigrationReportV1, { verifierId: string; evidenceId: string }>();
+
+function freezeReport(value: unknown): void {
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
+  for (const child of Object.values(value)) freezeReport(child);
+  Object.freeze(value);
+}
+
+export function getVerifiedStagedBaseline(report: unknown): {
+  source: LegacyCaptureV1;
+  baseline: NonNullable<LegacyMigrationReportV1["baseline"]>;
+  verifierId: string;
+  evidenceId: string;
+} | null {
+  if (typeof report !== "object" || report === null) return null;
+  const typed = report as StagedMigrationReportV1;
+  const proof = verifiedBaselineReports.get(typed);
+  if (!proof || !typed.assessment?.source || !typed.assessment.baseline) return null;
+  return structuredClone({ source: typed.assessment.source, baseline: typed.assessment.baseline, ...proof });
+}
+
 const fail = (code: string): never => { throw new StagedEvidenceError(code); };
 const hash = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
 const hexHash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
@@ -270,6 +296,10 @@ export async function assessStagedMigration(options: StagedMigrationOptions): Pr
     report.assessment = assessment;
     report.status = assessment.status;
     if (assessment.status === "blocked") report.blockers = ["migration_readiness_blocked"];
+    else {
+      freezeReport(report);
+      verifiedBaselineReports.set(report, { verifierId: verification.verifierId, evidenceId: verification.evidenceId });
+    }
   } catch (error) {
     report.blockers = [error instanceof StagedEvidenceError ? error.code : "staged_evidence_unavailable"];
   }

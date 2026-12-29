@@ -253,7 +253,7 @@ test("批量设模型：应用后回到占位项，选中同一个模型也能�
     "应用后重置 batchRef",
   );
   // 只在有可用模型时应用（空值 / unknown 占位一律忽略）。
-  assert.match(source, /if \(!isUsableModelRef\(ref\) \|\| selected\.length === 0\) return;/);
+  assert.match(source, /if \(!editable \|\| !isUsableModelRef\(ref\) \|\| selected\.length === 0\) return;/);
   // 勾选状态跟着成员表走：计划里删掉的成员 id 必须剔掉。
   assert.match(source, /const memberIdsKey = plan\.members\.map\(\(member\) => member\.id\)\.join\("\\u0000"\)/);
   assert.match(source, /setSelected\(\(current\) => \{\s*\n\s*const next = current\.filter\(\(id\) => ids\.has\(id\)\);/);

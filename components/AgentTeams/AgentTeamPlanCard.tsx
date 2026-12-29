@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
@@ -13,7 +13,7 @@ import {
   type PlanState,
   type TeamPlanView,
 } from "@/lib/agent-teams-plan";
-import { PlanEditor, type PlanMemberEditDraft, type PlanTaskEditDraft } from "./PlanEditor";
+import { PlanEditor, isUsableModelRef, type PlanMemberEditDraft, type PlanTaskEditDraft } from "./PlanEditor";
 
 /**
  * B3 计划卡（会话决策坞，composer 上方）——展示 + **可编辑** + 批准。
@@ -70,16 +70,49 @@ interface Props {
    * 批准指令已送达 lead。到达即收起弹框——否则要等 lead 跑完一整轮、再等一拍轮询，
    * 用户看到的就是「点了批准，好久才关」。
    */
-  delivered?: { planId: string; revision: number } | null;
+  delivered?: (Pick<ReviewedPlanIdentity, "planId" | "revision"> & Partial<ReviewedPlanIdentity>) | null;
   /** 点「停止」；停 lead 会话生成（由调用方接 abort，cc-haha stopGeneration 同款）。 */
   onStop?: () => void;
   /** 点「批准」；携带编辑器里待保存的改动（无改动为 null），由上层先保存再投递。 */
-  onApprove?: (edits: PlanEdits | null) => void;
+  onApprove?: (edits: PlanEdits | null, reviewed: ReviewedPlanIdentity) => void;
   /** 409 后重新载入。 */
   onReload?: () => void;
 }
 
 export type PlanEdits = { members: PlanMemberEditDraft[]; tasks: PlanTaskEditDraft[] };
+
+export type ReviewedPlanIdentity = Pick<TeamPlanView, "teamName" | "sessionId" | "planId" | "incarnationId" | "revision">;
+
+export function reviewedIdentity(plan: TeamPlanView): ReviewedPlanIdentity {
+  const { teamName, sessionId, planId, incarnationId, revision } = plan;
+  return { teamName, sessionId, planId, incarnationId, revision };
+}
+
+export interface PlanReviewBaseline {
+  plan: TeamPlanView;
+  defaultModelRef: string;
+}
+
+export function takePlanReviewBaseline(plan: TeamPlanView, defaultModelRef: string): PlanReviewBaseline {
+  return {
+    // Freeze by copying; a future cache mutation cannot rewrite the review.
+    plan: structuredClone(plan),
+    defaultModelRef: isUsableModelRef(defaultModelRef) ? defaultModelRef : "",
+  };
+}
+
+/** Same revision alone is not a guarantee that the reviewed scope is current. */
+export function isPlanReviewCurrent(baseline: PlanReviewBaseline, latest: TeamPlanView | null, defaultModelRef: string): boolean {
+  if (!latest) return false;
+  const prior = baseline.plan;
+  return (
+    JSON.stringify(reviewedIdentity(prior)) === JSON.stringify(reviewedIdentity(latest))
+    && prior.parentPlanId === latest.parentPlanId
+    && prior.state === latest.state
+    && JSON.stringify([prior.members, prior.tasks, prior.leaderRuntime]) === JSON.stringify([latest.members, latest.tasks, latest.leaderRuntime])
+    && baseline.defaultModelRef === (isUsableModelRef(defaultModelRef) ? defaultModelRef : "")
+  );
+}
 
 type TFn = (key: string, params?: TranslationParams) => string;
 
@@ -247,7 +280,11 @@ export function planModalView(
     saving?: boolean;
     saveError?: string | null;
     conflict?: boolean;
+    stale?: boolean;
+    editorKey?: number;
     onReload?: () => void;
+    canReload?: boolean;
+    onRefresh?: () => void;
     /** 传 true 才渲染可编辑区（需要 React hook，无 DOM 的纯视图测试默认不传）。 */
     editor?: boolean;
     /** 可编辑区有未保存改动（关闭时二次确认用；不再禁用批准）。 */
@@ -270,7 +307,7 @@ export function planModalView(
     /** 批准失败的原因（投递失败 / 409 等），由 useTeamPlan 记录。 */
     approveError?: string | null;
     /** 批准指令已送达 lead 的信号（`useTeamPlan` 的 `delivered`）：到达即收起弹框。 */
-    delivered?: { planId: string; revision: number } | null;
+    delivered?: (Pick<ReviewedPlanIdentity, "planId" | "revision"> & Partial<ReviewedPlanIdentity>) | null;
     /** 点「停止」（停 lead 会话生成）；缺省时停止按钮不出现。 */
     onStop?: () => void;
     /** 正在执行停止（按钮禁用并显示「正在停止…」）。 */
@@ -279,14 +316,14 @@ export function planModalView(
 ) {
   const review = derivePlanReview(plan);
   const approveDisabled =
-    isApproveDisabled(plan) || !isPlanApprovable(plan) || Boolean(options.busy);
+    isApproveDisabled(plan) || !isPlanApprovable(plan) || Boolean(options.busy || options.saving || options.stale || options.conflict);
   // cc-haha 同款口径：带 parentPlanId 的卡片（加入运行中团队的新增计划）才给停止按钮。
-  const canStop = Boolean(plan.parentPlanId) && Boolean(options.onStop);
+  const canStop = Boolean(plan.parentPlanId) && Boolean(options.onStop) && !options.stale && !options.conflict;
   // 三条关闭路径（遮罩 / Close / Esc）统一走 requestClose：dirty 时先进二次确认，
   // 不再静默卸载 PlanEditor 丢掉模型/负责人草稿（interaction.md P1）。没有可编辑
   // 区时 requestClose 就是 onClose 的同义词。
   const requestClose = options.onRequestClose ?? options.onClose;
-  const editable = options.editor === true && (plan.state === "draft" || plan.state === "review_pending");
+  const editable = options.editor === true && !options.stale && !options.conflict && !options.busy && !options.saving && (plan.state === "draft" || plan.state === "review_pending");
   // 启动失败的错误信息：空串/纯空白不渲染（plan.json 里可能留着 " "）。
   const launchError = plan.launch?.error?.trim() ? plan.launch.error : null;
   return (
@@ -334,16 +371,32 @@ export function planModalView(
           </p>
         ) : null}
 
+        {options.stale || options.conflict ? (
+          <div role="alert" data-testid="team-plan-conflict" style={S.alert}>
+            <p>{t("teams.plan.staleDraft")}</p>
+            {options.onReload ? (
+              <button type="button" style={S.ghost} data-testid="team-plan-reload-draft"
+                disabled={!options.canReload || options.busy || options.saving}
+                onClick={options.onReload}>{t("teams.plan.discardAndReload")}</button>
+            ) : null}
+            {!options.canReload && options.onRefresh ? (
+              <button type="button" style={S.ghost} data-testid="team-plan-refresh-latest"
+                disabled={options.busy || options.saving}
+                onClick={options.onRefresh}>{t("teams.plan.reload")}</button>
+            ) : null}
+          </div>
+        ) : null}
+
         {options.editor ? (
           <PlanEditor
+            key={options.editorKey}
             plan={plan}
             cwd={options.cwd ?? null}
           defaultModelRef={options.defaultModelRef ?? ""}
             editable={editable}
+            stale={Boolean(options.stale || options.conflict)}
             saving={options.saving ?? false}
             saveError={options.saveError ?? null}
-            conflict={options.conflict ?? false}
-            {...(options.onReload ? { onReload: options.onReload } : {})}
             {...(options.onDirtyChange ? { onDirtyChange: options.onDirtyChange } : {})}
             {...(options.onDraftChange ? { onDraftChange: options.onDraftChange } : {})}
           />
@@ -467,8 +520,26 @@ export function AgentTeamPlanCard({
 }: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [review, setReview] = useState<PlanReviewBaseline | null>(null);
+  const [editorKey, setEditorKey] = useState(0);
+  const [observedStale, setObservedStale] = useState(false);
+  const currentReview = review !== null && isPlanReviewCurrent(review, plan, defaultModelRef);
+  const stale = open && (observedStale || !currentReview || Boolean(error));
+  useEffect(() => {
+    if (open && (!currentReview || conflict)) setObservedStale(true);
+  }, [open, currentReview, conflict]);
   // 编辑器草稿 diff（null = 无改动）：点批准时随批准一起保存。
   const editsRef = useRef<PlanEdits | null>(null);
+  const onDraftChange = useCallback((edits: PlanEdits | null) => { editsRef.current = edits; }, []);
+  function beginReview(next: TeamPlanView): void {
+    editsRef.current = null;
+    setDirty(false);
+    setDiscardPrompt(false);
+    setObservedStale(false);
+    setReview(takePlanReviewBaseline(next, defaultModelRef));
+    setEditorKey((key) => key + 1);
+    setOpen(true);
+  }
   // 可编辑区有未保存改动：只用于关闭时二次确认，不再拦住批准。
   const [dirty, setDirty] = useState(false);
   // dirty 时点关闭 → 停在卡片里问「放弃未保存的修改？」（interaction.md P1）。
@@ -481,10 +552,8 @@ export function AgentTeamPlanCard({
   // 现在三条复位路径（见下面两个 effect）：planId 或 state 变化、弹框关闭、15s 兜底。
   const [stoppingPlanId, setStoppingPlanId] = useState<string | null>(null);
 
-  // 审批通过（state 变 launching）后卡片本就隐藏；这里顺手把 Modal 关掉，避免退场残留。
-  useEffect(() => {
-    if (!isPlanCardVisible(plan)) { setOpen(false); setDiscardPrompt(false); }
-  }, [plan]);
+  // External lifecycle/lineage changes keep the frozen review visible and
+  // disabled. Only an exact delivery receipt or explicit close discards it.
 
   /**
    * 批准指令**已送达 lead** ⇒ 立刻收起弹框。
@@ -499,11 +568,19 @@ export function AgentTeamPlanCard({
    * 收缩态也会把这句话显示出来。
    */
   useEffect(() => {
-    if (!delivered) return;
-    if (plan && delivered.planId !== plan.planId) return;
+    if (!delivered || !review) return;
+    if (
+      delivered.planId !== review.plan.planId
+      || delivered.incarnationId !== review.plan.incarnationId
+      || delivered.sessionId !== review.plan.sessionId
+      || delivered.teamName !== review.plan.teamName
+      || delivered.revision < review.plan.revision
+      || delivered.revision > review.plan.revision + 1
+    ) return;
     setOpen(false);
     setDiscardPrompt(false);
-  }, [delivered, plan]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new receipt closes a review
+  }, [delivered]);
 
   // 计划换了一条、或状态真的流转了 → 上次那次「停止」已经落地，复位进行态。
   // 依赖 planId/state 而不是 plan 对象：轮询每 2s 重新解析一份 JSON，对象身份不稳定。
@@ -525,6 +602,7 @@ export function AgentTeamPlanCard({
   useEffect(() => {
     if (!open) {
       setDirty(false);
+      setReview(null);
       setDiscardPrompt(false);
       setStoppingPlanId(null);
       editsRef.current = null;
@@ -563,7 +641,7 @@ export function AgentTeamPlanCard({
 
   // 无 plan 且拉取失败：不能再直接 return null 把错误吞掉——否则轮询失败时计划卡
   // 静默消失，用户不知道后台还在重试。给一条可见提示（teams.plan.loadFailed）。
-  if (!plan) {
+  if (!plan && !open) {
     if (!error) return null;
     return (
       <section
@@ -580,7 +658,17 @@ export function AgentTeamPlanCard({
     );
   }
 
-  if (!isPlanCardVisible(plan)) return null;
+  if (!open && !isPlanCardVisible(plan)) return null;
+  const visiblePlan = plan ?? review?.plan;
+  if (!visiblePlan) return null;
+  const canReload = Boolean(plan && isPlanCardVisible(plan) && !error && !conflict);
+  const approveReview = (): void => {
+    // Guard the handler as well as the button; no approval of a stale closure
+    // or a draft compared against a newly-polled plan.
+    if (!review || !isPlanReviewCurrent(review, plan, defaultModelRef) || stale || conflict || busy || saving || error) return;
+    if (!isPlanApprovable(review.plan) || isApproveDisabled(review.plan)) return;
+    onApprove?.(editsRef.current, reviewedIdentity(review.plan));
+  };
 
   return (
     <section
@@ -594,17 +682,17 @@ export function AgentTeamPlanCard({
         </span>
         <div style={S.text}>
           <span style={S.label}>{t("teams.plan.title")}</span>
-          <span style={S.name} title={plan.teamName}>
-            {plan.teamName}
+          <span style={S.name} title={visiblePlan.teamName}>
+            {visiblePlan.teamName}
           </span>
           <span style={S.meta} role="status">
-            <span style={{ ...S.badge, color: planStateToneColor(plan.state) }}>
-              {t(planStateLabelKey(plan.state))}
+            <span style={{ ...S.badge, color: planStateToneColor(visiblePlan.state) }}>
+              {t(planStateLabelKey(visiblePlan.state))}
             </span>
-            <span>{t("teams.plan.memberCount", { count: plan.members.length })}</span>
+            <span>{t("teams.plan.memberCount", { count: visiblePlan.members.length })}</span>
           </span>
         </div>
-        <button type="button" style={S.review} data-testid="team-plan-open" onClick={() => setOpen(true)}>
+        <button type="button" style={S.review} data-testid="team-plan-open" disabled={open} onClick={() => { if (!open && plan && isPlanCardVisible(plan)) beginReview(plan); }}>
           {t("teams.plan.review")}
         </button>
       </div>
@@ -622,16 +710,16 @@ export function AgentTeamPlanCard({
           {approveError}
         </p>
       ) : null}
-      {open && typeof document !== "undefined"
+      {open && review && typeof document !== "undefined"
         ? // Portal 到 body：卡片挂在 composer 上方的包装层里，那一层带
           // `overflow-y: auto`（ChatWindow 限高 45dvh/440px），fixed 遮罩会被它
           // 裁切——遮罩只盖住那条窄带、对话框被切掉大半。脱到 body 才与全屏
           // 对话框同层（--z-modal），遮罩覆盖全视口、弹框完整居中。
           createPortal(
-            planModalView(t, plan, {
+            planModalView(t, review.plan, {
               busy,
               // 批准携带编辑器 diff：上层先 PATCH 再用新 revision 投递。
-              onApprove: () => onApprove?.(editsRef.current),
+              onApprove: approveReview,
               onClose: () => setOpen(false),
               onRequestClose: requestClose,
               onDiscard: discardAndClose,
@@ -640,24 +728,33 @@ export function AgentTeamPlanCard({
               panelRef,
               editor: true,
               cwd,
-              defaultModelRef,
+              defaultModelRef: review.defaultModelRef,
+              editorKey,
+              stale,
               saving,
               saveError,
               conflict,
               dirty,
               approveError,
               onDirtyChange: setDirty,
-              onDraftChange: (edits) => { editsRef.current = edits; },
-              ...(onStop
+              onDraftChange,
+              ...(onStop && !stale && !conflict
                 ? {
                     onStop: () => {
-                      setStoppingPlanId(plan.planId);
+                      setStoppingPlanId(review.plan.planId);
                       onStop();
                     },
                   }
                 : {}),
-              stopping: stoppingPlanId === plan.planId,
-              ...(onReload ? { onReload } : {}),
+              stopping: stoppingPlanId === review.plan.planId,
+              canReload,
+              onRefresh: onReload,
+              onReload: () => {
+                // Discard is explicit. A 409 must first be cleared by a
+                // successful explicit refresh; never retry the old draft.
+                if (!canReload || !plan || busy || saving) return;
+                beginReview(plan);
+              },
             }),
             document.body,
           )

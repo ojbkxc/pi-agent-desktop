@@ -7,6 +7,18 @@ use std::{fmt, path::Path, time::Duration};
 use team_domain::wire::{decode_event_json, encode_event_json, WireError};
 use team_domain::{ApplyOutcome, Envelope, Event, Team};
 
+const GENESIS_SCHEMA: &str = "CREATE TABLE genesis (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                team_id TEXT NOT NULL,
+                incarnation_id TEXT NOT NULL,
+                capacity INTEGER NOT NULL CHECK (capacity > 0),
+                revision INTEGER NOT NULL CHECK (revision >= 0)
+             ) STRICT";
+const EVENTS_SCHEMA: &str = "CREATE TABLE accepted_events (
+                revision INTEGER PRIMARY KEY CHECK (revision > 0),
+                command_id TEXT NOT NULL UNIQUE,
+                payload TEXT NOT NULL
+             ) STRICT";
 const STORE_VERSION: i64 = 1;
 const APPLICATION_ID: i64 = 0x5049_5453; // PITS, distinguish unrelated databases
 pub const MAX_EVENTS: usize = 8_192;
@@ -132,20 +144,8 @@ impl TeamStore {
         options.open(path)?;
         let mut connection = connect(path)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "CREATE TABLE genesis (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                team_id TEXT NOT NULL,
-                incarnation_id TEXT NOT NULL,
-                capacity INTEGER NOT NULL CHECK (capacity > 0),
-                revision INTEGER NOT NULL CHECK (revision >= 0)
-             ) STRICT;
-             CREATE TABLE accepted_events (
-                revision INTEGER PRIMARY KEY CHECK (revision > 0),
-                command_id TEXT NOT NULL UNIQUE,
-                payload TEXT NOT NULL
-             ) STRICT;",
-        )?;
+        tx.execute_batch(GENESIS_SCHEMA)?;
+        tx.execute_batch(EVENTS_SCHEMA)?;
         tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         tx.pragma_update(None, "user_version", STORE_VERSION)?;
         tx.execute(
@@ -342,3 +342,6 @@ fn load_within(tx: &Transaction<'_>, expected: &Genesis) -> Result<(Team, usize)
 
 /// Isolated bounded writer actor; not connected to live desktop state.
 pub mod actor;
+
+/// Explicit, isolated read-only snapshot boundary. No application integration.
+pub mod reader;

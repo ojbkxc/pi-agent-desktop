@@ -113,3 +113,16 @@ test("clean source inventory is a read-only independent gate, never a release ac
   const { config } = workflow("independent-checks");
   assert.deepEqual(commandList(config.jobs["source-inputs"]), ["node scripts/independent-release-inventory.mjs"]);
 });
+
+test("license evidence uses locked public dependencies and publishes evidence only as a CI artifact", () => {
+  const { config } = workflow("independent-checks");
+  const job = config.jobs["license-evidence"];
+  assert.deepEqual(commandList(job), [
+    "npm ci --ignore-scripts",
+    "cargo fetch --manifest-path src-tauri/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
+    'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
+  ]);
+  assert.equal(job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, "independent-license-source-evidence");
+});

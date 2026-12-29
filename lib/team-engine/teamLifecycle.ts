@@ -145,11 +145,13 @@ export class TeamLifecycle {
     name: string,
     expected: number | undefined,
     mutate: (entry: MemberLifecycleEntry) => MemberLifecycleEntry,
+    shouldApply?: (entry: MemberLifecycleEntry) => boolean,
   ): Promise<MemberLifecycleEntry> {
     await this.#ensureLoaded();
     const current: MemberLifecycleEntry =
       this.#members.get(name) ?? { name, status: "idle", generation: 0, updatedAt: 0 };
     if (expected !== undefined && current.generation !== expected) return current;
+    if (shouldApply && !shouldApply(current)) return current;
     const next = mutate(current);
     next.generation = current.generation + 1;
     next.updatedAt = Date.now();
@@ -314,6 +316,8 @@ export class TeamLifecycle {
     try {
       handle = await this.#host.revive({
         sessionId: snapshot.sessionId,
+        teamName: this.#teamName,
+        agentName: name,
         sessionFile: snapshot.sessionFile,
         name,
         description: `复活成员 ${name}`,
@@ -335,48 +339,47 @@ export class TeamLifecycle {
     return entry;
   }
 
-  async onRunFinished(name: string, handle: MemberRunHandle): Promise<MemberLifecycleEntry> {
-    this.#clearTimer(name);
+  async onRunFinished(name: string, handle: MemberRunHandle, expectedGeneration?: number): Promise<MemberLifecycleEntry | undefined> {
+    // The caller resolved a session in this lifecycle, but it can be replaced
+    // while an async read is in flight. Apply only at the observed generation.
+    let applied = false;
     const threshold = getCircuitBreakerThreshold();
-    if (handle.status === "completed") {
-      const entry = await this.#apply(name, undefined, (current) => ({
-        ...current,
+    const entry = await this.#apply(name, expectedGeneration, (current) => {
+      applied = true;
+      this.#clearTimer(name);
+      const identity = {
         sessionId: handle.sessionId || current.sessionId,
         sessionFile: handle.sessionFile ?? current.sessionFile,
-        status: "idle",
-        lastError: undefined,
-        consecutiveFailures: 0,
-        circuitBroken: false,
-      }));
-      this.#armIdleTimer(name, entry.generation);
-      return entry;
-    }
-    if (handle.status === "failed") {
-      return this.#apply(name, undefined, (current) => {
+      };
+      if (handle.status === "completed") return {
+        ...current, ...identity, status: "idle", lastError: undefined,
+        consecutiveFailures: 0, circuitBroken: false,
+      };
+      if (handle.status === "failed") {
         const failures = (current.consecutiveFailures ?? 0) + 1;
         const tripped = threshold > 0 && failures >= threshold;
         return {
-          ...current,
-          sessionId: handle.sessionId || current.sessionId,
-          sessionFile: handle.sessionFile ?? current.sessionFile,
-          status: tripped ? "parked" : "idle",
-          ...(tripped ? { parkedAt: Date.now() } : {}),
+          ...current, ...identity, status: tripped ? "parked" : "idle",
+          ...(tripped ? { parkedAt: Date.now(), circuitBroken: true } : {}),
           consecutiveFailures: failures,
-          ...(tripped ? { circuitBroken: true } : {}),
           ...(handle.error ? { lastError: handle.error } : {}),
         };
-      });
+      }
+      return {
+        ...current, ...(handle.status === "aborted" ? identity : {}),
+        status: "idle", ...(handle.status === "aborted" && handle.error ? { lastError: handle.error } : {}),
+      };
+    }, expectedGeneration === undefined ? undefined : (current) =>
+      current.sessionId === handle.sessionId &&
+      current.status !== "aborted" &&
+      !(current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) &&
+      ["completed", "failed", "aborted"].includes(handle.status),
+    );
+    if (!applied) return undefined;
+    if (handle.status === "completed" || !["failed","aborted"].includes(handle.status)) {
+      this.#armIdleTimer(name, entry.generation);
     }
-    if (handle.status === "aborted") {
-      return this.#apply(name, undefined, (current) => ({
-        ...current,
-        sessionId: handle.sessionId || current.sessionId,
-        sessionFile: handle.sessionFile ?? current.sessionFile,
-        status: "idle",
-        ...(handle.error ? { lastError: handle.error } : {}),
-      }));
-    }
-    return this.markIdle(name);
+    return entry;
   }
 
   dispose(): void {

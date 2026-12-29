@@ -1447,7 +1447,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
 
   return (
     <div
-      className="chat-window chat-content relative flex h-full min-w-0 flex-col overflow-hidden"
+      className={`chat-window chat-content relative flex h-full min-w-0 flex-col overflow-hidden${isEmptyNew ? " chat-window--empty" : ""}`}
       data-session-busy={sessionBusy ? "true" : undefined}
       style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       onDragEnter={handleDragEnter}
@@ -2082,9 +2082,12 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             继续用 flexShrink: 0 + 限高滚动（计划卡自己也有 maxHeight，这里是双保险）。
             可见性判据同时接受「没有 plan 但读取出错」：卡片会渲染一条 loadFailed 提示，
             轮询失败时不再静默消失（之前 `isPlanCardVisible(null)` 恒 false，那条分支是死代码）。 */}
-        {(isPlanCardVisible(teamPlan.plan) || (!teamPlan.plan && Boolean(teamPlan.error))) && (
+        {(
           <div
             style={{
+              // Keep the card mounted so a remote plan disappearance cannot
+              // destroy the open portal's frozen review/draft.
+              display: isPlanCardVisible(teamPlan.plan) || (!teamPlan.plan && Boolean(teamPlan.error)) ? undefined : "none",
               width: "100%",
               padding: `0 ${CHAT_COLUMN_PADDING}px`,
               marginBottom: 8,
@@ -2112,7 +2115,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                 error={teamPlan.error}
                 approveError={teamPlan.approveError}
               delivered={teamPlan.delivered}
-                onApprove={(edits) => void teamPlan.saveAndApprove(edits)}
+                onApprove={(edits, reviewed) => void teamPlan.saveAndApprove(edits, reviewed)}
                 onReload={teamPlan.refresh}
                 onStop={() => void handleAbort()}
               />

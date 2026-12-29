@@ -1,0 +1,37 @@
+{
+  "fixtureId": "fixture-migration-v1",
+  "source": {
+    "teamId": "fixture-migration-v1-source-team",
+    "incarnationId": "fixture-migration-v1-source-inc-old"
+  },
+  "target": {
+    "teamId": "fixture-migration-v1:rehearsal-team",
+    "incarnationId": "fixture-migration-v1:rehearsal-inc:new",
+    "initialRevision": 0,
+    "capacity": 1
+  },
+  "expectedRoster": [
+    { "sourceWorkerId": "worker-a", "syntheticWorkerId": "fixture-migration-v1:rehearsal-worker:1" },
+    { "sourceWorkerId": "worker-b", "syntheticWorkerId": "fixture-migration-v1:rehearsal-worker:2" }
+  ],
+  "expectedTasks": [
+    {
+      "sourceTaskId": "task-a",
+      "syntheticTaskId": "fixture-migration-v1:rehearsal-task:1",
+      "origin": "plan",
+      "dependencyIds": []
+    },
+    {
+      "sourceTaskId": "ticket-c",
+      "syntheticTaskId": "fixture-migration-v1:rehearsal-task:3",
+      "origin": "ticket",
+      "dependencyIds": []
+    },
+    {
+      "sourceTaskId": "task-b",
+      "syntheticTaskId": "fixture-migration-v1:rehearsal-task:2",
+      "origin": "plan",
+      "dependencyIds": ["fixture-migration-v1:rehearsal-task:1"]
+    }
+  ]
+}

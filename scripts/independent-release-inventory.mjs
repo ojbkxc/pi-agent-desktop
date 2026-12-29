@@ -16,6 +16,8 @@ export const noticeFiles = [
   "public/THIRD_PARTY_NOTICES.txt",
   "public/licenses/noto-sans-mono-OFL.txt",
   "lib/desktop-control/NOTICE.md",
+  "lib/desktop-control/platform/NOTICE.md",
+  "public/icons/catppuccin/LICENSE",
   "optional-skills/redteam/LICENSE",
   "optional-skills/redteam/NOTICE.md",
   "builtin-skills/testcase-playbook/LICENSE",
@@ -34,6 +36,8 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "scripts/prepare-desktop.mjs", "scripts/independent-dev.mjs",
   "scripts/independent-release-preflight.mjs", "scripts/independent-release-inventory.mjs",
   "lib/edition-mode.ts",
+  "scripts/stage-package.mjs", "scripts/sdk-bundle.mjs",
+  "scripts/independent-license-audit.mjs",
   "tests/fixtures/team-events-v1.json",
 ].sort();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

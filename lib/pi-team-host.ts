@@ -77,15 +77,26 @@ export interface SubagentTeamHostOptions {
  * 把一个已装配好的 subagent controller 适配成 TeamHost。
  * controller 为 undefined 时返回一个降级桥：spawn 明确失败，但团队数据/邮箱仍可用。
  */
+// Adapters for different lead/member sessions share the desktop controller.
+// Superseding a run on one adapter must invalidate the other adapter's
+// same-session completion too. Controller ownership remains process-local.
+const controllerExecutions = new WeakMap<SubagentController, Map<string, symbol>>();
+
 export function createSubagentTeamHost(controller: SubagentController, options: SubagentTeamHostOptions): TeamHost {
   const listeners = new Set<(handle: MemberRunHandle) => void>();
 
   // Pi reuses a session ID across revivals. A late receipt belongs only to the
   // execution that registered it, never to the replacement turn.
-  const currentExecutions = new Map<string, symbol>();
+  let currentExecutions = controllerExecutions.get(controller);
+  if (!currentExecutions) {
+    currentExecutions = new Map<string, symbol>();
+    controllerExecutions.set(controller, currentExecutions);
+  }
+  const executions = currentExecutions;
+  type Scope = { teamName?: string; agentName?: string };
 
-  const emitFinish = (run: SubagentRunInfo): void => {
-    const handle = toHandle(run);
+  const emitFinish = (run: SubagentRunInfo, scope: Scope): void => {
+    const handle = { ...toHandle(run), ...scope };
     for (const listener of listeners) {
       try {
         listener(handle);
@@ -96,16 +107,16 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
   };
 
   /** 订阅一次运行的完成；返回本次运行的首个句柄。 */
-  const attach = (exec: SubagentExecution): MemberRunHandle => {
+  const attach = (exec: SubagentExecution, scope: Scope): MemberRunHandle => {
     const { sessionId } = exec.run;
     const token = Symbol();
-    currentExecutions.set(sessionId, token);
+    executions.set(sessionId, token);
     const finish = (run: SubagentRunInfo): void => {
-      if (currentExecutions.get(sessionId) !== token) return;
-      currentExecutions.delete(sessionId);
+      if (executions.get(sessionId) !== token) return;
+      executions.delete(sessionId);
       // Never attribute a different session's result to this worker.
       if (run.sessionId !== sessionId) return;
-      emitFinish(run);
+      emitFinish(run, scope);
     };
     exec.completion.then(finish, (error: unknown) => {
       finish({
@@ -115,7 +126,7 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    return toHandle(exec.run);
+    return { ...toHandle(exec.run), ...scope };
   };
 
   const requireContext = (): ExtensionContext => {
@@ -150,7 +161,7 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
           ? { lean: true }
           : { loadSkills: true, loadExtensions: true }),
       };
-      return attach(await controller.extensionRuntime.start(startRequest));
+      return attach(await controller.extensionRuntime.start(startRequest), { teamName: request.teamName, agentName: request.agentName });
     },
     async revive(request) {
       const parentContext = requireContext();
@@ -164,6 +175,7 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
           description: request.description ?? request.name ?? "复活成员",
           runInBackground: true,
         }),
+        { teamName: request.teamName, agentName: request.agentName ?? request.name },
       );
     },
     async get(sessionId) {

@@ -35,6 +35,17 @@ export const TEAM_PLAN_MUTATION_TIMEOUT_MS = 15000;
  */
 export const TEAM_PLAN_NULL_CONFIRM_MS = 250;
 
+export type TeamPlanIdentity = Pick<TeamPlanView, "teamName" | "planId" | "incarnationId" | "sessionId" | "revision">;
+export function samePlanIdentity(a: TeamPlanIdentity, b: TeamPlanIdentity): boolean {
+  return samePlanLineage(a, b) && a.revision === b.revision;
+}
+function samePlanLineage(a: TeamPlanIdentity, b: TeamPlanIdentity): boolean {
+  return a.teamName === b.teamName && a.planId === b.planId &&
+    a.sessionId === b.sessionId && a.incarnationId === b.incarnationId;
+}
+type MutationToken = { scope: number; team: string };
+const staleMutation = { ok: false as const, reason: "团队或计划已切换；已发送的请求结果请查看原团队，后续未发送请求已停止。" };
+
 export interface UseTeamPlanResult {
   plan: TeamPlanView | null;
   /** 拉取失败信息（网络/500）；成功或「无计划」时为 null。 */
@@ -55,17 +66,17 @@ export interface UseTeamPlanResult {
   /** 主动补拉一次。 */
   refresh(): void;
   /** 批准当前计划（投递给 lead）。返回是否投递成功。 */
-  approve(): Promise<{ ok: boolean; reason?: string }>;
+  approve(reviewed?: TeamPlanIdentity): Promise<{ ok: boolean; reason?: string }>;
   /**
    * 批准并先落地编辑：有改动时先 PATCH（revision+1），再用**保存后的** revision 投递批准。
    * 编辑为空时等价于 `approve()`。保存或投递失败都返回 ok=false，错误留在 saveError /
    * conflict / approveError 上。
    */
-  saveAndApprove(edits: PlanEdits | null): Promise<{ ok: boolean; reason?: string }>;
+  saveAndApprove(edits: PlanEdits | null, reviewed?: TeamPlanIdentity): Promise<{ ok: boolean; reason?: string }>;
   /** 保存编辑（PATCH）。成功后就地回填 plan（revision 已 +1）。 */
   /** 批准指令是否已送达 lead（弹框据此立刻收起，见 `delivered` 的注释）。 */
-  delivered: { planId: string; revision: number } | null;
-  save(edits: PlanEdits): Promise<{ ok: boolean; reason?: string; plan?: TeamPlanView }>;
+  delivered: TeamPlanIdentity | null;
+  save(edits: PlanEdits, reviewed?: TeamPlanIdentity): Promise<{ ok: boolean; reason?: string; plan?: TeamPlanView }>;
 }
 
 export interface PlanMemberEditDraft {
@@ -105,7 +116,7 @@ export function acceptPlan(
   if (!incoming) return null;
   if (!current) return incoming;
   const sameLineage =
-    current.planId === incoming.planId && current.incarnationId === incoming.incarnationId;
+    samePlanLineage(current, incoming);
   if (sameLineage && incoming.revision <= current.revision) return current;
   return incoming;
 }
@@ -153,7 +164,7 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
    * 送达即发这个信号，界面就能立刻收起弹框（用户意图已交付），后台继续用轮询确认真实
    * 流转；失败仍然通过 `approveError` 可见（卡片会重新出现）。
    */
-  const [delivered, setDelivered] = useState<{ planId: string; revision: number } | null>(null);
+  const [delivered, setDelivered] = useState<TeamPlanIdentity | null>(null);
 
   /**
    * 异步分支只读 ref、不读 state/参数：真实 React 里这只关乎闭包新鲜度，但在 hooks 测试替身
@@ -161,30 +172,49 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
    * 停在首渲染的值。ref 在两个世界里都是同一个对象，行为一致。
    */
   const planRef = useRef<TeamPlanView | null>(null);
-  planRef.current = plan;
   const teamNameRef = useRef<string | null>(teamName);
-  teamNameRef.current = teamName;
-  // 界面当前装载的是哪个团队（只在「换团队清空」effect 里更新）。与 teamNameRef 分开：
-  // 那个在渲染期就变成新值，用它判断「换了团队」永远为假。
-  const stateTeamRef = useRef<string | null>(teamName);
-  // 还在挂载中？卸载后不再 setState。
+  const scopeRef = useRef(0);
+  const stateScopeRef = useRef(0);
   const mountedRef = useRef(true);
-  // 在途的写操作（"save" / "approve"）：轮询据此让路，重复点击据此拦下。
-  const mutationRef = useRef<"save" | "approve" | null>(null);
+  const mutationRef = useRef<MutationToken | null>(null);
+  // Invalidate on selection change even before effects flush. ABA (A→B→A)
+  // must never revive an older write continuation.
+  if (teamNameRef.current !== teamName) {
+    teamNameRef.current = teamName;
+    scopeRef.current += 1;
+    planRef.current = null;
+    mutationRef.current = null;
+  }
   // 轮询请求序号：晚到的旧响应必须丢弃。
   const pollSeqRef = useRef(0);
   // 连续「读空」次数（见 TEAM_PLAN_NULL_CONFIRM_MS）。
   const nullStreakRef = useRef(0);
+  const requestedReloadScope = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      mutationRef.current = null;
     };
   }, []);
 
-  /** 当前团队名（闭包里的 teamName 可能是旧渲染的，统一走 ref）。 */
-  const teamNameOf = (fallback: string): string => teamNameRef.current ?? fallback;
+  const mutationActive = useCallback((token: MutationToken): boolean => mountedRef.current &&
+    scopeRef.current === token.scope && teamNameRef.current === token.team && mutationRef.current === token, []);
+  const reviewedCurrent = (current: TeamPlanView | null, reviewed?: TeamPlanIdentity): current is TeamPlanView =>
+    mountedRef.current && current !== null && current.teamName === teamNameRef.current &&
+    (!reviewed || samePlanIdentity(current, reviewed));
+  const startMutation = (current: TeamPlanView): MutationToken => {
+    const token = { scope: scopeRef.current, team: current.teamName };
+    mutationRef.current = token;
+    ++pollSeqRef.current; // invalidate a GET started before the write
+    return token;
+  };
+  const finishMutation = useCallback((token: MutationToken): void => {
+    if (!mutationActive(token)) return;
+    mutationRef.current = null;
+    setTick((value) => value + 1);
+  }, [mutationActive]);
 
   /**
    * 落一份新计划，并清掉**已经失去意义**的写错误。
@@ -207,7 +237,7 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
     }
     const lineageChanged = current === null || accepted === null
       ? current !== accepted
-      : current.planId !== accepted.planId || current.incarnationId !== accepted.incarnationId;
+      : !samePlanLineage(current, accepted);
     const leftReview =
       current !== null && current.state === "review_pending" && accepted !== null
       && accepted.state !== "review_pending";
@@ -215,19 +245,14 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
     setSaveError(null);
     setConflict(false);
     setApproveError(null);
+    setDelivered(null);
   }, []);
 
-  // 换团队才清空上一条，避免把 A 团队的计划串到 B；同时清掉保存/批准/冲突错误，
-  // 否则 A 团队的失败会挂到 B 团队的界面上。
-  // **不与下面重拉 effect 合并**：tick / refreshKey 只是补拉，刷新期间必须保留旧 plan，
-  // 直到新响应经 acceptPlan 接纳——否则每 2s 轮询都会把卡片闪空一次。
-  //
-  // 这里比对的是 `stateTeamRef`（「界面上现在显示的是哪个团队」），不是 `teamNameRef`
-  // （渲染期就更新成新值，用它比会永远相等 → 这个效果一次都不会生效，A 团队的
-  // plan/错误会留在 B 团队上）。
+  // Reset only on a new selection, not on a refresh. The render-time scope
+  // guard also hides stale data while this effect has not yet run.
+  const scope = scopeRef.current;
   useEffect(() => {
-    if (stateTeamRef.current === teamName) return;
-    stateTeamRef.current = teamName;
+    if (scopeRef.current !== scope || stateScopeRef.current === scope) return;
     planRef.current = null;
     nullStreakRef.current = 0;
     setPlan(null);
@@ -235,7 +260,11 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
     setSaveError(null);
     setConflict(false);
     setApproveError(null);
-  }, [teamName]);
+    setBusy(false);
+    setSaving(false);
+    setDelivered(null);
+    stateScopeRef.current = scope;
+  }, [scope]);
 
   useEffect(() => {
     if (!teamName) return;
@@ -253,7 +282,7 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
     };
 
     async function load(): Promise<void> {
-      if (stopped) return;
+      if (stopped || scopeRef.current !== scope) return;
       // 写操作在途：本轮读到的必然还是写之前的 plan（revision 更小），让路即可。
       // 写操作结束后自己会触发一次补拉（sendApproval / persistEdits 的 setTick），
       // 所以这里丢一轮不会让界面停更。
@@ -270,7 +299,7 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
       controller = local;
       /** 这条响应还有资格落地吗？（effect 已停 / 有更新的请求 / 已卸载） */
       const isCurrent = (): boolean =>
-        !stopped && seq === pollSeqRef.current && mountedRef.current;
+        !stopped && seq === pollSeqRef.current && mountedRef.current && scopeRef.current === scope && !mutationRef.current;
       try {
         // 超时按失败处理：半开/挂死的连接不能把轮询永久卡住，AbortError 走下面的 catch
         // 落 error 并按 TEAM_PLAN_POLL_MS 重排。
@@ -286,6 +315,11 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
         }
         const data = (await response.json()) as { plan: TeamPlanView | null };
         if (!isCurrent()) return;
+        if (data.plan && data.plan.teamName !== teamName) {
+          setError("计划响应的团队身份不一致，请刷新确认。");
+          schedule(TEAM_PLAN_POLL_MS);
+          return;
+        }
         if (data.plan === null && planRef.current) {
           // 有旧计划却读到空：可能是写盘的瞬时窗口，也可能是计划真被删了。再确认一次。
           nullStreakRef.current += 1;
@@ -298,6 +332,12 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           nullStreakRef.current = 0;
         }
         acceptFromServer(data.plan);
+        if (requestedReloadScope.current === scope) {
+          requestedReloadScope.current = null;
+          setConflict(false);
+          setSaveError(null);
+          setApproveError(null);
+        }
         setError(null);
         schedule(TEAM_PLAN_POLL_MS);
       } catch (err) {
@@ -320,22 +360,26 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
       controller?.abort();
       doc?.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [teamName, refreshKey, tick, acceptFromServer]);
+  }, [teamName, scope, refreshKey, tick, acceptFromServer]);
 
   const refresh = useCallback(() => {
-    if (mountedRef.current) setTick((value) => value + 1);
+    if (mountedRef.current) {
+      requestedReloadScope.current = scopeRef.current;
+      setTick((value) => value + 1);
+    }
   }, []);
 
   /** 投递批准的公共部分：调用方保证 base 是磁盘上的当前计划（保存后用它更新过的版本）。 */
   const sendApproval = useCallback(
-    async (base: TeamPlanView): Promise<{ ok: boolean; reason?: string }> => {
-      if (mountedRef.current) {
+    async (base: TeamPlanView, token: MutationToken): Promise<{ ok: boolean; reason?: string }> => {
+      if (!mutationActive(token) || !reviewedCurrent(planRef.current, base)) return staleMutation;
+      if (mutationActive(token)) {
         setBusy(true);
         setApproveError(null);
       }
       try {
         const response = await fetch(
-          `/api/teams/${encodeURIComponent(teamNameOf(base.teamName))}/plan/approve`,
+          `/api/teams/${encodeURIComponent(token.team)}/plan/approve`,
           {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -353,8 +397,10 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           reason?: string;
           error?: string;
           approvalDelivery?: string;
+          requestId?: string;
         };
-        if (mountedRef.current) {
+        if (!mutationActive(token)) return staleMutation;
+        if (mutationActive(token)) {
           // 无论成败都补拉一次：成功要看 launching，失败也要看磁盘上的真实状态（可能是
           // 别人改了 revision，或者 lead 已经自己批过了）。
           setTick((value) => value + 1);
@@ -363,7 +409,7 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           // 门禁类错误（403/415）回的是 `error` 字段，业务失败回 `reason`——两条都取，
           // 否则界面只显示一句「批准失败（HTTP 403）」，用户根本不知道原因。
           const reason = data.reason ?? data.error ?? `批准失败（HTTP ${response.status}）`;
-          if (mountedRef.current) {
+          if (mutationActive(token)) {
             setApproveError(reason);
             // 无投递回执的 409 = 计划已变（revision / incarnation / state）。置 conflict 让编辑器出现
             // 「重新载入」入口；否则用户只会反复点批准、每次都被 409 打回，而草稿基线
@@ -372,32 +418,37 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           }
           return { ok: false, reason };
         }
-        if (mountedRef.current) {
+        if (data.requestId !== `desktop-approve-${base.planId}-r${base.revision}` ||
+          (data.approvalDelivery !== undefined && data.approvalDelivery !== "delivered")) {
+          const reason = "批准回执无法确认，请查看原计划和负责人会话；勿重复批准。";
+          setApproveError(reason);
+          return { ok: false, reason };
+        }
+        if (mutationActive(token)) {
           setConflict(false);
           // 送达即发信号：弹框立刻收起，不必等 lead 跑完一轮 + 下一拍轮询。
-          setDelivered({ planId: base.planId, revision: base.revision });
+          setDelivered({ teamName: base.teamName, planId: base.planId, sessionId: base.sessionId, incarnationId: base.incarnationId, revision: base.revision });
           // 服务端顺带回了投递后读到的快照：直接用，省掉「等下一轮 2s 轮询」那一拍。
           const after = (data as { plan?: TeamPlanView | null }).plan;
-          if (after) acceptFromServer(after);
+          if (after && samePlanLineage(base, after) && after.revision >= base.revision) acceptFromServer(after);
         }
         return { ok: true };
       } catch (err) {
         // 超时也要落到可见错误上：投递可能已经到达 lead，刷新后以计划状态为准。
+        if (!mutationActive(token)) return staleMutation;
         const reason = isTimeout(err)
           ? `批准投递超时（${TEAM_PLAN_MUTATION_TIMEOUT_MS / 1000}s）：请稍后刷新确认计划是否已开始派发`
           : errorMessage(err);
-        if (mountedRef.current) {
+        if (mutationActive(token)) {
           setApproveError(reason);
           setTick((value) => value + 1);
         }
         return { ok: false, reason };
       } finally {
-        if (mountedRef.current) setBusy(false);
+        if (mutationActive(token)) setBusy(false);
       }
     },
-    // 依赖为空是刻意的：body 只读调用方传入的 base 快照，补拉走 setTick，落地走
-    // mountedRef；带 acceptFromServer 只会让这个回调每次重建（lint 也判为多余依赖）。
-    [],
+    [acceptFromServer, mutationActive],
   );
 
   /** 保存编辑（PATCH）。失败信息落到 saveError / conflict，不碰 approveError。 */
@@ -405,15 +456,17 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
     async (
       base: TeamPlanView,
       edits: PlanEdits,
+      token: MutationToken,
     ): Promise<{ ok: boolean; reason?: string; plan?: TeamPlanView }> => {
-      if (mountedRef.current) {
+      if (!mutationActive(token) || !reviewedCurrent(planRef.current, base)) return staleMutation;
+      if (mutationActive(token)) {
         setSaving(true);
         setSaveError(null);
         setConflict(false);
       }
       try {
         const response = await fetch(
-          `/api/teams/${encodeURIComponent(teamNameOf(base.teamName))}/plan`,
+          `/api/teams/${encodeURIComponent(token.team)}/plan`,
           {
             method: "PATCH",
             headers: { "content-type": "application/json" },
@@ -432,9 +485,10 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           plan?: TeamPlanView;
           error?: string;
         };
+        if (!mutationActive(token)) return staleMutation;
         if (response.status === 409) {
           const reason = data.error ?? "计划已变更，请重新载入后再保存";
-          if (mountedRef.current) {
+          if (mutationActive(token)) {
             // 冲突是「我的基线过期了」：置 conflict 给界面「重新载入」，并立刻补拉，
             // 让用户拿到新 revision 后能再保存一次。
             setConflict(true);
@@ -445,35 +499,43 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
         }
         if (!response.ok || !data.plan) {
           const reason = data.error ?? `保存失败（HTTP ${response.status}）`;
-          if (mountedRef.current) setSaveError(reason);
+          if (mutationActive(token)) setSaveError(reason);
           return { ok: false, reason };
         }
         // 就地回填：revision 已 +1，编辑基线随 plan prop 一起重置（acceptPlan 里同世系
         // 更高 revision 照收）。没有实质改动时服务端会原样返回旧 revision，这里也不会
         // 触发无谓的重渲染。
         const saved = data.plan;
+        if (!samePlanLineage(base, saved) || saved.state !== "review_pending" ||
+          ![base.revision, base.revision + 1].includes(saved.revision)) {
+          const reason = "保存回执身份或版本不一致，请重新载入确认；批准未发送。";
+          setSaveError(reason);
+          setConflict(true);
+          return { ok: false, reason };
+        }
         acceptFromServer(saved);
         return { ok: true, plan: saved };
       } catch (err) {
         // PATCH 超时是「可能已写入」：必须让用户重新载入确认，而不是直接重试（重试会 409）。
+        if (!mutationActive(token)) return staleMutation;
         const reason = isTimeout(err)
           ? `保存超时（${TEAM_PLAN_MUTATION_TIMEOUT_MS / 1000}s）：写入可能已生效，请点「重新载入」确认后再批准`
           : errorMessage(err);
-        if (mountedRef.current) {
+        if (mutationActive(token)) {
           setSaveError(reason);
           if (isTimeout(err)) setConflict(true);
         }
         return { ok: false, reason };
       } finally {
-        if (mountedRef.current) setSaving(false);
+        if (mutationActive(token)) setSaving(false);
       }
     },
-    [acceptFromServer],
+    [acceptFromServer, mutationActive],
   );
 
-  const approve = useCallback(async (): Promise<{ ok: boolean; reason?: string }> => {
+  const approve = useCallback(async (reviewed?: TeamPlanIdentity): Promise<{ ok: boolean; reason?: string }> => {
     const current = planRef.current;
-    if (!current) return { ok: false, reason: "no plan" };
+    if (!reviewedCurrent(current, reviewed)) return staleMutation;
     if (mutationRef.current) {
       // 上一笔写还没回来（连点）：不重复投递，避免 lead 收到两条批准指令、重复 spawn。
       // 但**不能静默**：调用方 `void` 掉返回值，用户看到的只是「点了没反应」（团队计数审计
@@ -482,33 +544,33 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
       if (mountedRef.current) setApproveError(reason);
       return { ok: false, reason };
     }
-    mutationRef.current = "approve";
+    const token = startMutation(current);
     try {
-      return await sendApproval(current);
+      return await sendApproval(current, token);
     } finally {
-      mutationRef.current = null;
+      finishMutation(token);
     }
-  }, [sendApproval]);
+  }, [sendApproval, finishMutation]);
 
   const save = useCallback(
-    async (edits: PlanEdits): Promise<{ ok: boolean; reason?: string; plan?: TeamPlanView }> => {
+    async (edits: PlanEdits, reviewed?: TeamPlanIdentity): Promise<{ ok: boolean; reason?: string; plan?: TeamPlanView }> => {
       const current = planRef.current;
-      if (!current) return { ok: false, reason: "no plan" };
+      if (!reviewedCurrent(current, reviewed)) return staleMutation;
       if (mutationRef.current) return { ok: false, reason: "上一次保存还在进行中，请稍候" };
-      mutationRef.current = "save";
+      const token = startMutation(current);
       try {
-        return await persistEdits(current, edits);
+        return await persistEdits(current, edits, token);
       } finally {
-        mutationRef.current = null;
+        finishMutation(token);
       }
     },
-    [persistEdits],
+    [persistEdits, finishMutation],
   );
 
   const saveAndApprove = useCallback(
-    async (edits: PlanEdits | null): Promise<{ ok: boolean; reason?: string }> => {
+    async (edits: PlanEdits | null, reviewed?: TeamPlanIdentity): Promise<{ ok: boolean; reason?: string }> => {
       const current = planRef.current;
-      if (!current) return { ok: false, reason: "no plan" };
+      if (!reviewedCurrent(current, reviewed)) return staleMutation;
       if (mutationRef.current) {
         // 同上：连点「批准」时不能只返回一个没人看的 reason。
         const reason = "上一次保存/批准还在进行中，请稍候";
@@ -516,14 +578,15 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
         return { ok: false, reason };
       }
       const hasEdits = Boolean(edits && (edits.members.length > 0 || edits.tasks.length > 0));
-      if (!hasEdits) return approve();
+      if (!hasEdits) return approve(reviewed);
 
-      mutationRef.current = "approve";
+      const token = startMutation(current);
       // 整段流程（PATCH + 投递）都算「批准中」：只看 busy 的批准按钮在两段之间会闪回可用，
       // 用户在下一次 2s 轮询前再点一次就会打出第二个批准。
       if (mountedRef.current) setBusy(true);
       try {
-        const saved = await persistEdits(current, edits as PlanEdits);
+        const saved = await persistEdits(current, edits as PlanEdits, token);
+        if (!mutationActive(token)) return staleMutation;
         if (!saved.ok) {
           // 保存失败**不投递**。原因已经在 saveError / conflict 上（PATCH 409 已置
           // conflict=true），但用户点的是「批准」：编辑器那块可能被滚出视野，所以批准区
@@ -535,15 +598,21 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
         }
         // 保存会 bump revision；批准必须用保存后的 identity，否则必然 409。
         // 服务端判定「无实质改动」时不会 bump，saved.plan 就是原 revision，同样正确。
-        const base = saved.plan ?? planRef.current ?? current;
-        return await sendApproval(base);
+        const base = saved.plan;
+        if (!base || !reviewedCurrent(planRef.current, base)) return staleMutation;
+        return await sendApproval(base, token);
       } finally {
-        if (mountedRef.current) setBusy(false);
-        mutationRef.current = null;
+        if (mutationActive(token)) setBusy(false);
+        finishMutation(token);
       }
     },
-    [approve, persistEdits, sendApproval],
+    [approve, persistEdits, sendApproval, mutationActive, finishMutation],
   );
 
-  return { plan, error, busy, approveError, saving, saveError, conflict, refresh, approve, save, saveAndApprove, delivered };
+  const selected = stateScopeRef.current === scope;
+  return { plan: selected ? plan : null, error: selected ? error : null,
+    busy: selected && busy, approveError: selected ? approveError : null,
+    saving: selected && saving, saveError: selected ? saveError : null,
+    conflict: selected && conflict, refresh, approve, save, saveAndApprove,
+    delivered: selected ? delivered : null };
 }

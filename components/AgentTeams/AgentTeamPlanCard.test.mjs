@@ -14,7 +14,7 @@ import { createJiti } from "jiti";
  */
 
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { AgentTeamPlanCard, planModalView, planStateLabelKey, planStateToneColor } = await jiti.import("./AgentTeamPlanCard.tsx");
+const { AgentTeamPlanCard, planModalView, planStateLabelKey, planStateToneColor, takePlanReviewBaseline, isPlanReviewCurrent, reviewedIdentity } = await jiti.import("./AgentTeamPlanCard.tsx");
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
@@ -52,6 +52,9 @@ const FAKE = {
   "teams.plan.saveBeforeApprove": "Save your changes before approving — otherwise the team launches with the old models.",
   "teams.plan.discardUnsaved": "Discard the unsaved changes?",
   "teams.plan.discardAndClose": "Discard and close",
+  "teams.plan.staleDraft": "The reviewed plan changed; draft preserved.",
+  "teams.plan.discardAndReload": "Discard draft and load latest plan",
+  "teams.plan.reload": "Reload",
 };
 function tFake(key, params) {
   let text = FAKE[key] ?? key;
@@ -307,7 +310,7 @@ test("收缩态卡片：width/minWidth/boxSizing 可收缩，「查看配置」�
   assert.match(meta, /flexWrap: "wrap"/, "窄容器里徽标/成员数换行而不是溢出");
   // 长团队名省略 + 卡片错误文本换行。
   assert.match(source, /textOverflow: "ellipsis"/);
-  assert.match(source, /title=\{plan\.teamName\}/);
+  assert.match(source, /title=\{visiblePlan\.teamName\}/);
   assert.match(source, /title=\{error\}/, "长错误文本换行 + 悬停看全文");
 });
 
@@ -348,7 +351,7 @@ test("dirty 时关闭路径走 requestClose（遮罩 / Close / Esc 同一条）�
 test("停止态复位：planId/state 变化、弹框关闭、15s 兜底三条路径", async () => {
   const { readFile } = await jiti.import("node:fs/promises");
   const source = (await readFile(new URL("./AgentTeamPlanCard.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
-  assert.match(source, /setStoppingPlanId\(plan\.planId\)/, "点击时记录 planId");
+  assert.match(source, /setStoppingPlanId\(review\.plan\.planId\)/, "点击时记录 planId");
   // 计划换了一条 / 状态真的流转 → 复位（依赖 planId+state 的 key，不是 plan 对象身份）。
   assert.match(source, /const stoppingResetKey = `\$\{plan\?\.planId \?\? ""\}:\$\{plan\?\.state \?\? ""\}`/);
   assert.match(source, /useEffect\(\(\) => \{\s*\n\s*setStoppingPlanId\(null\);\s*\n\s*\}, \[stoppingResetKey\]\)/, "planId/state 变化复位");
@@ -437,9 +440,66 @@ test("editable 路径：传 editor 才渲染可编辑区，且 draft / review_pe
   const fs = await jiti.import("node:fs");
   const source = fs.readFileSync(new URL("./AgentTeamPlanCard.tsx", import.meta.url), "utf8");
   assert.match(source, /editor: true/, "主组件必须把可编辑区打开");
-  assert.match(source, /onDraftChange: \(edits\) => \{ editsRef\.current = edits; \}/, "编辑器 diff 上报到卡片（批准时先保存）");
-  assert.match(source, /onApprove: \(\) => onApprove\?\.\(editsRef\.current\)/, "批准携带 diff");
+  assert.match(source, /const onDraftChange = useCallback\(\(edits: PlanEdits \| null\) => \{ editsRef\.current = edits; \}, \[\]\)/, "编辑器 diff 上报到卡片（批准时先保存）");
+  assert.match(source, /onApprove\?\.\(editsRef\.current, reviewedIdentity\(review\.plan\)\)/, "批准携带 diff 与审阅身份");
   assert.match(source, /saving=\{options\.saving \?\? false\}/, "saving 一路传到可编辑区");
-  assert.match(source, /conflict=\{options\.conflict \?\? false\}/, "conflict 一路传到可编辑区");
+  assert.match(source, /!options\.stale && !options\.conflict/, "conflict 禁用可编辑区");
   assert.match(source, /cwd=\{options\.cwd \?\? null\}/, "cwd 一路传到可编辑区（agent 预设目录）");
+});
+
+test("review baseline clones full plan/default and rejects every changed scope, revision, roster or model", () => {
+  const original = view();
+  const baseline = takePlanReviewBaseline(original, "provider/default");
+  assert.deepEqual(reviewedIdentity(baseline.plan), {teamName:"demo",sessionId:"s-1",planId:"p-1",incarnationId:"inc-1",revision:3});
+  assert.equal(isPlanReviewCurrent(baseline, structuredClone(original), "provider/default"), true);
+  for (const change of [
+    { revision: 4 }, { planId: "p2" }, { incarnationId: "new" }, { sessionId: "s2" },
+    { teamName: "other" }, { parentPlanId: "p-parent" }, { state: "running" },
+    { members: [] }, { tasks: [task({ ownerId: "m2" })] },
+    { leaderRuntime: { providerId: "other", modelId: "new" } },
+  ]) assert.equal(isPlanReviewCurrent(baseline, {...original, ...change}, "provider/default"), false, JSON.stringify(change));
+  assert.equal(isPlanReviewCurrent(baseline, null, "provider/default"), false);
+  assert.equal(isPlanReviewCurrent(baseline, original, "provider/new"), false);
+  original.members[0].runtime.modelId = "changed";
+  assert.notEqual(baseline.plan.members[0].runtime.modelId, "changed");
+  assert.equal(isPlanReviewCurrent(baseline, original, "provider/default"), false);
+});
+
+test("stale or conflicting review cannot approve or stop and shows explicit discard/reload", () => {
+  let approved=0, reloaded=0, stopped=0, refreshed=0;
+  const options={onApprove:()=>approved++,onReload:()=>reloaded++,onStop:()=>stopped++,onRefresh:()=>refreshed++};
+  const staleTree=planModalView(tFake, view({parentPlanId:"parent"}), {...options, stale:true, canReload:true});
+  const approve=byTestId(staleTree,"team-plan-approve");
+  assert.equal(approve.props.disabled,true);
+  assert.equal(approve.props.onClick,undefined);
+  assert.equal(byTestId(staleTree,"team-plan-stop"),undefined);
+  assert.ok(byTestId(staleTree,"team-plan-conflict"));
+  byTestId(staleTree,"team-plan-reload-draft").props.onClick();
+  assert.equal(reloaded,1);
+  const conflictTree=planModalView(tFake,view(),{...options,conflict:true,canReload:false});
+  assert.equal(byTestId(conflictTree,"team-plan-approve").props.disabled,true);
+  assert.equal(byTestId(conflictTree,"team-plan-reload-draft").props.disabled,true);
+  byTestId(conflictTree,"team-plan-refresh-latest").props.onClick();
+  assert.equal(refreshed,1);
+  assert.equal(approved,0);
+  assert.equal(stopped,0);
+});
+
+test("diff remains scoped to original draft; never overwrites concurrently changed untouched member", async () => {
+  const {draftFromPlan,diffPlanEdits}=await jiti.import("./PlanEditor.tsx");
+  const original=view({members:[
+    member({id:"m1",runtime:{providerId:"unknown",modelId:"unknown"}}),
+    member({id:"m2",name:"qa",runtime:{providerId:"openai",modelId:"old"}})
+  ]});
+  const baseline=takePlanReviewBaseline(original,"openai/default");
+  const draft=draftFromPlan(baseline.plan,baseline.defaultModelRef);
+  draft.members.m1.modelRef="openai/explicit";
+  const newer=structuredClone(original);
+  newer.revision++;
+  newer.members[1].runtime.modelId="updated";
+  assert.deepEqual(diffPlanEdits(baseline.plan,draft,baseline.defaultModelRef),{
+    members:[{id:"m1",runtime:{providerId:"openai",modelId:"explicit"}}],tasks:[]
+  });
+  assert.equal(isPlanReviewCurrent(baseline,newer,"openai/default"),false);
+  assert.equal(diffPlanEdits(newer,draft,"openai/default").members.length,2,"old unsafe rebase would overwrite m2");
 });

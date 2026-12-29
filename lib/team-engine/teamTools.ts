@@ -53,7 +53,7 @@ import {
   peekLifecycle,
   type TeamLifecycle,
 } from "./teamLifecycle";
-import { dropBus, getBus, type TeamBus } from "./teamBus";
+import { dropBus, getBus, peekBus, type TeamBus } from "./teamBus";
 import * as tickets from "./teamTickets";
 import type { MemberRunHandle, TeamHost } from "./teamHost";
 
@@ -209,27 +209,40 @@ export function createTeamRuntime(
     agentName: capturedAgentName,
     teamName: capturedTeamName,
     async handleFinish(teamName, handle, notify) {
-      const env = envFor(teamName);
-      let memberName: string | undefined;
-      for (const name of await env.memberNames()) {
-        const entry = await env.lifecycle.get(name);
-        if (entry?.sessionId === handle.sessionId) {
-          memberName = name;
-          await env.lifecycle.onRunFinished(name, handle);
-          break;
+      // Do not create or consult a retired cached environment for a late
+      // host event. Host listeners may see sessions outside this team.
+      if (handle.teamName !== undefined && handle.teamName !== teamName) return;
+      const lifecycle = peekLifecycle(teamName);
+      const bus = peekBus(teamName);
+      const team = await readTeamFileAsync(teamName);
+      if (!lifecycle || !bus || !team || team.name !== teamName) return;
+      const matches = [];
+      for (const name of await readMergedMemberNames(teamName)) {
+        const entry = await lifecycle.get(name);
+        if (entry?.sessionId === handle.sessionId && (handle.agentName === undefined || handle.agentName === name) &&
+            !(entry.sessionFile && handle.sessionFile && entry.sessionFile !== handle.sessionFile)) {
+          matches.push(entry);
         }
       }
-      const from = memberName ?? handle.sessionId;
+      // A unique current session membership is evidence; names alone are
+      // not. Reject obsolete registry incarnations and ambiguous members.
+      const [member] = matches;
+      if (matches.length !== 1 || !member ||
+          peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus) return;
+      const finished = await lifecycle.onRunFinished(member.name, handle, member.generation);
+      if (!finished || peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus ||
+          (await lifecycle.get(member.name))?.generation !== finished.generation) return;
+      const from = member.name;
       for (const who of notify) {
-        if (who && who !== from) env.bus.recordReply(from, who);
+        if (who && who !== from) bus.recordReply(from, who);
       }
       const body = handle.result
         ? `成员 ${from} 已完成。\n\n${handle.result}`
         : handle.status === "failed"
           ? `成员 ${from} 失败：${handle.error ?? "未知错误"}`
           : `成员 ${from} 已结束（${handle.status}）。`;
-      for (const who of notify) env.bus.deliverSyntheticReply(who, from, body);
-      await env.bus.notifyFinished(handle, notify);
+      for (const who of notify) bus.deliverSyntheticReply(who, from, body);
+      await bus.notifyFinished(handle, notify);
     },
     subscribeHostFinish(teamName) {
       return host.onFinish((handle) => {

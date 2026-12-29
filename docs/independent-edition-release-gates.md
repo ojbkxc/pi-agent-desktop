@@ -201,3 +201,37 @@ nonzero and return a typed error, not a successful report. This exercises
 actor, temporary SQLite store, acknowledgement loss/restart/replay, duplicate
 idempotency, late/stale commands, and cleanup through the command boundary.
 No live session path or second writer is enabled by the rehearsal.
+
+### Dependency licensing and distribution provenance evidence
+
+`node scripts/independent-license-audit.mjs` records a machine-readable, platform-local
+source audit (no packaging). The independent `license-evidence` read-only CI job fetches
+locked public dependencies (`npm ci --ignore-scripts`, `cargo fetch --locked` for each
+manifest), and retains the JSON as `independent-license-source-evidence`. It lists each
+npm lock path (including nested versions and direct runtime/development/optional vs
+transitive), each Cargo lock identity and root/direct/transitive relationship, declared
+licenses, and SHA-256/size of observed conventional license and notice files. Cargo
+sources only match exact crates.io name/version and normalized manifest, not a guessed
+license from a checksum. These hashes are locators for the original license documents;
+not replacement texts and not verification of the installed code's complete bytes.
+Missing or ambiguous local material stays unverified, including platform-specific npm
+optional dependencies not installed on the audit runner. No credentials, source URLs,
+absolute paths or document content are emitted. The script never launches or signs the app.
+
+The committed-source provenance map includes the original pi-web copyright, Kero palette,
+streamdown/remend, Noto font, Catppuccin icons, Opensky adapted logic/platform drivers,
+optional redteam skill, and testcase-playbook. It records existing text-file hashes and
+staging destinations from `prepare-desktop.mjs`, not observed final installer content.
+Important gaps: the root LICENSE and both Opensky NOTICE files are not explicitly staged;
+team-engine history, all brand/native artwork rights and optional-skill upstream notices
+need review. Node and bundled npm are not covered by the project npm lock; the SDK bundle,
+Next trace, complete/deduped dynamic closures, native bindings/WASM and linked Rust/OS
+libraries require platform-specific *actual* payload inventory. A future candidate should
+retain verbatim applicable original texts and notices and verify the final installed
+payload against them. No change to the compatible staging/release path is made here.
+
+This source evidence and a structurally valid independent identity preflight both remain
+`releaseStatus: blocked`. License declarations and the presence of text do not certify
+license compatibility or fulfillment of distribution obligations. Final branding and
+license/provenance review, verified platform payloads, separate signed updater/repository
+and true installer/dual-install acceptance remain unset or unverified.

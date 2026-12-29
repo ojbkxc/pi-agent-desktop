@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useModelCatalog } from "@/hooks/useModelCatalog";
 import { AppSelect } from "@/components/AppSelect";
@@ -203,6 +203,8 @@ interface Props {
   defaultModelRef?: string;
   /** 是否允许编辑（draft / review_pending）。 */
   editable: boolean;
+  /** Frozen stale review; do not suggest it has been saved. */
+  stale?: boolean;
   /** 保存进行中（批准前自动保存时由上层置位）。 */
   saving?: boolean;
   /** 保存错误。 */
@@ -212,9 +214,6 @@ interface Props {
    * 卡片拿它在批准时先保存；本组件不再提供独立的「保存改动」按钮。
    */
   onDraftChange?: (edits: { members: PlanMemberEditDraft[]; tasks: PlanTaskEditDraft[] } | null) => void;
-  /** 计划已被别人改过（409）：提示重新载入。 */
-  conflict?: boolean;
-  onReload?: () => void;
   /**
    * 草稿是否与已保存的计划不同。卡片据此**禁用批准**：不这么做的话，「改了模型但忘了保存、
    * 直接点批准」会按旧模型启动团队（cc-haha 的 presetChanged 就是拦这个）。
@@ -252,7 +251,7 @@ const S = {
   hint: { fontSize: "var(--fs-micro)", color: "var(--text-dim)", margin: "4px 0 0" },
 } as const;
 
-export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, saving = false, saveError = null, onDraftChange, conflict = false, onReload, onDirtyChange }: Props) {
+export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, stale = false, saving = false, saveError = null, onDraftChange, onDirtyChange }: Props) {
   const { t } = useI18n();
   // cwd 必须传下去：不带 cwd 时 `/api/models` 退回**进程** cwd（打包版是
   // `resources/server`，不在文件白名单里）→ 400 → 目录为空，「已选 N 名」旁边的
@@ -273,20 +272,8 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
     [plan.members, draft.members],
   );
 
-  // 服务端 plan 变了（保存成功 / 另一个窗口改了）：重设基线，避免草稿越改越旧。
-  // **但有未保存改动时不重置** —— 否则别人（或另一个窗口）一动计划，用户正在输入的内容就
-  // 静默消失。保留草稿、让保存按字段合并（写路径只覆盖列出的字段），明显好于丢输入。
-  // 依赖用 planKey 而不是 plan 对象：轮询每 2s 重新解析一份 JSON，对象身份不稳定。
-  const planKey = `${plan.planId}:${plan.incarnationId}:${plan.revision}`;
-  useEffect(() => {
-    if (!dirtyRef.current) {
-      setDraft(draftFromPlan(plan, defaultModelRef));
-      setSelected([]);
-    }
-    setActiveMemberId((current) => (plan.members.some((member) => member.id === current) ? current : plan.members[0]?.id ?? null));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 按 planKey 重置，plan 只用于取值
-  }, [planKey]);
-
+  // The card freezes this full plan/default-model baseline for the lifetime
+  // of this editor. A deliberate reload remounts it; polling never rebases.
   // agent 预设目录：读不到（无 cwd / 未信任）就只显示当前值，不阻塞其它编辑。
   useEffect(() => {
     if (!cwd) { setAgents([]); return; }
@@ -312,10 +299,6 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
 
   const dirty = useMemo(() => isDraftDirty(plan, draft, defaultModelRef), [plan, draft, defaultModelRef]);
   const activeMember = plan.members.find((member) => member.id === activeMemberId) ?? null;
-  // 给上面的「重置草稿」effect 读最新值（effect 声明在前面，用 ref 避免顺序与闭包问题）。
-  const dirtyRef = useRef(false);
-  dirtyRef.current = dirty;
-
   // 勾选状态跟着成员表走：计划里删掉的成员 id 必须从 selected 里剔掉，否则
   // 「全选」勾选框会永远算不满、批量设模型也会对着幽灵 id 写草稿（写了个不存在的成员，
   // diff 时被忽略 → 用户点完没反应）。数组内容不变时返回原引用，避免每 2s 轮询重渲染。
@@ -329,16 +312,17 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
   }, [memberIdsKey]);
 
   // 把 dirty 报给卡片：未保存的改动要拦住「批准」（否则按旧模型启动）。
-  useEffect(() => {
+  useLayoutEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
   // 同时把「批准时要一并保存的 diff」上报给卡片；无改动时上报 null。
-  useEffect(() => {
+  useLayoutEffect(() => {
     onDraftChange?.(dirty ? diffPlanEdits(plan, draft, defaultModelRef) : null);
-  }, [dirty, plan, draft, onDraftChange]);
+  }, [dirty, plan, draft, defaultModelRef, onDraftChange]);
 
   const setMember = useCallback((id: string, patch: Partial<PlanMemberDraft>) => {
+    if (!editable) return;
     setDraft((current) => ({
       ...current,
       members: {
@@ -348,16 +332,17 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
         [id]: { ...(current.members[id] ?? { agentType: "", modelRef: "", effortLevel: "" }), ...patch },
       },
     }));
-  }, []);
+  }, [editable]);
 
   const setTaskOwner = useCallback((id: string, ownerId: string) => {
+    if (!editable) return;
     setDraft((current) => ({ ...current, tasks: { ...current.tasks, [id]: ownerId } }));
-  }, []);
+  }, [editable]);
 
   // 批量模型下拉：选中即应用到已勾选成员，不再需要单独的「应用到选择」按钮。
   // 只接受可用的 `provider/model`：空值、`unknown/unknown` 一律忽略（筛选掉假模型）。
   const applyModelRef = (ref: string) => {
-    if (!isUsableModelRef(ref) || selected.length === 0) return;
+    if (!editable || !isUsableModelRef(ref) || selected.length === 0) return;
     setDraft((current) => {
       const members = { ...current.members };
       for (const id of selected) {
@@ -378,6 +363,7 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
 
   // 恢复建议模型：模型与 agent 预设回到计划里的值，思考级别保持用户当前的选择。
   const restoreSuggested = () => {
+    if (!editable) return;
     setDraft((current) => {
       const members = { ...current.members };
       for (const member of plan.members) {
@@ -385,7 +371,7 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
           ...(members[member.id] ?? baselineMemberDraft(plan, member.id) ?? { agentType: "", modelRef: "", effortLevel: "" }),
           agentType: member.agentType,
           // 与 draftFromPlan 同口径：unknown 占位恢复成空串，而不是写回一个假模型。
-          modelRef: planMemberModelRef(member.runtime),
+          modelRef: planMemberModelRef(member.runtime) || (isUsableModelRef(defaultModelRef) ? defaultModelRef : ""),
           isolation: member.isolation === "worktree" ? "worktree" : undefined,
         };
       }
@@ -436,16 +422,6 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
         <p role="alert" data-testid="team-plan-missing-model" style={S.alert}>
           {t("teams.plan.missingModel", { names: missingModelMembers.join("、") })}
         </p>
-      ) : null}
-      {conflict ? (
-        <div role="alert" data-testid="team-plan-conflict" style={S.alert}>
-          {t("teams.plan.conflict")}
-          {onReload && (
-            <ConfigButton size="small" onClick={onReload} style={{ marginLeft: 8 }}>
-              {t("teams.plan.reload")}
-            </ConfigButton>
-          )}
-        </div>
       ) : null}
 
       <div className="team-plan-editor-grid" style={{ display: "grid", gap: 16, alignItems: "start" }}>
@@ -674,7 +650,7 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
       {saveError ? <p role="alert" style={S.alert}>{saveError}</p> : null}
       {catalog.error ? <p style={S.hint}>{t("teams.plan.modelsUnavailable")}</p> : null}
 
-      <div style={S.footer}>
+      {!stale && <div style={S.footer}>
         <span style={{ ...S.hint, marginRight: "auto", alignSelf: "center" }}>
           {saving
             ? t("teams.plan.saving")
@@ -682,7 +658,7 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
               ? t("teams.plan.approveSavesHint")
               : t("teams.plan.saved")}
         </span>
-      </div>
+      </div>}
     </div>
   );
 }

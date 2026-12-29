@@ -82,8 +82,9 @@ test("the team-plan dock sits on the same axis and width as the composer", () =>
   // on a wide window wider than the 820px appearance width). The user reported it
   // as "太宽". The card must be wrapped exactly like ChatInput itself: outer
   // padding, inner max-width + centring.
-  const dockStart = source.indexOf("(isPlanCardVisible(teamPlan.plan)");
-  assert.ok(dockStart > 0, "the plan dock must be rendered from the same visibility predicate");
+  const dockStart = source.indexOf("display: isPlanCardVisible(teamPlan.plan)");
+  assert.ok(dockStart > 0, "the dock visibility must still follow the same predicate without unmounting an active review");
+  assert.match(source.slice(dockStart, dockStart + 180), /isPlanCardVisible\(teamPlan.plan\) \|\| \(!teamPlan.plan && Boolean\(teamPlan.error\)\) \? undefined : "none"/);
   const dock = source.slice(dockStart, dockStart + 900);
 
   assert.match(
@@ -137,4 +138,14 @@ test("publishes the chat column's inner width for portal dialogs", () => {
 test("conversation title, goal and inline team context share the scrollbar-inset reading column", () => {
   assert.match(source, /className="conversation-context-column"[^>]*padding: `0 \$\{CHAT_COLUMN_PADDING \+ scrollbarGutter\}px`/);
   assert.match(source, /className="conversation-context-column"[\s\S]*?<SessionTitleStrip[\s\S]*?<GoalStrip[\s\S]*?\{teamStrip\}/);
+});
+
+test("only the empty new-session workspace can scroll when a tall draft or short viewport exceeds its height", async () => {
+  assert.match(source, /chat-window chat-content relative flex h-full min-w-0 flex-col overflow-hidden\$\{isEmptyNew \? " chat-window--empty" : ""\}/);
+  const css = await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8");
+  assert.match(css, /\.chat-window\.chat-window--empty\s*\{\s*overflow-y: auto;/);
+  // Existing staffed transcript owns its own scrollport and overlay; changing
+  // empty-state sizing must not relocate or duplicate the actual composer.
+  assert.match(source, /\{isEmptyNew && \(\s*<NewSessionWelcome\s+cwd=\{newSessionCwd\}\s+isChat=\{chatOnly\}\s*\/>/);
+  assert.match(source, /\{chatInputElement\}/);
 });
