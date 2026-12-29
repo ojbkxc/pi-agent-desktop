@@ -44,11 +44,15 @@ const image=index=>({name:`fixture-${index}.png`,mimeType:"image/png",buffer:png
 const oversized={name:"fixture-oversized.png",mimeType:"image/png",buffer:Buffer.alloc(10*1024*1024+1)};
 const out="test-results/independent-composer-attachments";
 await mkdir(out,{recursive:true});
-let browser;
+let browser, casesRun=0;
 try {
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
  for(const width of [1280,390]) for(const colorScheme of ["light","dark"]){
+  if(process.env.E2E_COMPOSER_CASE && process.env.E2E_COMPOSER_CASE!==`${width}-${colorScheme}`)continue;
+  casesRun++;
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width===390,colorScheme,reducedMotion:"reduce"});
+  // Optional slow-machine budget; the ordinary full-suite default remains.
+  if(process.env.E2E_ACTION_TIMEOUT_MS)page.setDefaultTimeout(Number(process.env.E2E_ACTION_TIMEOUT_MS));
   const errors=[],writes=[];
   await pinLocale(page,"en");
   page.on("pageerror",e=>errors.push(e.message));
@@ -125,4 +129,5 @@ try {
    console.log(`PASS: attachments ${width}px ${colorScheme}: partial rejection, capacity, preview, focus, bounded touch, scope isolation`);
   } finally {await page.close();}
  }
+ assert.ok(casesRun>0,"E2E_COMPOSER_CASE did not select a case");
 } finally {await browser?.close();await new Promise(resolve=>server.close(resolve));}

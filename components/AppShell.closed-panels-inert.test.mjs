@@ -5,6 +5,7 @@ import test from "node:test";
 // This checkout is CRLF; normalize so the multi-line anchors below match.
 const shell = (await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const frame = (await readFile(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const header = (await readFile(new URL("./ConversationWorkspaceHeader.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const theme = (await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
 function openingTag(id) {
@@ -32,7 +33,8 @@ test("workspace overlays remove obscured conversation and sidebar controls from 
   assert.match(shell, /rightPanelRef=\{setRightPanelRef\}/);
   assert.match(shell, /useWorkspaceOverlayFocus\(handleRightPanelClose, rightPanelOverlay, rightPanelOpen, isMobile\)/);
   assert.match(shell, /workspaceOverlayRef\.current = node/);
-  assert.match(shell, /className="file-workbench-icon-button right-panel-close-button"\s+data-autofocus/);
+  assert.match(header, /className="file-workbench-icon-button right-panel-close-button"\s+data-autofocus/);
+  assert.match(shell, /closeAction=\{\{[\s\S]*?onSelect: handleRightPanelClose/);
 });
 
 test("sidebar rows and icon buttons are finger-sized on a coarse pointer", () => {

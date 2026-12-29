@@ -51,6 +51,40 @@ reads the actual independent development overlay and runs
 it also executes the explicit package-refusal gate. This checks compilation,
 not app launch or side-by-side installation.
 
+The independent browser gate now runs three real Chromium runners in parallel.
+The checked-in `scripts/independent-e2e-shards.json` explicitly partitions the
+unchanged `npm run test:e2e` command chain; at the R21 baseline this is 50
+scripts (4 production consumers and 23 + 23 fixtures). The production shard
+alone builds the independent Next output once and uses `E2E_SERVER_MODE=start`
+for chat-scroll-tail, title-feedback, PDF page-fragment and the full application
+run (including the actual faux-model SSE/send/reload coverage). The other two
+shards use real Chromium against the existing direct component fixtures
+(esbuild/TypeScript and local HTTP/page content), not a static replacement.
+Every shard installs locked dependencies with Node 22.19.0 and Chromium. All
+existing script assertions, locales and temporary data isolation remain in place.
+The runner rejects missing/duplicate/foreign/reordered commands, unsupported
+chain syntax and newly introduced server/build markers in fixture scripts or
+local executable E2E helpers. It records per-script duration and real exit status.
+Each shard fails on its first failed command, as the original `&&` chain did;
+the matrix keeps the other shards running (`fail-fast: false`). The original
+`e2e` required-check name is retained as an aggregate, and fails unless the
+whole matrix reports success: failure, skip, cancel or an unknown result is not
+success. Independent CI no longer cancels an in-progress verification on a new
+push; GitHub's concurrency group can still consolidate pending runs, so the
+maintainer should wait for the current verified result before pushing another.
+Stable release workflows and the complete serial npm entry are unchanged.
+
+Measured serial reference (R19 run 52585512419, job 162713236545): 17m47s total,
+14m40s E2E command time for the then-existing 48 scripts. From the last-output
+timestamps, the four production scripts consumed roughly 2m10s combined; the
+new fixture partition balances approximate prior durations (about 6m30s of
+tests per fixture shard, with estimates for the two subsequently added scripts).
+Parallel completion is expected to be governed by the slowest shard plus
+setup/queue/aggregate, not the sum. Actual improvement and complete browser
+acceptance must be measured on the new CI run; more parallel runners may increase
+total runner minutes. These are planning estimates, not a measured new speedup.
+
+
 The `independent-domain.yml` matrix checks current stable Rust and MSRV 1.85.0,
 formatting, dependency fetch from the locked graph, and both default and
 `wire` feature tests offline. Both workflows handle pushes to and PRs targeting

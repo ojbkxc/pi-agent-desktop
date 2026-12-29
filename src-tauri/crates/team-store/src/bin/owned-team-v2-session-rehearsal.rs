@@ -256,9 +256,59 @@ mod linux {
             }
         }
     }
-    // Only pipes; no path-based protocol or inherited terminal/file I/O.
+    // Only inherited stdin/stdout FIFO or anonymous connected Unix stream
+    // socketpairs (Node/libuv stdio). No path-based protocol/listener or
+    // inherited terminal, named/network socket, or regular file I/O.
     // Nonblocking flags + poll impose a deadline even on partial frames and
     // clients that stop reading. Restore flags when closing protocol.
+    fn anonymous_unix_stream(fd: libc::c_int) -> io::Result<bool> {
+        let mut kind: libc::c_int = 0;
+        let mut kind_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: live inherited descriptor, correctly sized initialized
+        // socket option buffer and length.
+        if unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_TYPE,
+                (&mut kind as *mut libc::c_int).cast(),
+                &mut kind_len,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if kind != libc::SOCK_STREAM || kind_len as usize != std::mem::size_of::<libc::c_int>() {
+            return Ok(false);
+        }
+        for peer in [false, true] {
+            let mut address = std::mem::MaybeUninit::<libc::sockaddr_un>::zeroed();
+            let mut len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+            // SAFETY: writable sockaddr_un and initialized length. Peer
+            // query additionally requires a connected socket, not a listener.
+            let status = unsafe {
+                if peer {
+                    libc::getpeername(fd, address.as_mut_ptr().cast(), &mut len)
+                } else {
+                    libc::getsockname(fd, address.as_mut_ptr().cast(), &mut len)
+                }
+            };
+            if status != 0 {
+                return Ok(false);
+            }
+            // Linux unnamed AF_UNIX address contains *only* sa_family_t.
+            // Nonempty path and abstract names (including leading NUL) both
+            // have longer lengths, and are refused before interpreting bytes.
+            if len as usize != std::mem::size_of::<libc::sa_family_t>() {
+                return Ok(false);
+            }
+            // SAFETY: zeroed struct initialized by successful name query.
+            if unsafe { address.assume_init() }.sun_family != libc::AF_UNIX as libc::sa_family_t {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
     struct Pipe {
         fd: libc::c_int,
         old: libc::c_int,
@@ -270,10 +320,14 @@ mod linux {
             if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if unsafe { stat.assume_init() }.st_mode & libc::S_IFMT != libc::S_IFIFO {
+            let kind = unsafe { stat.assume_init() }.st_mode & libc::S_IFMT;
+            if !matches!(fd, libc::STDIN_FILENO | libc::STDOUT_FILENO)
+                || (kind != libc::S_IFIFO
+                    && (kind != libc::S_IFSOCK || !anonymous_unix_stream(fd)?))
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "protocol requires pipes",
+                    "protocol requires inherited anonymous streams",
                 ));
             }
             let old = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -813,6 +867,48 @@ mod linux {
     mod tests {
         use super::*;
         #[test]
+        fn accepts_only_unnamed_connected_unix_stream_socketpairs() {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+            let (left, right) = UnixStream::pair().unwrap();
+            assert!(anonymous_unix_stream(left.as_raw_fd()).unwrap());
+            assert!(anonymous_unix_stream(right.as_raw_fd()).unwrap());
+            let (left, _) = UnixDatagram::pair().unwrap();
+            assert!(!anonymous_unix_stream(left.as_raw_fd()).unwrap());
+            // Generated test-only Unix path; CLI itself never opens/listens.
+            let mut scratch = Scratch::create().unwrap();
+            let named = scratch.root.join("named.sock");
+            let listener = UnixListener::bind(&named).unwrap();
+            assert!(!anonymous_unix_stream(listener.as_raw_fd()).unwrap());
+            let outbound = UnixStream::connect(&named).unwrap();
+            let (inbound, _) = listener.accept().unwrap();
+            assert!(!anonymous_unix_stream(outbound.as_raw_fd()).unwrap());
+            assert!(!anonymous_unix_stream(inbound.as_raw_fd()).unwrap());
+            drop((inbound, outbound, listener));
+            use std::os::linux::net::SocketAddrExt;
+            use std::os::unix::net::SocketAddr;
+            let abstract_name = format!("pi-v2-socket-contract-{}", std::process::id());
+            let address = SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap();
+            let abstract_listener = UnixListener::bind_addr(&address).unwrap();
+            let abstract_client = UnixStream::connect_addr(&address).unwrap();
+            let (abstract_server, _) = abstract_listener.accept().unwrap();
+            assert!(!anonymous_unix_stream(abstract_client.as_raw_fd()).unwrap());
+            assert!(!anonymous_unix_stream(abstract_server.as_raw_fd()).unwrap());
+            drop((abstract_client, abstract_server, abstract_listener));
+            // An unbound INET socket is enough to exercise family denial;
+            // no actual network connection or listener is created.
+            use std::os::fd::{FromRawFd, OwnedFd};
+            let raw =
+                unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+            if raw >= 0 {
+                // SAFETY: newly created, uniquely owned socket descriptor.
+                let inet = unsafe { OwnedFd::from_raw_fd(raw) };
+                assert!(!anonymous_unix_stream(inet.as_raw_fd()).unwrap());
+            }
+
+            scratch.clean().unwrap();
+        }
+        #[test]
         fn scratch_cleanup_refuses_observed_replacement_and_never_removes_sentinel() {
             let mut scratch = Scratch::create().unwrap();
             let original = scratch.root.clone();
@@ -837,7 +933,7 @@ mod linux {
         if std::env::args_os().skip(1).collect::<Vec<_>>() != ["--synthetic-fixture"] {
             return 2;
         }
-        // Only the two inherited pipes, no path argument or socket listener.
+        // Only the two inherited anonymous streams, no path argument or socket listener.
         let mut frames = match Pipe::new(libc::STDIN_FILENO) {
             Ok(pipe) => Frames {
                 pipe,

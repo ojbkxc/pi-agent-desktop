@@ -37,7 +37,7 @@ function finite(value: unknown): value is number {
 
 /** Missing individual unrequired files are normal. A symlink, nonregular file,
  * hard link, or size/race violation is evidence unavailable, not missing. */
-class SnapshotReader {
+export class SnapshotReader {
   private readonly checks = new Map<string, Fingerprint | null>();
   private bytes = 0;
   private async inspect(path: string, directory: boolean): Promise<BigIntStats | null> {

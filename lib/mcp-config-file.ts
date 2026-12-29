@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import type { McpExposure } from "@earendil-works/pi-coding-agent";
+import type { McpExposure } from "./app-resource-contracts";
 import lockfile from "proper-lockfile";
 import { serializeByKey } from "./key-serializer";
 import {

@@ -653,8 +653,10 @@ disk/power-loss claim or production/native Windows enablement follows.
 `owned-team-v2-session-rehearsal --synthetic-fixture` is a real standalone
 Rust process for a **Linux local synthetic development fixture**. It is not
 linked to the actual desktop application or model/session SDK. It accepts
-only inherited stdin/stdout pipes, not a client path, terminal, regular file,
-listener, real account, live worker, or arbitrary command. Non-Linux
+only inherited stdin/stdout FIFOs or unnamed connected AF_UNIX stream
+socketpairs (Node/libuv stdio), not a client path, terminal, regular file,
+named/abstract/network socket, listener, real account, live worker, or
+arbitrary command. Non-Linux
 returns explicit unsupported; existing Windows V2 refusal is unchanged.
 
 Run the exact subprocess tests (no model or server needed):
@@ -732,3 +734,68 @@ mismatch, oversize/truncation/frame budget, idle/EOF, and blocked output
 termination, plus the external watchdog and observed-replacement checks. This is a development protocol slice towards native team
 execution, **not** completed independent desktop runtime, real model SDK
 replacement, production writer, migration, Windows admission, or a release.
+
+### Node application-side development bridge (R21)
+
+`lib/team-contract/native-v2-session-process.ts` is the Node-only
+application contract for the actual Rust process above. It is explicitly
+opt-in (`NODE_ENV=test|development`, Linux and
+`PI_INDEPENDENT_V2_SESSION_BRIDGE=1`); no production route, startup hook,
+renderer import, model, worker, user data, or native UI endpoint has been
+enabled. No arbitrary executable/command/path is accepted: only the fixed
+repository development build and its fixed SHA-256 stamp are read, no PATH
+search, `CARGO_TARGET_DIR` override, shell, or fallback. Directory ancestry,
+owner, permissions, regular single-link executable and ELF header are
+checked; the opened no-follow FD is hashed and compared with the stamp,
+then executed via inherited `/proc/self/fd/3`. The stamp is a trusted local
+development build integrity check, not a signed attestation or malicious
+same-user/TOCTOU defense.
+
+To run the real Node integration gate from an isolated checkout (Linux):
+```sh
+cargo build --locked --offline --manifest-path src-tauri/crates/team-store/Cargo.toml --bin owned-team-v2-session-rehearsal
+cd src-tauri/crates/team-store/target/debug
+sha256sum owned-team-v2-session-rehearsal | cut -d' ' -f1 > owned-team-v2-session-rehearsal.sha256
+cd ../../../../..
+PI_INDEPENDENT_V2_SESSION_BRIDGE_TEST=1 node --test lib/team-contract/native-v2-session-process.test.mjs
+```
+Use the fixed repository-local debug artifact; when using a shared Cargo
+target for an isolated developer build, the trusted build operator may copy
+the just-built executable to that fixed location and generate the stamp
+there. Never substitute a downloaded/unknown binary. Default npm tests run
+the disabled gate but skip built-artifact subprocess tests unless explicitly
+opted in. The opt-in gate fails if the fixed build or stamp is absent or
+invalid. The test temporarily replaces only its isolated build stamp for
+negative coverage and restores it unconditionally.
+
+Node libuv stdio uses anonymous connected AF_UNIX SOCK_STREAM socketpairs
+rather than FIFOs; the Rust CLI now permits only those unnamed, connected
+inherited fd 0/1 streams or FIFO. Actual named, abstract, datagram, listener
+and non-Unix sockets are refused, no new listener or socket path is opened.
+The bridge starts one child with a private generated fixed-system-temp root
+and sanitized environment (no user HOME/API credentials/LD_PRELOAD), and
+single-flight, correlated strict canonical JSON request/reply. 4 KiB request,
+16 KiB reply, 64-frame limit, per-frame and lifetime deadline, bounded
+SIGKILL/reap on unknown/error/disposal. No recursive deletion: the private
+wrapper root is removed only when exact root identity still matches, child
+exit/reap is known and directory is empty. Forced kill/unknown may leave a
+fixture; no automatic retry or rollback claim.
+
+The typed handle exposes explicit prepare/commit confirmation, cancel,
+fixed-allowlist apply, inspect, stop, exact-checkpoint resume, shutdown and
+dispose. Before returning an application projection after mutation, it
+independently derives the expected chain head from the fixed exact command
+envelope, previously verified head/revision, and actual committed actor
+receipt. It then makes a real read-only replay request and uses the existing
+V2 replay verifier with that independent expectation. Exact duplicate and
+definite domain rejection must preserve the verified head; unknown/malformed
+or contradictory response invalidates the bridge. Frozen projection is
+process-local issued evidence, not authenticated human approval. There is
+no second mutation/scheduler or fake result. Linux real child tests cover the
+complete review/admission/report/acceptance lifecycle, CAS/conflict/dedup,
+restart and event projection, confirmation mismatch/cancel, disabled
+production gate, fixed digest/nofollow stamp and actual idle/disposal reaping.
+This is the application-side native **development** bridge; actual desktop
+origin/capability registration, real model SDK and extension execution,
+installer resources, Windows secure VFS, migration and production authority
+remain separate unimplemented integration/acceptance boundaries.

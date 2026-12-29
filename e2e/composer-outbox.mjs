@@ -99,7 +99,7 @@ async function queueMessage(page, text) {
 
 let browser;
 try {
-  browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true });
+  browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   for (const theme of ['light', 'dark']) for (const width of [1280, 390, 320]) {
     current = makeSession();
     const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width === 320, isMobile: width === 320, reducedMotion: 'reduce' });

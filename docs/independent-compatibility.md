@@ -66,7 +66,10 @@ production TypeScript under app, components, hooks, lib and the server entry
 points. The initial R20 inventory contains 148 literal package/subpath edges
 across 124 files (84 files with runtime edges; 40 type-only). This is a scoped
 source measurement, **not** a count of transitive dependencies or evidence of
-native runtime replacement.
+native runtime replacement. R21 moved three type-only renderer/API/config
+imports into app-owned resource DTOs (145 edges, no runtime edge removal).
+The actual SDK config validator, aliases and transport/credential resolution
+remain in the runtime adapter and are independently parity-tested.
 
 New workspace UI should use local view models, props and typed commands rather
 than importing Pi directly. Narrow the current SDK access through existing

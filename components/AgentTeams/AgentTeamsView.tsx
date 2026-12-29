@@ -24,6 +24,7 @@ import { AgentTeamsRuntimeControls } from "@/components/AgentTeams/AgentTeamsRun
 import { FallbackSettings } from "@/components/AgentTeams/FallbackSettings";
 import { QuotaSettings } from "@/components/AgentTeams/QuotaSettings";
 import { TeamApprovalModeSettings } from "@/components/AgentTeams/TeamApprovalModeSettings";
+import { TeamMailboxEvidence } from "./TeamMailboxEvidence";
 import { TeamExecutionEvidence } from "@/components/AgentTeams/TeamExecutionEvidence";
 import { AgentTeamsNeedsYou } from "@/components/AgentTeams/AgentTeamsNeedsYou";
 import { AgentTeamsMemberInspector } from "@/components/AgentTeams/AgentTeamsMemberInspector";
@@ -890,6 +891,12 @@ export function AgentTeamsView({
               enabled={canControlTeam}
               onInspectMember={(id) => navigateEvidence("member", id)}
               onInspectTask={(id) => navigateEvidence("task", id)}
+            />
+            <TeamMailboxEvidence
+              key={`mailbox-evidence:${modelIdentityKey ?? teamIdentity}:${canControlTeam && selectionCurrent}`}
+              team={snapshot.team.id.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase()}
+              identity={selectionCurrent ? memberModelIdentity : null}
+              enabled={canControlTeam && selectionCurrent}
             />
             <details className="agent-teams-activity-details" key={`activity:${teamIdentity ?? ""}`} data-workspace-expand-on-navigate>
               <summary>{t("teams.overview.activity")}</summary>

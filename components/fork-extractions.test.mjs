@@ -83,6 +83,15 @@ const EXTRACTIONS = [
     presentInTargets: ['data-workspace-region="navigation"', 'data-workspace-region="conversation"', 'data-workspace-region="tools"'],
   },
   {
+    name: "conversation and tool tab headers",
+    origin: "components/AppShell.tsx",
+    movedTo: ["components/ConversationWorkspaceHeader.tsx"],
+    movedDefinitions: ["ConversationWorkspaceHeader", "WorkspaceToolTabHeader"],
+    absentFromOrigin: ["app-topbar--mac-inset", "app-topbar-back", "right-panel-tab-strip--mac-inset"],
+    requiredInOrigin: ["<ConversationWorkspaceHeader", "<WorkspaceToolTabHeader", "headerRef={topBarRef}", "moreActions={<", "featurePopover={<"],
+    presentInTargets: ["app-topbar--mac-inset", "app-topbar-back", "right-panel-tab-strip--mac-inset"],
+  },
+  {
     name: "AppShell window chrome",
     origin: "components/AppShell.tsx",
     // Desktop-only UI belongs in components/desktop/, so upstream layout files
@@ -263,7 +272,7 @@ const FORK_FEATURES = [
     // The fork mounts a live Agent Team strip between the topbar title and the
     // actions block, and a generic back button for full-page overlays. A clean
     // upstream merge of AppShell.tsx would drop both silently.
-    markers: ["useActiveTeamStrip", "AgentTeamStrip", "closeWorkspaceView", "app-topbar-back", "openedTeamName"],
+    markers: ["useActiveTeamStrip", "AgentTeamStrip", "closeWorkspaceView", "backAction=", "openedTeamName"],
   },
   {
     name: "Agent Team markers on messages",
@@ -310,7 +319,7 @@ const FORK_FEATURES = [
       "useDesktopChrome",
       "WindowControls",
       "dragRegionProps",
-      "app-topbar--mac-inset",
+      "macInset={macLightsOverTopbar}",
       "SettingsPanel",
       "UpdateReminder",
       "PRODUCT_NAME",

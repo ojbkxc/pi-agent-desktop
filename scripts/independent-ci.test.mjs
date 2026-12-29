@@ -18,11 +18,13 @@ test("independent workflows have read-only permissions and branch-scoped trigger
     assert.deepEqual(Object.keys(config.on).sort(), ["pull_request", "push", "workflow_dispatch"]);
     assert.deepEqual(config.permissions, { contents: "read" });
     assert.doesNotMatch(text, /secrets\.|(?:contents|actions|packages|id-token):\s*write|gh\s+release|tauri-action|\bgh\s+workflow\s+run/);
-    for (const job of Object.values(config.jobs)) {
-      assert.equal(job.if, refGuard);
+    for (const [id,job] of Object.entries(config.jobs)) {
+      const aggregate=name==="independent-checks"&&id==="e2e";
+      assert.equal(job.if,aggregate?`always() && (${refGuard})`:refGuard);
       assert.equal(job.permissions, undefined, "no elevated per-job permission");
       const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
-      assert.equal(checkout.with["persist-credentials"], false);
+      if(aggregate)assert.equal(checkout,undefined,"aggregate needs no executable source checkout");
+      else assert.equal(checkout.with["persist-credentials"], false);
     }
   }
 });
@@ -30,13 +32,26 @@ test("independent workflows have read-only permissions and branch-scoped trigger
 test("independent checks run full npm and browser E2E gates with the independent Next output", () => {
   const { config } = workflow("independent-checks");
   assert.deepEqual(commandList(config.jobs.checks), ["npm ci", "npx tsc --noEmit", "npm run lint", "npm test"]);
-  const e2e = config.jobs.e2e;
+  const e2e = config.jobs["e2e-shards"];
   assert.equal(e2e.env.PI_AGENT_INDEPENDENT_DEV, "1");
   assert.equal(e2e.env.PI_WEB_TELEMETRY, "0");
   assert.equal(e2e.env.PI_WEB_DISABLE_TUNNEL, "1");
-  assert.ok(commandList(e2e).includes("npm run build"));
+  assert.deepEqual(e2e.strategy.matrix.shard,["production","fixture-a","fixture-b"]);
+  assert.equal(e2e.strategy["fail-fast"],false);
+  assert.equal(e2e.steps.find(step=>step.run==="npm run build").if,"matrix.shard == 'production'");
   assert.ok(commandList(e2e).includes("npx playwright install --with-deps chromium"));
-  assert.equal(e2e.steps.find((step) => step.run === "npm run test:e2e").env.E2E_SERVER_MODE, "start");
+  assert.ok(commandList(e2e).includes("node scripts/independent-e2e-shards.mjs --list"));
+  const run=e2e.steps.find(step=>step.name==="Run all assigned real browser scripts");
+  assert.equal(run.run,'node scripts/independent-e2e-shards.mjs "$INDEPENDENT_E2E_SHARD"');
+  assert.match(run.env.E2E_SERVER_MODE,/matrix\.shard == 'production' && 'start' \|\| ''/);
+  assert.match(run.env.INDEPENDENT_E2E_SHARD,/matrix\.shard/);
+  assert.equal(config.concurrency["cancel-in-progress"],false);
+  const aggregate=config.jobs.e2e;
+  assert.equal(aggregate.name,"e2e");assert.equal(aggregate.needs,"e2e-shards");
+  assert.match(aggregate.steps[0].env.E2E_SHARDS_RESULT,/needs\.e2e-shards\.result/);
+  assert.match(aggregate.steps[0].run,/\[ "\$E2E_SHARDS_RESULT" != success \]/);
+  assert.match(aggregate.steps[0].run,/exit 1/);
+  assert.equal(aggregate["continue-on-error"],undefined);
 });
 
 test("Rust domain fetches the exact lockfile and tests default and wire on MSRV and stable", () => {
@@ -182,4 +197,15 @@ test("candidate readback binds only same-run independent artifacts with required
   assert.equal(manifest.name,"independent-preassembly-gap-evidence");
   assert.match(manifest.path,/independent-preassembly-evidence\.json$/);
   assert.equal(manifest["if-no-files-found"],"error");
+});
+
+test("stable Linux store gate exercises all real synthetic Node-to-Rust bridge tests",()=>{
+  const workflow=load(readFileSync(new URL("../.github/workflows/independent-domain.yml",import.meta.url),"utf8"));
+  const bridge=workflow.jobs.store.steps.find(x=>x.name==="Verify actual pinned Rust session process through Node contract");
+  assert.equal(bridge.if,"matrix.toolchain == 'stable'");
+  assert.equal(bridge.env.PI_INDEPENDENT_V2_SESSION_BRIDGE_TEST,"1");
+  assert.match(bridge.run,/cargo build --manifest-path src-tauri\/crates\/team-store\/Cargo.toml --offline --locked --bin owned-team-v2-session-rehearsal/);
+  assert.match(bridge.run,/sha256sum "\$binary"/);
+  assert.match(bridge.run,/node --test --test-reporter=tap lib\/team-contract\/native-v2-session-process.test.mjs/);
+  for(const marker of ["# tests 5","# pass 5","# fail 0","# skipped 0"])assert.ok(bridge.run.includes(marker));
 });

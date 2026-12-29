@@ -33,7 +33,9 @@ import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { quoteSeparator } from "@/lib/quoted-selection";
 import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
 import { FolderIcon, getFileIcon } from "./FileIcons";
-import { ImagePreview } from "./ImagePreview";
+import { ComposerAttachmentShelf } from "./ComposerAttachmentShelf";
+import { ComposerDeliveredQueue, ComposerRuntimeNotices } from "./ComposerRuntimeNotices";
+import { ComposerSupportRail, ComposerEditorSurface, ComposerControlsSurface } from "./ComposerSurface";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { useEnterSendMode } from "@/hooks/useEnterSendMode";
@@ -718,38 +720,6 @@ function revokeImagePreview(image: AttachedImage): void {
   if (image.previewUrl.startsWith("blob:")) {
     URL.revokeObjectURL(image.previewUrl);
   }
-}
-
-function QueuedMessageRow({ kind, label, text }: { kind: "steer" | "follow-up"; label: string; text: string }) {
-  return (
-    <div
-      title={text}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-        padding: "3px 10px",
-        fontSize: "var(--fs-caption)",
-        color: "var(--text-muted)",
-        minWidth: 0,
-      }}
-    >
-      <span
-        style={{
-          flexShrink: 0,
-          fontSize: "var(--fs-micro)",
-          fontFamily: "var(--font-mono)",
-          padding: "1px 7px",
-          borderRadius: 999,
-          border: `1px solid ${kind === "steer" ? "color-mix(in srgb, var(--accent) 45%, transparent)" : "var(--border)"}`,
-          color: kind === "steer" ? "var(--accent)" : "var(--text-dim)",
-        }}
-      >
-        {label}
-      </span>
-      <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
-    </div>
-  );
 }
 
 function ModelNoticeBanner({ tone, title, body, action, onClose, dismissLabel }: { tone: "error" | "warning"; title: string; body: string; action?: ReactNode; onClose?: () => void; dismissLabel?: string }) {
@@ -2703,291 +2673,99 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }}
       />}
       <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-        {workspaceUnavailable
-          ? <WorkspaceUnavailableBanner workspace={workspaceUnavailable} onRecheck={onRecheckWorkspace} />
-          : <ModelErrorBanner error={modelError} />}
-        <ModelScopeWarningBanner
-          warnings={modelScopeWarnings}
-          onDismiss={onDismissModelScopeWarnings}
-          dismissLabel={t("chat.modelScopeDismiss")}
-          onOpenModelsConfig={onOpenModelsConfig}
-        />
-        {/* 内置命令超时：本次发送已终止、输入保留，仅提示重试。 */}
-        {builtinCommandTimeout && (
-          <ModelNoticeBanner
-            tone="error"
-            title={t("chat.builtinCommandTimeout")}
-            body=""
-            onClose={() => setBuiltinCommandTimeout(false)}
+        <ComposerSupportRail
+          compact={Boolean(compact)}
+          criticalNotice={workspaceUnavailable || modelError || compactError || builtinCommandTimeout
+            ? JSON.stringify([workspaceUnavailable?.cwd, workspaceUnavailable?.availability, modelError, compactError, builtinCommandTimeout])
+            : null}
+        >
+          {workspaceUnavailable
+            ? <WorkspaceUnavailableBanner workspace={workspaceUnavailable} onRecheck={onRecheckWorkspace} />
+            : <ModelErrorBanner error={modelError} />}
+          <ModelScopeWarningBanner
+            warnings={modelScopeWarnings}
+            onDismiss={onDismissModelScopeWarnings}
             dismissLabel={t("chat.modelScopeDismiss")}
+            onOpenModelsConfig={onOpenModelsConfig}
           />
-        )}
-        {showImageUnsupportedWarning && (() => {
-          const entry = modelList?.find((m) => m.provider === model?.provider && m.id === model?.modelId);
-          return (
+          {/* 内置命令超时：本次发送已终止、输入保留，仅提示重试。 */}
+          {builtinCommandTimeout && (
             <ModelNoticeBanner
-              tone="warning"
-              title={t("chat.imageNotSupportedTitle")}
-              body={t("chat.imageNotSupportedBody", { model: entry?.name || model?.modelId || "" })}
-              onClose={() => setImageWarningDismissed(true)}
+              tone="error"
+              title={t("chat.builtinCommandTimeout")}
+              body=""
+              onClose={() => setBuiltinCommandTimeout(false)}
+              dismissLabel={t("chat.modelScopeDismiss")}
             />
-          );
-        })()}
-        {/* A9: one-time discovery guide (above the composer, below real error banners).
-            Mounted-only read; Enable arms the team, Dismiss is final. Compact is the quote
-            popover's text-only composer: it has no team switch, so no guide either.
-            **armed 时不再显示**：那行「想让 AI 自动组队处理? / 开启」是在邀请用户打开，
-            已经打开了还挂着它就自相矛盾（真机截图里一眼能看出来）。 */}
-        {!compact && showTeamGuide && !armed && showTeamToggle && teamAvailable && (
-          <div className="agent-team-guide-row" style={{ marginBottom: 8 }}>
-            <AgentTeamGuide
-              onEnable={() => {
-                markAgentTeamGuideSeen();
-                setShowTeamGuide(false);
-                if (shouldShowAgentTeamCostNotice()) setTeamCostDialogOpen(true);
-                else armAgentTeam(teamScope);
-              }}
-              onDismiss={() => {
-                dismissAgentTeamGuide();
-                setShowTeamGuide(false);
-              }}
-            />
-          </div>
-        )}
-        {/* Queued steering / follow-up messages (delivered by pi on upcoming turns) */}
-        {((queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0)) > 0 && (
-          <div style={{
-            marginBottom: 8,
-            border: "var(--hairline) solid var(--border)",
-            borderRadius: "var(--radius-sm)",
-            background: "var(--bg-panel)",
-            padding: "5px 0",
-          }}>
-            <div style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              padding: "2px 8px 4px 10px",
-            }}>
-              <span style={{
-                fontSize: "var(--fs-micro)",
-                fontFamily: "var(--font-mono)",
-                color: "var(--text-dim)",
-                textTransform: "uppercase",
-                letterSpacing: 0.4,
-              }}>
-                {t("chat.queued", { count: (queuedMessages?.steering.length ?? 0) + (queuedMessages?.followUp.length ?? 0) })}
-              </span>
-              {onRecallQueue && (
-                <button
-                  onClick={onRecallQueue}
-                  className="composer-queue-recall"
-                   title={t("chat.recallTitle")}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "4px 12px",
-                    fontSize: "var(--fs-caption)",
-                    color: "var(--text)",
-                    cursor: "pointer",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="9 14 4 9 9 4" />
-                    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                  </svg>
-                   {t("chat.recall")}
-                </button>
-              )}
+          )}
+          {showImageUnsupportedWarning && (() => {
+            const entry = modelList?.find((m) => m.provider === model?.provider && m.id === model?.modelId);
+            return (
+              <ModelNoticeBanner
+                tone="warning"
+                title={t("chat.imageNotSupportedTitle")}
+                body={t("chat.imageNotSupportedBody", { model: entry?.name || model?.modelId || "" })}
+                onClose={() => setImageWarningDismissed(true)}
+              />
+            );
+          })()}
+          <ComposerRuntimeNotices
+            retry={retryInfo}
+            onAbortRetry={onAbortRetry}
+            branchSummaryPending={branchSummaryPending}
+            onAbortBranchSummary={onAbortBranchSummary}
+            compactResultText={compactResultText}
+            compactNotice={compactNotice}
+            compactError={compactError}
+          />
+          {/* A9: one-time discovery guide (above the composer, below real error banners).
+              Mounted-only read; Enable arms the team, Dismiss is final. Compact is the quote
+              popover's text-only composer: it has no team switch, so no guide either.
+              **armed 时不再显示**：那行「想让 AI 自动组队处理? / 开启」是在邀请用户打开，
+              已经打开了还挂着它就自相矛盾（真机截图里一眼能看出来）。 */}
+          {!compact && showTeamGuide && !armed && showTeamToggle && teamAvailable && (
+            <div className="agent-team-guide-row" style={{ marginBottom: 8 }}>
+              <AgentTeamGuide
+                onEnable={() => {
+                  markAgentTeamGuideSeen();
+                  setShowTeamGuide(false);
+                  if (shouldShowAgentTeamCostNotice()) setTeamCostDialogOpen(true);
+                  else armAgentTeam(teamScope);
+                }}
+                onDismiss={() => {
+                  dismissAgentTeamGuide();
+                  setShowTeamGuide(false);
+                }}
+              />
             </div>
-            {queuedMessages?.steering.map((text, i) => (
-              <QueuedMessageRow key={`steer-${i}`} kind="steer" label={t("chat.steer")} text={text} />
-            ))}
-            {queuedMessages?.followUp.map((text, i) => (
-              <QueuedMessageRow key={`followup-${i}`} kind="follow-up" label={t("chat.followUp")} text={text} />
-            ))}
-          </div>
-        )}
-        {/* Retry banner */}
-        {retryInfo && (
-          <div style={{
-            marginBottom: 8, padding: "5px 10px",
-            background: "rgba(234,179,8,0.08)", border: "var(--hairline) solid rgba(234,179,8,0.25)",
-            borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "rgba(180,130,0,0.9)",
-            display: "flex", alignItems: "center", gap: 6,
-          }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-              <path d="M3 3v5h5" />
-            </svg>
-             {t("chat.retrying", { attempt: retryInfo.attempt, max: retryInfo.maxAttempts })}{retryInfo.errorMessage && <span style={{ opacity: 0.7, marginLeft: 4 }}>— {retryInfo.errorMessage}</span>}
-             {onAbortRetry && (
-               <button
-                 type="button"
-                 onClick={onAbortRetry}
-                 style={{ marginLeft: "auto", flexShrink: 0, background: "none", border: "none", color: "inherit", cursor: "pointer", fontSize: "var(--fs-micro)", padding: 0, textDecoration: "underline", textUnderlineOffset: 2 }}
-               >
-                 {t("chat.cancelRetry")}
-               </button>
-             )}
-          </div>
-        )}
-        {branchSummaryPending && (
-          <div role="status" style={{
-            marginBottom: 8, padding: "5px 10px",
-            background: "var(--bg-hover)", border: "var(--hairline) solid var(--border)",
-            borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "var(--text-muted)",
-            display: "flex", alignItems: "center", gap: 6,
-          }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
-            {t("chat.branchSummarizing")}
-            {onAbortBranchSummary && (
-              <button
-                type="button"
-                onClick={onAbortBranchSummary}
-                style={{ marginLeft: "auto", flexShrink: 0, background: "none", border: "none", color: "inherit", cursor: "pointer", fontSize: "var(--fs-micro)", padding: 0, textDecoration: "underline", textUnderlineOffset: 2 }}
-              >
-                {t("chat.branchSummaryStop")}
-              </button>
-            )}
-          </div>
-        )}
-        {compactResultText && (
-          <div style={{
-            marginBottom: 8, padding: "5px 10px",
-            background: "rgba(16,185,129,0.08)", border: "var(--hairline) solid rgba(16,185,129,0.24)",
-            borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "rgba(5,150,105,0.95)",
-            display: "flex", alignItems: "center", gap: 6,
-          }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <polyline points="20 6 9 17 4 12" />
-            </svg>
-            {compactResultText}
-          </div>
-        )}
-        {compactNotice && (
-          <div role="status" style={{
-            marginBottom: 8, padding: "5px 10px",
-            background: "var(--bg-panel)", border: "var(--hairline) solid var(--border)",
-            borderRadius: "var(--radius-sm)", fontSize: "var(--fs-caption)", color: "var(--text-muted)",
-            display: "flex", alignItems: "center", gap: 6,
-          }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="16" x2="12" y2="12" />
-              <line x1="12" y1="8" x2="12.01" y2="8" />
-            </svg>
-            {compactNotice}
-          </div>
-        )}
-        {compactError && (
-          <div
-            role="alert"
-            style={{
-              marginBottom: 8,
-              padding: "7px 10px",
-              background: "color-mix(in srgb, var(--danger) 7%, transparent)",
-              border: "var(--hairline) solid color-mix(in srgb, var(--danger) 30%, transparent)",
-              borderRadius: "var(--radius-sm)",
-              color: "var(--danger)",
-              fontFamily: "var(--font-mono)",
-              fontSize: "var(--fs-caption)",
-              lineHeight: 1.5,
-              whiteSpace: "pre-wrap",
-              overflowWrap: "anywhere",
+          )}
+          <ComposerDeliveredQueue
+            steering={queuedMessages?.steering ?? []}
+            followUp={queuedMessages?.followUp ?? []}
+            onRecall={onRecallQueue}
+          />
+
+          <ComposerAttachmentShelf
+            images={attachedImages}
+            files={attachedFiles}
+            previewFileId={previewFileId}
+            imageNotice={imageAttachmentNotice && imageAttachmentNotice.draftKey === draftKey ? imageAttachmentNotice.message : null}
+            pasteNotice={pasteNotice && pasteNotice.draftKey === draftKey ? pasteNotice.message : null}
+            onRemoveImage={(index, keyboard) => {
+              removeImage(index);
+              if (keyboard) textareaRef.current?.focus();
             }}
-          >
-            {compactError}
-          </div>
-        )}
-        {/* Image previews */}
-        {attachedImages.length > 0 && (
-          <div className="composer-image-chips">
-            {attachedImages.map((img, i) => (
-              <div key={i} className="composer-image-chip">
-                <ImagePreview key={img.previewUrl} src={img.previewUrl} alt={t("chat.imageAttachmentNumber", { number: i + 1 })}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={img.previewUrl}
-                    alt=""
-                    style={{ width: 56, height: 56, objectFit: "cover", borderRadius: "var(--radius-sm)", border: "var(--hairline) solid var(--border)", display: "block" }}
-                  />
-                </ImagePreview>
-                <button
-                  type="button"
-                  className="composer-image-remove"
-                  aria-label={t("chat.removeAttachment", { name: t("chat.imageAttachmentNumber", { number: i + 1 }) })}
-                  onClick={(event) => {
-                    removeImage(i);
-                    if (event.detail === 0) textareaRef.current?.focus();
-                  }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {attachedFiles.length > 0 && (
-          <div className="composer-file-chips" style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {attachedFiles.map((file) => (
-              <span key={file.id} className="composer-file-chip" title={`${file.name} · ${formatAttachmentSize(file.size)}`}>
-                <button type="button" className="composer-file-chip-name composer-file-action"
-                  onClick={() => setPreviewFileId(previewFileId === file.id ? null : file.id)}
-                  aria-expanded={previewFileId === file.id}>
-                  {file.name}
-                </button>
-                <span className="composer-file-chip-size">{formatAttachmentSize(file.size)}</span>
-                <button type="button" className="composer-file-action" onClick={() => restoreAttachmentAsText(file)}>
-                  {t("chat.attachmentAsText")}
-                </button>
-                <button
-                  type="button"
-                  className="composer-file-chip-remove"
-                  onClick={(event) => {
-                    removeAttachedFile(file.id);
-                    if (previewFileId === file.id) setPreviewFileId(null);
-                    if (event.detail === 0) textareaRef.current?.focus();
-                  }}
-                  aria-label={t("chat.removeAttachment", { name: file.name })}
-                >
-                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
-                  </svg>
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-
-        {attachedFiles.filter((file) => file.id === previewFileId).map((file) => (
-          <pre key={file.id} className="message-attached-file-body composer-file-preview" aria-label={file.name}>{file.text}</pre>
-        ))}
-        {imageAttachmentNotice && imageAttachmentNotice.draftKey === draftKey && (
-          <div className="composer-paste-notice composer-image-notice" role="status">
-            <span>{imageAttachmentNotice.message}</span>
-            <button type="button" className="composer-file-action" onClick={() => setImageAttachmentNotice(null)} aria-label={t("i18n.close")}>×</button>
-          </div>
-        )}
-        {pasteNotice?.draftKey === draftKey && pasteNotice && (
-          <div className="composer-paste-notice" role="status">
-            {pasteNotice.message}
-            <button type="button" className="composer-file-action" onClick={() => setPasteNotice(null)} aria-label={t("i18n.close")}>
-              ×
-            </button>
-          </div>
-        )}
+            onToggleFilePreview={(id) => setPreviewFileId(previewFileId === id ? null : id)}
+            onRestoreFile={restoreAttachmentAsText}
+            onRemoveFile={(id, keyboard) => {
+              removeAttachedFile(id);
+              if (previewFileId === id) setPreviewFileId(null);
+              if (keyboard) textareaRef.current?.focus();
+            }}
+            onDismissImageNotice={() => setImageAttachmentNotice(null)}
+            onDismissPasteNotice={() => setPasteNotice(null)}
+          />
+        </ComposerSupportRail>
 
         {/* A3/A5: Agent Team armed chip — "the next message uses a team". Removable: the
             ✕ just disarms, so the next send goes out as a plain message. Compact (quote
@@ -3267,27 +3045,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             );
           })()}
           <ComposerOutbox items={queuedMessages?.pending ?? []} onAction={onQueuedMessageAction} />
-          <div
+          <ComposerEditorSurface
             ref={composerRef}
-            className="chat-composer"
-            // Tints the card's hairline (native-theme.css): a shell command, or a
-            // run that will take this message as a steer / follow-up.
-            data-state={compact ? undefined : bashMode ? "bash" : undefined}
-          >
-          <div
-            className="chat-composer-editor"
-            style={{
-              minWidth: 0,
-              display: "flex",
-              flexDirection: compact ? "column" : "row",
-              gap: 8,
-              alignItems: compact ? "stretch" : "center",
-              background: "var(--bg)",
-              borderRadius: compact ? 0 : 14,
-              padding: compact ? 0 : isMobile ? "6px 6px 6px 12px" : "10px 10px 10px 14px",
-              boxShadow: compact ? "none" : "var(--shadow-composer)",
-              transition: "border-color var(--dur-base) var(--ease-native), background var(--dur-base) var(--ease-native), box-shadow var(--dur-base) var(--ease-native)",
-            } as React.CSSProperties}
+            compact={Boolean(compact)}
+            bashMode={bashMode}
+            mobile={isMobile}
           >
           {/* Attaching is a content action, so it lives in the card with the
               text it goes with; the row below holds only session context. */}
@@ -3427,9 +3189,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             )}
             {compact && t(showStop ? "chat.stop" : "chat.send")}
           </button>
-          </div>
-          {/* Session controls sit below the input card, not inside it. */}
-          </div>
+          </ComposerEditorSurface>
 
         {/* Bash mode status label */}
         {bashMode && (
@@ -3439,14 +3199,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         )}
 
         {/* Bottom bar: left | center (context) | right */}
-        {!compact && <div className="chat-composer-controls" style={{
-          marginTop: 6,
-          display: isNarrow ? "grid" : "flex",
-          gridTemplateColumns: isNarrow ? "minmax(0, 1fr) auto" : undefined,
-          alignItems: "center",
-          gap: 6,
-        }}>
-
+        {!compact && <ComposerControlsSurface narrow={isNarrow}>
           {/* LEFT: project context + model selector (idle) or steer/followup toggle (streaming) */}
 
           <div className="composer-context-controls" style={{ flex: "0 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
@@ -3869,7 +3622,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </div>
           </div>
 
-        </div>}
+        </ComposerControlsSurface>}
         </div>
       </div>
       {/* A6: one-time cost confirmation before the first arm. */}

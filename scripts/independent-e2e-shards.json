@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "shards": [
+    {
+      "id": "production",
+      "requiresNextBuild": true,
+      "scripts": [
+        "e2e/chat-scroll-tail.mjs",
+        "e2e/title-feedback.mjs",
+        "e2e/pdf-page-fragment.mjs",
+        "e2e/run.mjs"
+      ]
+    },
+    {
+      "id": "fixture-a",
+      "requiresNextBuild": false,
+      "scripts": [
+        "e2e/composer-outbox.mjs",
+        "e2e/fonts.mjs",
+        "e2e/terminal-theme.mjs",
+        "e2e/session-delete.mjs",
+        "e2e/sidebar-menu-placement.mjs",
+        "e2e/streaming-markdown.mjs",
+        "e2e/user-image-display.mjs",
+        "e2e/team-workload-evidence.mjs",
+        "e2e/team-replay-controls.mjs",
+        "e2e/independent-conversation-start.mjs",
+        "e2e/independent-conversation-activity.mjs",
+        "e2e/composer-support-shelf.mjs",
+        "e2e/independent-team-communication-search.mjs",
+        "e2e/independent-team-task-owner-drill.mjs",
+        "e2e/independent-workspace-overlay.mjs",
+        "e2e/independent-member-model-scope.mjs",
+        "e2e/independent-session-welcome.mjs",
+        "e2e/independent-plan-review.mjs",
+        "e2e/independent-plan-discard-focus.mjs",
+        "e2e/independent-lifecycle-scope.mjs",
+        "e2e/independent-team-revive-recovery.mjs",
+        "e2e/independent-assignment-scope.mjs",
+        "e2e/synthetic-v2-replay-evidence.mjs",
+        "e2e/synthetic-v2-developer-entry.mjs"
+      ]
+    },
+    {
+      "id": "fixture-b",
+      "requiresNextBuild": false,
+      "scripts": [
+        "e2e/conversation-navigator.mjs",
+        "e2e/chat-prompt-anchor.mjs",
+        "e2e/option-controls.mjs",
+        "e2e/appearance.mjs",
+        "e2e/settings-controls.mjs",
+        "e2e/plugin-discovery.mjs",
+        "e2e/terminal-settings.mjs",
+        "e2e/stream-preview.mjs",
+        "e2e/conversation-find.mjs",
+        "e2e/long-paste.mjs",
+        "e2e/team-task-detail.mjs",
+        "e2e/team-execution-evidence.mjs",
+        "e2e/independent-sidebar-navigation.mjs",
+        "e2e/sidebar-navigation-frame.mjs",
+        "e2e/independent-composer-attachments.mjs",
+        "e2e/independent-team-context.mjs",
+        "e2e/independent-team-dock-context.mjs",
+        "e2e/independent-team-workspace-navigation.mjs",
+        "e2e/independent-team-mailbox-evidence.mjs",
+        "e2e/independent-workspace-headers.mjs",
+        "e2e/independent-approval-recovery.mjs",
+        "e2e/independent-member-add-scope.mjs",
+        "e2e/independent-team-member-remove.mjs",
+        "e2e/independent-team-runtime-controls.mjs",
+        "e2e/synthetic-v2-probe-panel.mjs"
+      ]
+    }
+  ]
+}

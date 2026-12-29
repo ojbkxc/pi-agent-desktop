@@ -36,6 +36,25 @@ export function verifyFixtureExecution({platform,architecture,exitCode,stdout}){
     &&(named[0].endsWith(" ... ok")||lines.filter(x=>x==="ok").length===1)
     &&lines.filter(x=>/^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in /.test(x)).length===1;
 }
+/** Retain bounded, non-sensitive failure categories/codes/known source
+ * positions from the isolated fixture. Never echo diagnostics, paths, panic
+ * payloads, environment variables or command output. These are diagnostic
+ * hints only; no result from this function grants acceptance. */
+export function summarizeFixtureFailure(test){
+  const stdout=typeof test?.stdout==="string"?test.stdout:"",stderr=typeof test?.stderr==="string"?test.stderr:"";
+  const text=(stdout+"\n"+stderr).slice(0,8*1024*1024);
+  const rustErrorCodes=[...new Set([...text.matchAll(/\berror\[(E\d{4})\]/g)].map(m=>m[1]))].slice(0,8);
+  const locations=new Map();
+  for(const match of text.matchAll(/\b(windows_owned_fixture\.rs|owned-team-v2-session-rehearsal\.rs):(\d{1,5}):(\d{1,4})\b/g)){
+    const item={file:match[1],line:Number(match[2]),column:Number(match[3])};
+    const key=JSON.stringify(item);
+    if(!locations.has(key)&&locations.size<8)locations.set(key,item);
+  }
+  const launched=/^running 1 test\r?$/m.test(stdout);
+  const failed=/^test result: FAILED\./m.test(stdout);
+  const failureKind=test?.error?"spawn-or-output-error":rustErrorCodes.length||/could not compile/.test(text)?"compile-failed":failed?"fixture-failed":launched?"fixture-evidence-missing":"unclassified";
+  return {failureKind,testStarted:launched,testFailed:failed,rustErrorCodes,knownSourcePositions:[...locations.values()]};
+}
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   let target,test,phase="runner-context";
   try{
@@ -54,7 +73,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   }catch{
     // No arbitrary Rust output or paths. A real privilege/NTFS/fixture failure
     // is an explicit red job, never a skip or silently-accepted result.
-    console.error(JSON.stringify({status:"windows-owned-fixture-not-verified",phase,exitCode:Number.isInteger(test?.status)?test.status:null,markerObserved:typeof test?.stdout==="string"&&test.stdout.includes(fixtureMarker),nativeV2Supported:false,desktopVerified:false,productionStorageVerified:false}));
+    console.error(JSON.stringify({status:"windows-owned-fixture-not-verified",phase,exitCode:Number.isInteger(test?.status)?test.status:null,markerObserved:typeof test?.stdout==="string"&&test.stdout.includes(fixtureMarker),diagnostic:summarizeFixtureFailure(test),nativeV2Supported:false,desktopVerified:false,productionStorageVerified:false}));
     process.exitCode=1;
   }finally{if(target)rmSync(target,{recursive:true,force:true});}
 }

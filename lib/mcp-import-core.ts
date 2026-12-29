@@ -1,4 +1,5 @@
-import type { McpExposure, McpServerConfig } from "@earendil-works/pi-coding-agent";
+import type { McpServerConfig } from "@earendil-works/pi-coding-agent";
+import { APP_MCP_EXPOSURES, type McpExposure } from "./app-resource-contracts";
 import { isSecretName, maskArgs, maskUrl, SECRET_MASK } from "./mcp-secrets";
 
 // Shared parts of the paste importer (`lib/mcp-import.ts`): the result types,
@@ -1108,7 +1109,7 @@ function setTimeoutSeconds(draft: ServerDraft, seconds: number, milliseconds: nu
 // ---------------------------------------------------------------------------
 // Validation: a port of the SDK's `validateMcpServerConfig` with typed codes.
 
-export const MCP_EXPOSURES: readonly McpExposure[] = ["codemode", "deferred", "direct", "hidden"];
+export const MCP_EXPOSURES: readonly McpExposure[] = APP_MCP_EXPOSURES;
 /** Old exposure names pi still accepts, and the exposure each now means (SDK `resolveExposureAlias()`). */
 const MCP_EXPOSURE_ALIASES: Readonly<Record<string, McpExposure>> = { "codemode-deferred": "codemode" };
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];

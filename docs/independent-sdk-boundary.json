@@ -113,11 +113,6 @@
       "kind": "type"
     },
     {
-      "path": "components/McpConfig.tsx",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "type"
-    },
-    {
       "path": "components/MessageView.tsx",
       "specifier": "@earendil-works/pi-ai/utils/json-parse",
       "kind": "runtime"
@@ -146,11 +141,6 @@
       "path": "lib/agent-teams-model-fallback-runtime.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
-    },
-    {
-      "path": "lib/api-types.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "type"
     },
     {
       "path": "lib/app-model-runtime.ts",
@@ -344,11 +334,6 @@
     },
     {
       "path": "lib/mcp-add.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "type"
-    },
-    {
-      "path": "lib/mcp-config-file.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
     },

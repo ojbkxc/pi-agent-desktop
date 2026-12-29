@@ -70,6 +70,34 @@ jobs:
           jq -e '.schemaVersion == 1 and .ok == false and (.error.code | type == "string")' "$tmp/rejected.json"
           cat "$tmp/fixture.json"
 
+      # The stable Linux store matrix already compiled the exact Rust crate.
+      # Reuse it for a real Node → fixed synthetic actor process, not an SDK
+      # stub or production profile. The ordinary npm suite remains portable.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: matrix.toolchain == 'stable'
+        with:
+          node-version: 22.19.0
+      - if: matrix.toolchain == 'stable'
+        run: npm ci --ignore-scripts
+      - name: Verify actual pinned Rust session process through Node contract
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          PI_INDEPENDENT_V2_SESSION_BRIDGE_TEST: "1"
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/src-tauri/crates/team-store/target"
+          cargo build --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked --bin owned-team-v2-session-rehearsal
+          binary="$CARGO_TARGET_DIR/debug/owned-team-v2-session-rehearsal"
+          test -x "$binary"
+          sha256sum "$binary" | cut -d' ' -f1 > "$binary.sha256"
+          report="$RUNNER_TEMP/independent-native-session-bridge.tap"
+          node --test --test-reporter=tap lib/team-contract/native-v2-session-process.test.mjs | tee "$report"
+          grep -Fx '# tests 5' "$report"
+          grep -Fx '# pass 5' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
   windows-v2-refusal:
     # A real non-Unix negative Rust test only, not a Windows desktop/V2 launch.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')

@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: independent-checks-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   checks:
@@ -32,7 +32,12 @@ jobs:
       - run: npm run lint
       - run: npm test
 
-  e2e:
+  e2e-shards:
+    name: E2E (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [production, fixture-a, fixture-b]
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -54,16 +59,46 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      # The full serial npm entry is still authoritative for membership.
+      # Only the four actual Next-server consumers share one production build.
+      - run: node scripts/independent-e2e-shards.mjs --list
       - run: npm run build
-      - run: npm run test:e2e
+        if: matrix.shard == 'production'
+      - name: Run all assigned real browser scripts
         env:
-          E2E_SERVER_MODE: start
+          INDEPENDENT_E2E_SHARD: ${{ matrix.shard }}
+          E2E_SERVER_MODE: ${{ matrix.shard == 'production' && 'start' || '' }}
+        run: node scripts/independent-e2e-shards.mjs "$INDEPENDENT_E2E_SHARD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:
-          name: independent-e2e-failure
-          path: test-results/e2e/
+          name: independent-e2e-${{ matrix.shard }}-failure
+          path: |
+            test-results/e2e/
+            test-results/**/*.png
+            test-results/**/*.zip
+            test-results/**/server.log
+          if-no-files-found: warn
           retention-days: 7
+
+  # Preserve the original required-check name; only a successful full matrix
+  # counts. Never turn cancelled/skipped/failed shards into a green check.
+  e2e:
+    name: e2e
+    needs: e2e-shards
+    if: always() && (github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all three real-browser shards to succeed
+        env:
+          E2E_SHARDS_RESULT: ${{ needs.e2e-shards.result }}
+        run: |
+          if [ "$E2E_SHARDS_RESULT" != success ]; then
+            echo "::error::Independent E2E matrix did not succeed"
+            exit 1
+          fi
+          echo "All three independent E2E shards succeeded"
 
   native-dev:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')

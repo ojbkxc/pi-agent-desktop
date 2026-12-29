@@ -1,4 +1,4 @@
-import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-agent";
+import type { McpExposure, ResourceDiagnostic } from "./app-resource-contracts";
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
 

@@ -134,8 +134,12 @@ resize state and supplies the actual feature slots and refs. A frame change
 must not replace these mounted surfaces or introduce an alternate controller.
 The historical CSS hooks remain intact while the independent UI can evolve
 behind this boundary. The extraction guard rejects silent reintroduction of
-a second geometry tree into AppShell. AppShell stays high risk due to its
-remaining feature wiring and upstream merge surface.
+a second geometry tree into AppShell. The conversation and tool tab headers
+are also owned by `components/ConversationWorkspaceHeader.tsx`: the controller
+passes current identity/context, one permission action, actual tab content,
+tool handlers, and its existing More/feature portal nodes. This keeps the
+visual control bar independent of session and native-menu state. AppShell
+stays high risk due to its remaining feature wiring and upstream merge surface.
 
 ## The failure mode this guards against
 

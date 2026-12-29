@@ -61,7 +61,7 @@ test("chat wrapper remains within the main column below its header (no 50/50 spl
 test("the controller passes the actual features and refs without duplicating layout", () => {
   assert.match(source, /<ConversationWorkspaceFrame\b/);
   assert.match(source, /navigation=\{sidebarContent\}/);
-  assert.match(source, /header=\{\s*<div[\s\S]*?ref=\{topBarRef\}/);
+  assert.match(source, /header=\{\s*<ConversationWorkspaceHeader[\s\S]*?headerRef=\{topBarRef\}/);
   assert.match(source, /conversation=\{<>[\s\S]*?<ChatWindow/);
   assert.match(source, /coveringPage=\{<>[\s\S]*?<AgentTeamsView/);
   assert.match(source, /toolPanel=\{<>[\s\S]*?<TabBar[\s\S]*?<FileViewer/);

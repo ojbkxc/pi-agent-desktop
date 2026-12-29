@@ -72,7 +72,12 @@ test("normal Windows CRLF checkout is clean when its normalization is retained; 
   git(root,"-c","core.autocrlf=true","clone","-q","--no-hardlinks",original,checkout);
   assert.equal(readFileSync(join(checkout,"plain.txt"),"utf8"),"source line\r\n");
   assert.equal(git(checkout,"-c","core.autocrlf=true","status","--porcelain"),"");
-  assert.match(git(checkout,"-c","core.autocrlf=false","status","--porcelain"),/M plain\.txt/);
+  // Changing autocrlf alone can leave status trusting the previously
+  // refreshed index stat cache. Hash the filtered bytes directly instead:
+  // prove normalization actually matches the committed blob, not stat timing.
+  const blob=git(checkout,"rev-parse","HEAD:plain.txt");
+  assert.notEqual(git(checkout,"-c","core.autocrlf=false","hash-object","--path=plain.txt","plain.txt"),blob);
+  assert.equal(git(checkout,"-c","core.autocrlf=true","hash-object","--path=plain.txt","plain.txt"),blob);
   assert.equal(git(checkout,"-c","core.autocrlf=true","status","--porcelain"),"");
   writeFileSync(join(checkout,"plain.txt"),"changed line\r\n");
   assert.match(git(checkout,"-c","core.autocrlf=true","status","--porcelain"),/M plain\.txt/);

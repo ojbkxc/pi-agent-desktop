@@ -5,6 +5,7 @@ import {
   type InlineExtension,
   type LoadedMcpConfig,
   type McpExposure,
+  type ResourceDiagnostic,
   type McpExtensionOptions,
   type McpServerConfig,
   type McpServerEntry,
@@ -14,6 +15,14 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { findPackageJSON } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { McpExposure as AppMcpExposure, ResourceDiagnostic as AppResourceDiagnostic } from "./app-resource-contracts";
+
+// Type-only compile gates: the local wire DTOs must not silently diverge as
+// the SDK changes; actual MCP validation remains owned by this adapter.
+type Assert<T extends true> = T;
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+export type McpExposureContractParity = Assert<Equal<AppMcpExposure, McpExposure>>;
+export type ResourceDiagnosticContractParity = Assert<Equal<AppResourceDiagnostic, ResourceDiagnostic>>;
 
 // MCP support the SDK ships but its package does not export (ADR 0006): the
 // connection class, the stdio transport, the `mcp.json` editor and OAuth

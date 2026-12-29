@@ -4,7 +4,7 @@ import { AppSelect } from "./AppSelect";
 import { McpRemoveServer } from "./McpRemoveServer";
 
 import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
-import type { McpExposure } from "@earendil-works/pi-coding-agent";
+import type { McpExposure } from "@/lib/app-resource-contracts";
 import type {
   CodemodeMode,
   McpActionResponse,
