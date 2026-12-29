@@ -43,3 +43,16 @@ runtime. Do not fork every dependency preemptively.
 Acceptance for each phase: unit and route tests, actual runtime tests using a
 non-billable test model, desktop/mobile layout checks, and CI. No claimed
 production readiness or full upstream decoupling until those gates pass.
+
+## Product principles
+
+- Surface unreadable or inconsistent persisted records as an actionable
+  blocker, rather than quietly presenting a fresh empty configuration.
+- Keep a single primary workflow area with status, next action and recovery
+  controls; group advanced settings and explain disabled controls.
+- Keep live status responsive while recovery runs, and make queues, interrupted
+  work and manual acceptance visible. Persist settings separately from the
+  dispatch ledger; a settings update must never reset task history.
+- Keep desktop theme and interaction tokens consistent across panels, honor
+  reduced-motion preferences, and avoid adding parallel UI entry points for
+  the same action.

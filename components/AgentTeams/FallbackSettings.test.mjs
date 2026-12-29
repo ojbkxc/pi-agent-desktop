@@ -89,5 +89,5 @@ test("the initial load effect does not depend on the locale (d5-22)", async () =
   assert.match(loadEffect, /\} catch \(err\) \{[\s\S]*?setLoadError\([\s\S]*?\} finally[\s\S]*?\}, \[\]\);/, "the fetch effect must be mount-only");
   assert.doesNotMatch(loadEffect, /\}, \[t\]\);/, "a [t] dependency would clobber unsaved drafts on locale switch");
   // 渲染处取翻译：错误显示经 displayError（loadError → 翻译键）。
-  assert.match(source, /const displayError = loadError !== null \? t\("teams\.fallback\.loadFailed"\) : error;/);
+  assert.match(source, /const displayError = loadError !== null \? t\("teams\.fallback\.requestFailed", \{ message: loadError \}\) : error;/);
 });

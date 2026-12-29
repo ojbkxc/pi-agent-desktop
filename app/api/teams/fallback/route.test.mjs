@@ -135,3 +135,19 @@ test("parseUnattendedConfigUpdate keeps unspecified fields and validates ranges"
   assert.equal(parseUnattendedConfigUpdate({ maxFailureRetries: 6 }, current).ok, false);
   assert.equal(parseUnattendedConfigUpdate(null, current).ok, false);
 });
+
+test("corrupted unattended ledger is visibly blocked and cannot be overwritten by settings", async (t) => {
+  await isolate(t);
+  const path = store.unattendedSettingsPath();
+  const { mkdir, writeFile, readFile } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
+  await mkdir(dirname(path), { recursive: true });
+  const broken = '{"config":{"enabled":true},"state":';
+  await writeFile(path, broken);
+  const view = await get();
+  assert.equal(view.status, 409);
+  assert.match((await view.json()).error, /已损坏/);
+  assert.equal((await put({ enabled: false })).status, 500);
+  assert.equal((await post({ action: "clear-manual-needs", keys: ["plan:p1"] })).status, 500);
+  assert.equal(await readFile(path, "utf8"), broken);
+});
