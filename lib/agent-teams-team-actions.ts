@@ -75,6 +75,7 @@ export interface LifecycleSnapshotEntry {
   status: string;
   generation?: number;
   sessionId?: string;
+  stopError?: string;
 }
 
 export interface TeamActionDeps {
@@ -180,7 +181,22 @@ export async function runTeamLifecycleAction(
   //    这里的 hasLifecycleInstance 只读 registry Map，无副作用。
   //    hasInstanceAtEntry 是删除前双检的基准（入口快照），见 reclaim 段注释。
   const hasInstanceAtEntry = deps.hasLifecycleInstance(rawTeamName);
-  const lifecycle = await deps.readLifecycle(teamDirName);
+  let lifecycle: Record<string, LifecycleSnapshotEntry>;
+  try {
+    lifecycle = await deps.readLifecycle(teamDirName);
+  } catch (error) {
+    return { ...base, ok: false, results: [], error: `无法确认团队生命周期：${error instanceof Error ? error.message : String(error)}` };
+  }
+  // A worker removed from the plan/roster may still have a live session. Treat
+  // lifecycle-only workers as real stop targets, never as proof of an empty team.
+  // The coordinator is a user-owned session, not an orphan worker.
+  const knownNames = new Set(members.map((member) => member.name));
+  for (const [name, entry] of Object.entries(lifecycle)) {
+    if (!knownNames.has(name) && name !== "team-lead") {
+      members.push({ agentId: `lifecycle:${name}`, name, sessionId: entry.sessionId });
+      knownNames.add(name);
+    }
+  }
   const results: TeamActionMemberResult[] = [];
 
   if (!hasInstanceAtEntry) {
@@ -208,7 +224,7 @@ export async function runTeamLifecycleAction(
             memberId: member.agentId,
             name: member.name,
             status: "failed",
-            reason: `会话仍在运行（sessionId=${sessionId}），不能回收`,
+            reason: `会话仍在运行（sessionId=${sessionId}），无法确认停止`,
           });
           continue;
         }
@@ -241,17 +257,25 @@ export async function runTeamLifecycleAction(
 
       try {
         const after = await deps.release(rawTeamName, member.name);
-        // 回执校验：release(tombstone:false) 必须把成员落到 parked，且代数前进；
-        // release 内部吞异常，只看「没抛错」会把静默失败报成成功。
-        const advanced = typeof before?.generation !== "number"
-          || typeof after.generation !== "number"
-          || after.generation > before.generation;
-        if (after.status !== "parked" || !advanced) {
+        if (after.stopError) {
           results.push({
             memberId: member.agentId,
             name: member.name,
             status: "failed",
-            reason: `停止回执异常（status=${after.status}${advanced ? "" : "，代数未前进"}）`,
+            reason: `停止失败（${after.stopError}）`,
+          });
+          continue;
+        }
+        // 回执校验：release(tombstone:false) 必须把成员落到 parked，且代数前进；
+        // release 内部吞异常，只看「没抛错」会把静默失败报成成功。
+        const advanced = typeof before?.generation !== "number"
+          || (typeof after.generation === "number" && after.generation > before.generation);
+        if (after.name !== member.name || after.status !== "parked" || !advanced) {
+          results.push({
+            memberId: member.agentId,
+            name: member.name,
+            status: "failed",
+            reason: `停止回执异常（name=${after.name}，status=${after.status}${advanced ? "" : "，代数未前进"}）`,
           });
           continue;
         }
@@ -406,15 +430,35 @@ export async function readTeamConfig(
   return { rawName: typeof config.name === "string" ? config.name : "", members };
 }
 
-/** 读 lifecycle.json 的成员表（缺文件/损坏返回空表）。 */
+/** 读 lifecycle.json。只读投影可宽容；破坏性生命周期操作必须区分缺文件与损坏。 */
 export async function readLifecycleSnapshot(
   teamDirName: string,
   dirFor: (name: string) => string,
+  options: { strict?: boolean } = {},
 ): Promise<Record<string, LifecycleSnapshotEntry>> {
-  const file = await readJson<{ members?: Record<string, LifecycleSnapshotEntry> }>(
-    join(dirFor(teamDirName), "lifecycle.json"),
-  );
-  return file?.members && typeof file.members === "object" ? file.members : {};
+  const path = join(dirFor(teamDirName), "lifecycle.json");
+  if (!options.strict) {
+    const file = await readJson<{ members?: Record<string, LifecycleSnapshotEntry> }>(path);
+    return file?.members && typeof file.members === "object" ? file.members : {};
+  }
+  let content: string;
+  try {
+    content = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error("生命周期文件不可读取", { cause: error });
+  }
+  const file = JSON.parse(content) as { members?: Record<string, LifecycleSnapshotEntry> } | null;
+  if (!file?.members || typeof file.members !== "object" || Array.isArray(file.members)) {
+    throw new Error("生命周期成员表无效");
+  }
+  for (const [name, entry] of Object.entries(file.members)) {
+    if (!name || !entry || entry.name !== name || typeof entry.status !== "string"
+        || (entry.sessionId !== undefined && typeof entry.sessionId !== "string")) {
+      throw new Error("生命周期成员记录无效");
+    }
+  }
+  return file.members;
 }
 
 /** 删除团队目录（递归）。 */

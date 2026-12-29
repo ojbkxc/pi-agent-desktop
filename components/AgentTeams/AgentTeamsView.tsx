@@ -192,6 +192,10 @@ export function AgentTeamsView({
     || timeline.loading
     || (selected !== null && timeline.latestIndex < 0 && !timeline.failed);
   const failed = listFailed || timeline.failed;
+  // A pinned newest frame is still replay. Never address a live team from
+  // replay, an obsolete selection, or a snapshot whose refresh has failed.
+  const canControlTeam = Boolean(selected && snapshot?.team.id === selected
+    && !timeline.isReplaying && timeline.isLive && !failed && !loading);
 
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, []);
 
@@ -250,7 +254,7 @@ export function AgentTeamsView({
   // 渲染处的 key 兜底，这里只管跨团队残留）。
   useEffect(() => {
     setModelPanel(null);
-  }, [selected]);
+  }, [selected, canControlTeam]);
 
   // 切换团队时清掉成员检查器/任务抽屉/画布聚焦的选择，避免带着上一团队的 id 指向新团队。
   useEffect(() => {
@@ -522,7 +526,7 @@ export function AgentTeamsView({
           <div style={{ padding: "0 16px" }}>
             <AgentTeamsRuntimeControls
               team={snapshot.team}
-              readOnly={!timeline.isLive}
+              readOnly={!canControlTeam}
               onAbort={onAbortLead}
               onEditMembers={onEditMembers}
             />
@@ -536,7 +540,7 @@ export function AgentTeamsView({
                 className={`agent-teams-timeline-dot${timeline.isLive ? " agent-teams-timeline-dot--live" : ""}`}
                 aria-hidden="true"
               />
-              {timeline.isReplaying ? t("teams.replay") : t("teams.live")}
+              {timeline.isReplaying ? t("teams.replay") : failed ? t("teams.lastKnown") : t("teams.live")}
             </span>
             <span className="agent-teams-timeline-position">
               {t("teams.snapshotPosition", { index: timeline.selectedIndex + 1, total: timeline.snapshots.length })}
@@ -598,6 +602,10 @@ export function AgentTeamsView({
             onSeek={timeline.seek}
             onStep={(delta) => (delta < 0 ? timeline.stepBack() : timeline.stepForward())}
           />
+        )}
+
+        {snapshot && timeline.isReplaying && (
+          <p className="scheduled-hint" role="status">{t("teams.replayReadOnly")}</p>
         )}
 
         {snapshot && timeline.isReplaying && timeline.frameExpired && (
@@ -678,7 +686,7 @@ export function AgentTeamsView({
             <AgentTeamsNeedsYou
               snapshot={snapshot}
               teamName={selected}
-              isLive={timeline.isLive}
+              isLive={canControlTeam}
               onSelectMember={openMemberInspector}
               onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)}
               onActionDone={() => setRetryKey((key) => key + 1)}
@@ -702,7 +710,7 @@ export function AgentTeamsView({
                 <button
                   type="button"
                   className="agent-teams-batch-model"
-                  disabled={!selected || snapshot.members.length === 0}
+                  disabled={!canControlTeam || snapshot.members.length === 0}
                   onClick={() => setModelPanel({ mode: "batch", memberIds: snapshot.members.map((member) => member.id) })}
                 >
                   {t("teams.memberModel.batchOpen")}
@@ -725,7 +733,7 @@ export function AgentTeamsView({
                     <button
                       type="button"
                       className="agent-teams-member-model"
-                      disabled={!selected}
+                      disabled={!canControlTeam}
                       onClick={() => setModelPanel({ mode: "single", memberIds: [member.id] })}
                     >
                       {t("teams.memberModel.change")}
@@ -733,7 +741,7 @@ export function AgentTeamsView({
                   </li>
                 ))}
               </ul>
-              {modelPanel && selected && (
+              {canControlTeam && modelPanel && selected && (
                 <TeamMemberModelPanel
                   key={`${modelPanel.mode}-${modelPanel.memberIds.join(",")}`}
                   team={selected}
@@ -788,7 +796,7 @@ export function AgentTeamsView({
               <h3 className="agent-teams-section-title">{t("teams.ticketsHeading")}</h3>
               {/* #58 一键调度：建议只展示，执行需用户两段式确认；workload 拉取失败
                   只降级面板本身，不阻断泳道/编队带/统计头。 */}
-              {selected && (
+              {canControlTeam && selected && (
                 <DispatchPanel
                   team={selected}
                   snapshotStamp={snapshot?.generatedAt ?? null}
@@ -811,40 +819,41 @@ export function AgentTeamsView({
                 )}
               />
             </section>
+            {canControlTeam && selected && (
+              <section className="agent-teams-section" aria-label={t("teams.lifecycle.heading")}>
+                <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
+                <p className="scheduled-hint">{t("teams.lifecycle.memberCount", { count: currentMemberCount })}</p>
+                <TeamLifecycleActions
+                  key={selected}
+                  team={selected}
+                  displayName={currentDisplayName}
+                  memberCount={currentMemberCount}
+                  onDone={handleLifecycleDone}
+                />
+              </section>
+            )}
           </>
         )}
 
-        <details className="agent-teams-admin-group">
-          <summary className="agent-teams-admin-summary">{t("teams.adminGroup.heading")}</summary>
-          {snapshot && selected && (
-            <section className="agent-teams-section" aria-label={t("teams.lifecycle.heading")}>
-              <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
-              <p className="scheduled-hint">{t("teams.lifecycle.memberCount", { count: currentMemberCount })}</p>
-              <TeamLifecycleActions
-                key={selected}
-                team={selected}
-                displayName={currentDisplayName}
-                memberCount={currentMemberCount}
-                onDone={handleLifecycleDone}
-              />
+        {!timeline.isReplaying && (
+          <details className="agent-teams-admin-group">
+            <summary className="agent-teams-admin-summary">{t("teams.adminGroup.heading")}</summary>
+            <section className="agent-teams-section" aria-label={t("teams.approval.heading")}>
+              <h3 className="agent-teams-section-title">{t("teams.approval.heading")}</h3>
+              <TeamApprovalModeSettings />
             </section>
-          )}
 
-          <section className="agent-teams-section" aria-label={t("teams.approval.heading")}>
-            <h3 className="agent-teams-section-title">{t("teams.approval.heading")}</h3>
-            <TeamApprovalModeSettings />
-          </section>
+            <section className="agent-teams-section" aria-label={t("teams.fallback.heading")}>
+              <h3 className="agent-teams-section-title">{t("teams.fallback.heading")}</h3>
+              <FallbackSettings />
+            </section>
 
-          <section className="agent-teams-section" aria-label={t("teams.fallback.heading")}>
-            <h3 className="agent-teams-section-title">{t("teams.fallback.heading")}</h3>
-            <FallbackSettings />
-          </section>
-
-          <section className="agent-teams-section" aria-label={t("teams.quota.heading")}>
-            <h3 className="agent-teams-section-title">{t("teams.quota.heading")}</h3>
-            <QuotaSettings />
-          </section>
-        </details>
+            <section className="agent-teams-section" aria-label={t("teams.quota.heading")}>
+              <h3 className="agent-teams-section-title">{t("teams.quota.heading")}</h3>
+              <QuotaSettings />
+            </section>
+          </details>
+        )}
       </div>
 
       {/* 右列：成员检查器（C7）→ 通信流面板（C11，含注入槽位）→ 收起导轨（点击展开）。
@@ -870,7 +879,7 @@ export function AgentTeamsView({
               snapshots={timeline.snapshots}
               selectedIndex={timeline.selectedIndex}
               teamName={selected}
-              isLive={timeline.isLive}
+              isLive={canControlTeam}
               onActionDone={() => setRetryKey((key) => key + 1)}
             />
           ) : commOpen ? (

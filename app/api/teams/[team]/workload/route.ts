@@ -26,47 +26,47 @@ export const dynamic = "force-dynamic";
  * POST /api/teams/[team]/assignments 与 members。
  */
 
-interface TicketAssignmentFileLike {
-  id?: unknown;
-  assignee?: unknown;
-  status?: unknown;
-  updatedAt?: unknown;
+// The ticket store is assignment evidence, not a runtime liveness probe. Never
+// turn a partial read into "idle". The adjacent dispatch sidecars are not tickets.
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function readTickets(teamDir: string): Promise<WorkloadTicket[]> {
-  let names: string[] = [];
+function readProjection(value: unknown, filename: string, teamName: string): WorkloadTicket {
+  if (!record(value) || typeof value.id !== "string" || !value.id.trim()
+    || filename !== value.id + ".json" || value.teamName !== teamName
+    || (value.status !== "open" && value.status !== "ended") || !Array.isArray(value.assignments)) {
+    throw new Error("Invalid workload ticket");
+  }
+  const ids = new Set<string>();
+  const assignments = value.assignments.map((item: unknown) => {
+    if (!record(item) || typeof item.id !== "string" || !item.id.trim() || ids.has(item.id)
+      || typeof item.assignee !== "string" || !item.assignee.trim()
+      || (item.status !== "pending" && item.status !== "running" && item.status !== "ended")
+      || typeof item.updatedAt !== "number" || !Number.isFinite(item.updatedAt)) {
+      throw new Error("Invalid workload assignment");
+    }
+    ids.add(item.id);
+    return { id: item.id, assignee: item.assignee, status: item.status, updatedAt: item.updatedAt };
+  });
+  return { id: value.id, subject: typeof value.subject === "string" ? value.subject : value.id,
+    status: value.status, assignments };
+}
+
+async function readTickets(teamDir: string, teamName: string): Promise<WorkloadTicket[]> {
+  const dir = join(teamDir, "tickets");
+  let names: string[];
   try {
-    names = await readdir(join(teamDir, "tickets"));
-  } catch {
-    return [];
+    names = await readdir(dir);
+  } catch (error) {
+    // Teams without tickets do not have a tickets directory yet.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
   const tickets: WorkloadTicket[] = [];
   for (const name of names.sort()) {
-    if (!name.endsWith(".json")) continue;
-    try {
-      const parsed = JSON.parse(await readFile(join(teamDir, "tickets", name), "utf8")) as Record<string, unknown>;
-      if (typeof parsed.id !== "string") continue;
-      const assignments = Array.isArray(parsed.assignments)
-        ? (parsed.assignments as TicketAssignmentFileLike[]).flatMap((item) => {
-          if (!item || typeof item !== "object") return [];
-          if (typeof item.id !== "string" || typeof item.assignee !== "string" || typeof item.status !== "string") return [];
-          return [{
-            id: item.id,
-            assignee: item.assignee,
-            status: item.status,
-            updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : 0,
-          }];
-        })
-        : [];
-      tickets.push({
-        id: parsed.id,
-        subject: typeof parsed.subject === "string" ? parsed.subject : parsed.id,
-        status: typeof parsed.status === "string" ? parsed.status : "open",
-        assignments,
-      });
-    } catch {
-      // 撕裂/损坏票：跳过（与泳道读取同口径）。
-    }
+    if (!name.endsWith(".json") || name.endsWith(".dispatch.json") || name.startsWith(".")) continue;
+    tickets.push(readProjection(JSON.parse(await readFile(join(dir, name), "utf8")), name, teamName));
   }
   return tickets;
 }
@@ -108,7 +108,15 @@ export async function GET(
     globalWorkers,
   };
 
-  const tickets = await readTickets(teamDir);
+  let tickets: WorkloadTicket[];
+  try {
+    tickets = await readTickets(teamDir, snapshot.rawName);
+  } catch {
+    return NextResponse.json(
+      { code: "workload_snapshot_unavailable", error: "工单快照不完整，已暂停调度建议。请检查工单记录后刷新。" },
+      { status: 503, headers: { "Cache-Control": "no-store" } },
+    );
+  }
   // 两段式（lead 复核）：先派生负载，再**只把 state==='idle' 的成员**作接收候选——
   // pending/running 成员再被推荐等于同一成员重复派活。
   const workload = deriveTeamWorkload({ memberNames, idleNames: memberNames, tickets, quota });

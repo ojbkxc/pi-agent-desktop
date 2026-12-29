@@ -189,3 +189,17 @@ test("runTeamPause：进入请求态 → 停 lead → 真正 POST pause 三步�
   };
   await assert.rejects(() => runTeamPause(SCOPE, failing), /pause failed/);
 });
+
+test("读取失败后不显示旧暂停态、运行中或任何操作，只显示真实错误", async (t) => {
+  await loadView(VIEW({ status: "paused", revision: 2 }));
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: "repair runtime-control.json" }), { status: 409 });
+  await teamRuntimeControl.refresh(SCOPE);
+  const html = render(React.createElement(AgentTeamsRuntimeControls, {
+    team: TEAM, onAbort: () => {}, onEditMembers: () => {},
+  }));
+  assert.match(html, /role="alert"/);
+  assert.match(html, /repair runtime-control.json/);
+  assert.doesNotMatch(html, /<button|data-testid="runtime-state"/);
+});

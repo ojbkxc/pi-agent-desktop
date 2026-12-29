@@ -145,8 +145,8 @@ export function FallbackSettings() {
     (async () => {
       try {
         const response = await fetch("/api/teams/fallback", { cache: "no-store" });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const payload = await response.json() as FallbackView;
+        const payload = await response.json().catch(() => null) as (FallbackView & { error?: string }) | null;
+        if (!response.ok || !payload) throw new Error(payload?.error ?? `HTTP ${response.status}`);
         if (cancelled) return;
         applyView(payload);
         setLoadError(null);
@@ -159,7 +159,7 @@ export function FallbackSettings() {
     return () => { cancelled = true; };
   }, []);
 
-  const displayError = loadError !== null ? t("teams.fallback.loadFailed") : error;
+  const displayError = loadError !== null ? t("teams.fallback.requestFailed", { message: loadError }) : error;
 
   const items = useMemo(() => manualNeedEntries(view?.manualNeeds), [view]);
 

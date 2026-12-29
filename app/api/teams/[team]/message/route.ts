@@ -200,6 +200,7 @@ export async function POST(
       modeRequested: mode,
       modeUsed: "followup",
       outcome: receipt.outcome,
+      ...(receipt.targets ? { targets: receipt.targets } : {}),
       ...(receipt.error ? { error: receipt.error } : {}),
     },
     { status: receipt.outcome === "failed" ? 502 : 200, headers: { "Cache-Control": "no-store" } },

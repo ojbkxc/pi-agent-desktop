@@ -387,7 +387,11 @@ export function DispatchPanel({
   const pendingRowsRef = useRef<Set<string>>(new Set());
   const membersPendingRef = useRef(false);
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  const recommendationEpoch = useRef(0);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
   // 自增请求闸：快照节奏 + 手动刷新可能并发，只接受最新一次响应（先发后到的旧响应丢弃）。
   const gateRef = useRef<RequestGate | null>(null);
   if (gateRef.current === null) gateRef.current = createRequestGate();
@@ -409,6 +413,7 @@ export function DispatchPanel({
   // 切团队必须清空上一支团队的建议与行状态：建议里的 ticketId 是**该团队**的票 id，
   // 带着旧快照去点「确认」会把 A 队的建议投到 B 队（票 id 撞车就是真的错误派活）。
   useEffect(() => {
+    recommendationEpoch.current++;
     setWorkload(null);
     setRowResults({});
     setPendingRows([]);
@@ -435,7 +440,22 @@ export function DispatchPanel({
     try {
       const response = await fetch(`/api/teams/${encodeURIComponent(team)}/workload`, { cache: "no-store" });
       if (!aliveRef.current || !gate.isLatest(requestId)) return;
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        if (!aliveRef.current || !gate.isLatest(requestId)) return;
+        if (failure?.code === "workload_snapshot_unavailable") {
+          // Explicit loss of assignment evidence invalidates all old candidates;
+          // do not start the unsent portion of an already-confirmed batch either.
+          recommendationEpoch.current++;
+          setWorkload(null);
+          setConfirming(null);
+          setBatchConfirming(false);
+          setSelectedTo({});
+          setLoadError(t("teams.dispatch.incompleteSnapshot"));
+          return;
+        }
+        throw new Error(`HTTP ${response.status}`);
+      }
       const data = await response.json() as WorkloadResponse;
       if (!aliveRef.current || !gate.isLatest(requestId)) return;
       setWorkload(data);
@@ -452,7 +472,7 @@ export function DispatchPanel({
     } finally {
       if (aliveRef.current && gate.isLatest(requestId)) setLoading(false);
     }
-  }, [team]);
+  }, [team, t]);
 
   useEffect(() => {
     void refresh();
@@ -585,12 +605,15 @@ export function DispatchPanel({
   const runBatch = useCallback(async () => {
     if (!team) return;
     const work = batchTargets;
+    const epoch = recommendationEpoch.current;
     setBatchConfirming(false);
     if (work.length === 0) return;
     await runWithConcurrency(
       work,
       DISPATCH_MAX_CONCURRENCY,
-      (item) => executeOne(item.suggestion, item.toMember),
+      async (item) => {
+        if (aliveRef.current && recommendationEpoch.current === epoch) await executeOne(item.suggestion, item.toMember);
+      },
       { gapMs: DISPATCH_GAP_MS },
     );
   }, [batchTargets, executeOne, team]);
@@ -770,7 +793,7 @@ export function DispatchPanel({
           )}
           {loading && !workload && !loadError ? (
             <p className="agent-teams-dispatch-empty">{t("i18n.loading")}</p>
-          ) : suggestions.length === 0 ? (
+          ) : !workload && loadError ? null : suggestions.length === 0 ? (
             <p className="agent-teams-dispatch-empty">{t("teams.dispatch.empty")}</p>
           ) : (
             <ul className="agent-teams-dispatch-list" aria-busy={anyPending}>

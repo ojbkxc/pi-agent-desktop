@@ -115,15 +115,40 @@ function parseState(raw: unknown): UnattendedState {
   return state;
 }
 
-/** 读配置 + 账本；文件缺失/损坏一律回落到默认值，绝不抛。 */
-export function readUnattendedFile(path = unattendedSettingsPath()): UnattendedFile {
+/** Strict mode is mandatory before dispatch or mutation: a corrupted ledger
+ * must never be mistaken for a fresh enabled configuration. */
+export function readUnattendedFile(path = unattendedSettingsPath(), options: { strict?: boolean } = {}): UnattendedFile {
+  const empty = (): UnattendedFile => ({
+    config: { ...DEFAULT_UNATTENDED_CONFIG },
+    state: { approvalNudges: {}, failureNudges: {} },
+  });
+  const invalid = () => new Error("团队无人值守账本不可读取或已损坏，请先检查原文件；已停止自动投递，未覆盖记录");
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return { config: { ...DEFAULT_UNATTENDED_CONFIG }, state: { approvalNudges: {}, failureNudges: {} } };
+  } catch (error) {
+    if (options.strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw invalid();
+    return empty();
   }
-  if (!isRecord(raw)) return { config: { ...DEFAULT_UNATTENDED_CONFIG }, state: { approvalNudges: {}, failureNudges: {} } };
+  if (!isRecord(raw)) {
+    if (options.strict) throw invalid();
+    return empty();
+  }
+  if (options.strict) {
+    const config = raw.config;
+    const state = raw.state;
+    if (!isRecord(config) || typeof config.enabled !== "boolean"
+      || typeof config.approvalTimeoutMs !== "number" || !Number.isFinite(config.approvalTimeoutMs) || config.approvalTimeoutMs <= 0
+      || typeof config.maxFailureRetries !== "number" || !Number.isInteger(config.maxFailureRetries) || config.maxFailureRetries < 0
+      || !isRecord(state) || !isRecord(state.approvalNudges) || !isRecord(state.failureNudges)
+      || Object.values(state.approvalNudges).some((revision) => typeof revision !== "number" || !Number.isFinite(revision))
+      || Object.values(state.failureNudges).some((record) => !isRecord(record)
+        || typeof record.attempts !== "number" || !Number.isInteger(record.attempts) || record.attempts < 0
+        || typeof record.lastAssignmentId !== "string" || typeof record.exhaustedNotified !== "boolean")
+      || (state.manualNeeds !== undefined && (!isRecord(state.manualNeeds)
+        || Object.values(state.manualNeeds).some((item) => !isRecord(item) || typeof item.at !== "number"
+          || !Number.isFinite(item.at) || typeof item.reason !== "string")))) throw invalid();
+  }
   return { config: parseConfig(raw.config), state: parseState(raw.state) };
 }
 
@@ -135,7 +160,7 @@ export function writeUnattendedFile(file: UnattendedFile, path = unattendedSetti
 
 /** 只替换 state、保留磁盘上的 config（用户手改的阈值不被覆盖）。 */
 export function writeUnattendedState(state: UnattendedState, path = unattendedSettingsPath()): void {
-  const current = readUnattendedFile(path);
+  const current = readUnattendedFile(path, { strict: true });
   writeUnattendedFile({ config: current.config, state }, path);
 }
 
@@ -144,7 +169,7 @@ export function writeUnattendedState(state: UnattendedState, path = unattendedSe
  * 与 writeUnattendedState 相对：设置面改阈值绝不能顺手清账本。
  */
 export function writeUnattendedConfig(config: UnattendedConfig, path = unattendedSettingsPath()): void {
-  const current = readUnattendedFile(path);
+  const current = readUnattendedFile(path, { strict: true });
   writeUnattendedFile({ config, state: current.state }, path);
 }
 
@@ -153,7 +178,7 @@ export function writeUnattendedConfig(config: UnattendedConfig, path = unattende
  * 返回落盘后的 state，供调用方回显。
  */
 export function clearManualNeeds(keys: readonly string[], path = unattendedSettingsPath()): UnattendedState {
-  const current = readUnattendedFile(path);
+  const current = readUnattendedFile(path, { strict: true });
   const manual = { ...(current.state.manualNeeds ?? {}) };
   for (const key of keys) delete manual[key];
   const state: UnattendedState = { ...current.state };

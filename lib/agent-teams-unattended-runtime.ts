@@ -109,7 +109,7 @@ export function defaultSweepDeps(): SweepDeps {
     now: () => Date.now(),
     readState() {
       const filePath = unattendedSettingsPath();
-      const file = readUnattendedFile(filePath);
+      const file = readUnattendedFile(filePath, { strict: true });
       return { config: file.config, state: file.state, filePath };
     },
     writeState(state, filePath) {
@@ -123,24 +123,21 @@ export function defaultSweepDeps(): SweepDeps {
 }
 
 /**
- * 跑一轮：读 → 决策 → 执行 → 落盘。
+ * 跑一轮：读 → 决策 → 逐动作预记账 → 投递 → 回执。
  *
- * 落盘时机：只要有动作就写 `next`（即使投递失败也写），否则失败项会每 tick 重发。
+ * 落盘时机：每个动作先写自己的账本与待确认记录，再投递；收到明确回执后更新。
  * 投递失败 / 已耗尽重试的动作会写进 `state.manualNeeds` 并发通知，绝不静默放弃。
  */
 // ── D3-2 防重入护栏 ──────────────────────────────────────────────────────────
 // 一轮 sweep 的 deliver（lead 不在时走 startRpcSession 复活，且 send({type:"prompt"}) 要等
 // 扩展绑定与 MCP 服务器连接——rpc-manager 的 prompt 先等 preflight 才返回）与 notify
 // （web-push 逐设备串行网络发送）都可能超过 60s 的 tick 间隔——慢的是「复活 lead + 慢 MCP
-// 等待 + 慢推送 + 多动作累积」，不是普通轮次时长。账本（approvalNudges/failureNudges/
-// manualNeeds）只在循环尾一次性落盘：重入的下一 tick 会读旧账本重复决策，不仅向 lead
-// 重复投递同一提醒，后写者还会用旧 next 整体覆盖、抹掉并发轮写进 manualNeeds 的条目。
+// 等待 + 慢推送 + 多动作累积」，不是普通轮次时长。即使账本已逐动作落盘，重入也可能使用旧的决策快照；
+// 同一进程只能有一个 sweep 执行。
 // 与 lib/scheduled-tasks/scheduler.ts 的 ticking 同法：进行中直接跳过本 tick。
 //
-// 已知窗口（队长知情、本轮有意不修）：账本循环尾落盘 ⇒ sweep 中途进程退出时已发出的
-// 提醒未记账，重启后首个 tick 可能对同一 plan/ticket 重复提醒一次。「逐动作落盘」只能
-// 缩小窗口（deliver 之后、writeState 之前的窗口与写入频率无关），要闭合需 write-ahead 的
-// attempt 标记 + 陈旧标记升级为人工确认通知，属协议设计，不在本批次。
+// 每个动作独立先落盘再投递。遇到重启或投递结果未知时，保留人工核对标记；
+// 绝不因缺少回执而悄悄再发一次。未开始的其余动作不提前标成已处理。
 let sweepInFlight = false;
 
 export async function runUnattendedSweep(deps: SweepDeps = defaultSweepDeps()): Promise<SweepResult> {
@@ -156,7 +153,7 @@ export async function runUnattendedSweep(deps: SweepDeps = defaultSweepDeps()): 
 async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
   const { config, state, filePath } = deps.readState();
   const input = await deps.collect();
-  const { actions, state: next } = planUnattendedActions({
+  const { actions, state: plannedState } = planUnattendedActions({
     now: deps.now(),
     config,
     awaitingPlans: input.awaitingPlans,
@@ -166,49 +163,118 @@ async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
 
   if (actions.length === 0) return { actions: 0, nudged: 0, failed: 0, notified: 0 };
 
-  const manualNeeds = { ...(next.manualNeeds ?? {}) };
   let nudged = 0;
   let failed = 0;
   let notified = 0;
+  let processed = 0;
 
-  for (const action of actions) {
-    if (action.kind === "notify-exhausted") {
-      notified += 1;
-      manualNeeds[nudgeKey(action)] = { at: deps.now(), reason: "失败已达自动重试上限" };
-      await deps.notify({ sessionId: action.sessionId, kind: "exhausted", detail: describeAction(action) });
-      continue;
+  for (const candidate of actions) {
+    // The initial sweep only selects candidates. A slow earlier delivery may
+    // outlive a human approval, plan edit, lead change or settings update.
+    // Refresh the authoritative input before admitting each candidate, then
+    // read the latest settings/ledger after that asynchronous collection.
+    if (!deps.readState().config.enabled) break;
+    const freshInput = await deps.collect();
+    const current = deps.readState();
+    if (!current.config.enabled) break;
+    const fresh = planUnattendedActions({
+      now: deps.now(),
+      config: current.config,
+      awaitingPlans: freshInput.awaitingPlans,
+      failedAssignments: freshInput.failedAssignments,
+      state: current.state,
+    });
+    const action = fresh.actions.find((item) => {
+      if (item.kind !== candidate.kind || item.teamName !== candidate.teamName
+        || item.sessionId !== candidate.sessionId) return false;
+      if (item.kind === "nudge-approval" && candidate.kind === "nudge-approval") {
+        return item.planId === candidate.planId && item.revision === candidate.revision;
+      }
+      if (item.kind === "nudge-approval" || candidate.kind === "nudge-approval") return false;
+      return item.ticketId === candidate.ticketId
+        && fresh.state.failureNudges[item.ticketId]?.lastAssignmentId
+          === plannedState.failureNudges[candidate.ticketId]?.lastAssignmentId;
+    });
+    // New or changed work is left for a subsequent sweep. Never persist or
+    // dispatch stale work just because it was eligible at the start.
+    if (!action) continue;
+    const key = nudgeKey(action);
+    const previousNeed = current.state.manualNeeds?.[key];
+    const checkpoint: UnattendedState = {
+      ...current.state,
+      approvalNudges: { ...current.state.approvalNudges },
+      failureNudges: { ...current.state.failureNudges },
+      manualNeeds: { ...(current.state.manualNeeds ?? {}) },
+    };
+    if (action.kind === "nudge-approval") {
+      if (checkpoint.approvalNudges[action.planId] === action.revision) continue;
+      checkpoint.approvalNudges[action.planId] = action.revision;
+    } else {
+      const record = fresh.state.failureNudges[action.ticketId];
+      if (!record || checkpoint.failureNudges[action.ticketId]?.lastAssignmentId === record.lastAssignmentId) continue;
+      checkpoint.failureNudges[action.ticketId] = record;
     }
-    if (action.kind === "refresh-exhausted") {
-      // D4-6: exhausted 后同票出现新失败派活——刷新人工介入台账（at/reason/次数），
-      // 让「清除条目后永久静默」「台账冻结在首次耗尽」消失；刻意**不重发 push**，
-      // 反轰炸设计（只发一次 notify-exhausted）保持不变。同一 assignmentId 只会
-      // 进决策一次，故每个新失败刷新一次，不随 tick 抖动。
-      manualNeeds[nudgeKey(action)] = {
+    const needs = checkpoint.manualNeeds!;
+    if (action.kind === "notify-exhausted" || action.kind === "refresh-exhausted") {
+      needs[key] = {
         at: deps.now(),
-        reason: `失败已达自动重试上限，之后又出现新的失败派活（累计 ${action.attempts} 次）`,
+        reason: action.kind === "notify-exhausted" ? "失败已达自动重试上限"
+          : `失败已达自动重试上限，之后又出现新的失败派活（累计 ${action.attempts} 次）`,
       };
-      deps.log(`台账刷新（${nudgeKey(action)}）：新失败 assignment，未重发通知`);
+      deps.writeState(checkpoint, filePath);
+      processed += 1;
+      if (action.kind === "notify-exhausted") {
+        notified += 1;
+        await deps.notify({ sessionId: action.sessionId, kind: "exhausted", detail: describeAction(action) });
+      } else {
+        deps.log(`台账刷新（${key}）：新失败 assignment，未重发通知`);
+      }
       continue;
     }
-    const result = await deps.deliver(action.sessionId, action.prompt);
+
+    // Durable admission: the marker is deliberately a user-visible unresolved
+    // item until a definite delivery response arrives. A process crash between
+    // admission and acknowledgement cannot cause automatic duplicate dispatch.
+    const pending = { at: deps.now(), reason: "自动提醒投递结果未确认，请核对 lead 会话后再处理" };
+    needs[key] = pending;
+    deps.writeState(checkpoint, filePath);
+    processed += 1;
+    let result: DeliveryResult;
+    try {
+      result = await deps.deliver(action.sessionId, action.prompt);
+    } catch (error) {
+      result = { ok: false, reason: `投递结果未确认：${error instanceof Error ? error.message : String(error)}` };
+    }
+    const latest = deps.readState().state;
+    const manualNeeds = { ...(latest.manualNeeds ?? {}) };
     if (result.ok) {
       nudged += 1;
-      await deps.notify({ sessionId: action.sessionId, kind: "nudged", detail: describeAction(action) });
+      // Do not resurrect a manually dismissed/replaced record.
+      if (manualNeeds[key]?.at === pending.at && manualNeeds[key]?.reason === pending.reason) {
+        if (previousNeed) manualNeeds[key] = previousNeed;
+        else delete manualNeeds[key];
+      }
     } else {
       failed += 1;
-      manualNeeds[nudgeKey(action)] = { at: deps.now(), reason: result.reason ?? "投递失败" };
-      deps.log(`提醒 lead 失败（${nudgeKey(action)}）：${result.reason ?? "未知原因"}`);
+      manualNeeds[key] = { at: deps.now(), reason: result.reason ?? "投递失败" };
+    }
+    deps.writeState({ ...latest, manualNeeds }, filePath);
+    // Notify only after the final ledger is durable, so a push failure cannot
+    // cause the same model call to be sent again.
+    if (result.ok) {
+      await deps.notify({ sessionId: action.sessionId, kind: "nudged", detail: describeAction(action) });
+    } else {
+      deps.log(`提醒 lead 失败（${key}）：${result.reason ?? "未知原因"}`);
       await deps.notify({
         sessionId: action.sessionId,
         kind: "needs-human",
-        detail: `${describeAction(action)}（自动提醒未能送达：${result.reason ?? "未知原因"}，需要你人工处理）`,
+        detail: `${describeAction(action)}（自动提醒未能确认送达：${result.reason ?? "未知原因"}，需要你人工处理）`,
       });
     }
   }
 
-  deps.writeState({ ...next, manualNeeds }, filePath);
-  deps.log(`本轮动作 ${actions.length}：提醒成功 ${nudged}、失败 ${failed}、仅通知 ${notified}`);
-  return { actions: actions.length, nudged, failed, notified };
+  deps.log(`本轮动作 ${processed}：提醒成功 ${nudged}、失败 ${failed}、仅通知 ${notified}`);
+  return { actions: processed, nudged, failed, notified };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

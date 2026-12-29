@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { getLifecycle, hasLifecycle, resolveTeamHost } from "@/lib/team-engine";
+import { getLifecycle, hasLifecycle, readMergedMemberNames, resolveTeamHost } from "@/lib/team-engine";
 import {
   applyTeamMemberModelChanges,
   mutateTeamConfigFile,
@@ -284,6 +284,7 @@ export async function POST(
       return NextResponse.json({ error: parsedNames.error }, { status: 400 });
     }
     const resetCircuit = body.resetCircuit !== false;
+    const mergedRoster = new Set(await readMergedMemberNames(teamDirName));
     const lifecycle = getLifecycle(config.rawName, resolveTeamHost());
     const results: Array<{
       name: string;
@@ -293,6 +294,14 @@ export async function POST(
       reason?: string;
     }> = [];
     for (const name of parsedNames.value) {
+      if (!mergedRoster.has(name)) {
+        results.push({
+          name,
+          status: "failed",
+          reason: `成员 "${name}" 不在团队名册中`,
+        });
+        continue;
+      }
       try {
         const entry = await lifecycle.ensureLive(name, { resetCircuit });
         results.push({

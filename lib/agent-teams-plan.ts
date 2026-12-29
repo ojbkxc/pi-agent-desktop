@@ -156,7 +156,7 @@ export function derivePlanReview(plan: Pick<TeamPlanView, "members" | "tasks">):
 
 export function isApproveDisabled(plan: Pick<TeamPlanView, "members" | "tasks">): boolean {
   const review = derivePlanReview(plan);
-  return review.presetChanged || review.hasUnassignedTasks || review.invalidNames.length > 0;
+  return !plan.members.length || review.presetChanged || review.hasUnassignedTasks || review.invalidNames.length > 0;
 }
 
 /** 审批请求的乐观并发身份（与 pi-team `TeamPlanIdentity` 对齐的四字段）。 */
@@ -222,19 +222,19 @@ export function buildUserApprovalPrompt(plan: TeamPlanView): string {
   const roster =
     memberCount > 0
       ? plan.members.map((member) => describePlanMember(plan, member))
-      : ["- （计划里没有成员：先按用户批准的这份计划补成员，再 launch，不要空跑）"];
+      : ["- （计划里没有成员：停止派发，由用户重新审阅修正后的计划）"];
   const launchStep =
     memberCount > 0
       ? `3. launch 要**一次把计划里的全部 ${memberCount} 个成员一起派出去**（一次 launch 就是整批派发）：不要只派队长或前几个、不要漏人、不要为同一个成员反复 launch（会重复 spawn），也不要先等某个成员跑完再派下一个。目标是 ${memberCount} 个成员同时在跑。`
-      : `3. 计划里没有成员：先按用户批准的这份计划补齐成员，再用一次 launch 整批派出；不要空跑，也不要因为没成员就跳过 launch。`;
+      : `3. 计划里没有成员：停止，不要自行补成员或 launch；请用户修正并重新审阅。`;
   return [
     `这是用户在界面里手动批准的「计划评审」，不是你本人（模型）发起的——用户点了「批准」，不需要再向用户确认。`,
     `团队「${plan.teamName}」的计划（team=${plan.teamName}，planId=${plan.planId}，revision=${plan.revision}）已获用户批准：成员 ${memberCount} 个、任务 ${taskCount} 个。请立刻收尾：`,
-    `1. 先用 team_plan 的 approve 操作批准当前计划。批准必须带 request_id，且**只能**用这个值：${requestId}（系统按 planId + revision 生成）。不要自己另编 id——同 id 才幂等，编新 id 会导致重复批准。`,
+    `1. 执行前重新读取计划。该授权只限 planId=${plan.planId}、incarnationId=${plan.incarnationId}、revision=${plan.revision} 的待审版本；如版本、身份或名册变化，停止并要求重新批准，不要批准最新版本代替。随后用 team_plan 的 approve 操作批准这份计划。批准必须带 request_id，且**只能**用这个值：${requestId}（系统按 planId + revision 生成）。不要自己另编 id——同 id 才幂等，编新 id 会导致重复批准。`,
     `2. approve 成功后**立刻**用 team_plan 的 launch 操作派发成员——上游 approve 只把计划置为 launching（launch.status=pending），不会自动派发；不 launch 计划会永远停在待派发。`,
     launchStep,
     `4. 任务并行推进，只按 dependencies 卡顺序：互不依赖的任务**同时**开工；有依赖的任务在依赖完成的第一时间接力。不要为了「稳」把本可并行的任务串成一条链，也不要把活压到一两个成员身上——成员空转时给它补活。`,
-    `5. 若 approve 返回「该批准已记录过」（committed=false，幂等命中），**不要重复批准**，直接执行第 2 步的 launch。`,
+    `5. 若 approve 返回「该批准已记录过」（committed=false，幂等命中），**不要重复批准**，核对仍是同一份 approvedSnapshot（revision=${plan.revision}、request_id=${requestId}），且 launch.status=pending 时才进入第 2 步；已经运行、派发中或状态不明都不得再次 launch。`,
     `6. 完成后用一句话汇报：approve 用的 request_id、实际 launch 的成员数、并行开出的任务。`,
     `成员与分工（同一次 launch 全部派出）：`,
     ...roster,

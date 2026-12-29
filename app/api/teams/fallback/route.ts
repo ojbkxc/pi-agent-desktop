@@ -30,7 +30,7 @@ export const runtime = "nodejs";
  */
 
 function readView(path = unattendedSettingsPath()) {
-  const { config, state } = readUnattendedFile(path);
+  const { config, state } = readUnattendedFile(path, { strict: true });
   return { config, envDisabled: isUnattendedDisabledByEnv(), manualNeeds: state.manualNeeds ?? {} };
 }
 
@@ -38,7 +38,11 @@ export async function GET(req: Request) {
   if (!isApiRequestAllowed(req)) {
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
   }
-  return NextResponse.json(readView(), { headers: { "Cache-Control": "no-store" } });
+  try {
+    return NextResponse.json(readView(), { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 409, headers: { "Cache-Control": "no-store" } });
+  }
 }
 
 export async function PUT(req: Request) {
@@ -54,7 +58,7 @@ export async function PUT(req: Request) {
   try {
     const read = await readJsonBody(req);
     if (!read.ok) return read.response;
-    const parsed = parseUnattendedConfigUpdate(read.body, readUnattendedFile().config);
+    const parsed = parseUnattendedConfigUpdate(read.body, readUnattendedFile(undefined, { strict: true }).config);
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
     writeUnattendedConfig(parsed.config);
     return NextResponse.json(readView(), { headers: { "Cache-Control": "no-store" } });

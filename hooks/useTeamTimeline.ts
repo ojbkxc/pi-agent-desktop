@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 
 /** 历史快照上限：3 秒一轮询时约等于最近 3 分钟的团队动态。 */
@@ -300,7 +300,7 @@ export interface TeamTimelineController {
   /** currentSnapshot 在 snapshots 里的下标；空列表为 -1。 */
   selectedIndex: number;
   latestIndex: number;
-  /** 正在看最新一格（跟随最新，或钉住的帧就是末格）。 */
+  /** 当前团队的实时跟随模式；回放即使钉在末帧，也不是实时控制上下文。 */
   isLive: boolean;
   /** 是否处于回放模式（钉住了某一帧；exitReplay 才回到跟随）。 */
   isReplaying: boolean;
@@ -337,8 +337,6 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
   const [speed, setSpeedState] = useState<ReplaySpeed>(1);
   const [loading, setLoading] = useState(Boolean(teamName));
   const [failed, setFailed] = useState(false);
-  // 最近一帧（不触发渲染的引用）：用于 ?since= 条件请求与 304 回退。
-  const lastSnapshotRef = useRef<TeamWorkbenchSnapshot | null>(null);
 
   // 换团队时清空时间线；轮询、可见性与重试都收在 createSnapshotPoller 里。
   useEffect(() => {
@@ -346,7 +344,8 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
     setPinnedFrame(null);
     setPlaying(false);
     setFailed(false);
-    lastSnapshotRef.current = null;
+    // 每次轮询独有缓存；只有由仍有效的 poller 接收的帧才能成为下次 304 的基准。
+    let lastSnapshot: TeamWorkbenchSnapshot | null = null;
     if (!teamName) {
       setLoading(false);
       return;
@@ -357,7 +356,7 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
         // 带 ?since=<contentHash>：内容未变时服务端回 304，省掉整棵快照的 JSON 序列化
         // 与客户端解析。304 不是 response.ok（不在 200-299），必须单独判——直接拿上一帧
         // 顶上，appendTeamSnapshot 会按 contentHash 去重成 no-op。
-        const since = lastSnapshotRef.current?.contentHash;
+        const since = lastSnapshot?.contentHash;
         const query = since ? `?since=${encodeURIComponent(since)}` : "";
         // signal 与判死同源：超时不仅让 race 落地，还要真正 abort 底层请求，
         // 否则半开连接下挂起请求只增不减（state.md P1）。
@@ -367,15 +366,16 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
         });
         if (response.status === 304) {
           // 首帧不可能 304（那时还没发 since）；若真发生则当错误，交给退避重试。
-          if (!lastSnapshotRef.current) throw new Error("HTTP 304 without a prior snapshot");
-          return lastSnapshotRef.current;
+          if (!lastSnapshot) throw new Error("HTTP 304 without a prior snapshot");
+          return lastSnapshot;
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const snapshot = await response.json() as TeamWorkbenchSnapshot;
-        lastSnapshotRef.current = snapshot;
+        if (snapshot.team?.id !== teamName) throw new Error("Snapshot team mismatch");
         return snapshot;
       },
       onSnapshot: (data) => {
+        lastSnapshot = data;
         setSnapshots((current) => appendTeamSnapshot(current, data));
         setFailed(false);
         setLoading(false);
@@ -396,9 +396,11 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
 
   const latestIndex = snapshots.length - 1;
   const selectedIndex = resolvePinnedIndex(snapshots, pinnedFrame);
-  const currentSnapshot = selectedIndex >= 0 ? snapshots[selectedIndex] : null;
-  const isLive = isLivePinnedFrame(snapshots, pinnedFrame);
+  const frame = selectedIndex >= 0 ? snapshots[selectedIndex] : null;
+  // Effects run after render: a team switch must never expose A’s frame under B’s controls.
+  const currentSnapshot = frame?.team.id === teamName ? frame : null;
   const isReplaying = pinnedFrame !== null;
+  const isLive = !isReplaying && !failed && currentSnapshot !== null;
   const frameExpired = isPinnedFrameExpired(snapshots, pinnedFrame);
   const historyIndex = pinnedFrame === null ? null : selectedIndex;
 

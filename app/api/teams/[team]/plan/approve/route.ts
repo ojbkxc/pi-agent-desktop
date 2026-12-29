@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { readTeamPlanView } from "@/lib/agent-teams-plan-store";
-import { buildUserApprovalPrompt, checkPlanIdentity, desktopApprovalRequestId } from "@/lib/agent-teams-plan";
-import { resolveTeamLeadSession } from "@/lib/agent-teams-swimlane-store";
+import { buildUserApprovalPrompt, checkPlanIdentity, desktopApprovalRequestId, isApproveDisabled } from "@/lib/agent-teams-plan";
+import { resolveTeamLeadSession, UNKNOWN_LEAD_SESSION } from "@/lib/agent-teams-swimlane-store";
 import { defaultDeliver } from "@/lib/agent-teams-unattended-runtime";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -63,6 +63,9 @@ export async function POST(
     return NextResponse.json({ ok: false, reason: "invalid JSON body" }, { status: 400 });
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ ok: false, reason: "expected a JSON object" }, { status: 400 });
+  }
   const planId = asNonEmptyString(body.planId);
   const sessionId = asNonEmptyString(body.sessionId);
   const incarnationId = asNonEmptyString(body.incarnationId);
@@ -108,13 +111,29 @@ export async function POST(
     );
   }
 
-  const prompt = buildUserApprovalPrompt(plan);
-  // 投递目的地：**不能**直接用 plan.sessionId —— 那也是 pi-team 读 PI_SESSION_ID 记的
-  // 占位 'unknown-session'（见 docs/agents/agent-teams-upstream-defects.md B1）。优先用
-  // 磁盘上可反推的真实 lead 会话（成员会话的 parentSessionId），其次才是 plan 里的值。
-  // identity 校验仍用请求里的 sessionId（那是审批幂等语义的一部分），只有投递换目标。
-  const leadSessionId = await resolveTeamLeadSession(team).catch(() => null);
-  const deliverTo = leadSessionId ?? plan.sessionId;
+  // A real plan lead must never be silently replaced by a different team's lead.
+  // Historical placeholder plans can use a resolved lead, but a placeholder is
+  // not an address. With neither, block before any wake or delivery.
+  const resolvedLead = await resolveTeamLeadSession(team);
+  const recordedLead = plan.sessionId === UNKNOWN_LEAD_SESSION ? null : plan.sessionId;
+  if (recordedLead && resolvedLead && recordedLead !== resolvedLead) {
+    return NextResponse.json({ ok: false, reason: "计划与团队的负责人会话不一致，请刷新并核对后再批准。" }, { status: 409 });
+  }
+  const deliverTo = recordedLead ?? resolvedLead;
+  if (!deliverTo || deliverTo === UNKNOWN_LEAD_SESSION) {
+    return NextResponse.json({ ok: false, reason: "无法确认团队负责人会话；此次批准未投递。" }, { status: 409 });
+  }
+  // Resolving a placeholder may involve reading session history. Don't dispatch
+  // an old approval if the plan was replaced, edited or cancelled in the meantime.
+  const current = await readTeamPlanView(team);
+  if (!current || !checkPlanIdentity(current, { planId, sessionId, incarnationId, expectedRevision }).ok
+    || current.state !== "review_pending") {
+    return NextResponse.json({ ok: false, reason: "plan changed; refresh before approving" }, { status: 409 });
+  }
+  if (!current.members.length || isApproveDisabled(current)) {
+    return NextResponse.json({ ok: false, reason: "计划缺少成员、成员名无效或任务未分配，请修正后再批准。" }, { status: 409 });
+  }
+  const prompt = buildUserApprovalPrompt(current);
   const result = await defaultDeliver(deliverTo, prompt);
   if (!result.ok) {
     return NextResponse.json(

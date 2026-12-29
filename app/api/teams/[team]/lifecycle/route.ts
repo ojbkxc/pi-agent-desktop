@@ -4,10 +4,9 @@ import { basename, dirname, join } from "node:path";
 import {
   dropBus,
   dropLifecycle,
-  getLifecycle,
   hasLifecycle,
   markTicketListDeleted,
-  resolveTeamHost,
+  peekLifecycle,
 } from "@/lib/team-engine";
 import { enqueueTeamMutation, teamDirFor, teamsRootDir } from "@/lib/agent-teams-swimlane-store";
 import { readPlanRosterMembers } from "@/lib/agent-teams-roster";
@@ -45,19 +44,21 @@ function hasLifecycleInstance(rawTeamName: string): boolean {
 
 /**
  * 调用内建引擎导出的 `dropLifecycle` / `dropBus` 清理进程级实例，
- * 避免回收目录后同名团队再建时复用陈旧状态。
+ * 避免回收目录后同名团队再建时复用陈旧状态。两个错误都保留。
  */
 function dropTeamInstances(rawTeamName: string): TeamInstanceCleanup {
   const result: TeamInstanceCleanup = { lifecycle: false, bus: false };
   try {
     result.lifecycle = dropLifecycle(rawTeamName);
   } catch (error) {
-    result.error = error instanceof Error ? error.message : String(error);
+    const detail = error instanceof Error ? error.message : String(error);
+    result.error = [result.error, `lifecycle: ${detail}`].filter(Boolean).join("; ");
   }
   try {
     result.bus = dropBus(rawTeamName);
   } catch (error) {
-    result.error = error instanceof Error ? error.message : String(error);
+    const detail = error instanceof Error ? error.message : String(error);
+    result.error = [result.error, `bus: ${detail}`].filter(Boolean).join("; ");
   }
   return result;
 }
@@ -94,12 +95,12 @@ async function validateTeamDirForRemoval(teamDirName: string): Promise<string | 
 const deps: TeamActionDeps = {
   readTeamConfig: (teamDirName) => readTeamConfig(teamDirName, teamDirFor),
   readPlanMembers: (teamDirName) => readPlanRosterMembers(teamDirFor(teamDirName)),
-  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor),
+  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
   hasLifecycleInstance,
   async release(rawTeamName, memberName): Promise<LifecycleSnapshotEntry> {
-    // 实例已由上一步确认存在，getLifecycle 返回既有实例，不会新建。
-    // host 传 resolveTeamHost()：实例存在时该参数被忽略。
-    const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
+    // 实例可能在初始探测后消失；绝不使用 get-or-create，只用零副作用的 peekLifecycle。
+    const lifecycle = peekLifecycle(rawTeamName);
+    if (!lifecycle?.release) throw new Error("团队生命周期实例已变化，无法确认停止");
     return await lifecycle.release(memberName, { tombstone: false });
   },
   async removeTeamDir(teamDirName) {
