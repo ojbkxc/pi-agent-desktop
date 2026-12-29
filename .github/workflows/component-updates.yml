@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   sync:
+    # Stable publication/sync is never run from the independent development ref.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write

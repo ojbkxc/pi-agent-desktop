@@ -133,3 +133,8 @@ test("publishes the chat column's inner width for portal dialogs", () => {
   assert.match(source, /const inner = Math\.max\(0, Math\.round\(width - scrollbarGutter \* 2/, "gutter subtracted on both sides");
   assert.match(source, /\}, \[scrollbarGutter\]\);/, "re-runs when the gutter changes");
 });
+
+test("conversation title, goal and inline team context share the scrollbar-inset reading column", () => {
+  assert.match(source, /className="conversation-context-column"[^>]*padding: `0 \$\{CHAT_COLUMN_PADDING \+ scrollbarGutter\}px`/);
+  assert.match(source, /className="conversation-context-column"[\s\S]*?<SessionTitleStrip[\s\S]*?<GoalStrip[\s\S]*?\{teamStrip\}/);
+});

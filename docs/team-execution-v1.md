@@ -1,0 +1,96 @@
+# Owned team execution contract (v1)
+
+This is a read-model and migration contract for the independent desktop track,
+not a new write API/scheduler. The existing built-in team engine remains the
+only writer. TS decodes the wire projection; the Rust domain currently uses
+typed in-memory values. No Rust serializer or production IPC endpoint is implied.
+
+## Projection
+
+Authoritative wire shape: `lib/team-contract/worker-projection.ts`.
+The version is an integer, exactly `1`; unknown enum names, missing fields,
+invalid identity and duplicated attempt rows are rejected. IDs are opaque
+strings, not translated names. An owned revision is a safe non-negative
+integer and requires an incarnation; a legacy view has `revision: null` and
+must not be used as a compare-and-swap token. The team ID must come from its
+owning caller. Attempt IDs never come from display labels or a model turn ID.
+
+A worker row associates worker, task, assignment and attempt identities;
+several attempts may refer to one worker. Legacy rows with `attemptId: null`
+are only assignment/roster observations, not registered attempts in the Rust
+scheduler. The projection does not compute available concurrency.
+
+Four independent axes:
+
+| Field | States | What it establishes |
+| --- | --- | --- |
+| delivery | unknown, pending, sent, not_sent, uncertain | transport/admission outcome; sent need not mean executed |
+| host | unknown, alive, unreachable, exited | actual host observation; lost contact is not confirmed exit |
+| activity | unknown, idle, working, blocked | worker activity; an idle turn is not task completion |
+| acceptance | unknown, pending, accepted, rejected | independent decision on a specific reported result |
+
+`resultId` is an identified reported result, not a claim of success.
+`reviewerId` is required for accepted/rejected, must differ from the worker,
+and has to match the same attempt and result in the domain. The decoder
+checks the structure and identity relationships only; it does not authenticate
+the reviewer or turn reported JSON into authorization. Pending review requires
+a result ID. No result is inferred from delivery, host exit or activity.
+
+`tests/fixtures/team-execution-v1.json` is a language-neutral example for future
+IPC/serializer tests. TS decodes it today; the pure Rust domain has independent
+state transition tests. Cross-language serialization parity is not yet tested.
+
+## Domain boundary, not yet a wire mutation API
+
+The std-only Rust lane owns typed command/event/state transitions. The command
+envelope concept is team identity, incarnation identity, expected revision,
+command identity, and command payload. Separate transitions are required for:
+
+- Register task, admit a task/assignment/attempt/worker.
+- Record delivery receipt (sent, definitely not sent, or uncertain).
+- Observe host liveness and worker activity independently.
+- Report a result, then review the specific result with a distinct reviewer.
+- Request cancellation and explicitly reconcile uncertain attempts.
+
+Events record the transition actually accepted by the domain, not the caller's
+intended side effect. Revision advances only on committed transitions.
+Independent commands and results remain typed concepts until serializer and
+permission boundaries are added. Neither this projection nor an event from an
+old host is permission to automatically send, retry, accept, release a slot,
+or change a model. No second writer or fallback runtime.
+
+## Legacy read-only adapter
+
+`lib/team-contract/legacy-projection.ts` consumes structural subsets of
+current engine config/plan/ticket/dispatch evidence. The config ID is the
+identity authority; plan-only members require an actual ID. Ambiguous
+duplicate or unresolved identities block projection rather than returning
+successful empty rows. Legacy `clientRequestId` identifies a command, not a
+worker execution attempt, so no attempt ID is manufactured from it.
+
+The assignment receipt maps to delivery only when ticket ID, assignment ID
+and recipient all agree. Multiple records cannot identify a current attempt.
+A prepared-only intent cannot create a worker assignment in the projection.
+The legacy host/lifecycle and assignment terminal status do not prove fresh
+liveness or worker-reported activity. Legacy `accepted.jsonl` lacks a
+task/attempt/result/reviewer binding, so it is not transferred into an
+independent accepted decision. These fields remain unknown, even where the
+legacy workbench displays a historical member-level acceptance.
+
+The adapter is pure and has no file/network access; its inputs must be supplied
+by an authorized reader. Corruption must not be caught by such a reader and
+silently converted to valid empty data. This slice does not attach the adapter
+to live UI or introduce a production reader.
+
+## Design references
+
+Pi (`d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb`),
+`packages/coding-agent/docs/rpc.md`, Run lifecycle: a low-level
+`agent_end` occurs before retries, compaction, or follow-up work can settle.
+Even `agent_settled` settles a session turn, not independent task acceptance.
+
+Orca (`816325ec9236003c93ab441cb6477c73f08cd2b0`),
+`src/shared/orchestration-session-workers.ts`: separate dispatch records,
+agent-reported activity and a host's liveness verdict; no assumption that
+contact loss means an exited worker. We use our own domain and wire names;
+no reference source or private code is imported.

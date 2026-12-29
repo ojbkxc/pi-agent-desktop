@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   build:
+    # Stable publication/sync is never run from the independent development ref.
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
     strategy:

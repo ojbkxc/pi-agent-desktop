@@ -49,6 +49,8 @@ const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
 const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
 #[cfg(not(feature = "custom-protocol"))]
 const DEV_SERVER_URL: &str = "http://127.0.0.1:30141";
+const INDEPENDENT_DEV_IDENTIFIER: &str = "com.ojbkxc.pi-agent-independent-dev";
+const INDEPENDENT_DEV: bool = cfg!(pi_agent_independent_dev);
 /// Preferred localhost port for the packaged Next server. Keeping this stable
 /// matters because the webview's localStorage is origin-scoped (`host:port`).
 #[cfg(feature = "custom-protocol")]
@@ -1485,7 +1487,12 @@ fn report_startup_failure(app: &AppHandle, error: &str) {
 fn start_development_server(
     _app: &tauri::AppHandle,
 ) -> Result<(Url, DesktopServer), Box<dyn std::error::Error>> {
-    Ok((DEV_SERVER_URL.parse()?, DesktopServer::empty()))
+    let url = if INDEPENDENT_DEV {
+        "http://127.0.0.1:30142"
+    } else {
+        DEV_SERVER_URL
+    };
+    Ok((url.parse()?, DesktopServer::empty()))
 }
 
 /// Single-instance guard (Linux only). Launching the app binary again starts a
@@ -1522,7 +1529,12 @@ fn instance_lock_path() -> Option<PathBuf> {
                 .filter(|value| !value.is_empty())
                 .map(|value| PathBuf::from(value).join(".config"))
         });
-    base.map(|value| value.join("com.abcwyc.pi-agent").join("pi-agent.lock"))
+    let identifier = if INDEPENDENT_DEV {
+        INDEPENDENT_DEV_IDENTIFIER
+    } else {
+        "com.abcwyc.pi-agent"
+    };
+    base.map(|value| value.join(identifier).join("pi-agent.lock"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1651,10 +1663,37 @@ fn spawn_focus_monitor(app: AppHandle) {
     });
 }
 
+fn independent_runtime_configured() -> bool {
+    let Some(root) = env::var_os("PI_INDEPENDENT_DATA_ROOT").map(PathBuf::from) else {
+        return false;
+    };
+    if !root.is_absolute()
+        || root.file_name().and_then(|name| name.to_str()) != Some(".pi-agent-independent-development")
+    {
+        return false;
+    }
+    let home = root.join("home");
+    let agent = home.join(".pi").join("agent");
+    env::var_os("PI_AGENT_INDEPENDENT_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
+        && env::var_os("PI_AGENT_HOME").as_deref() == Some(home.as_os_str())
+        && env::var_os("PI_CODING_AGENT_DIR").as_deref() == Some(agent.as_os_str())
+        && env::var_os("PI_TEAM_DIR").as_deref() == Some(agent.join("teams").as_os_str())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     mark_process_start();
     install_panic_hook();
+    let context = tauri::generate_context!();
+    let independent_identifier = context.config().identifier == INDEPENDENT_DEV_IDENTIFIER;
+    // A direct invocation with the wrong build/config pairing cannot attach to
+    // the other edition's lock, data, server or signed updater.
+    if independent_identifier != INDEPENDENT_DEV
+        || (INDEPENDENT_DEV && (cfg!(feature = "custom-protocol") || !independent_runtime_configured()))
+    {
+        eprintln!("Independent development build/config mismatch or packaging blocked");
+        std::process::exit(1);
+    }
 
     // Become the single instance (Linux). If another live instance owns the
     // lock, focus it and exit without starting a second server/window.
@@ -1681,16 +1720,17 @@ pub fn run() {
         let value = app.clone();
         let _ = app.run_on_main_thread(move || shell::show_main_window(&value));
     }));
-    let app = builder
-        // Launch at login. The OS entry (LaunchAgent / registry Run key /
-        // .desktop file) is the source of truth; the UI reads it back through
-        // the plugin instead of keeping its own copy. The flag lets a login
-        // launch start hidden in the tray rather than pop a window over the
-        // user's desktop.
-        .plugin(tauri_plugin_autostart::init(
+    // The development edition must not register or alter stable's login entry.
+    // Its capability set also excludes all autostart operations.
+    let builder = if INDEPENDENT_DEV {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![AUTOSTART_ARG]),
         ))
+    };
+    let app = builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -1775,7 +1815,7 @@ pub fn run() {
             // keeps unsigned builds from accepting production updates.
             if let Some(public_key) = option_env!("PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY")
                 .map(str::trim)
-                .filter(|key| !key.is_empty())
+                .filter(|key| !INDEPENDENT_DEV && !key.is_empty())
             {
                 app.handle().plugin(
                     tauri_plugin_updater::Builder::new()
@@ -1866,7 +1906,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build Pi Agent desktop app");
 
     app.run(|app_handle, event| match event {

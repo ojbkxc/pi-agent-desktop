@@ -133,7 +133,7 @@ test("AgentTeamsView 挂上回放控制条，并把 timeline 的倍速/seek/step
 test("AgentTeamsView 挂上叶子时钟，根组件不再持有每秒 now", async () => {
   const view = await read("./AgentTeamsView.tsx");
   assert.match(view, /import \{ AgentTeamsLiveClock \}/);
-  assert.match(view, /\{timeline\.isLive && \(\s*<AgentTeamsLiveClock\b/);
+  assert.match(view, /\{canControlTeam && \(\s*<AgentTeamsLiveClock\b/);
   assert.match(view, /teamStatus=\{snapshot\.team\.status\}/);
   assert.match(view, /workingCount=\{workingCount\}/);
   assert.doesNotMatch(view, /setNow\(Date\.now\(\)\)/, "根视图不得再驱动秒针");

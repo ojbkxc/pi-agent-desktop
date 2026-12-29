@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "referenceRevisions": {
+    "pi": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+    "orca": "816325ec9236003c93ab441cb6477c73f08cd2b0"
+  },
+  "capabilities": [
+    {
+      "id": "session-settlement",
+      "baseline": "retained-ts",
+      "evidence": [
+        {"file": "lib/session-reader.test.mjs", "test": "renders history and compaction in chronological order with aligned entry IDs"},
+        {"file": "lib/rpc-manager-running-state.test.mjs", "test": "a completed prompt pushes a final running frame without the session id"}
+      ],
+      "nextGate": "Run actual faux-model prompts with streaming, stop, follow-up, compaction and reload through both tracks; verify stable settlement and complete session history."
+    },
+    {
+      "id": "extension-model-permission",
+      "baseline": "retained-ts",
+      "evidence": [
+        {"file": "lib/pi-packages.test.mjs", "test": "every pi package in the tree is a direct dependency pinned to its locked version"},
+        {"file": "lib/subagent-model-runtime.integration.test.mjs", "test": "a resumed child whose wrapper was released keeps the parent's model"}
+      ],
+      "nextGate": "Compare tool allowlists, permission denials, provider/model selection, resumed sessions and extension UI over the future runtime port; do not silently broaden scopes."
+    },
+    {
+      "id": "worker-evidence",
+      "baseline": "partial",
+      "evidence": [
+        {"file": "lib/pi-team-host.test.mjs", "test": "wake：命中 __piSessions 的存活会话按 followUp 注入；不在表里返回 false"},
+        {"file": "lib/team-engine/team-engine.test.mjs", "test": "A1 & A5: hasLifecycle/peekLifecycle have zero side effect; release reports stopError & strictStop; dropLifecycle/dropBus"}
+      ],
+      "nextGate": "A shared projection must distinguish dispatch, agent activity, host liveness, unknown host, and reported versus accepted result; exercise disconnected host and late events."
+    },
+    {
+      "id": "workspace-isolation",
+      "baseline": "retained-ts",
+      "evidence": [
+        {"file": "lib/subagent-isolation.test.mjs", "test": "isolated worktrees are unique, write-safe, and cleaned without deleting dirty work"},
+        {"file": "lib/subagent-isolation.test.mjs", "test": "worktree isolation rejects non-git directories"}
+      ],
+      "nextGate": "Verify concurrent worktree creation, dirty archive/deletion protection and task-scoped capabilities through a real desktop and remote host."
+    },
+    {
+      "id": "queue-results-acceptance",
+      "baseline": "partial",
+      "evidence": [
+        {"file": "lib/subagent-queue.test.mjs", "test": "runs FIFO with a per-parent concurrency limit and drains after completion"},
+        {"file": "lib/team-engine/team-tickets.test.mjs", "test": "U2: atomic claimTicket covers all outcomes and self-claim idempotency"},
+        {"file": "lib/team-engine/team-engine.test.mjs", "test": "A3, A4, A6, B1, evidence-based team_accept"}
+      ],
+      "nextGate": "Replay exact same command/event fixtures in TS and Rust; prove FIFO/limits, duplicate suppression, cancellation, separate result and acceptance, and stale-revision rejection."
+    },
+    {
+      "id": "local-remote-authority",
+      "baseline": "partial",
+      "evidence": [
+        {"file": "lib/relay/connector.test.mjs", "test": "pair with the QR ticket, approve on the desktop, then tunnel requests end to end"},
+        {"file": "lib/relay/connector.test.mjs", "test": "the relay only ever sees ciphertext"},
+        {"file": "lib/remote-access-routes.test.mjs", "test": "changing remote access is local-only"}
+      ],
+      "nextGate": "Verify owner and remote environment identity, stale lease, reconnect and revocation end to end; no inferred exit or duplicate dispatch during partitions."
+    },
+    {
+      "id": "durable-recovery",
+      "baseline": "partial",
+      "evidence": [
+        {"file": "lib/agent-teams-assignments.test.mjs", "test": "准备态意图：同一显式请求可恢复跨文件写入，改派不重复结束旧归属"},
+        {"file": "lib/agent-teams-assignments.test.mjs", "test": "投递在途、抛错或收到未知回执时，不重发或改派"},
+        {"file": "lib/agent-teams-unattended-store.test.mjs", "test": "strict unattended read preserves corrupted ledger and rejects mutation"}
+      ],
+      "nextGate": "Kill writer at every persistence boundary; validate monotonic revisions and no blind resend after restore. Test process crash, power-loss durability and migrations separately."
+    },
+    {
+      "id": "bounded-performance",
+      "baseline": "partial",
+      "evidence": [
+        {"file": "lib/session-reader.test.mjs", "test": "the byte budget evicts least-recently-used sessions"},
+        {"file": "lib/relay/connector.test.mjs", "test": "request bodies and requests in flight are capped per phone"}
+      ],
+      "nextGate": "Measure p50/p95/p99 latency, sustained and burst throughput, resident memory, lock wait, restart recovery and stream backpressure on identical fixtures, hardware and load; compare release builds."
+    }
+  ]
+}

@@ -1642,7 +1642,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             header 位，两者相邻、都是整宽横幅）。包一层 column 让条位于列表之上，**不改**
             chatContentRegion 的 row（ConversationNavigator 仍是它的同行子项）。无目标 / 无团队时
             各自返回 null，不留空位；这里只负责与消息列一致的居中内边距。 */}
-        <div style={{ flexShrink: 0, padding: `0 ${CHAT_COLUMN_PADDING}px`, display: "flex", flexDirection: "column", gap: 6 }}>
+        <div className="conversation-context-column" style={{ flexShrink: 0, padding: `0 ${CHAT_COLUMN_PADDING + scrollbarGutter}px`, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ width: "100%", maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             <SessionTitleStrip session={session} compact={isMobile} onRenamed={onSessionRenamed} />
             <GoalStrip

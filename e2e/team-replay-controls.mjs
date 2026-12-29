@@ -30,7 +30,7 @@ const server = createServer((req,res) => {
 function snapshot(seq, teamName = "red", incarnationId = "first") {
   const when = 1720000000000 + seq * 1000;
   return projectTeamWorkbench({ teamName, generatedAt:new Date(when).toISOString(), team: {
-    name:teamName, createdAt:when - 60000, leadAgentId:"lead", leadSessionId:"lead-session", members:[
+    name:teamName, description:"Deliver the fixture project with a verified result", createdAt:when - 60000, leadAgentId:"lead", leadSessionId:"lead-session", members:[
       {agentId:"lead",name:"Lead",cwd:"",joinedAt:when - 60000}, {agentId:"qa",name:"QA",cwd:"",joinedAt:when - 60000}
     ] }, plan:{ incarnationId }, lifecycle:{ QA:{name:"QA",status:"aborted",lastError:"Fixture failure",circuitBroken:true,consecutiveFailures:3} }, runtimeTickets:[{ id:"task", subject:`Task frame ${seq}`, status:"open", createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[] }] });
 }
@@ -62,8 +62,39 @@ try {
     try {
       await page.goto(base);
       const replay = page.locator(".agent-teams-timeline button").filter({ hasText:/^Review history$/i });
-      await page.getByTestId("agent-teams-needs-you").waitFor();
-      await page.getByRole("button",{name:"Reset & revive",exact:true}).waitFor();
+      const overview = page.getByTestId("agent-teams-overview");
+      await overview.getByRole("heading", {name:"red", exact:true}).waitFor();
+      assert.equal(await overview.getByTestId("agent-teams-overview-goal").textContent(), "Deliver the fixture project with a verified result");
+      await overview.getByText("Current snapshot", {exact:true}).waitFor();
+      const attention = page.getByTestId("agent-teams-needs-you");
+      await attention.waitFor();
+      assert.ok(await page.evaluate(() => {
+        const overview = document.querySelector('[data-testid="agent-teams-overview"]');
+        const queue = document.querySelector('[data-testid="agent-teams-needs-you"]');
+        const canvas = document.querySelector('.agent-teams-canvas-scroll');
+        return !!(overview.compareDocumentPosition(queue) & Node.DOCUMENT_POSITION_FOLLOWING)
+          && !!(queue.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }));
+      const activity = page.locator(".agent-teams-activity-details");
+      assert.equal(await activity.evaluate(el => el.open), false);
+      await activity.locator("summary").focus();
+      await page.keyboard.press("Enter");
+      await activity.locator(".agent-teams-canvas").waitFor();
+      assert.equal(await activity.evaluate(el => el.open), true);
+      await page.keyboard.press("Enter");
+      await activity.locator(".agent-teams-canvas").waitFor({state:"hidden"});
+      // Summary remains within the reading column even in dark mode and at 390px.
+      for (const dark of [false, true]) {
+        await page.evaluate(dark => document.documentElement.classList.toggle("dark", dark), dark);
+        assert.ok(await overview.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth + 1 && el.scrollWidth <= el.clientWidth + 1;
+        }));
+      }
+      await attention.getByRole("button",{name:"Reset & revive",exact:true}).waitFor();
+      await page.getByTestId("agent-teams-communication-rail").click();
+      await page.getByTestId("agent-teams-communication-pane").waitFor();
+      await page.getByTestId("agent-teams-communication-pane").locator("button").filter({hasText:"✕"}).click();
       await page.locator(".agent-teams-member-chip").last().click();
       await page.getByTestId("agent-teams-member-composer").waitFor();
       await page.keyboard.press("Escape");
@@ -73,6 +104,7 @@ try {
       // Wait for real polling to produce a second frame; enter replay *at the head*.
       await replay.click();
       await page.getByText("Replay is read-only.", {exact:false}).waitFor();
+      await overview.getByText("Historical snapshot",{exact:true}).waitFor();
       const assertReadOnly = async () => {
         assert.ok(await page.locator(".agent-teams-batch-model").isDisabled());
         assert.ok(await page.locator(".agent-teams-member-model").first().isDisabled());
@@ -97,6 +129,7 @@ try {
       // Invalid cross-team data must keep the last good board read-only until recovery.
       wrongTeam = true;
       await page.getByText("Last known state", {exact:true}).waitFor();
+      await overview.getByText("Last verified snapshot",{exact:true}).waitFor();
       assert.ok(await page.locator(".agent-teams-batch-model").isDisabled());
       assert.equal(await page.locator(".team-lifecycle-actions").count(), 0);
       wrongTeam = false;
@@ -109,7 +142,10 @@ try {
       assert.deepEqual(writes, []);
       // New live controls must not pretend a 200/empty receipt means success.
       allowFixtureMutation = true;
-      await page.getByRole("button",{name:"Reset & revive",exact:true}).click();
+      // Keyed siblings must not retain a duplicate Needs-You queue across incarnations.
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="agent-teams-needs-you"]').length === 1
+        && document.querySelectorAll('[data-testid="agent-teams-needs-you"] [data-attention-kind="circuit_broken"]').length === 1);
+      await attention.getByRole("button",{name:"Reset & revive",exact:true}).click();
       await page.getByText("The action result could not be confirmed.",{exact:false}).waitFor();
       await page.locator(".agent-teams-member-chip").last().click();
       const composer = page.getByTestId("agent-teams-member-composer");

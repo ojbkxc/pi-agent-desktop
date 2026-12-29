@@ -101,7 +101,7 @@ test("C9：createdAt 不可解析时退回帧时间，不产生 NaN", () => {
 test("C9：live 条挂载在叶子时钟组件里，且用派生结果渲染 hint/时长/时钟", async () => {
   const view = await readFile(new URL("./AgentTeamsView.tsx", import.meta.url), "utf8");
   // T7 时钟下沉：视图只在实时跟随时挂载叶子组件，秒级 now 不再进根 state。
-  assert.match(view, /\{timeline\.isLive && \(\s*<AgentTeamsLiveClock\b/);
+  assert.match(view, /\{canControlTeam && \(\s*<AgentTeamsLiveClock\b/);
   assert.doesNotMatch(view, /const \[now, setNow\]/, "每秒 now 不得留在视图根 state");
   assert.doesNotMatch(view, /setInterval\(\(\) => setNow/, "秒针定时器不得留在视图根");
   const clock = await readFile(new URL("./AgentTeamsLiveClock.tsx", import.meta.url), "utf8");

@@ -481,196 +481,19 @@ export function AgentTeamsView({
                 ← {t("teams.view.back")}
               </button>
             )}
-            <h2 className="scheduled-title">{t("teams.title")}</h2>
-            <p className="scheduled-subtitle">{t("teams.subtitle")}</p>
+            <h2 className="scheduled-title">{t("teams.overview.workspace")}</h2>
           </div>
-          {snapshot && (
-            <div className="agent-teams-board-header-meta">
-              <span className={`agent-teams-phase agent-teams-phase--${snapshot.team.status}`}>
-                {t(`teams.phase.${snapshot.team.status}`)}
-              </span>
-              <div className="agent-teams-board-stats" role="group" aria-label={t("teams.ticketsHeading")}>
-                <div className="agent-teams-board-stat">
-                  <span className="agent-teams-board-stat-label">{t("teams.stats.completed")}</span>
-                  <span className="agent-teams-board-stat-value">{counts.completed}/{snapshot.tickets.length}</span>
-                </div>
-                <div className="agent-teams-board-stat agent-teams-board-stat--info">
-                  <span className="agent-teams-board-stat-label">{t("teams.stats.running")}</span>
-                  <span className="agent-teams-board-stat-value">{counts.running}</span>
-                </div>
-                <div className="agent-teams-board-stat agent-teams-board-stat--info">
-                  <span className="agent-teams-board-stat-label">{t("teams.stats.assigned")}</span>
-                  <span className="agent-teams-board-stat-value">{counts.assigned}</span>
-                </div>
-                <div className="agent-teams-board-stat">
-                  <span className="agent-teams-board-stat-label">{t("teams.stats.available")}</span>
-                  <span className="agent-teams-board-stat-value">{counts.available}</span>
-                </div>
-                <div className="agent-teams-board-stat agent-teams-board-stat--muted">
-                  <span className="agent-teams-board-stat-label">{t("teams.stats.blocked")}</span>
-                  <span className="agent-teams-board-stat-value">{counts.blocked}</span>
-                </div>
-                <div className="agent-teams-board-stat agent-teams-board-stat--danger">
-                  <span className="agent-teams-board-stat-label">{t("teams.urgency.failed")}</span>
-                  <span className="agent-teams-board-stat-value">{counts.failed}</span>
-                </div>
-              </div>
-              {/* C9 Live 指示：仅在实时跟随时显示 following 徽标 + 三态提示 + 已用时长 + 会话时钟。
-                  秒级 now 在 AgentTeamsLiveClock 内部推进，本视图只在 isLive 时挂载它；
-                  叶子组件再自行判断页面可见性（隐藏时停表、切回前台补一次）。
-                  live/replay 切换本身由下方时间轴负责，这里只补额外视觉信息。 */}
-              {timeline.isLive && (
-                <AgentTeamsLiveClock
-                  teamStatus={snapshot.team.status}
-                  workingCount={workingCount}
-                  createdAt={snapshot.team.createdAt}
-                  generatedAt={snapshot.generatedAt}
-                />
-              )}
+          {teams.length > 1 && (
+            <div className="agent-teams-picker">
+              <AppSelect
+                aria-label={t("teams.pickTeam")}
+                value={selected ?? ""}
+                onValueChange={setSelected}
+                options={teams.map((team) => ({ value: team.name, label: team.displayName }))}
+              />
             </div>
           )}
         </header>
-
-        {/* 团队运行时控件（cc-haha AgentTeamsRuntimeControls 移植）：暂停/恢复。
-            回放（非实时）时 readOnly 不渲染——运行时操作只作用于实时 incarnation。 */}
-        {snapshot && (
-          <div style={{ padding: "0 16px" }}>
-            <AgentTeamsRuntimeControls
-              team={snapshot.team}
-              readOnly={!canControlTeam}
-              onAbort={onAbortLead}
-              onEditMembers={onEditMembers}
-            />
-          </div>
-        )}
-
-        {snapshot && (
-          <div className="agent-teams-timeline" role="group" aria-label={t("teams.timeline")}>
-            <span className={`agent-teams-timeline-state${timeline.isLive ? " agent-teams-timeline-state--live" : ""}`}>
-              <span
-                className={`agent-teams-timeline-dot${timeline.isLive ? " agent-teams-timeline-dot--live" : ""}`}
-                aria-hidden="true"
-              />
-              {timeline.isReplaying ? t("teams.replay") : failed ? t("teams.lastKnown") : t("teams.live")}
-            </span>
-            <span className="agent-teams-timeline-position">
-              {t("teams.snapshotPosition", { index: timeline.selectedIndex + 1, total: timeline.snapshots.length })}
-            </span>
-            {timeline.isReplaying ? (
-              <>
-                <button
-                  type="button"
-                  className="agent-teams-timeline-button"
-                  onClick={timeline.stepBack}
-                  disabled={timeline.selectedIndex <= 0}
-                >
-                  {t("teams.stepBack")}
-                </button>
-                <button
-                  type="button"
-                  className="agent-teams-timeline-button agent-teams-timeline-button--primary"
-                  onClick={timeline.togglePlayback}
-                  disabled={timeline.latestIndex <= 0}
-                  aria-pressed={timeline.playing}
-                >
-                  {timeline.playing ? t("teams.pause") : t("teams.play")}
-                </button>
-                <button
-                  type="button"
-                  className="agent-teams-timeline-button"
-                  onClick={timeline.stepForward}
-                  disabled={timeline.selectedIndex >= timeline.latestIndex}
-                >
-                  {t("teams.stepForward")}
-                </button>
-                <button type="button" className="agent-teams-timeline-button" onClick={timeline.exitReplay}>
-                  {t("teams.backToLive")}
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="agent-teams-timeline-button"
-                onClick={timeline.enterReplay}
-                disabled={timeline.latestIndex <= 0}
-              >
-                {t("teams.replay")}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* T7 回放控制条：倍速（0.5/1/2/4）+ 滑轨 seek + ←/→ 跳帧 + 帧位置/帧时间。
-            实时与回放都挂载——任何时候拖动滑轨都会钉住该帧（进入回放），倍速只
-            影响自动播放间隔。只有一格历史时不渲染，避免一条死控件。 */}
-        {snapshot && timeline.latestIndex > 0 && (
-          <AgentTeamsReplayBar
-            selectedIndex={Math.max(0, timeline.selectedIndex)}
-            latestIndex={timeline.latestIndex}
-            frameAt={snapshot.generatedAt}
-            speed={timeline.speed}
-            onSpeedChange={timeline.setSpeed}
-            onSeek={timeline.seek}
-            onStep={(delta) => (delta < 0 ? timeline.stepBack() : timeline.stepForward())}
-          />
-        )}
-
-        {snapshot && timeline.isReplaying && (
-          <p className="scheduled-hint" role="status">{t("teams.replayReadOnly")}</p>
-        )}
-
-        {snapshot && timeline.isReplaying && timeline.frameExpired && (
-          <p className="scheduled-hint agent-teams-timeline-expired" role="status">{t("teams.frameExpired")}</p>
-        )}
-
-        {teams.length > 1 && (
-          <div className="agent-teams-picker">
-            <AppSelect
-              aria-label={t("teams.pickTeam")}
-              value={selected ?? ""}
-              onValueChange={setSelected}
-              options={teams.map((team) => ({ value: team.name, label: team.displayName }))}
-            />
-          </div>
-        )}
-
-        {/* #63 占用行（如实展示，缺字段不渲染不编造）：大小/文件数/截断标记/最近活动；
-            usageError 存在才显示失败原因（bytes:null 时不显示大小行——「未知」是噪音，
-            失败原因已如实带出）；ended 且闲置 ≥7 天仅提示（动作只来自生命周期区的
-            用户显式点击）。先收窄 currentTeam 再判可展示性，字段缺失整块跳过。 */}
-        {currentTeam && hasDisplayableUsage(currentTeam) && (
-          <div className="agent-teams-usage" data-testid="agent-teams-usage">
-            {currentTeam.usageError && (
-              <span className="agent-teams-usage-error" role="status">
-                {t("teams.usage.usageError", { error: currentTeam.usageError })}
-              </span>
-            )}
-            {typeof currentTeam.bytes === "number" && (
-              <span className="agent-teams-usage-item">
-                {t("teams.usage.bytes", { size: formatTeamBytes(currentTeam.bytes) ?? t("teams.usage.unknown") })}
-              </span>
-            )}
-            {typeof currentTeam.files === "number" && (
-              <span className="agent-teams-usage-item">
-                {t("teams.usage.files", { count: currentTeam.files })}
-                {currentTeam.truncated === true && (
-                  <span className="agent-teams-usage-truncated"> · {t("teams.usage.truncated")}</span>
-                )}
-              </span>
-            )}
-            {(() => {
-              const activityDate = formatTeamActivityDate(currentTeam.lastActivityAt, locale);
-              return activityDate ? (
-                <span className="agent-teams-usage-item">{t("teams.usage.lastActivity", { date: activityDate })}</span>
-              ) : null;
-            })()}
-            {shouldNoticeIdleTeam(currentTeam) && (
-              <span className="agent-teams-usage-idle" data-testid="agent-teams-usage-idle">
-                {t("teams.usage.idleNotice", { days: currentTeam.idleDays ?? 0 })}
-              </span>
-            )}
-          </div>
-        )}
 
         {failed && (
           <p className="scheduled-error" role="alert">
@@ -689,11 +512,69 @@ export function AgentTeamsView({
 
         {snapshot && (
           <>
-            <div className="agent-teams-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
-              <div className="agent-teams-progress-fill" style={{ width: `${progress.percent}%` }} />
-            </div>
-            <p className="scheduled-hint">{t("teams.progress", { done: progress.done, total: progress.total })}</p>
-
+            <section className="agent-teams-overview" data-testid="agent-teams-overview" aria-label={t("teams.overview.heading")}>
+              <div className="agent-teams-overview-title">
+                <div>
+                  <p className="agent-teams-overview-eyebrow">{t("teams.overview.heading")}</p>
+                  <h3>{snapshot.team.name || snapshot.team.id}</h3>
+                  {snapshot.team.description && (
+                    <p className="agent-teams-overview-goal" data-testid="agent-teams-overview-goal">{snapshot.team.description}</p>
+                  )}
+                </div>
+                <span className="agent-teams-overview-context" data-testid="agent-teams-overview-context">{timeline.isReplaying ? t("teams.overview.historical") : failed || !canControlTeam ? t("teams.overview.unverified") : t("teams.overview.current")}</span>
+              </div>
+              <div className="agent-teams-overview-metrics">
+                <div className="agent-teams-overview-progress">
+                  <div className="agent-teams-progress" role="progressbar" aria-label={t("teams.progress", { done: progress.done, total: progress.total })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
+                    <div className="agent-teams-progress-fill" style={{ width: `${progress.percent}%` }} />
+                  </div>
+                  <p className="scheduled-hint">{t("teams.progress", { done: progress.done, total: progress.total })}</p>
+                </div>
+                <div className="agent-teams-board-header-meta">
+                  <span className={`agent-teams-phase agent-teams-phase--${snapshot.team.status}`}>
+                    {t(`teams.phase.${snapshot.team.status}`)}
+                  </span>
+                  <div className="agent-teams-board-stats" role="group" aria-label={t("teams.ticketsHeading")}>
+                    <div className="agent-teams-board-stat">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.completed")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.completed}/{snapshot.tickets.length}</span>
+                    </div>
+                    <div className="agent-teams-board-stat agent-teams-board-stat--info">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.running")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.running}</span>
+                    </div>
+                    <div className="agent-teams-board-stat agent-teams-board-stat--info">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.assigned")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.assigned}</span>
+                    </div>
+                    <div className="agent-teams-board-stat">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.available")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.available}</span>
+                    </div>
+                    <div className="agent-teams-board-stat agent-teams-board-stat--muted">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.blocked")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.blocked}</span>
+                    </div>
+                    <div className="agent-teams-board-stat agent-teams-board-stat--danger">
+                      <span className="agent-teams-board-stat-label">{t("teams.urgency.failed")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.failed}</span>
+                    </div>
+                  </div>
+                  {/* C9 Live 指示：仅在实时跟随时显示 following 徽标 + 三态提示 + 已用时长 + 会话时钟。
+                      秒级 now 在 AgentTeamsLiveClock 内部推进，本视图只在 isLive 时挂载它；
+                      叶子组件再自行判断页面可见性（隐藏时停表、切回前台补一次）。
+                      live/replay 切换本身由下方时间轴负责，这里只补额外视觉信息。 */}
+                  {canControlTeam && (
+                    <AgentTeamsLiveClock
+                      teamStatus={snapshot.team.status}
+                      workingCount={workingCount}
+                      createdAt={snapshot.team.createdAt}
+                      generatedAt={snapshot.generatedAt}
+                    />
+                  )}
+                </div>
+              </div>
+            </section>
             <AgentTeamsNeedsYou
               key={teamIdentity ?? ""}
               snapshot={snapshot}
@@ -703,7 +584,124 @@ export function AgentTeamsView({
               onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)}
               onActionDone={refreshAfterAction}
             />
+            {/* 团队运行时控件（cc-haha AgentTeamsRuntimeControls 移植）：暂停/恢复。
+                回放（非实时）时 readOnly 不渲染——运行时操作只作用于实时 incarnation。 */}
+            {snapshot && (
+              <div style={{ padding: "0 16px" }}>
+                <AgentTeamsRuntimeControls
+                  team={snapshot.team}
+                  readOnly={!canControlTeam}
+                  onAbort={onAbortLead}
+                  onEditMembers={onEditMembers}
+                />
+              </div>
+            )}
+            {snapshot && (
+              <div className="agent-teams-timeline" role="group" aria-label={t("teams.timeline")}>
+                <span className={`agent-teams-timeline-state${canControlTeam ? " agent-teams-timeline-state--live" : ""}`}>
+                  <span
+                    className={`agent-teams-timeline-dot${canControlTeam ? " agent-teams-timeline-dot--live" : ""}`}
+                    aria-hidden="true"
+                  />
+                  {timeline.isReplaying ? t("teams.replay") : !canControlTeam ? t("teams.lastKnown") : t("teams.live")}
+                </span>
+                <span className="agent-teams-timeline-position">
+                  {t("teams.snapshotPosition", { index: timeline.selectedIndex + 1, total: timeline.snapshots.length })}
+                </span>
+                {timeline.isReplaying ? (
+                  <>
+                    <button
+                      type="button"
+                      className="agent-teams-timeline-button"
+                      onClick={timeline.stepBack}
+                      disabled={timeline.selectedIndex <= 0}
+                    >
+                      {t("teams.stepBack")}
+                    </button>
+                    <button
+                      type="button"
+                      className="agent-teams-timeline-button agent-teams-timeline-button--primary"
+                      onClick={timeline.togglePlayback}
+                      disabled={timeline.latestIndex <= 0}
+                      aria-pressed={timeline.playing}
+                    >
+                      {timeline.playing ? t("teams.pause") : t("teams.play")}
+                    </button>
+                    <button
+                      type="button"
+                      className="agent-teams-timeline-button"
+                      onClick={timeline.stepForward}
+                      disabled={timeline.selectedIndex >= timeline.latestIndex}
+                    >
+                      {t("teams.stepForward")}
+                    </button>
+                    <button type="button" className="agent-teams-timeline-button" onClick={timeline.exitReplay}>
+                      {t("teams.backToLive")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="agent-teams-timeline-button"
+                    onClick={timeline.enterReplay}
+                    disabled={timeline.latestIndex <= 0}
+                  >
+                    {t("teams.replay")}
+                  </button>
+                )}
+              </div>
+            )}
 
+            {/* T7 回放控制条：倍速（0.5/1/2/4）+ 滑轨 seek + ←/→ 跳帧 + 帧位置/帧时间。
+                实时与回放都挂载——任何时候拖动滑轨都会钉住该帧（进入回放），倍速只
+                影响自动播放间隔。只有一格历史时不渲染，避免一条死控件。 */}
+            {snapshot && timeline.latestIndex > 0 && (
+              <AgentTeamsReplayBar
+                selectedIndex={Math.max(0, timeline.selectedIndex)}
+                latestIndex={timeline.latestIndex}
+                frameAt={snapshot.generatedAt}
+                speed={timeline.speed}
+                onSpeedChange={timeline.setSpeed}
+                onSeek={timeline.seek}
+                onStep={(delta) => (delta < 0 ? timeline.stepBack() : timeline.stepForward())}
+              />
+            )}
+
+            {snapshot && timeline.isReplaying && (
+              <p className="scheduled-hint" role="status">{t("teams.replayReadOnly")}</p>
+            )}
+
+            {snapshot && timeline.isReplaying && timeline.frameExpired && (
+              <p className="scheduled-hint agent-teams-timeline-expired" role="status">{t("teams.frameExpired")}</p>
+            )}
+            <section className="agent-teams-section" aria-label={t("teams.ticketsHeading")}>
+              <h3 className="agent-teams-section-title">{t("teams.ticketsHeading")}</h3>
+              {/* #58 一键调度：建议只展示，执行需用户两段式确认；workload 拉取失败
+                  只降级面板本身，不阻断泳道/编队带/统计头。 */}
+              {canControlTeam && selected && (
+                <DispatchPanel
+                  key={teamIdentity}
+                  team={selected}
+                  snapshotStamp={snapshot?.generatedAt ?? null}
+                  ticketSubjects={ticketSubjects}
+                />
+              )}
+              <TaskBoardCanvas
+                snapshot={snapshot}
+                requestedWidth={boardWidth}
+                focusedTicketId={focusedTicketId}
+                previousSnapshot={previousSnapshot}
+                onSelectTask={(ticketId) => setSelectedTicketId(ticketId)}
+                formation={(width) => (
+                  <FormationBand
+                    snapshot={snapshot}
+                    width={width}
+                    activeMessageId={activeMessageId}
+                    onSelectMember={(memberId) => openMemberInspector(memberId)}
+                  />
+                )}
+              />
+            </section>
             <section className="agent-teams-section" aria-label={t("teams.membersHeading")}>
               <div className="agent-teams-section-head">
                 <h3 className="agent-teams-section-title">{t("teams.membersHeading")}</h3>
@@ -765,73 +763,87 @@ export function AgentTeamsView({
                 />
               )}
             </section>
-
-            <section className="agent-teams-section" aria-label={t("teams.lanesHeading")}>
-              <h3 className="agent-teams-section-title">{t("teams.lanesHeading")}</h3>
-              {layout && (
-                <div className="agent-teams-canvas-scroll">
-                  <div
-                    className="agent-teams-canvas"
-                    style={{ width: layout.width, height: layout.height, minWidth: layout.width }}
-                  >
-                    {/* 跨泳道流向画在编队带的总线上（FormationBand activeMessageId），
-                        时间轴这里只保留每个成员的事件节点，避免同一条通道被多根曲线糊住。 */}
-                    {layout.lanes.map((lane) => (
-                      <div key={lane.memberId} className="agent-teams-lane" style={{ top: lane.y, height: lane.height }}>
-                        <span
-                          className="agent-teams-lane-label"
-                          style={{ width: LANE_LABEL_WIDTH, height: lane.height }}
-                        >
-                          <span className={`agent-teams-dot agent-teams-dot--${lane.status}`} aria-hidden="true" />
-                          <span className="agent-teams-lane-name">{lane.name}</span>
-                          <span className="agent-teams-lane-role">{roleLabel(lane.role)}</span>
-                        </span>
-                        {lane.events.map((event) => (
+            <details className="agent-teams-activity-details" key={`activity:${teamIdentity ?? ""}`}>
+              <summary>{t("teams.overview.activity")}</summary>
+              <section className="agent-teams-section" aria-label={t("teams.lanesHeading")}>
+                <h3 className="agent-teams-section-title">{t("teams.lanesHeading")}</h3>
+                {layout && (
+                  <div className="agent-teams-canvas-scroll">
+                    <div
+                      className="agent-teams-canvas"
+                      style={{ width: layout.width, height: layout.height, minWidth: layout.width }}
+                    >
+                      {/* 跨泳道流向画在编队带的总线上（FormationBand activeMessageId），
+                          时间轴这里只保留每个成员的事件节点，避免同一条通道被多根曲线糊住。 */}
+                      {layout.lanes.map((lane) => (
+                        <div key={lane.memberId} className="agent-teams-lane" style={{ top: lane.y, height: lane.height }}>
                           <span
-                            key={`${event.seq}-${event.at}-${event.type}`}
-                            className={`agent-teams-event agent-teams-event--${event.type}`}
-                            style={{ left: event.x, top: event.y - lane.y, width: EVENT_WIDTH, height: EVENT_HEIGHT }}
-                            title={event.detail}
+                            className="agent-teams-lane-label"
+                            style={{ width: LANE_LABEL_WIDTH, height: lane.height }}
                           >
-                            <span className="agent-teams-event-type">{t(eventLabelKey(event.type))}</span>
-                            <span className="agent-teams-event-detail">{event.detail}</span>
+                            <span className={`agent-teams-dot agent-teams-dot--${lane.status}`} aria-hidden="true" />
+                            <span className="agent-teams-lane-name">{lane.name}</span>
+                            <span className="agent-teams-lane-role">{roleLabel(lane.role)}</span>
                           </span>
-                        ))}
-                      </div>
-                    ))}
+                          {lane.events.map((event) => (
+                            <span
+                              key={`${event.seq}-${event.at}-${event.type}`}
+                              className={`agent-teams-event agent-teams-event--${event.type}`}
+                              style={{ left: event.x, top: event.y - lane.y, width: EVENT_WIDTH, height: EVENT_HEIGHT }}
+                              title={event.detail}
+                            >
+                              <span className="agent-teams-event-type">{t(eventLabelKey(event.type))}</span>
+                              <span className="agent-teams-event-detail">{event.detail}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-            </section>
-
-            <section className="agent-teams-section" aria-label={t("teams.ticketsHeading")}>
-              <h3 className="agent-teams-section-title">{t("teams.ticketsHeading")}</h3>
-              {/* #58 一键调度：建议只展示，执行需用户两段式确认；workload 拉取失败
-                  只降级面板本身，不阻断泳道/编队带/统计头。 */}
-              {canControlTeam && selected && (
-                <DispatchPanel
-                  key={teamIdentity}
-                  team={selected}
-                  snapshotStamp={snapshot?.generatedAt ?? null}
-                  ticketSubjects={ticketSubjects}
-                />
-              )}
-              <TaskBoardCanvas
-                snapshot={snapshot}
-                requestedWidth={boardWidth}
-                focusedTicketId={focusedTicketId}
-                previousSnapshot={previousSnapshot}
-                onSelectTask={(ticketId) => setSelectedTicketId(ticketId)}
-                formation={(width) => (
-                  <FormationBand
-                    snapshot={snapshot}
-                    width={width}
-                    activeMessageId={activeMessageId}
-                    onSelectMember={(memberId) => openMemberInspector(memberId)}
-                  />
                 )}
-              />
-            </section>
+              </section>
+              {!timeline.isReplaying && (
+                <>
+                  {/* #63 占用行（如实展示，缺字段不渲染不编造）：大小/文件数/截断标记/最近活动；
+                    usageError 存在才显示失败原因（bytes:null 时不显示大小行——「未知」是噪音，
+                    失败原因已如实带出）；ended 且闲置 ≥7 天仅提示（动作只来自生命周期区的
+                    用户显式点击）。先收窄 currentTeam 再判可展示性，字段缺失整块跳过。 */}
+                {currentTeam && hasDisplayableUsage(currentTeam) && (
+                  <div className="agent-teams-usage" data-testid="agent-teams-usage">
+                    {currentTeam.usageError && (
+                      <span className="agent-teams-usage-error" role="status">
+                        {t("teams.usage.usageError", { error: currentTeam.usageError })}
+                      </span>
+                    )}
+                    {typeof currentTeam.bytes === "number" && (
+                      <span className="agent-teams-usage-item">
+                        {t("teams.usage.bytes", { size: formatTeamBytes(currentTeam.bytes) ?? t("teams.usage.unknown") })}
+                      </span>
+                    )}
+                    {typeof currentTeam.files === "number" && (
+                      <span className="agent-teams-usage-item">
+                        {t("teams.usage.files", { count: currentTeam.files })}
+                        {currentTeam.truncated === true && (
+                          <span className="agent-teams-usage-truncated"> · {t("teams.usage.truncated")}</span>
+                        )}
+                      </span>
+                    )}
+                    {(() => {
+                      const activityDate = formatTeamActivityDate(currentTeam.lastActivityAt, locale);
+                      return activityDate ? (
+                        <span className="agent-teams-usage-item">{t("teams.usage.lastActivity", { date: activityDate })}</span>
+                      ) : null;
+                    })()}
+                    {shouldNoticeIdleTeam(currentTeam) && (
+                      <span className="agent-teams-usage-idle" data-testid="agent-teams-usage-idle">
+                        {t("teams.usage.idleNotice", { days: currentTeam.idleDays ?? 0 })}
+                      </span>
+                    )}
+                  </div>
+                )}
+                </>
+              )}
+            </details>
             {canControlTeam && selected && (
               <section className="agent-teams-section" aria-label={t("teams.lifecycle.heading")}>
                 <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
@@ -983,7 +995,7 @@ export function AgentTeamsView({
                 {messageCount}
               </span>
               <span
-                className={`agent-teams-timeline-dot${timeline.isLive ? " agent-teams-timeline-dot--live" : ""}`}
+                className={`agent-teams-timeline-dot${canControlTeam ? " agent-teams-timeline-dot--live" : ""}`}
                 aria-hidden="true"
               />
             </button>

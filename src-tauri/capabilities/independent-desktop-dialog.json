@@ -1,0 +1,36 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "independent-desktop-dialog",
+  "description": "Development edition native controls; no updates or launch-at-login permission.",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*/*"
+    ]
+  },
+  "permissions": [
+    "dialog:allow-open",
+    "dialog:allow-save",
+    "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-read-image",
+    "notification:default",
+    "allow-open-external-url",
+    "allow-open-path",
+    "allow-open-log-dir",
+    "allow-reveal-item-in-dir",
+    "allow-list-apps-for-file",
+    "allow-open-path-with",
+    "allow-show-popup-menu",
+    "allow-set-close-quits",
+    "allow-quit-app",
+    "allow-show-main-window-cmd",
+    "allow-app-ready",
+    "allow-window-painted",
+    "allow-set-ui-theme",
+    "allow-clear-app-cache",
+    "allow-get-desktop-api-token"
+  ]
+}

@@ -1,0 +1,10 @@
+[package]
+name = "team-domain"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.0"
+description = "Pure orchestration domain; no active runtime or persistence"
+license = "MIT"
+publish = false
+
+[dependencies]

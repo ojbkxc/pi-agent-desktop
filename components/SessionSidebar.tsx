@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { SidebarStartActions } from "./SidebarStartActions";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -2322,29 +2323,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           </div>
         )}
 
-        {/* Row 1: New Session — full-width flat row, Claude Desktop style */}
-        <button
-          className="sidebar-header-row sidebar-new-row"
-          onClick={() => handleNewSession()}
-          disabled={!selectedCwd && !chatWorkspaceCwd}
-          title={
-            selectedCwd
-              ? `${selectedCwdIsChat
-                ? t("sidebar.newChatTitle")
-                : t("sidebar.newSessionTitle", { path: selectedCwd })} (⌘/Ctrl+N)`
-              : chatWorkspaceCwd
-                ? t("sidebar.newChatTitle")
-                : t("sidebar.selectProject")
-          }
-        >
-          <span className="sidebar-new-plus" aria-hidden="true">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <line x1="6" y1="1.5" x2="6" y2="10.5" />
-              <line x1="1.5" y1="6" x2="10.5" y2="6" />
-            </svg>
-          </span>
-          {t("sidebar.newChat")}
-        </button>
+        {/* Conversation first; project execution is a separate explicit action.
+            Keep the selected checkout (including a worktree) for project tasks. */}
+        <SidebarStartActions
+          chatCwd={chatWorkspaceCwd}
+          project={selectedCwd && !selectedCwdIsChat && !archivedProjectRoots.has(projectRootFor(selectedCwd) ?? selectedCwd)
+            ? {
+              cwd: selectedCwd,
+              name: getProjectDisplayName(projectRootFor(selectedCwd) ?? selectedCwd, activeProjectRoots),
+            }
+            : null}
+          onCreate={handleNewSession}
+        />
       </div>
       {/* Session search — keeps the original sidebar search styling and
           narrows the project tree to matching titles / first messages. Enter is

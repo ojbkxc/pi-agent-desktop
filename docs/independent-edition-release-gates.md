@@ -1,0 +1,41 @@
+# Independent development edition: release isolation
+
+**Development-only, not a release channel.** The working name is
+Pi Agent Independent (Development). The current stable app continues using
+`com.abcwyc.pi-agent`, its existing installer and updater URL, port and data
+locations. Run the independent desktop using `npm run desktop:dev:independent`.
+The development wrapper supplies the independent config
+`com.ojbkxc.pi-agent-independent-dev`, localhost port 30142, separate Next build
+output, Rust target directory, native instance lock, and private runtime store
+under `~/.pi-agent-independent-development/home`. It does not migrate data.
+The independent native capability set excludes updater and autostart permissions;
+the native updater is not registered even if a stable public key was inherited.
+The runtime child uses its own HOME, agent/team and XDG/application data paths.
+The build wrapper rejects extra config/build arguments.
+
+Independent packaged builds are intentionally blocked. No signing key, public
+update URL, installer, release tag, new public repository or final brand is
+authorized by this development configuration. Stable signing/sync workflows are
+restricted to main; their version and updater feed are unchanged.
+
+## Required before independent packaging/public release
+
+- Final product name and immutable app/package identifiers, binary name,
+  platform-specific installer upgrade/uninstall identity and separate resource
+  names; verify stable and independent installed side by side.
+- Verify native app data/cache/logs, OS single-instance behavior, tray/autostart
+  and webview storage on Windows/macOS/Linux with both editions running.
+- Define and verify a packaged server runtime with explicitly isolated storage,
+  independent token and port; audit inherited SDK/plugin/extension environment,
+  user secrets and third-party subprocess configuration. Development mode is
+  not a sandbox for arbitrary user-installed code.
+- Choose independent repository/feed and signing key, independent version/tag
+  namespace and platform-specific installation/update validation. Never serve
+  independent releases through stable `latest.json`, and never consume stable
+  releases from independent. No fallback to the stable feed.
+- Remove build block only after explicit authorization and full platform CI,
+  local coexistence/upgrade/rollback testing and updater cross-feed negative tests.
+
+The first slice tests configuration/env routing, package refusal and stable
+workflow guards; it does not assert native desktop coexistence or packaging has
+been exercised.

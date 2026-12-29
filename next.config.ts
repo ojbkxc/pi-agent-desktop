@@ -27,7 +27,7 @@ const nextConfig: NextConfig = {
   // Windows paths on another drive and enumerate the user's profile.
   ...(isDesktopBuild
     ? { output: "standalone" as const, distDir: ".next-desktop" }
-    : {}),
+    : process.env.PI_AGENT_INDEPENDENT_DEV === "1" ? { distDir: ".next-independent-dev" } : {}),
   outputFileTracingRoot: configDir,
   // Keep build output and this checkout's tool configuration out of the
   // standalone trace. `lib/branding.ts` imports a JSON file from `src-tauri/`, so
