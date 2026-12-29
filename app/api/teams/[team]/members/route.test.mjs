@@ -327,3 +327,34 @@ test("scoped PATCH live send races same-name rebuild: 409 uncertain and replacem
   assert.equal(body.summary.uncertain, 1);
   assert.deepEqual(await readConfig(configPath), replacement);
 });
+
+test("scoped ADD rejects wrong identity before quota, staging or spawn", async t=>{
+  const {configPath}=await setup(t);
+  const before=await readFile(configPath,"utf8");
+  const post=identity=>route.POST(new Request("http://localhost/api/teams/demo/members", {
+    method:"POST", headers:{"content-type":"application/json",Host:"localhost"},
+    body:JSON.stringify({action:"add",identity,members:[{name:"new-worker"}]})
+  }),{params:Promise.resolve({team:"demo"})});
+  assert.equal((await post(null)).status,400);
+  const result=await post({incarnationId:"stale",leadSessionId:"lead-session"});
+  assert.equal(result.status,409);
+  const body=await result.json();assert.equal(body.code,"team_scope_changed");assert.deepEqual(body.results,[]);
+  assert.equal(await readFile(configPath,"utf8"),before);
+});
+
+test("scoped ADD uses actual config fingerprint, then respects unavailable quota evidence", async t=>{
+  const {createHash}=await import("node:crypto");
+  const config=structuredClone(BASE_CONFIG);
+  const identity={incarnationId:createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId,config.createdAt])).digest("hex"),leadSessionId:config.leadSessionId};
+  const plan={planId:"p1",incarnationId:identity.incarnationId,sessionId:identity.leadSessionId,createdAt:1,revision:1,state:"running",members:[],tasks:[]};
+  const {configPath}=await setup(t,{config,plan});
+  const before=await readFile(configPath,"utf8");
+  const broken=join(process.env.PI_TEAM_DIR,"broken");await mkdir(broken);await writeFile(join(broken,"config.json"),"{broken");
+  const result=await route.POST(new Request("http://localhost/api/teams/demo/members",{
+    method:"POST",headers:{"content-type":"application/json",Host:"localhost"},
+    body:JSON.stringify({action:"add",identity,members:[{name:"new-worker"}]})
+  }),{params:Promise.resolve({team:"demo"})});
+  assert.equal(result.status,503);
+  assert.equal((await result.json()).code,"roster_snapshot_unavailable");
+  assert.equal(await readFile(configPath,"utf8"),before);
+});

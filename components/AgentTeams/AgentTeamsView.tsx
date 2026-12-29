@@ -722,8 +722,9 @@ export function AgentTeamsView({
                   只降级面板本身，不阻断泳道/编队带/统计头。 */}
               {canControlTeam && selected && (
                 <DispatchPanel
-                  key={teamIdentity}
+                  key={modelIdentityKey ?? teamIdentity}
                   team={selected}
+                  addIdentity={selectionCurrent ? memberModelIdentity : null}
                   snapshotStamp={snapshot?.generatedAt ?? null}
                   ticketSubjects={ticketSubjects}
                 />

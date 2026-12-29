@@ -55,7 +55,7 @@ import {
 } from "./teamLifecycle";
 import { dropBus, getBus, peekBus, type TeamBus } from "./teamBus";
 import * as tickets from "./teamTickets";
-import type { MemberRunHandle, TeamHost } from "./teamHost";
+import type { MemberRunHandle, MemberSpawnRequest, TeamHost } from "./teamHost";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -148,8 +148,10 @@ export interface TeamEnv {
 export interface TeamRuntime {
   readonly host: TeamHost;
   envFor(teamName: string): TeamEnv;
-  handleFinish(teamName: string, handle: MemberRunHandle, notify: string[]): Promise<void>;
+  handleFinish(teamName: string, handle: MemberRunHandle, notify: string[], isCurrent?: () => boolean): Promise<void>;
   subscribeHostFinish(teamName: string): () => void;
+  launchMember(request: MemberSpawnRequest & { teamName: string; agentName: string }, ctx?: CompatToolContext): Promise<{ handle: MemberRunHandle; adoptionError?: string }>;
+  dispose(): void;
   getSessionInfo(ctx?: CompatToolContext): SessionInfoSnapshot;
   readonly agentName: string | undefined;
   readonly teamName: string | undefined;
@@ -163,10 +165,54 @@ export function createTeamRuntime(
   const capturedAgentName = identity?.agentName ?? process.env.PI_AGENT_NAME;
   const capturedTeamName = identity?.teamName ?? process.env.PI_TEAM_NAME;
   const envCache = new Map<string, TeamEnv>();
+  const bindings = new Map<string, { lifecycle: TeamLifecycle; unsubscribe: () => void }>();
+  const pendingStarts = new Map<string, Map<string, { receipt?: MemberRunHandle; ambiguous?: boolean }>>();
+  let closed = false;
+
+  type Binding = { lifecycle: TeamLifecycle; unsubscribe: () => void };
+  const detach = (teamName: string, binding: Binding) => {
+    if (bindings.get(teamName) !== binding) return;
+    bindings.delete(teamName);
+    pendingStarts.delete(teamName);
+    if (envCache.get(teamName)?.lifecycle === binding.lifecycle) envCache.delete(teamName);
+    try { binding.unsubscribe(); } catch { /* Detached token remains invalid. */ }
+  };
+
+  const bindFinish = (env: TeamEnv) => {
+    const { teamName, lifecycle } = env;
+    const old = bindings.get(teamName);
+    if (old?.lifecycle === lifecycle) return;
+    if (old) detach(teamName, old);
+    const binding: Binding = { lifecycle, unsubscribe: () => {} };
+    const isCurrent = () => !closed && bindings.get(teamName) === binding && peekLifecycle(teamName) === lifecycle;
+    const offHost = host.onFinish(handle => {
+      if (!isCurrent()) return;
+      // A zero-duration run can finish before start() returns and adoption
+      // persists. Capture only scoped receipts for an active launch; no
+      // speculative queue for unknown sessions or other teams.
+      const pending = handle.teamName === teamName && handle.agentName
+        ? pendingStarts.get(teamName)?.get(handle.agentName) : undefined;
+      if (pending) {
+        if (pending.receipt && pending.receipt !== handle) pending.ambiguous = true;
+        else pending.receipt = handle;
+        return;
+      }
+      void runtime.handleFinish(teamName, handle, [env.self], isCurrent).catch(() => {
+        if (process.env.PI_TEAM_DEBUG) console.error("[team-engine] completion could not be recorded");
+      });
+    });
+    const offDispose = lifecycle.onDispose(() => detach(teamName, binding));
+    binding.unsubscribe = () => { try { offHost(); } finally { offDispose(); } };
+    bindings.set(teamName, binding);
+  };
 
   const envFor = (teamName: string): TeamEnv => {
+    if (closed) throw new Error("团队会话已关闭。");
     const cached = envCache.get(teamName);
-    if (cached) return cached;
+    if (cached && peekLifecycle(teamName) === cached.lifecycle && peekBus(teamName) === cached.bus) {
+      bindFinish(cached);
+      return cached;
+    }
     const lifecycle = getLifecycle(teamName, host);
     const env: TeamEnv = {
       teamName,
@@ -189,6 +235,7 @@ export function createTeamRuntime(
       members: env.memberNames,
     });
     envCache.set(teamName, env);
+    bindFinish(env);
     return env;
   };
 
@@ -202,16 +249,16 @@ export function createTeamRuntime(
     };
   };
 
-  return {
+  const runtime: TeamRuntime = {
     host,
     envFor,
     getSessionInfo,
     agentName: capturedAgentName,
     teamName: capturedTeamName,
-    async handleFinish(teamName, handle, notify) {
+    async handleFinish(teamName, handle, notify, isCurrent = () => !closed) {
       // Do not create or consult a retired cached environment for a late
       // host event. Host listeners may see sessions outside this team.
-      if (handle.teamName !== undefined && handle.teamName !== teamName) return;
+      if (!isCurrent() || (handle.teamName !== undefined && handle.teamName !== teamName)) return;
       const lifecycle = peekLifecycle(teamName);
       const bus = peekBus(teamName);
       const team = await readTeamFileAsync(teamName);
@@ -227,11 +274,11 @@ export function createTeamRuntime(
       // A unique current session membership is evidence; names alone are
       // not. Reject obsolete registry incarnations and ambiguous members.
       const [member] = matches;
-      if (matches.length !== 1 || !member ||
+      if (!isCurrent() || matches.length !== 1 || !member ||
           peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus) return;
       const finished = await lifecycle.onRunFinished(member.name, handle, member.generation);
-      if (!finished || peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus ||
-          (await lifecycle.get(member.name))?.generation !== finished.generation) return;
+      if (!finished || (await lifecycle.get(member.name))?.generation !== finished.generation ||
+          !isCurrent() || peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus) return;
       const from = member.name;
       for (const who of notify) {
         if (who && who !== from) bus.recordReply(from, who);
@@ -245,11 +292,58 @@ export function createTeamRuntime(
       await bus.notifyFinished(handle, notify);
     },
     subscribeHostFinish(teamName) {
-      return host.onFinish((handle) => {
-        void this.handleFinish(teamName, handle, [resolveAgentName(capturedAgentName) || TEAM_LEAD_NAME]);
-      });
+      envFor(teamName);
+      const binding = bindings.get(teamName);
+      return () => { if (binding) detach(teamName, binding); };
+    },
+    async launchMember(request, ctx) {
+      const { teamName, agentName } = request;
+      const env = envFor(teamName);
+      let starts = pendingStarts.get(teamName);
+      if (!starts) pendingStarts.set(teamName, starts = new Map());
+      if (starts.has(agentName)) throw new Error("成员正在派发，不能重复启动。");
+      const pending: { receipt?: MemberRunHandle; ambiguous?: boolean } = {};
+      starts.set(agentName, pending);
+      const binding = bindings.get(teamName);
+      const current = () => !closed && peekLifecycle(teamName) === env.lifecycle && bindings.get(teamName) === binding;
+      const clear = () => {
+        if (starts.get(agentName) === pending) starts.delete(agentName);
+        if (!starts.size && pendingStarts.get(teamName) === starts) pendingStarts.delete(teamName);
+      };
+      try {
+        const handle = await host.start(request, ctx);
+        if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");
+        let adoptionError: string | undefined;
+        try {
+          await env.lifecycle.adopt(agentName, { sessionId: handle.sessionId, sessionFile: handle.sessionFile });
+        } catch (error) {
+          adoptionError = errorMessage(error);
+        }
+        if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");
+        if (adoptionError) return { handle, adoptionError };
+        const receipt = pending.receipt;
+        clear();
+        if (receipt && !pending.ambiguous && receipt.sessionId === handle.sessionId &&
+            (receipt.sessionFile === undefined || handle.sessionFile === undefined || receipt.sessionFile === handle.sessionFile)) {
+          // Adoption has committed the exact returned session. Only then
+          // release the buffered, real host receipt; never infer one from get().
+          await runtime.handleFinish(teamName, receipt, [env.self], current).catch(() => {
+            if (process.env.PI_TEAM_DEBUG) console.error("[team-engine] early completion could not be recorded");
+          });
+        }
+        return { handle };
+      } finally {
+        clear();
+      }
+    },
+    dispose() {
+      closed = true;
+      for (const [teamName, binding] of bindings) detach(teamName, binding);
+      envCache.clear();
+      pendingStarts.clear();
     },
   };
+  return runtime;
 }
 
 function requireTeamLead(runtime: TeamRuntime): string | null {
@@ -372,7 +466,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         };
         await writeTeamFileAsync(name, teamFile);
 
-        const env = runtime.envFor(name);
+        runtime.envFor(name);
         const spawn = params.spawn !== false;
         const lines: string[] = [`团队 "${name}" 已创建，含 ${teamFile.members.length} 名成员（含 team-lead）。`];
         if (!spawn) {
@@ -387,7 +481,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
         for (const member of params.members) {
           try {
-            const handle = await host.start(
+            const { handle, adoptionError } = await runtime.launchMember(
               {
                 name: member.name,
                 profile: member.agent_type || "general-purpose",
@@ -402,7 +496,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
               },
               ctx as CompatToolContext,
             );
-            await env.lifecycle.adopt(member.name, { sessionId: handle.sessionId, sessionFile: handle.sessionFile });
+            if (adoptionError) throw new Error(adoptionError);
             lines.push(`  - ${member.name}: 已派发（会话 ${handle.sessionId}）`);
           } catch (error) {
             lines.push(`  - ${member.name}: 派发失败（${errorMessage(error)}）`);
@@ -617,7 +711,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           for (const member of members) {
             try {
               const spawnModel = spawnModelFromRuntime(member.runtime);
-              const handle = await host.start(
+              const { handle } = await runtime.launchMember(
                 {
                   name: member.name,
                   profile: member.agentType || "general-purpose",
@@ -647,14 +741,6 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
                 sessionId: handle.sessionId,
                 isActive: true,
               }).catch(() => {});
-              try {
-                await runtime.envFor(teamName).lifecycle.adopt(member.name, {
-                  sessionId: handle.sessionId,
-                  sessionFile: handle.sessionFile,
-                });
-              } catch {
-                // 登记失败不影响成员已经跑起来
-              }
               lines.push(`  - ${member.name}: 已派发（会话 ${handle.sessionId}）${member.isolation ? " [worktree]" : ""}`);
             } catch (error) {
               lines.push(`  - ${member.name}: 派发失败（${errorMessage(error)}）`);

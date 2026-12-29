@@ -82,6 +82,9 @@ export class TeamLifecycle {
   readonly #members = new Map<string, MemberLifecycleEntry>();
   readonly #timers = new Map<string, NodeJS.Timeout>();
   readonly #revives = new Map<string, ReviveInFlight>();
+  readonly #disposeListeners = new Set<() => void>();
+  readonly #seenFinishHandles = new WeakSet<MemberRunHandle>();
+  #disposed = false;
   #loaded = false;
 
   constructor(teamName: string, host: TeamHost) {
@@ -346,6 +349,7 @@ export class TeamLifecycle {
     const threshold = getCircuitBreakerThreshold();
     const entry = await this.#apply(name, expectedGeneration, (current) => {
       applied = true;
+      if (expectedGeneration !== undefined) this.#seenFinishHandles.add(handle);
       this.#clearTimer(name);
       const identity = {
         sessionId: handle.sessionId || current.sessionId,
@@ -370,6 +374,7 @@ export class TeamLifecycle {
         status: "idle", ...(handle.status === "aborted" && handle.error ? { lastError: handle.error } : {}),
       };
     }, expectedGeneration === undefined ? undefined : (current) =>
+      !this.#disposed && !this.#seenFinishHandles.has(handle) &&
       current.sessionId === handle.sessionId &&
       current.status !== "aborted" &&
       !(current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) &&
@@ -382,7 +387,21 @@ export class TeamLifecycle {
     return entry;
   }
 
+  onDispose(listener: () => void): () => void {
+    if (this.#disposed) {
+      listener();
+      return () => {};
+    }
+    this.#disposeListeners.add(listener);
+    return () => this.#disposeListeners.delete(listener);
+  }
+
   dispose(): void {
+    this.#disposed = true;
+    for (const listener of this.#disposeListeners) {
+      try { listener(); } catch { /* One failed host unsubscribe cannot prevent teardown. */ }
+    }
+    this.#disposeListeners.clear();
     for (const timer of this.#timers.values()) clearTimeout(timer);
     this.#timers.clear();
     this.#revives.clear();

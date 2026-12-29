@@ -1258,6 +1258,28 @@ async function requireScopedModelState(
   return { config, plan, planId: plan.planId, lifecycle };
 }
 
+/** Reuse the same current-incarnation evidence for ADD; pin the plan across
+ * admission, queued dispatch and guarded recovery. The optional roster target
+ * is checked by exact agentId, not merely a reusable display name. */
+export async function verifyTeamMemberOperationScope(
+  teamName: string,
+  identity: TeamMemberModelIdentity,
+  expectedPlanId?: string,
+  lockedConfig?: Record<string, unknown>,
+  target?: { name: string; agentId: string },
+  expectedRawName?: string,
+): Promise<string> {
+  const state = await requireScopedModelState(teamName, identity, expectedPlanId, lockedConfig);
+  if (expectedRawName !== undefined && state.config.name !== expectedRawName) throw new MemberModelScopeConflict();
+  if (target) {
+    const matches = (state.config.members as Array<Record<string, unknown>>).filter(
+      item => item && typeof item === "object" && item.name === target.name,
+    );
+    if (matches.length !== 1 || matches[0].agentId !== target.agentId) throw new MemberModelScopeConflict();
+  }
+  return state.planId;
+}
+
 interface ScopedModelTarget {
   origin: "config" | "plan";
   name: string;

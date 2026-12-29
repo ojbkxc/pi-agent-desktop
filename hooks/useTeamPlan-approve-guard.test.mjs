@@ -14,23 +14,24 @@ import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("./useTeamPlan.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 test("the single-flight guard surfaces its reason instead of only returning it", () => {
-  const approveGuard = source.slice(
-    source.indexOf("if (mutationRef.current) {"),
-    source.indexOf('mutationRef.current = "approve";'),
-  );
+  const approve = source.slice(source.indexOf("const approve = useCallback"), source.indexOf("const save = useCallback"));
+  const approveGuard = approve.slice(approve.indexOf("if (mutationRef.current) {"), approve.indexOf("const token = startMutation(current);"));
   assert.match(approveGuard, /setApproveError\(reason\)/, "the guard must be visible");
   assert.match(approveGuard, /return \{ ok: false, reason \}/, "…and still refuse the duplicate");
-
-  const saveGuard = source.slice(
-    source.indexOf("上一次保存/批准还在进行中"),
-    source.indexOf("const hasEdits ="),
-  );
+  const saveAndApprove = source.slice(source.indexOf("const saveAndApprove = useCallback"));
+  const saveGuard = saveAndApprove.slice(saveAndApprove.indexOf("if (mutationRef.current) {"), saveAndApprove.indexOf("const hasEdits ="));
   assert.match(saveGuard, /setApproveError\(reason\)/, "saveAndApprove's guard too");
+  assert.match(saveGuard, /return \{ ok: false, reason \}/);
 });
 
 test("the guard still refuses to fire a second approval (no duplicate spawn)", () => {
-  // 单飞语义必须保留：守卫在 `mutationRef.current = "approve"` 之前 return。
-  const at = source.indexOf('mutationRef.current = "approve";');
-  const guardAt = source.indexOf("上一次批准还在进行中");
-  assert.ok(guardAt > 0 && guardAt < at, "the guard runs before the write is claimed");
+  const approve = source.slice(source.indexOf("const approve = useCallback"), source.indexOf("const save = useCallback"));
+  const saveAndApprove = source.slice(source.indexOf("const saveAndApprove = useCallback"));
+  for (const block of [approve, saveAndApprove]) {
+    const at = block.indexOf("const token = startMutation(current);");
+    const guardAt = block.indexOf("if (mutationRef.current) {");
+    assert.ok(guardAt > 0 && guardAt < at, "the duplicate guard precedes ownership acquisition");
+    assert.match(block.slice(guardAt, at), /return \{ ok: false, reason \}/);
+  }
+  assert.match(source, /mutationRef.current = token;/, "a new write claims one scoped token synchronously");
 });

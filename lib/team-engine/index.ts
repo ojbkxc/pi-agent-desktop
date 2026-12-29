@@ -41,7 +41,9 @@ export default function piTeamExtension(
   });
 
   onCompat(compat, "session_shutdown", () => {
-    // All state is persisted on disk under ~/.pi/agent/teams
+    // The persisted team survives; this session's listeners and in-flight
+    // startup receipt buffers do not survive reload/shutdown.
+    runtime.dispose();
   });
 }
 

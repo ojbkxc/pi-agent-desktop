@@ -235,3 +235,31 @@ This source evidence and a structurally valid independent identity preflight bot
 license compatibility or fulfillment of distribution obligations. Final branding and
 license/provenance review, verified platform payloads, separate signed updater/repository
 and true installer/dual-install acceptance remain unset or unverified.
+
+The next source-evidence layer, `node scripts/independent-attribution-stage.mjs`, stages
+verbatim original local LICENSE/NOTICE documents by SHA-256 into a **new** isolated
+candidate directory (`$RUNNER_TEMP/independent-attribution-candidate` in CI;
+a fresh temporary parent locally). Every text is read back and hash-checked;
+`manifest.json` maps source package identity, original relative document path and
+hash to `texts/<sha256>.txt`. Identical originals are deduplicated without rewriting
+the text; the candidate includes root and Opensky notices even though the compatible
+packaging recipe does not explicitly stage those notices. The CI-only artifact is
+named `independent-attribution-candidate`. It is not an installer or public release;
+no stable resource or packaging rule is modified. The candidate directory must not
+already exist. No user data or config paths, symlink escapes or arbitrary path input
+are permitted. This overinclusive source candidate can contain development-only
+license files; it does not infer they are inside a final build.
+
+The attribution stage also records actual local Node runtime license presence and
+its adjacent npm package tree, including transitive/scoped/nested dependencies
+outside the project lock. It only probes conventional Node distribution layouts
+and never executes npm or reads npm configuration. A missing Node LICENSE is
+explicitly unverified, even with a functioning executable. The true bundled npm
+root used by `prepare-desktop.mjs` is selected in an actual npm invocation, so this
+candidate records possible source input rather than promising the runtime will
+match an installer. Platform-specific Node binaries, complete runtime bytes and
+licenses, bundled SDK `dist/bundle`, `jiti`/`quickjs-wasi` native assets, Bedrock/koffi
+resolved closure, Next traced output, system native linker and final installer
+inspection remain separate acceptance gates. Existing `stage-package.test.mjs`
+exercises closure staging on synthetic package layouts; that and this source
+candidate do not replace inspection of a real staged payload. Packaging stays blocked.

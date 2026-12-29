@@ -22,6 +22,7 @@ const {
   DISPATCH_MAX_CONCURRENCY,
   chunkMemberNames,
   mergeMemberReceipts,
+  parseAddMemberReceipts,
   newClientRequestId,
   parseMemberNames,
   runWithConcurrency,
@@ -279,11 +280,11 @@ test("源码钉法：边界三件套——无定时器、workload 失败降级�
 test("源码钉法：refresh 用 createRequestGate 自增序号 + 成功刷新后 pruneRowResults", () => {
   assert.match(source, /createRequestGate/, "使用请求闸");
   assert.match(source, /const requestId = gate\.begin\(\);/, "每次 refresh 取自增序号");
-  assert.match(source, /gate\.isLatest\(requestId\)/, "只接受最新响应");
+  assert.match(source, /const current = \(\) => aliveRef.current && addScopeRef.current === addScope && gate\.isLatest\(requestId\)/, "只接受最新且同代际响应");
   // 关键路径都过闸：成功落地、错误落地、loading 收尾。
   const refreshBlock = source.slice(source.indexOf("const refresh = useCallback"), source.indexOf("const execute = useCallback"));
   assert.ok(
-    (refreshBlock.match(/gate\.isLatest\(requestId\)/g) || []).length >= 3,
+    (refreshBlock.match(/(?:if \(!current\(\)\)|if \(current\(\)\))/g) || []).length >= 3,
     "成功 / 失败 / finally 三处都过闸",
   );
   assert.match(source, /setRowResults\(\(prev\) => pruneRowResults\(prev, data\.suggestions\)\);/,
@@ -387,14 +388,24 @@ test("源码钉法：批量派发仍是两段式确认，确认后按并发池�
   assert.match(source, /const work = batchTargets;/);
 });
 
-test("源码钉法：批量加成员按 8 分块并发，单块失败不中断其余，回执合并显示", () => {
+test("批量加成员保留分块并发、准确回执，未知结果不自动重试", () => {
   assert.match(source, /const chunks = chunkMemberNames\(parsedNow\.names\);/);
   assert.match(source, /await runWithConcurrency\(chunks, ADD_MEMBER_MAX_CONCURRENCY/);
-  assert.match(source, /mergeMemberReceipts\(prev \?\? \[\], results\)/, "逐块回执合并");
-  // 单块异常只标该块成员为失败（不整批失败、不丢掉别的块）。
-  assert.match(source, /chunk\.map\(\(name\) => \(\{ name, status: "failed", reason: message \}\)\)/);
-  // 服务端没给回执的成员也要落一条失败，不能从结果区消失。
-  assert.match(source, /const missing = chunk\.filter\(\(name\) => !covered\.has\(name\)\);/);
+  assert.match(source, /mergeMemberReceipts\(prev \?\? \[\], rows\)/);
+  assert.match(source, /stopped \|\| recommendationEpoch.current !== epoch/);
+  assert.match(source, /status: "uncertain"/);
+  assert.match(source, /setAddNames\(stopped \? "" :/);
+  const valid = {team:"demo", action:"add", results:[{name:"a",status:"spawned",agentId:"id",sessionId:"s"}]};
+  assert.deepEqual(parseAddMemberReceipts("demo",["a"],valid)?.results,[{name:"a",status:"spawned"}]);
+  for (const corrupt of [
+    {...valid,team:"another"}, {...valid,action:"revive"}, {...valid,results:[...valid.results,...valid.results]},
+    {...valid,results:[{...valid.results[0],name:"foreign"}]}, {...valid,results:[{...valid.results[0],status:"success"}]},
+    {...valid,results:[{...valid.results[0],sessionId:""}]},
+  ]) assert.equal(parseAddMemberReceipts("demo",["a"],corrupt),null);
+  const partial = parseAddMemberReceipts("demo",["a","b"],{...valid,code:"team_scope_changed"});
+  assert.equal(partial.stopped,true); assert.equal(partial.knownOmitted,true); assert.deepEqual(partial.missing,["b"]);
+  const missing = parseAddMemberReceipts("demo",["a","b"],valid);
+  assert.equal(missing.knownOmitted,false);
 });
 
 test("源码钉法：刷新失败保留上一份建议（本地在途/回执不被瞬时失败抹掉）", () => {
@@ -407,7 +418,7 @@ test("源码钉法：刷新失败保留上一份建议（本地在途/回执不�
 
 test("源码钉法：切团队清空上一队建议（防止把 A 队建议投到 B 队）", () => {
   const effectBlock = source.slice(source.indexOf("// 切团队必须清空"), source.indexOf("const refresh = useCallback"));
-  assert.match(effectBlock, /\}, \[team\]\);/);
+  assert.match(effectBlock, /\}, \[team, addScope\]\);/);
   assert.match(effectBlock, /setWorkload\(null\);/);
   assert.match(effectBlock, /setRowResults\(\{\}\);/);
   assert.match(effectBlock, /pendingRowsRef\.current\.clear\(\);/);

@@ -56,12 +56,16 @@ export interface AddMemberInput {
   isolation?: "worktree";
 }
 
-export type AddMemberStatus = "spawned" | "respawned" | "failed";
+export type AddMemberStatus = "spawned" | "respawned" | "failed" | "uncertain";
+export class AddMemberScopeConflict extends Error {
+  constructor() { super("团队或成员身份已变化，请刷新并核对已有会话；未发送操作已停止。"); }
+}
 
 export interface AddMemberResult {
   name: string;
   agentId?: string;
   status: AddMemberStatus;
+  code?: "team_scope_changed";
   sessionId?: string;
   warning?: string;
   reason?: string;
@@ -164,6 +168,7 @@ export interface LifecyclePort {
 export interface MembersDeps {
   teamDir: string;
   rawTeamName: string;
+  assertAddScope?(lockedConfig?: Record<string, unknown>, target?: { name: string; agentId: string }): Promise<void>;
   /** per-team 上限（route 从 readTeamQuotaLimits 装配；临界区内复核用）。 */
   quotaPerTeamLimit: number;
   now(): number;
@@ -280,11 +285,17 @@ async function restoreRosterEntry(
   name: string,
   originalJson: string | null,
   originalEntry: Record<string, unknown> | undefined,
+  stagedAgentId?: string,
+  stagedJson?: string,
 ): Promise<string | undefined> {
   try {
     await withTeamConfigLock(
       deps.teamDir,
-      (config) => {
+      async (config) => {
+        if (deps.assertAddScope) {
+          if (!stagedAgentId) throw new AddMemberScopeConflict();
+          await deps.assertAddScope(config, { name, agentId: stagedAgentId });
+        }
         const members = config.members;
         if (!Array.isArray(members)) return { value: undefined, next: null };
         const index = members.findIndex((item) => isMemberObject(item) && memberName(item) === name);
@@ -294,6 +305,9 @@ async function restoreRosterEntry(
         }
         // 名字还在：若是刚加的条目（无原快照）⇒ 摘除；否则是被并发改写的原条目 ⇒ 不覆盖。
         if (!originalJson) {
+          if (stagedAgentId && (!isMemberObject(members[index]) || members[index].agentId !== stagedAgentId || deps.snapshotEntry(members[index]) !== stagedJson)) {
+            throw new AddMemberScopeConflict();
+          }
           members.splice(index, 1);
           return { value: undefined, next: config };
         }
@@ -339,10 +353,14 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
   /** 本函数内成功启动的会话（补偿回收用；函数局部，绝不模块级——并发请求互踩）。 */
   let startedSessionId: string | undefined;
   let usedStart = false;
+  let attempted = false;
+  let stagedJson: string | undefined;
+  await deps.assertAddScope?.();
 
-  const staged = await withTeamConfigLock<{ mode: "spawn" | "respawn"; agentId?: string; sessionId?: string; status?: string }>(
+  const staged = await withTeamConfigLock<{ mode: "spawn" | "respawn"; agentId?: string; sessionId?: string; sessionFile?: string; status?: string }>(
     deps.teamDir,
     async (config) => {
+      await deps.assertAddScope?.(config);
       const members = config.members;
       if (!Array.isArray(members)) throw new MemberConflictError("config.json 的 members 不是数组");
       if (members.some(item => !isMemberObject(item) || !(memberName(item) || (typeof item.agentId === "string" && item.agentId)))) {
@@ -354,7 +372,11 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       if (sameName) {
         originalJson = deps.snapshotEntry(sameName);
         originalEntry = sameName;
+        const agentId = typeof sameName.agentId === "string" ? sameName.agentId : undefined;
+        if (deps.assertAddScope && !agentId) throw new AddMemberScopeConflict();
+        await deps.assertAddScope?.(config, agentId ? { name, agentId } : undefined);
         const entry = await deps.lifecycle().get(name);
+        await deps.assertAddScope?.(config, agentId ? { name, agentId } : undefined);
         const status = entry?.status;
         if (status === "idle" || status === "running" || status === "queued") {
           throw new MemberConflictError(
@@ -362,7 +384,7 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
           );
         }
         // parked/aborted/未登记 ⇒ 补派分支：名册条目已存在（不重复追加）。
-        return { value: { mode: "respawn", sessionId: entry?.sessionId, status: status ?? "unregistered" }, next: null };
+        return { value: { mode: "respawn", agentId, sessionId: entry?.sessionId, sessionFile: entry?.sessionFile, status: status ?? "unregistered" }, next: null };
       }
       // per-team 配额在临界区内复核（并发 add 各自预检 11/12 都会通过 ⇒ 必须重读后再判）。
       // lead 排除走可靠链（lead 退回②）：不再只按固定名字——改名 lead 不虚占配额。
@@ -381,20 +403,42 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       }
       const agentId = `${name}-${deps.now()}-${deps.uuid().slice(0, 8)}`;
       const entry = buildRosterEntry(input, agentId, deps.now());
+      await deps.assertAddScope?.(config);
+      stagedJson = deps.snapshotEntry(entry);
       members.push(entry);
       return { value: { mode: "spawn", agentId }, next: config };
       },
       "config.json 在添加成员时不可读",
   );
 
+  const checkScope = async (): Promise<void> => {
+    if (!deps.assertAddScope) return;
+    if (!staged.agentId) throw new AddMemberScopeConflict();
+    await deps.assertAddScope(undefined, { name, agentId: staged.agentId });
+  };
   try {
+    await checkScope();
+    // Pin the lifecycle instance before any asynchronous host work; do not
+    // re-resolve a potentially recreated team when a start returns.
+    const lifecycle = deps.lifecycle();
     if (staged.mode === "respawn") {
       // 复活分支：ensureLive 是唯一 revive 编排；无 sessionId 抛错 ⇒ 改走新 start。
       let sessionId: string | undefined;
       try {
-        const live = await deps.lifecycle().ensureLive(name);
+        // Scoped requests do not turn an ambiguous revive failure into a
+        // second start. Only genuine absence of recorded session evidence is
+        // the explicit fresh-start case.
+        if (deps.assertAddScope && !staged.sessionId && !staged.sessionFile) throw new MemberNotFoundError("没有可复活的会话");
+        await checkScope();
+        attempted = true;
+        const live = await lifecycle.ensureLive(name);
         sessionId = live.sessionId;
-      } catch {
+        await checkScope();
+        if (deps.assertAddScope && !sessionId) throw new Error("复活回执缺少会话身份");
+      } catch (reviveError) {
+        if (deps.assertAddScope && attempted) throw reviveError;
+        await checkScope();
+        attempted = true;
         const started = await deps.start({
           name,
           profile: input.agentType || "general-purpose",
@@ -409,12 +453,16 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
         sessionId = started.sessionId;
         startedSessionId = started.sessionId;
         usedStart = true;
-        await deps.lifecycle().adopt(name, { sessionId: started.sessionId, sessionFile: started.sessionFile });
+        if (deps.assertAddScope && !startedSessionId) throw new Error("启动回执缺少会话身份");
+        await checkScope();
+        await lifecycle.adopt(name, { sessionId: started.sessionId, sessionFile: started.sessionFile });
+        await checkScope();
       }
       // deliverText 是「立即唤醒」增强：ensureLive 已把成员回 idle、任务正文随后经
       // team_ticket/邮箱可达（bus #flush 吞错 teamBus.js:189-195 同口径）——失败不整单
       // failed、不回收已复活的会话（那会留下未接管的 revive 残骸），如实带 warning。
       let deliveryWarning: string | undefined;
+      await checkScope();
       try {
         await deps.deliverText(
           name,
@@ -424,11 +472,14 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       } catch (deliverError) {
         deliveryWarning = `成员已复活，但任务投递失败：${deliverError instanceof Error ? deliverError.message : String(deliverError)}；请用 team_ticket/邮箱补投。`;
       }
+      await checkScope();
       const keptAgentId = typeof originalEntry?.agentId === "string" ? originalEntry.agentId : name;
       return { name, agentId: keptAgentId, status: "respawned", sessionId, ...(deliveryWarning ? { warning: deliveryWarning } : {}) };
     }
 
     // 新成员：host.start → adopt（pi-team teamTools.js:294-307 同序）。
+    await checkScope();
+    attempted = true;
     const started = await deps.start({
       name,
       profile: input.agentType || "general-purpose",
@@ -441,15 +492,20 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       runInBackground: true,
     });
     startedSessionId = started.sessionId;
-    await deps.lifecycle().adopt(name, { sessionId: started.sessionId, sessionFile: started.sessionFile });
+    if (deps.assertAddScope && !startedSessionId) throw new Error("启动回执缺少会话身份");
+    await checkScope();
+    await lifecycle.adopt(name, { sessionId: started.sessionId, sessionFile: started.sessionFile });
+    await checkScope();
     let spawnWarning: string | undefined;
     if (input.prompt) {
+      await checkScope();
       try {
         await deps.deliverText(name, `[Pi Web 人工调度] ${input.prompt}`, `任务：成员 ${name}`);
       } catch (deliverError) {
         spawnWarning = `成员已派发，但任务投递失败：${deliverError instanceof Error ? deliverError.message : String(deliverError)}；请用 team_ticket/邮箱补投。`;
       }
     }
+    await checkScope();
     return { name, agentId: staged.agentId, status: "spawned", sessionId: started.sessionId, ...(spawnWarning ? { warning: spawnWarning } : {}) };
   } catch (error) {
     // 补偿：回收刚起的会话 + 恢复临界区前名册（respawn 场景名册是既有条目，不回滚名册）。
@@ -462,13 +518,20 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
         warning = `会话未能回收，请手动停止：${stopError instanceof Error ? stopError.message : String(stopError)}`;
       }
     }
-    if (staged.mode === "spawn") {
-      const restoreError = await restoreRosterEntry(deps, name, originalJson, originalEntry);
+    const scopedUncertain = Boolean(deps.assertAddScope && attempted);
+    const scopeChanged = error instanceof AddMemberScopeConflict;
+    // Once a scoped host call was attempted, a rejection is not proof nothing
+    // ran. Retain the roster for reconciliation; never delete a replacement.
+    if (staged.mode === "spawn" && !scopedUncertain && !scopeChanged) {
+      const restoreError = await restoreRosterEntry(deps, name, originalJson, originalEntry, staged.agentId, stagedJson);
       if (restoreError) {
         warning = `${warning ? `${warning}；` : ""}名册恢复失败（${restoreError}），请人工核对 config.json`;
       }
     }
-    return { name, status: "failed", reason, ...(warning ? { warning } : {}) };
+    return { name, status: scopedUncertain ? "uncertain" : "failed", reason,
+      ...(scopeChanged ? { code: "team_scope_changed" as const } : {}),
+      ...(scopedUncertain && startedSessionId ? { sessionId: startedSessionId } : {}),
+      ...(warning ? { warning } : {}) };
   }
 }
 
@@ -555,6 +618,7 @@ export async function runGlobalQuotaGate(deps: GlobalQuotaGateDeps, inputs: read
     const input = inputs[index]!;
     // 先等一个并发位再占名额：等待中的成员不持预留，否则会把名额卡在排队上。
     await semaphore.acquire();
+    if (stopped) { semaphore.release(); break; }
     let slot;
     try {
       slot = await tryReserveTeamWorkerSlot({
@@ -583,13 +647,16 @@ export async function runGlobalQuotaGate(deps: GlobalQuotaGateDeps, inputs: read
     inflight.push((async () => {
       try {
         results[index] = await deps.addOne(input);
+        if (results[index]?.code === "team_scope_changed") stopped = true;
       } catch (error) {
         // 单个成员失败不中止整批（旧实现遇 MemberConflictError 直接丢掉剩余成员）。
         results[index] = {
           name: input.name,
           status: "failed",
           reason: error instanceof Error ? error.message : String(error),
+          ...(error instanceof AddMemberScopeConflict ? { code: "team_scope_changed" as const } : {}),
         };
+        if (error instanceof AddMemberScopeConflict) stopped = true;
       } finally {
         if (slot.reservationId) releaseQuotaSlot(slot.reservationId);
         semaphore.release();

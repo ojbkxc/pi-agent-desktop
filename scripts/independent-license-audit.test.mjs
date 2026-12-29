@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, dirname } from "node:path";
 import test from "node:test";
-import { createLicenseAudit } from "./independent-license-audit.mjs";
+import { createLicenseAudit, auditBundledRuntime } from "./independent-license-audit.mjs";
+
+import { stageIndependentAttribution } from "./independent-attribution-stage.mjs";
 
 function fixture(t) {
   const root = mkdtempSync(resolve(tmpdir(), "independent-license-audit-"));
@@ -82,4 +84,46 @@ test("no symlink traversal or unsafe manifest license-file paths; no content or 
   assert.ok(!json.includes(root));
   assert.ok(!json.includes("outside.txt"));
   assert.ok(!json.includes("secret-shaped"));
+});
+
+test("candidate stages byte-exact original texts including runtime npm tree, with no package/signing action", t => {
+  const { root, put } = fixture(t);
+  put("runtime/bin/node", "fake executable never invoked");
+  put("runtime/LICENSE", "original distribution terms");
+  put("runtime/lib/node_modules/npm/package.json", { name: "npm", version: "10.0.0", license: "Artistic-2.0" });
+  put("runtime/lib/node_modules/npm/bin/npx-cli.js", "not executed");
+  put("runtime/lib/node_modules/npm/LICENSE", "original npm license");
+  put("runtime/lib/node_modules/npm/node_modules/@scope/lib/package.json", { name: "@scope/lib", version: "1.0.0", license: "MIT" });
+  put("runtime/lib/node_modules/npm/node_modules/@scope/lib/NOTICE", "runtime dependency notice");
+  put("runtime/lib/node_modules/npm/node_modules/@scope/lib/.npmrc", "secret canary not read");
+  const auditOptions = { root, cargoHome: resolve(root, "cargo"), source: { status: "clean" } };
+  const runtimeOptions = { executable: resolve(root, "runtime/bin/node"), nodeVersion: "22.19.0" };
+  const destination = resolve(root, "stage-a");
+  const first = stageIndependentAttribution({ destination, auditOptions, runtimeOptions });
+  const second = stageIndependentAttribution({ destination: resolve(root, "stage-b"), auditOptions, runtimeOptions });
+  assert.deepEqual(first, second);
+  assert.equal(first.releaseStatus, "blocked");
+  assert.equal(first.runtime.node.status, "local-runtime-license-observed");
+  assert.deepEqual(first.runtime.npm.packages.map(p => p.name), ["npm", "@scope/lib"]);
+  const texts = first.files.map(file => readFileSync(resolve(destination, file.path), "utf8"));
+  assert.ok(texts.includes("original distribution terms"));
+  assert.ok(texts.includes("original npm license"));
+  assert.ok(texts.includes("runtime dependency notice"));
+  assert.ok(texts.includes("unchanged example license"));
+  assert.ok(texts.includes("project license"));
+  assert.equal(texts.filter(text => text === "project license").length, 1, "content-addressed deduplication");
+  assert.ok(!texts.some(text => text.includes("secret canary")));
+  assert.throws(() => stageIndependentAttribution({ destination, auditOptions, runtimeOptions }), { code: "EEXIST" });
+  assert.equal(readFileSync(resolve(destination, "manifest.json"), "utf8"), readFileSync(resolve(root, "stage-b/manifest.json"), "utf8"));
+});
+
+test("runtime absent license is explicit; dependency manifest must not turn hidden config into NOTICE", t => {
+  const { root, put } = fixture(t);
+  put("runtime/bin/node", "fake");
+  put("runtime/lib/node_modules/npm/package.json", { name: "npm", version: "10.0.0", license: "SEE LICENSE IN .npmrc" });
+  put("runtime/lib/node_modules/npm/bin/npx-cli.js", "fake");
+  put("runtime/lib/node_modules/npm/.npmrc", "do not record");
+  const result = auditBundledRuntime({ executable: resolve(root, "runtime/bin/node") });
+  assert.equal(result.node.status, "runtime-license-not-observed");
+  assert.deepEqual(result.npm.packages[0].notices, []);
 });

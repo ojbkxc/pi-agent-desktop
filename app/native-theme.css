@@ -12382,7 +12382,8 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   align-items: center;
   gap: 4px;
   min-width: 0;
-  flex-shrink: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .approval-mode-indicator .approval-mode-indicator-button {
@@ -12392,9 +12393,36 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   border-radius: var(--radius-sm);
   font-size: var(--fs-micro);
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   white-space: nowrap;
+}
+
+.approval-mode-indicator-label {
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.approval-mode-retry-icon { flex: 0 0 auto; }
+.approval-mode-indicator[data-approval-state="unavailable"] .approval-mode-indicator-button,
+.approval-mode-indicator[data-approval-state="uncertain"] .approval-mode-indicator-button {
+  color: var(--warning);
+  border: var(--hairline) solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  max-width: 184px;
+  white-space: normal;
+  line-height: 1.2;
+}
+.approval-mode-indicator[data-approval-state="unavailable"] .approval-mode-indicator-label,
+.approval-mode-indicator[data-approval-state="uncertain"] .approval-mode-indicator-label {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .approval-mode-indicator .approval-mode-indicator-button {
+    min-height: 44px;
+  }
 }
 
 .approval-mode-indicator-button:focus-visible {
@@ -12416,11 +12444,6 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   white-space: nowrap;
 }
 
-.approval-mode-indicator-error {
-  color: var(--warning);
-  font-size: var(--fs-micro);
-  white-space: nowrap;
-}
 
 /* 「新建目标」弹窗（对齐 Alma 的 goal 面板）。与团队成本弹窗同一套版式与层级，
    但表单是两栏自由文本 + 预设小按钮 + 置灰的 Start。 */

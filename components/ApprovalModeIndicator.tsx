@@ -1,41 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { ChatConfirmDialog } from "./ChatConfirmDialog";
 
 /**
- * 输入框底栏的「命令审批档位」紧凑指示器。
- *
- * 只读写档位（off / dangerous / all），不做任何命令判定——判定在服务端
- * `lib/tool-approval/**` 的扩展里，每次 tool_call 重读设置。前端改动只走
- * `GET/PUT /api/tool-approval`，对下一条命令生效。设置页的量产版 UI 在
- * `components/ToolApprovalSettings.tsx`，这里只是同一个接口的底栏快捷入口。
- *
- * 循环 off → dangerous → all → off。只有进入最严档 `all`（每条 shell 都确认）
- * 时先弹一次确认；`off`（全权限/全部放行）与 `dangerous` 都直接生效、不追问。
+ * The composer only reads/writes the existing local command-approval setting.
+ * The actual shell-command authorizer stays in lib/tool-approval. No guessed
+ * mode, optimistic permission change, or repeated write after uncertain I/O.
  */
-
 export type ApprovalMode = "off" | "dangerous" | "all";
-
-/** 循环顺序，导出便于单测与展示。 */
 export const APPROVAL_MODE_ORDER: readonly ApprovalMode[] = ["off", "dangerous", "all"];
 
-/**
- * 下一档：off → dangerous → all → off。未知档位回落到 off（默认值）。
- * 纯函数，无副作用。
- */
 export function nextApprovalMode(mode: ApprovalMode): ApprovalMode {
   const index = APPROVAL_MODE_ORDER.indexOf(mode);
   if (index < 0) return "off";
   return APPROVAL_MODE_ORDER[(index + 1) % APPROVAL_MODE_ORDER.length];
 }
 
-/**
- * 切换到目标档位是否需要先确认：**只有进入 `all`（最严档，每条 shell 都确认）**
- * 需要确认。`off`（全权限/全部放行，等价 cc-haha 的 bypassPermissions）与
- * `dangerous` 都静默直接生效。纯函数，便于单测。
- */
+/** Preserve the existing, explicit confirmation flow for the all-commands mode. */
 export function approvalNeedsConfirmation(mode: ApprovalMode): boolean {
   return mode === "all";
 }
@@ -46,153 +29,176 @@ interface ApprovalStatus {
   local: boolean;
 }
 
-/**
- * 纯展示子组件：不取数、不发请求，便于 SSR 单测。
- * 按钮可点（或 disabled 只读），旁边一个 `aria-live` 区域播报当前档位，
- * 更新失败时在同一区域展示失败文案。
- */
+/** The local flag and all modes must be explicitly supplied by the server.
+ * Missing/malformed data never implies write permission or full access. */
+export function parseApprovalStatus(value: unknown): ApprovalStatus | null {
+  if (!value || typeof value !== "object") return null;
+  const item = value as Partial<ApprovalStatus>;
+  if (typeof item.local !== "boolean" || !APPROVAL_MODE_ORDER.includes(item.mode as ApprovalMode)
+    || !Array.isArray(item.modes) || item.modes.length !== APPROVAL_MODE_ORDER.length
+    || !APPROVAL_MODE_ORDER.every(mode => item.modes?.includes(mode))) return null;
+  return { mode: item.mode as ApprovalMode, modes: APPROVAL_MODE_ORDER, local: item.local };
+}
+
+type IndicatorState =
+  | { phase: "loading" | "saving" | "unavailable" | "uncertain" }
+  | { phase: "ready"; status: ApprovalStatus };
+
+const APPROVAL_REQUEST_TIMEOUT_MS = 8_000;
+
+/** Pure view for the compact status/action. Failed requests replace the mode
+ * button with a real read-only retry; the explanation is available to screen
+ * readers and in the tooltip, not a nowrap sentence crowding the toolbar. */
 export function ApprovalModeIndicatorView({
+  phase = "ready",
   mode,
   label,
   ariaLabel,
+  detail,
   disabled = false,
-  busy = false,
-  failed = false,
-  updateFailedText,
   onClick,
 }: {
-  mode: ApprovalMode;
+  phase?: IndicatorState["phase"];
+  mode?: ApprovalMode;
   label: string;
   ariaLabel: string;
+  detail?: string;
   disabled?: boolean;
-  busy?: boolean;
-  failed?: boolean;
-  updateFailedText: string;
   onClick?: () => void;
 }) {
+  const needsReadback = phase === "unavailable" || phase === "uncertain";
+  const busy = phase === "loading" || phase === "saving";
   return (
-    <span className="approval-mode-indicator">
+    <span className="approval-mode-indicator" data-approval-state={phase}>
       <button
         type="button"
         className="native-toolbar-button approval-mode-indicator-button"
         aria-label={ariaLabel}
-        title={label}
+        title={detail || label}
         aria-busy={busy || undefined}
-        disabled={disabled}
-        data-approval-mode={mode}
+        disabled={busy || disabled || (phase === "ready" && !mode)}
+        data-approval-mode={phase === "ready" ? mode : undefined}
         onClick={onClick}
       >
-        {label}
+        {needsReadback && (
+          <svg className="approval-mode-retry-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" />
+          </svg>
+        )}
+        <span className="approval-mode-indicator-label">{label}</span>
       </button>
-      {/* 档位变化对辅助技术可感知：播报当前档位文案。视觉上隐藏（见 native-theme.css）。 */}
-      <span role="status" aria-live="polite" className="approval-mode-indicator-live">
-        {label}
+      <span role={needsReadback ? "alert" : "status"} aria-live={needsReadback ? undefined : "polite"} className="approval-mode-indicator-live">
+        {needsReadback ? detail : label}
       </span>
-      {failed && (
-        <span role="alert" className="approval-mode-indicator-error">
-          {updateFailedText}
-        </span>
-      )}
     </span>
   );
 }
 
-/** 容器：挂载取一次档位，点击循环并按需确认，PUT 失败保持原档位并提示。 */
 export function ApprovalModeIndicator() {
   const { t } = useI18n();
-  const [status, setStatus] = useState<ApprovalStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  // 已点击、正等待确认的目标档位；null 表示没有打开的确认框。
+  const [state, setState] = useState<IndicatorState>({ phase: "loading" });
   const [pending, setPending] = useState<ApprovalMode | null>(null);
+  // Ref gate covers multiple activations before React commits disabled state.
+  // Abort on unmount, but never assume aborting a PUT rolls back the server.
+  const activeRequest = useRef<AbortController | null>(null);
+  const unverifiedWrite = useRef(false);
 
-  const load = useCallback(async () => {
+  const request = useCallback(async (target?: ApprovalMode) => {
+    if (activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const writing = target !== undefined;
+    if (writing) unverifiedWrite.current = true;
+    setState({ phase: writing ? "saving" : "loading" });
+    const deadline = setTimeout(() => controller.abort(), APPROVAL_REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch("/api/tool-approval");
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setStatus((await response.json()) as ApprovalStatus);
-      setFailed(false);
+      const response = await fetch("/api/tool-approval", writing ? {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: target }),
+        signal: controller.signal,
+      } : { cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error("approval request failed");
+      const status = parseApprovalStatus(await response.json());
+      if (controller.signal.aborted || !status || (writing && (status.mode !== target || !status.local))) {
+        throw new Error("approval response not verified");
+      }
+      if (activeRequest.current !== controller) return;
+      unverifiedWrite.current = false;
+      setState({ phase: "ready", status });
     } catch {
-      // 取不到档位就不知道 local 是否允许改动，降级为只读并给出失败提示。
-      setFailed(true);
+      if (activeRequest.current !== controller) return;
+      // A failed write could have succeeded on the server. Invalidate the
+      // mode, then let the user explicitly read it back. The retry never PUTs.
+      setState({ phase: unverifiedWrite.current ? "uncertain" : "unavailable" });
+    } finally {
+      clearTimeout(deadline);
+      if (activeRequest.current === controller) activeRequest.current = null;
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void request();
+    return () => {
+      const controller = activeRequest.current;
+      activeRequest.current = null;
+      controller?.abort();
+    };
+  }, [request]);
 
-  const apply = useCallback(async (mode: ApprovalMode) => {
-    setBusy(true);
-    try {
-      const response = await fetch("/api/tool-approval", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode }),
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setStatus((await response.json()) as ApprovalStatus);
-      setFailed(false);
-    } catch {
-      // 不乐观更新：失败时显示仍是原档位，失败文案由 aria-live 播报。
-      setFailed(true);
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  const local = status?.local !== false;
-  const disabled = busy || !local || !status;
-
+  const status = state.phase === "ready" ? state.status : null;
   const handleClick = () => {
-    if (disabled || !status) return;
-    const target = nextApprovalMode(status.mode);
-    if (approvalNeedsConfirmation(target)) {
-      setPending(target);
-    } else {
-      void apply(target);
+    if (activeRequest.current) return;
+    if (state.phase === "unavailable" || state.phase === "uncertain") {
+      void request();
+      return;
     }
+    if (!status?.local || pending !== null) return;
+    const target = nextApprovalMode(status.mode);
+    if (approvalNeedsConfirmation(target)) setPending(target);
+    else void request(target);
   };
 
   const handleConfirm = () => {
-    if (pending === null) return;
+    if (pending === null || !status?.local || nextApprovalMode(status.mode) !== pending) return;
     const target = pending;
     setPending(null);
-    void apply(target);
+    void request(target);
   };
 
-  // 静态字面量键（lib/i18n/usage.test.mjs 只校验可静态验证的键）。
-  const label = status
-    ? status.mode === "off"
-      ? t("approval.mode.off")
-      : status.mode === "dangerous"
-        ? t("approval.mode.dangerous")
-        : t("approval.mode.all")
-    : t("approval.loading");
-
-  // 只有进入 all 会走到确认框（见 approvalNeedsConfirmation），正文固定用 all 的状态说明。
-  const dialogBody = pending === null ? null : t("approval.status.all");
+  const modeLabel = status?.mode === "off"
+    ? t("approval.mode.off")
+    : status?.mode === "dangerous" ? t("approval.mode.dangerous") : t("approval.mode.all");
+  const label = state.phase === "ready" ? modeLabel
+    : state.phase === "loading" ? t("approval.checkingStatus")
+    : state.phase === "saving" ? t("approval.savingStatus")
+    : state.phase === "uncertain" ? t("approval.verifyStatus") : t("approval.retryStatus");
+  const detail = state.phase === "unavailable" ? t("approval.statusUnavailable")
+    : state.phase === "uncertain" ? t("approval.statusUncertain")
+    : status && !status.local ? `${modeLabel} · ${t("approval.localOnly")}` : undefined;
+  const ariaLabel = state.phase === "ready" && status?.local
+    ? `${t("approval.cycleAria")} · ${modeLabel}`
+    : detail ? `${label} · ${detail}` : label;
 
   return (
     <>
       <ApprovalModeIndicatorView
-        mode={status?.mode ?? "off"}
+        phase={state.phase}
+        mode={status?.mode}
         label={label}
-        ariaLabel={t("approval.cycleAria")}
-        disabled={disabled}
-        busy={busy}
-        failed={failed}
-        updateFailedText={t("approval.updateFailed")}
+        ariaLabel={ariaLabel}
+        detail={detail}
+        disabled={state.phase === "ready" && !status?.local}
         onClick={handleClick}
       />
-      {pending !== null && dialogBody !== null && (
+      {pending !== null && (
         <ChatConfirmDialog
           title={t("approval.mode")}
-          body={dialogBody}
+          body={t("approval.status.all")}
           confirmLabel={t("common.ok")}
           cancelLabel={t("i18n.cancel")}
           danger
-          busy={busy}
+          busy={state.phase === "saving"}
           onCancel={() => setPending(null)}
           onConfirm={handleConfirm}
         />

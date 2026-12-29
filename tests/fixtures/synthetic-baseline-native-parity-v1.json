@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "kind": "synthetic-baseline-native-parity",
+  "fixtureId": "fixture-migration-v1",
+  "source": {
+    "teamId": "fixture-migration-v1-source-team",
+    "incarnationId": "fixture-migration-v1-source-inc-old",
+    "planRevision": 3,
+    "ticketRevision": 0,
+    "ticketGeneration": 1,
+    "manifestSha256": "e934802b0941ca192f3c2e110369e02a20b7d11346bd665afd2ccf936866179e",
+    "verifierId": "operator",
+    "freezeEvidenceId": "archive-verification-1",
+    "provenance": "in-process-verified-staging-report"
+  },
+  "target": {
+    "teamId": "fixture-migration-v1:rehearsal-team",
+    "incarnationId": "fixture-migration-v1:rehearsal-inc:parity-01",
+    "initialRevision": 0,
+    "capacity": 1
+  },
+  "rosterMetadata": [
+    {
+      "sourceWorkerId": "worker-a",
+      "syntheticWorkerId": "fixture-migration-v1:rehearsal-worker:1"
+    },
+    {
+      "sourceWorkerId": "worker-b",
+      "syntheticWorkerId": "fixture-migration-v1:rehearsal-worker:2"
+    }
+  ],
+  "taskMetadata": [
+    {
+      "sourceTaskId": "task-a",
+      "syntheticTaskId": "fixture-migration-v1:rehearsal-task:1",
+      "origin": "plan",
+      "dependencyIds": []
+    },
+    {
+      "sourceTaskId": "ticket-c",
+      "syntheticTaskId": "fixture-migration-v1:rehearsal-task:3",
+      "origin": "ticket",
+      "dependencyIds": []
+    },
+    {
+      "sourceTaskId": "task-b",
+      "syntheticTaskId": "fixture-migration-v1:rehearsal-task:2",
+      "origin": "plan",
+      "dependencyIds": [
+        "fixture-migration-v1:rehearsal-task:1"
+      ]
+    }
+  ],
+  "unsupportedNativeMetadata": [
+    "worker-roster",
+    "task-dependencies"
+  ],
+  "registrationDrafts": [
+    {
+      "schemaVersion": 1,
+      "teamId": "fixture-migration-v1:rehearsal-team",
+      "incarnationId": "fixture-migration-v1:rehearsal-inc:parity-01",
+      "expectedRevision": 0,
+      "commandId": "fixture-migration-v1:rehearsal-inc:parity-01:register:1",
+      "command": {
+        "type": "register_task",
+        "taskId": "fixture-migration-v1:rehearsal-task:1"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "teamId": "fixture-migration-v1:rehearsal-team",
+      "incarnationId": "fixture-migration-v1:rehearsal-inc:parity-01",
+      "expectedRevision": 1,
+      "commandId": "fixture-migration-v1:rehearsal-inc:parity-01:register:2",
+      "command": {
+        "type": "register_task",
+        "taskId": "fixture-migration-v1:rehearsal-task:3"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "teamId": "fixture-migration-v1:rehearsal-team",
+      "incarnationId": "fixture-migration-v1:rehearsal-inc:parity-01",
+      "expectedRevision": 2,
+      "commandId": "fixture-migration-v1:rehearsal-inc:parity-01:register:3",
+      "command": {
+        "type": "register_task",
+        "taskId": "fixture-migration-v1:rehearsal-task:2"
+      }
+    }
+  ],
+  "expectedReceiptRevisions": [
+    1,
+    2,
+    3
+  ],
+  "expectedProjection": {
+    "schemaVersion": 1,
+    "teamId": "fixture-migration-v1:rehearsal-team",
+    "incarnationId": "fixture-migration-v1:rehearsal-inc:parity-01",
+    "revision": 3,
+    "workers": []
+  },
+  "migrationReady": false,
+  "importAuthorized": false,
+  "executionAuthorized": false
+}

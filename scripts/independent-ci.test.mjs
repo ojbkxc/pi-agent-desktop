@@ -123,6 +123,7 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
+    "node scripts/independent-attribution-stage.mjs",
   ]);
-  assert.equal(job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with.name, "independent-license-source-evidence");
+  assert.deepEqual(job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@")).map(step => step.with.name), ["independent-attribution-candidate", "independent-license-source-evidence"]);
 });

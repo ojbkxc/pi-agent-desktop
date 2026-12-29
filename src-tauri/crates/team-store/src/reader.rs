@@ -82,7 +82,7 @@ fn map_sql(error: rusqlite::Error) -> InspectError {
     }
 }
 
-fn metadata(path: &Path) -> Result<Metadata, InspectError> {
+pub(crate) fn metadata(path: &Path) -> Result<Metadata, InspectError> {
     let result = fs::symlink_metadata(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             InspectError::Missing
@@ -112,7 +112,7 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     matches!((a.created(), b.created()), (Ok(x), Ok(y)) if x == y)
 }
 
-fn ensure_same(path: &Path, original: &Metadata) -> Result<(), InspectError> {
+pub(crate) fn ensure_same(path: &Path, original: &Metadata) -> Result<(), InspectError> {
     let now = metadata(path).map_err(|_| InspectError::PathChanged)?;
     if same_file(original, &now) {
         Ok(())

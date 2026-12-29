@@ -29,24 +29,30 @@ function bytes(root, path) {
   if (!stat.isFile() || stat.size === 0 || stat.size > 8 * 1024 * 1024) throw new Error("not a bounded regular file");
   return readFileSync(file);
 }
-function hashFile(root, path) {
-  try { const buffer = bytes(root, path); return { path, bytes: buffer.length, sha256: digest(buffer) }; }
+function hashFile(root, path, capture) {
+  let buffer;
+  try { buffer = bytes(root, path); }
   catch { return { path, status: "missing-or-unreadable" }; }
+  const result = { path, bytes: buffer.length, sha256: digest(buffer) };
+  capture?.(result.sha256, buffer);
+  return result;
 }
-function evidence(root, additional = []) {
+function evidence(root, additional = [], capture) {
   // Only top-level conventional license/NOTICE names, and a manifest-declared
   // relative license-file. Never walk arbitrary runtime or user directories.
-  const names = new Set(additional.filter(relativeSafe));
+  const names = new Set(additional.filter(path => relativeSafe(path)
+    && path.split("/").every(part => !part.startsWith(".") && part !== "node_modules")
+    && (noticeName.test(path.split("/").at(-1)) || /\.(?:txt|md|rst|html|markdown)$/i.test(path))));
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (entry.isFile() && relativeSafe(entry.name) && noticeName.test(entry.name)) names.add(entry.name);
   }
-  return [...names].sort(compare).map(name => hashFile(root, name));
+  return [...names].sort(compare).map(name => hashFile(root, name, capture));
 }
 function manifestLicense(manifest) {
   const field = key => new RegExp(`^${key} = "([^"\\n\\r]+)"$`, "m").exec(manifest)?.[1];
   return { name: field("name"), version: field("version"), license: declaration(field("license")), licenseFile: field("license-file") };
 }
-function npmEvidence(root, lock) {
+function npmEvidence(root, lock, capture) {
   const direct = lock.packages[""];
   let installedRoot;
   try { installedRoot = realpathSync(resolve(root, "node_modules")); } catch { /* lock-only */ }
@@ -64,7 +70,7 @@ function npmEvidence(root, lock) {
       const dir = within(installedRoot, path.slice("node_modules/".length));
       const meta = JSON.parse(bytes(dir, "package.json"));
       if (meta.name !== (pkg.name || name) || meta.version !== pkg.version) return { ...row, installed: "identity-mismatch" };
-      return { ...row, installed: "matched-identity", installedLicense: declaration(meta.license), notices: evidence(dir, [typeof meta.license === "string" ? /^SEE LICENSE IN (.+)$/i.exec(meta.license)?.[1] : null]) };
+      return { ...row, installed: "matched-identity", installedLicense: declaration(meta.license), notices: evidence(dir, [typeof meta.license === "string" ? /^SEE LICENSE IN (.+)$/i.exec(meta.license)?.[1] : null], capture) };
     } catch { return row; }
   });
 }
@@ -79,7 +85,7 @@ function cargoEntries(lock) {
     return { name, version: ver, source: source === "registry+https://github.com/rust-lang/crates.io-index" ? "crates.io" : source ? "other-source" : "workspace", refs };
   });
 }
-function cargoEvidence(root, cargoHome) {
+function cargoEvidence(root, cargoHome, capture) {
   let registryRoots = [];
   try {
     const base = realpathSync(resolve(cargoHome, "registry/src"));
@@ -102,7 +108,7 @@ function cargoEvidence(root, cargoHome) {
         });
         if (!manifest) return row;
         const meta = manifestLicense(bytes(root, manifest).toString("utf8"));
-        return { ...row, localSource: "matched-identity", license: meta.license, notices: [hashFile(root, "LICENSE")] };
+        return { ...row, localSource: "matched-identity", license: meta.license, notices: [hashFile(root, "LICENSE", capture)] };
       }
       if (source !== "crates.io") return row;
       const matches = [];
@@ -111,7 +117,7 @@ function cargoEvidence(root, cargoHome) {
           const dir = within(registry, `${name}-${version}`);
           const meta = manifestLicense(bytes(dir, "Cargo.toml").toString("utf8"));
           if (meta.name === name && meta.version === version) matches.push({ ...row, localSource: "matched-identity", license: meta.license,
-            notices: evidence(dir, [meta.licenseFile]) });
+            notices: evidence(dir, [meta.licenseFile], capture) });
         } catch { /* not fetched or unreadable */ }
       }
       return matches.length === 1 ? matches[0] : matches.length > 1 ? { ...row, localSource: "ambiguous-cache" } : row;
@@ -133,15 +139,15 @@ export const attribution = [
   { component: "pi SDK and dynamically staged closure", evidence: [], staging: "resources/server/node_modules", gap: "trace exact emitted bundle, complete dist copies, deduped transitive closures and native/WASM assets; lock is not payload" },
   { component: "desktop native binary and OS dependencies", evidence: [], staging: "platform-specific final installer", gap: "linked Rust crates, native libraries, installer and platform-specific assets require built-payload audit" },
 ];
-export function createLicenseAudit({ root = project, cargoHome = process.env.CARGO_HOME || resolve(homedir(), ".cargo"), source = createIndependentInventory().source } = {}) {
+export function createLicenseAudit({ root = project, cargoHome = process.env.CARGO_HOME || resolve(homedir(), ".cargo"), source = createIndependentInventory().source, capture } = {}) {
   root = realpathSync(root);
-  const npm = npmEvidence(root, JSON.parse(bytes(root, "package-lock.json")));
-  const cargo = cargoEvidence(root, cargoHome);
+  const npm = npmEvidence(root, JSON.parse(bytes(root, "package-lock.json")), capture);
+  const cargo = cargoEvidence(root, cargoHome, capture);
   return {
     schemaVersion: 1, source, platform: process.platform, architecture: process.arch,
     evidenceScope: "locked-and-platform-local-source-identities-not-payload", releaseStatus: "blocked", licenseStatus: "unverified",
     npm, cargo,
-    attribution: attribution.map(row => ({ ...row, evidence: row.evidence.map(path => hashFile(root, path)) })),
+    attribution: attribution.map(row => ({ ...row, evidence: row.evidence.map(path => hashFile(root, path, capture)) })),
     stagingRecipe: ["scripts/prepare-desktop.mjs", "scripts/stage-package.mjs", "scripts/sdk-bundle.mjs", "src-tauri/tauri.conf.json"].map(path => hashFile(root, path)),
     requiredBeforeRelease: ["resolve-missing-or-mismatched-license-evidence", "review-actual-license-terms-and-distribution-obligations", "retain-attributions-in-final-platform-payload", "audit-built-payload-and-native-linked-closure", "verify-independent-brand-assets-and-rights"],
   };
@@ -152,4 +158,67 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     try { console.log(JSON.stringify(createLicenseAudit(), null, 2)); }
     catch { console.error("License audit could not read the expected public source manifests"); process.exitCode = 1; }
   }
+}
+
+/** The npm distributed beside the Node executable is outside package-lock.
+ * Inspect only known installed runtime layout, never npm config or home files.
+ * No executable is invoked. The source layout must be checked against the
+ * actual prepared payload before a release; this is potential payload input. */
+export function auditBundledRuntime({ executable = process.execPath, nodeVersion = process.versions.node, capture } = {}) {
+  const executableDir = realpathSync(resolve(executable, ".."));
+  const prefix = realpathSync(resolve(executableDir, ".."));
+  const nodeNotices = [];
+  // Official Node distribution layouts use root LICENSE (Unix prefix, Windows
+  // executable directory). Do not claim system-wide license docs are the binary's.
+  for (const [location, root] of [["executable-directory", executableDir], ["runtime-prefix", prefix]]) {
+    for (const name of ["LICENSE", "LICENSE.txt"]) {
+      const found = hashFile(root, name, capture);
+      if (found.sha256) nodeNotices.push({ location, ...found });
+    }
+  }
+  const candidates = [["runtime-prefix/lib/node_modules/npm", prefix, "lib/node_modules/npm"],
+    ["executable-directory/node_modules/npm", executableDir, "node_modules/npm"]];
+  let npmRoot, layout;
+  for (const [label, root, path] of candidates) {
+    try {
+      const dir = within(root, path);
+      const meta = JSON.parse(bytes(dir, "package.json"));
+      if (meta.name !== "npm" || !version.test(meta.version) || !lstatSync(within(dir, "bin/npx-cli.js")).isFile()) continue;
+      npmRoot = dir; layout = label; break;
+    } catch { /* absent or redirected package */ }
+  }
+  const packages = [];
+  const omitted = [];
+  const visit = (path, depth) => {
+    if (packages.length + omitted.length >= 5000 || depth > 16) throw new Error("runtime dependency audit bounds exceeded");
+    let dir;
+    try {
+      dir = path === "." ? npmRoot : within(npmRoot, path);
+      const meta = JSON.parse(bytes(dir, "package.json"));
+      if (!relativeSafe(meta.name) || !version.test(meta.version)) throw new Error("invalid runtime dependency identity");
+      packages.push({ packagePath: path, name: meta.name, version: meta.version, license: declaration(meta.license),
+        notices: evidence(dir, [typeof meta.license === "string" ? /^SEE LICENSE IN (.+)$/i.exec(meta.license)?.[1] : null], capture) });
+    } catch { omitted.push({ packagePath: path, reason: "unreadable-or-redirected-package" }); return; }
+    const base = path === "." ? "node_modules" : `${path}/node_modules`;
+    let children;
+    try { children = readdirSync(within(npmRoot, base), { withFileTypes: true }); }
+    catch { return; }
+    for (const child of children.sort((a, b) => compare(a.name, b.name))) {
+      if (!relativeSafe(child.name) || child.name.startsWith(".")) continue;
+      if (child.name.startsWith("@") && child.isDirectory()) {
+        const scope = `${base}/${child.name}`;
+        try {
+          for (const entry of readdirSync(within(npmRoot, scope)).sort(compare)) {
+            if (relativeSafe(entry) && !entry.startsWith(".")) visit(`${scope}/${entry}`, depth + 1);
+          }
+        } catch { omitted.push({ packagePath: scope, reason: "unreadable-scope" }); }
+      } else if (child.isDirectory() || child.isSymbolicLink()) visit(`${base}/${child.name}`, depth + 1);
+    }
+  };
+  if (npmRoot) visit(".", 0);
+  return {
+    scope: "potential-runtime-source-not-built-payload", node: { version: version.test(nodeVersion) ? nodeVersion : null, notices: nodeNotices,
+      status: nodeNotices.length ? "local-runtime-license-observed" : "runtime-license-not-observed" },
+    npm: { layout: layout || null, packages, omitted, status: packages.length ? "local-runtime-packages-observed" : "runtime-package-tree-not-observed" },
+  };
 }

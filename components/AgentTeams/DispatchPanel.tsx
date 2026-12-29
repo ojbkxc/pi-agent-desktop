@@ -25,7 +25,7 @@
  *     块失败只标该块成员，绝不中断其余块）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "@/components/AppSelect";
 import type { TranslationParams } from "@/lib/i18n/types";
@@ -229,8 +229,40 @@ export async function runWithConcurrency<T>(
 export interface MemberReceipt {
   name: string;
   status: string;
+  agentId?: string;
+  sessionId?: string;
+  code?: string;
   reason?: string;
   warning?: string;
+}
+
+/** A forged, duplicate or foreign receipt cannot prove a worker started. */
+export function parseAddMemberReceipts(
+  team: string, requested: readonly string[], payload: unknown,
+): { results: MemberReceipt[]; missing: string[]; stopped: boolean; knownOmitted: boolean } | null {
+  if (!payload || typeof payload !== "object") return null;
+  const data = payload as { team?: unknown; action?: unknown; results?: unknown; code?: unknown; error?: unknown };
+  if (data.team !== team || data.action !== "add" || !Array.isArray(data.results)) return null;
+  const names = new Set(requested), seen = new Set<string>();
+  const results: MemberReceipt[] = [];
+  for (const raw of data.results) {
+    if (!raw || typeof raw !== "object") return null;
+    const item = raw as MemberReceipt;
+    if (!names.has(item.name) || seen.has(item.name) ||
+      !["spawned", "respawned", "failed", "uncertain"].includes(item.status) ||
+      ((item.status === "spawned" || item.status === "respawned") &&
+        (typeof item.agentId !== "string" || !item.agentId.trim() || typeof item.sessionId !== "string" || !item.sessionId.trim())) ||
+      (item.reason !== undefined && typeof item.reason !== "string") ||
+      (item.warning !== undefined && typeof item.warning !== "string")) return null;
+    seen.add(item.name);
+    results.push({ name: item.name, status: item.status,
+      ...(item.reason ? { reason: item.reason } : {}), ...(item.warning ? { warning: item.warning } : {}),
+      ...(item.code === "team_scope_changed" ? { code: item.code } : {}) });
+  }
+  const knownOmitted = data.code === "team_scope_changed" || data.code === "roster_snapshot_unavailable" ||
+    (typeof data.error === "string" && data.error.startsWith("LIMIT_EXCEEDED: global worker limit"));
+  return { results, missing: requested.filter(name => !seen.has(name)), knownOmitted,
+    stopped: knownOmitted || results.some(row => row.code === "team_scope_changed" || row.status === "uncertain") };
 }
 
 /**
@@ -356,8 +388,11 @@ export function DispatchPanel({
   team,
   snapshotStamp,
   ticketSubjects,
+  addIdentity,
 }: {
   team: string | null;
+  /** null = workbench cannot prove identity; undefined = legacy standalone consumer. */
+  addIdentity?: { incarnationId: string; leadSessionId: string } | null;
   /** workbench 快照的 generatedAt：快照更新即随节奏重拉建议（无独立定时器）。 */
   snapshotStamp?: string | null;
   /** ticketId → subject（来自既有快照，纯展示用；缺票回退显示 ticketId）。 */
@@ -388,10 +423,18 @@ export function DispatchPanel({
   const membersPendingRef = useRef(false);
   const aliveRef = useRef(true);
   const recommendationEpoch = useRef(0);
-  useEffect(() => {
+  const addScope = JSON.stringify([team, addIdentity?.incarnationId ?? null, addIdentity?.leadSessionId ?? null, addIdentity === null]);
+  const addScopeRef = useRef(addScope);
+  const addGeneration = useRef(0);
+  if (addScopeRef.current !== addScope) {
+    addScopeRef.current = addScope;
+    addGeneration.current++;
+  }
+  const invalidateAdd = useCallback(() => { addGeneration.current++; }, []);
+  useLayoutEffect(() => {
     aliveRef.current = true;
-    return () => { aliveRef.current = false; };
-  }, []);
+    return () => { aliveRef.current = false; invalidateAdd(); };
+  }, [invalidateAdd]);
   // 自增请求闸：快照节奏 + 手动刷新可能并发，只接受最新一次响应（先发后到的旧响应丢弃）。
   const gateRef = useRef<RequestGate | null>(null);
   if (gateRef.current === null) gateRef.current = createRequestGate();
@@ -412,7 +455,7 @@ export function DispatchPanel({
 
   // 切团队必须清空上一支团队的建议与行状态：建议里的 ticketId 是**该团队**的票 id，
   // 带着旧快照去点「确认」会把 A 队的建议投到 B 队（票 id 撞车就是真的错误派活）。
-  useEffect(() => {
+  useLayoutEffect(() => {
     recommendationEpoch.current++;
     setWorkload(null);
     setRowResults({});
@@ -424,8 +467,13 @@ export function DispatchPanel({
     setMemberReceipts(null);
     setMembersError(null);
     setMembersProgress(null);
+    setAddNames("");
+    setAddAgentType("");
+    setAddModel("");
     rowNodesRef.current.clear();
-  }, [team]);
+    setMembersPending(false);
+    membersPendingRef.current = false;
+  }, [team, addScope]);
 
   const refresh = useCallback(async () => {
     if (!team) {
@@ -436,13 +484,14 @@ export function DispatchPanel({
     const gate = gateRef.current;
     if (!gate) return;
     const requestId = gate.begin();
+    const current = () => aliveRef.current && addScopeRef.current === addScope && gate.isLatest(requestId);
     setLoading(true);
     try {
       const response = await fetch(`/api/teams/${encodeURIComponent(team)}/workload`, { cache: "no-store" });
-      if (!aliveRef.current || !gate.isLatest(requestId)) return;
+      if (!current()) return;
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
-        if (!aliveRef.current || !gate.isLatest(requestId)) return;
+        if (!current()) return;
         if (failure?.code === "workload_snapshot_unavailable") {
           // Explicit loss of assignment evidence invalidates all old candidates;
           // do not start the unsent portion of an already-confirmed batch either.
@@ -457,7 +506,7 @@ export function DispatchPanel({
         throw new Error(`HTTP ${response.status}`);
       }
       const data = await response.json() as WorkloadResponse;
-      if (!aliveRef.current || !gate.isLatest(requestId)) return;
+      if (!current()) return;
       setWorkload(data);
       setLoadError(null);
       // 建议集合换代：清掉已消失/代际变化对应的行结果，避免旧文案串到新建议。
@@ -467,12 +516,12 @@ export function DispatchPanel({
       // 关键：**不清空 workload**。快照节奏下每 2s 一拉，一次瞬时失败若把建议列表
       // 连同在途行的回执一起抹掉，用户会以为「建议消失了 / 派发丢了」，而且空态文案
       // 「当前没有调度建议」会撒谎（其实是加载失败）。保留上一份成功快照 + 错误条。
-      if (!aliveRef.current || !gate.isLatest(requestId)) return;
+      if (!current()) return;
       setLoadError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (aliveRef.current && gate.isLatest(requestId)) setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [team, t]);
+  }, [team, t, addScope]);
 
   useEffect(() => {
     void refresh();
@@ -619,10 +668,15 @@ export function DispatchPanel({
   }, [batchTargets, executeOne, team]);
 
   const submitMembers = useCallback(async () => {
-    if (!team) return;
+    if (!team || addIdentity === null) return;
     const parsedNow = parseMemberNames(addNames);
-    if (parsedNow.names.length === 0) return;
+    if (parsedNow.names.length === 0 || parsedNow.invalid.length) return;
     if (membersPendingRef.current) return;
+    const generation = addGeneration.current;
+    const epoch = recommendationEpoch.current;
+    const stillCurrent = () => aliveRef.current && addGeneration.current === generation && addScopeRef.current === addScope;
+    if (!stillCurrent()) return;
+    let stopped = false;
     membersPendingRef.current = true;
     setMembersPending(true);
     setMembersError(null);
@@ -630,83 +684,63 @@ export function DispatchPanel({
     setMembersProgress({ done: 0, total: parsedNow.names.length });
     const failedNow = new Set<string>();
     let done = 0;
-    const role = addAgentType.trim();
-    const model = addModel.trim();
+    const role = addAgentType.trim(), model = addModel.trim();
+    const merge = (rows: MemberReceipt[]) => {
+      if (stillCurrent()) setMemberReceipts(prev => mergeMemberReceipts(prev ?? [], rows));
+    };
     try {
       const chunks = chunkMemberNames(parsedNow.names);
-      const { failures } = await runWithConcurrency(chunks, ADD_MEMBER_MAX_CONCURRENCY, async (chunk) => {
-        const members = chunk.map((name) => ({
-          name,
-          ...(role ? { agentType: role } : {}),
-          ...(model ? { model } : {}),
-        }));
-        // 单块失败只标记该块成员，继续跑其余块：整批 Promise.all reject 会把别的块
-        // 已经 spawn 成功的回执一起丢掉，用户只能看到一个报错。
+      await runWithConcurrency(chunks, ADD_MEMBER_MAX_CONCURRENCY, async (chunk) => {
+        if (!stillCurrent()) return;
         try {
+          if (stopped || recommendationEpoch.current !== epoch) {
+            merge(chunk.map(name => ({ name, status: "not_sent" })));
+            return;
+          }
+          const members = chunk.map(name => ({ name, ...(role ? { agentType: role } : {}), ...(model ? { model } : {}) }));
           const response = await fetch(`/api/teams/${encodeURIComponent(team)}/members`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "add", members }),
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "add", members, ...(addIdentity ? { identity: addIdentity } : {}) }),
           });
-          const payload = await response.json().catch(() => ({})) as {
-            ok?: boolean;
-            error?: string;
-            results?: MemberReceipt[];
-          };
-          if (!aliveRef.current) return;
-          const results = Array.isArray(payload.results) ? payload.results : [];
-          // 逐条回执如实渲染（spawned/respawned/failed）——失败绝不渲染成成功。
-          setMemberReceipts((prev) => mergeMemberReceipts(prev ?? [], results));
-          // 服务端没给回执的成员（例如整批 409 冲突、或部分被静默拒绝）也要如实落一条
-          // 失败，绝不让它们「消失」在结果面板之外。
-          const covered = new Set(results.map((receipt) => receipt.name));
-          const missing = chunk.filter((name) => !covered.has(name));
-          if (missing.length > 0) {
-            const reason = payload.error ?? (response.ok ? "" : `HTTP ${response.status}`);
-            for (const name of missing) failedNow.add(name);
-            setMemberReceipts((prev) => mergeMemberReceipts(
-              prev ?? [],
-              missing.map((name) => ({ name, status: "failed", reason })),
-            ));
-            if (reason) setMembersError(reason);
+          const payload = await response.json().catch(() => null);
+          if (!stillCurrent()) return;
+          const receipt = parseAddMemberReceipts(team, chunk, payload);
+          if (!receipt) {
+            stopped = true;
+            merge(chunk.map(name => ({ name, status: "uncertain" })));
+            setMembersError(t("teams.dispatch.member.verifyReceipt"));
+            return;
           }
-          for (const receipt of results) {
-            if (receipt.status === "failed") failedNow.add(receipt.name);
+          merge(receipt.results);
+          if (receipt.stopped || receipt.missing.length) stopped = true;
+          if (receipt.missing.length) {
+            merge(receipt.missing.map(name => ({ name, status: receipt.knownOmitted ? "not_sent" : "uncertain" })));
           }
-        } catch (error) {
-          if (!aliveRef.current) return;
-          const message = error instanceof Error ? error.message : String(error);
-          for (const name of chunk) failedNow.add(name);
-          setMemberReceipts((prev) => mergeMemberReceipts(
-            prev ?? [],
-            chunk.map((name) => ({ name, status: "failed", reason: message })),
-          ));
-          setMembersError(message);
+          if (receipt.missing.length || receipt.stopped || !response.ok) setMembersError(
+            typeof payload.error === "string" ? payload.error : t("teams.dispatch.member.verifyReceipt"));
+          for (const row of receipt.results) {
+            if (row.status === "failed" && row.code !== "team_scope_changed") failedNow.add(row.name);
+          }
+        } catch {
+          if (!stillCurrent()) return;
+          stopped = true;
+          merge(chunk.map(name => ({ name, status: "uncertain" })));
+          setMembersError(t("teams.dispatch.member.verifyReceipt"));
         } finally {
           done += chunk.length;
-          if (aliveRef.current) setMembersProgress({ done, total: parsedNow.names.length });
+          if (stillCurrent()) setMembersProgress({ done, total: parsedNow.names.length });
         }
       }, { gapMs: ADD_MEMBER_GAP_MS });
-      if (failures.length > 0 && aliveRef.current) {
-        // 正常路径不会走到这里（worker 已自吞业务异常）；真发生就是编程错误，
-        // 如实提示，不假装整批成功。
-        setMembersError(failures
-          .map((item) => (item.error instanceof Error ? item.error.message : String(item.error)))
-          .join("; "));
-      }
-      // 整批都成功才清空输入框；有失败就**只把失败的名字留在框里**——留着失败项方便
-      // 改名重提，同时不把已经 spawn 成功的名字一起再提交一遍（否则第二批会把它们
-      // 当成重复成员重派/复活，用户看到一堆「已复活」的噪声）。
-      if (aliveRef.current) {
-        if (failedNow.size > 0) setAddNames([...failedNow].join(", "));
-        else setAddNames("");
+      // Do not refill unknown or unsent names as if proven failed. A new batch
+      // needs a fresh explicit review, especially after an ambiguous start.
+      if (stillCurrent()) {
+        setAddNames(stopped ? "" : [...failedNow].join(", "));
         setMembersProgress(null);
       }
     } finally {
-      membersPendingRef.current = false;
-      if (aliveRef.current) setMembersPending(false);
+      if (stillCurrent()) { membersPendingRef.current = false; setMembersPending(false); }
     }
-  }, [addAgentType, addModel, addNames, team]);
+  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t]);
 
   const candidates = idleCandidateNames(workload);
   const parsedNames = useMemo(() => parseMemberNames(addNames), [addNames]);
@@ -960,7 +994,7 @@ export function DispatchPanel({
                         <button
                           type="button"
                           className="agent-teams-dispatch-execute"
-                          disabled={memberListBusy || parsedNames.names.length === 0 || nameInvalid}
+                          disabled={memberListBusy || addIdentity === null || parsedNames.names.length === 0 || nameInvalid}
                           data-batch-size={parsedNames.names.length || undefined}
                           onClick={() => void submitMembers()}
                         >
@@ -980,6 +1014,7 @@ export function DispatchPanel({
                             {membersProgress.done}/{membersProgress.total}
                           </span>
                         )}
+                        {addIdentity === null && <span role="alert">{t("teams.memberModel.scopeUnavailable")}</span>}
                         {membersError && (
                           <span className="agent-teams-dispatch-result agent-teams-dispatch-result--failed" role="alert">
                             {membersError}
@@ -992,11 +1027,13 @@ export function DispatchPanel({
                               ? t("teams.dispatch.member.respawned")
                               : receipt.status === "failed"
                                 ? t("teams.dispatch.member.failed")
-                                : receipt.status;
+                                : receipt.status === "uncertain"
+                                  ? t("teams.dispatch.member.uncertain")
+                                  : t("teams.dispatch.member.notSent");
                           return (
                             <span
                               key={receipt.name}
-                              className={`agent-teams-dispatch-result agent-teams-dispatch-result--${receipt.status === "failed" ? "failed" : "ok"}`}
+                              className={`agent-teams-dispatch-result agent-teams-dispatch-result--${receipt.status === "spawned" || receipt.status === "respawned" ? "ok" : "failed"}`}
                               data-member-status={receipt.status}
                             >
                               {receipt.name}: {label}

@@ -315,3 +315,30 @@ Tests use only synthetic staging metadata and ephemeral test signatures;
 `tests/fixtures/synthetic-baseline-rehearsal-v1.json` fixes the deterministic
 mapping. No owner dataset, actual session/store, task launch or target file
 is read or changed by the rehearsal.
+
+#### Native parity for the synthetic registration subset
+
+`tests/fixtures/synthetic-baseline-native-parity-v1.json` pins the synthetic
+staging manifest hash, a distinct synthetic target incarnation, retained
+roster/dependency metadata and the exact generated registration drafts. The
+TS parity test independently signs the synthetic staging metadata, verifies
+the report, derives the draft, and compares it with this fixture. It does not
+claim actual native execution.
+
+The Rust integration test `baseline_native_parity` validates this **known
+fixture only** and admits its RegisterTask subset to a newly created isolated
+temporary SQLite store. It compares genuine committed receipts with the draft
+and persisted wire events, replays those events through the real aggregate,
+reopens the store, and checks the read-only reader's projection. The expected
+revision advances to three, but the native worker/attempt set is empty; the
+retained roster and dependency graph are not registered or enforced by this
+primitive. A fresh baseline check rejects nonempty destinations, duplicate
+drafts and commands outside the registration subset. A separately reset
+synthetic incarnation cannot consume the old fixture's envelopes. Byte checks
+also verify that read-only inspection and attempted identity-conflicting open
+do not modify the original temporary database.
+
+This is a test-only cross-language comparison; there is no new CLI command,
+production route, runtime actor change or migration/import path. The fixture
+has migrationReady/importAuthorized/executionAuthorized all false. Native
+task registration parity does not establish complete migration readiness.

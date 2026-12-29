@@ -175,6 +175,13 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
       - name: Record locked dependency source-license and attribution evidence (not packaging)
         run: node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"
+      - name: Stage original candidate attribution texts in isolated runner temp directory
+        run: node scripts/independent-attribution-stage.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-attribution-candidate
+          path: ${{ runner.temp }}/independent-attribution-candidate/
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: independent-license-source-evidence

@@ -214,3 +214,56 @@ from users. Physical file bytes and mtime, WAL sidecar rejection, missing/wrong
 identity, malformed/extra schema, corrupt revision/command ID/oversize logs,
 Unix path replacement and atomic concurrent snapshots are covered in synthetic
 temporary database tests.
+
+## Bounded owned-store query capability
+
+`team_store::query::QueryService::bind(explicit_owned_path, trusted_genesis, queue_capacity)`
+opens **no writer** and gives a clonable local request/reply capability for
+exactly one existing verified read-only database. Its private path and expected
+capacity cannot be selected by request frames. Ordinary replacement of the file
+between queries invalidates the capability (Unix device/inode, best-effort
+creation time elsewhere); as with the reader, a hostile path/ABA or untrusted
+directory is outside this boundary. This prototype uses an in-process Rust
+channel, not a socket server, subprocess protocol, Tauri command or desktop
+integration. It does not look up any real or legacy session.
+
+Request (strict v1 JSON; one complete frame, ≤4 KiB):
+
+```json
+{"schemaVersion":1,"kind":"projection","requestId":"query-1","teamId":"fixture","incarnationId":"synthetic-inc","minimumRevision":null}
+```
+
+All fields are required; unknown/duplicate keys and unknown kinds/version,
+non-integer/out-of-range revisions, and wrong team/incarnation fail admission.
+The caller-assigned correlation ID is 1–64 ASCII alphanumerics or `-_.:`; do
+not put secrets into it. `minimumRevision` is either null (latest committed
+snapshot) or 0..8192. A lower observed revision returns
+`minimum_revision_not_reached`, never a stale successful projection. The
+bound is inclusive and is not a CAS mutation. This is a durable projection, not
+a worker liveness probe. Concurrent reader/writer tests check atomic committed
+prefixes: request admission alone does not order a read behind a queued writer;
+wait for its durable receipt and request a minimum revision if needed.
+
+`client.try_query(frame)` performs bounded nonblocking admission (queue size
+1–16, plus one active reader). It returns explicit admission errors or a
+`PendingQuery`. `wait()` gets a complete correlated response frame:
+`{"schemaVersion":1,"requestId":"query-1","status":"ok","projection":{...}}`
+or `{"schemaVersion":1,"requestId":"query-1","status":"error","error":"..."}`.
+The existing strict projection decoder can validate the v1 payload. Read
+errors use the reader's sanitized codes. The response encoder writes into a
+bounded 1 MiB sink; an oversized projection yields `response_too_large`,
+never a partial success. Admitting an invalid scope does not expose data or
+raw input. Completed replies are retained by callers; caller-side concurrency
+and response retention must be bounded separately when exposing an API.
+
+Closing the owning service closes admission for every clone, drains its
+accepted requests and joins the reader thread, without touching the writer.
+Abandoned replies do not block or cancel the service, and disconnected
+acknowledgement returns an explicit error. No automatic retry or live
+dispatch is performed. Temporary SQLite tests cover true request/reply,
+writer commits and minimum revision, duplicate/escaped-key malformed frames,
+arbitrary path rejection, same-genesis path replacement, queue saturation
+using a real SQLite lock, shutdown drains, abandoned reply, durable read-only
+bytes+mtime, and atomic concurrent batch snapshots. No production transport,
+latency benchmark, hostile path confinement or OS-specific deployment is
+claimed.

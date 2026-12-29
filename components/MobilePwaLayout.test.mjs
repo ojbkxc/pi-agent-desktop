@@ -81,7 +81,7 @@ test("collapses secondary composer chrome while the mobile keyboard is open", ()
   assert.match(chatInputSource, /className="chat-composer-controls"/);
   assert.match(nativeThemeSource, /html\[data-keyboard-open\] \.chat-composer-controls \{\s*display: none !important;/);
   assert.match(chatInputSource, /className=\{compact \? undefined : "chat-input-shell"\}/);
-  assert.match(chatWindowSource, /className="chat-window chat-content /);
+  assert.match(chatWindowSource, /className=\{`chat-window chat-content [^`]*\$\{isEmptyNew \? " chat-window--empty"/);
   // Phone landscape exceeds the 640px breakpoint but has the least height.
   // upstream splits the rule so its model picker can stay open (#1271).
   assert.match(cssSource, /@media \(max-width: 640px\), \(pointer: coarse\) and \(max-height: 500px\) \{\s*html\[data-keyboard-open\] \.extension-status-shelf \{\s*display: none !important;/);

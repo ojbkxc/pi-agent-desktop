@@ -345,3 +345,6 @@ pub mod actor;
 
 /// Explicit, isolated read-only snapshot boundary. No application integration.
 pub mod reader;
+
+/// Scoped bounded in-process query capability; no live IPC or writer.
+pub mod query;
