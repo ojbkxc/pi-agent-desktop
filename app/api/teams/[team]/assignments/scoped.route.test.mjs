@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createHash} from "node:crypto";
-import {mkdtemp,mkdir,readFile,rename,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,readFile,rename,rm,writeFile,readdir,lstat,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createJiti} from "jiti";
 const jiti=createJiti(import.meta.url,{alias:{"@":process.cwd()},interopDefault:true});
 const {POST}=await jiti.import("./route.ts");
+const {GET:observeReceipt}=await jiti.import("./receipt/route.ts");
 const engine=await jiti.import("@/lib/team-engine/index.ts");
 const {readMailbox}=await jiti.import("@/lib/team-engine/teammateMailbox.ts");
 
@@ -359,4 +360,123 @@ test("guarded assignment host wake participates in bounded same-team drain; late
     assert.deepEqual(host.calls.wake.map(call=>call.sessionId),["worker-scope-alpha-1","worker-scope-beta-1"]);
     assert.deepEqual(await drainTeamExecutionReservations(f.dir,0),{drained:true,pending:0,uncertain:0});
   }finally{release.resolve();await pending.catch(()=>{});}
+});
+
+
+async function strictPlan(f){
+  const path=join(f.dir,"plan.json"),plan=JSON.parse(await readFile(path,"utf8"));
+  await writeFile(path,JSON.stringify({...plan,schemaVersion:1,teamName:f.team,revision:1,updatedAt:1,workDir:"/synthetic",
+    leaderRuntime:{providerId:"fixture",modelId:"fixture"},tasks:[]}));
+}
+function observe(f,over={},headers={host:"localhost"}){
+  const fields={ticketId:"same-ticket",clientRequestId:"same-request",rowKey:"assign:same-ticket::",action:"assign",
+    ...f.identity,name:f.target.name,memberId:f.target.memberId,expectedSessionId:f.target.expectedSessionId??"",...over};
+  const query=new URLSearchParams(fields);
+  return observeReceipt(new Request(`http://localhost/api/teams/${f.team}/assignments/receipt?${query}`,{headers}),{params:Promise.resolve({team:f.team})});
+}
+async function observedTree(path){
+  const entries=[];
+  for(const name of (await readdir(path)).sort()){
+    const file=join(path,name),stat=await lstat(file);
+    entries.push([name,stat.mtimeMs,stat.size,stat.isDirectory()?await observedTree(file):await readFile(file,"utf8")]);
+  }
+  return entries;
+}
+test("real scoped POST durable receipt can be read without a second effect or a current recipient lookup",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const a=await create(root,teams[0]),b=await create(root,teams[1]);
+  await strictPlan(a);await strictPlan(b);
+  assert.equal((await post(a)).status,200); // simulate lost client response
+  const raw=await readSidecar(a),assignment=await readTicket(a),calls=structuredClone(host.calls);
+  // A later recipient session replacement must not relabel original scope.
+  const life=join(a.dir,"lifecycle.json");
+  const current=JSON.parse(await readFile(life,"utf8"));current.members.alice.sessionId="replacement-session";
+  await writeFile(life,JSON.stringify(current));
+  await writeRuntime(a,runtimeRecord(a,"paused",1)); // readback is not runtime effect admission
+  const before=await observedTree(root);
+  const response=await observe(a);
+  assert.equal(response.status,200);assert.equal(response.headers.get("cache-control"),"no-store");
+  const body=await response.json();
+  assert.equal(body.state,"confirmed");assert.equal(body.outcome,raw.records[0].outcome);
+  assert.deepEqual(body.target,a.target);
+  assert.deepEqual(body.receipt,{assignmentId:assignment.assignments[0].id,status:assignment.assignments[0].status,updatedAt:assignment.assignments[0].updatedAt});
+  assert.doesNotMatch(JSON.stringify(body),/replacement-session|\/synthetic|job-scope|wakeAttemptId|"note"|"error"/);
+  assert.deepEqual(host.calls,calls);
+  assert.deepEqual(await observedTree(root),before);
+  for(const over of [{rowKey:"assign:same-ticket:wrong:"},{memberId:"wrong"},{expectedSessionId:"replacement-session"},{action:"reassign"},{clientRequestId:"wrong"}]){
+    const wrong=await observe(a,over);assert.equal(wrong.status,200);assert.equal((await wrong.json()).state,"unconfirmed");
+  }
+  assert.equal((await (await observe(b)).json()).state,"unconfirmed");
+  assert.equal((await observe(a,{}, {host:"localhost",origin:"https://attacker.invalid"})).status,403);
+  const replacement=await create(root,teams[0],2);await strictPlan(replacement);
+  assert.equal((await observe(a)).status,409);
+  assert.equal((await (await observe(replacement)).json()).state,"unconfirmed");
+});
+
+test("held/pending, failed, missing and corrupt evidence never become confirmed or replay",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const a=await create(root,teams[0]);
+  await strictPlan(a);
+  // Force actual host-delivery uncertainty after the durable pending intent.
+  host.wake=async req=>{host.calls.wake.push(req);throw Error("fixture transport uncertain after handoff");};
+  // A parked/no wake path can still buffer; use the actual recorded dispatch
+  // then replace only synthetic sidecar outcome to cover all read states.
+  await post(a);
+  const path=join(a.dir,"tickets","same-ticket.dispatch.json"),original=await readSidecar(a);
+  const calls=structuredClone(host.calls);
+  for(const state of ["pending-send","failed"]){
+    await writeFile(path,JSON.stringify({records:[{...original.records[0],outcome:state}]}));
+    const response=await observe(a);assert.equal(response.status,200);
+    const body=await response.json();assert.equal(body.state,"unconfirmed");assert.equal(body.reason,state);
+    assert.equal(body.receipt,undefined);
+  }
+  await writeFile(path,JSON.stringify({records:[{...original.records[0],outcome:"prepared",prepared:{before:"a".repeat(64),after:"b".repeat(64),assignedAt:1,replacedAt:null}}]}));
+  assert.equal((await (await observe(a)).json()).reason,"prepared");
+  await writeFile(path,JSON.stringify({records:[...original.records,...original.records]}));
+  assert.equal((await observe(a)).status,503);
+  await writeFile(path,JSON.stringify(original));
+  const marker=join(a.dir,"tickets",".lifecycle.json");
+  await writeFile(marker,JSON.stringify({generation:1,deleted:true}));
+  assert.equal((await observe(a)).status,503);
+  await rm(marker);
+  await rm(path);
+  assert.equal((await (await observe(a)).json()).reason,"missing");
+  if(process.platform!=="win32"){
+    const outside=join(root,"foreign.json");await writeFile(outside,JSON.stringify(original));await symlink(outside,path);
+    assert.equal((await observe(a)).status,503);
+  }
+  assert.deepEqual(host.calls,calls);
+});
+
+
+test("actual admitted host wake pending is observable without touching the in-flight operation",async t=>{
+  const host=fakeHost(),entered=Promise.withResolvers(),release=Promise.withResolvers();
+  host.wake=async req=>{host.calls.wake.push(req);entered.resolve();await release.promise;throw Error("fixture transport unknown");};
+  const root=await setup(t,host),f=await create(root,teams[0]);await strictPlan(f);
+  const work=post(f);
+  try{
+    await Promise.race([entered.promise,work.then(res=>{throw Error("early response "+res.status);})]);
+    const before=await observedTree(root),observed=await observe(f);
+    assert.equal(observed.status,200);assert.equal((await observed.json()).reason,"pending-send");
+    assert.deepEqual(await observedTree(root),before);
+    assert.equal(host.calls.wake.length,1);
+    release.resolve();
+    const rejected=await work;assert.equal(rejected.status,409);
+    assert.equal((await rejected.json()).code,"assignment_delivery_uncertain");
+    assert.equal((await (await observe(f)).json()).reason,"pending-send");
+    assert.equal(host.calls.wake.length,1);
+  }finally{release.resolve();await work.catch(()=>{});}
+});
+test("reassign readback checks the exact displaced assignment revision without repeating action",async t=>{
+  const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);await strictPlan(f);
+  const ticket={...f.ticket,assignments:[{id:"old",assignee:"former-member",status:"pending",createdAt:7,updatedAt:7}]};
+  await writeFile(join(f.dir,"tickets","same-ticket.json"),JSON.stringify(ticket));
+  const postResult=await post(f,{assignmentId:"old",expectedUpdatedAt:7,clientRequestId:"reassign-request"});
+  assert.equal(postResult.status,200);
+  const before=await readTicket(f),calls=structuredClone(host.calls);
+  const request={action:"reassign",clientRequestId:"reassign-request",rowKey:"reassign:same-ticket:old:7"};
+  const confirmed=await observe(f,request);assert.equal(confirmed.status,200);assert.equal((await confirmed.json()).state,"confirmed");
+  const wrong=await observe(f,{...request,rowKey:"reassign:same-ticket:old:8"});
+  assert.equal((await wrong.json()).reason,"operation-mismatch");
+  assert.deepEqual(await readTicket(f),before);assert.deepEqual(host.calls,calls);
 });

@@ -15,6 +15,47 @@ const STATE_LABEL={
   accepted:"teams.syntheticReplay.accepted",rejected:"teams.syntheticReplay.rejected",
 } as const;
 
+const EVENT_LABEL={
+  admit_task:"teams.syntheticReplay.admitEvent",report_result:"teams.syntheticReplay.reportEvent",
+  accept_result:"teams.syntheticReplay.acceptEvent",reject_result:"teams.syntheticReplay.rejectEvent",
+} as const;
+function NativeEventPages({result}:{result:Ready}){
+  const {t}=useI18n(),id=useId();
+  const [index,setIndex]=useState(0);
+  // Pages came from actual bounded journal cursor reads before native
+  // cleanup; navigation here only reveals already verified local evidence.
+  // Never invoke IPC, regenerate fixture, or imply a live event stream.
+  const pages=result.eventPages,current=Math.min(index,pages.length-1),page=pages[current];
+  if(!page)return null;
+  return <section className="v2-section" aria-label={t("teams.syntheticSession.eventPages")} data-testid="v2-session-event-page">
+    <h3>{t("teams.syntheticSession.eventPages")}</h3>
+    <p className="v2-notice">{t("teams.syntheticSession.eventPagesNote")}</p>
+    <p className="v2-muted">{t("teams.syntheticReplay.revision")}: {page.snapshotRevision} · {t("teams.syntheticSession.eventsOnPage")}: <span data-testid="v2-session-event-count">{page.events.length}</span></p>
+    <ol id={id} className="v2-list" start={page.afterRevision+1}>
+      {page.events.map(event=><li className="v2-card" key={event.revision} data-event-revision={event.revision}>
+        <div className="v2-card-title"><h4>{t(EVENT_LABEL[event.envelope.command.type])}</h4><span className="v2-pill"><code>#{event.revision}</code></span></div>
+        <p className="v2-muted"><code>{event.envelope.command.taskId}</code></p>
+        <p className="v2-muted">{t("teams.syntheticReplay.actor")}: <code>{event.envelope.actorId}</code></p>
+        {"resultId" in event.envelope.command&&<p className="v2-muted">{t("teams.syntheticReplay.result")}: <code>{event.envelope.command.resultId}</code></p>}
+      </li>)}
+    </ol>
+    <div className="v2-actions">
+      <button type="button" className="agent-teams-timeline-button" aria-controls={id} data-testid="v2-session-event-previous"
+        disabled={current===0} onClick={()=>setIndex(n=>Math.max(0,n-1))}>{t("teams.syntheticReplay.previous")}</button>
+      <span role="status" className="v2-muted">{t("teams.syntheticReplay.page",{current:current+1,total:pages.length})}</span>
+      <button type="button" className="agent-teams-timeline-button" aria-controls={id} data-testid="v2-session-event-next"
+        disabled={!page.hasMore||current===pages.length-1} onClick={()=>setIndex(n=>Math.min(pages.length-1,n+1))}>{t("teams.syntheticReplay.next")}</button>
+    </div>
+    <details>
+      <summary>{t("teams.syntheticSession.cursor")}</summary>
+      <dl className="v2-definition">
+        <div><dt>{t("teams.syntheticSession.cursorFrom")}</dt><dd><code>{page.afterRevision} · {page.afterHeadSha256}</code></dd></div>
+        <div><dt>{t("teams.syntheticSession.cursorTo")}</dt><dd><code>{page.nextRevision} · {page.nextHeadSha256}</code></dd></div>
+      </dl>
+    </details>
+  </section>;
+}
+
 function SessionEvidence({result}:{result:Ready}){
   const {t}=useI18n(),receipt=result.receipt;
   return <div className="synthetic-v2-evidence" data-testid="v2-session-receipt">
@@ -36,6 +77,7 @@ function SessionEvidence({result}:{result:Ready}){
         </li>)}
       </ol>
     </section>
+    <NativeEventPages key={result.requestId} result={result}/>
     <details className="v2-section">
       <summary>{t("teams.syntheticReplay.scope")}</summary>
       <dl className="v2-definition">

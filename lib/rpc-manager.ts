@@ -1658,6 +1658,12 @@ this.emit(this.promptDoneEvent());
     return release;
   }
 
+  // Parked prompts retain original text/attachments for manual Recall even
+  // after a failed admission settles. Input custody is independent of running.
+  private hasPendingInputCustody(): boolean {
+    return this.parkedDuringCompaction.length > 0 || this.composerQueue.snapshot().length > 0;
+  }
+
   private resetIdleTimer(): void {
     this.lastUsedAt = Date.now();
     if (!this._alive) {
@@ -1702,7 +1708,7 @@ this.emit(this.promptDoneEvent());
           || this.listeners.size > 0
           || this.pendingUiRequests.size > 0
           || this.activeCustomUis.size > 0
-          || this.composerQueue.snapshot().length > 0
+          || this.hasPendingInputCustody()
           || hasActiveSessionLivenessProvider({
             sessionId: this.sessionId,
             sessionFile: this.sessionFile || undefined,
@@ -1798,7 +1804,7 @@ this.emit(this.promptDoneEvent());
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
     if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
-    if (this.composerQueue.snapshot().length > 0) return null;
+    if (this.hasPendingInputCustody()) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;
     const sessionFile = this.sessionFile;
     if (!sessionFile) return null;

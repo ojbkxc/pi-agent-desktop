@@ -6,5 +6,5 @@
   "remote": {
     "urls": ["http://127.0.0.1:30142/*"]
   },
-  "permissions": ["allow-query-independent-team-probe"]
+  "permissions": ["allow-query-independent-team-probe", "allow-report-independent-combined-workbench-probe"]
 }

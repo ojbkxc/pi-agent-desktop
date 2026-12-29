@@ -116,7 +116,7 @@ export class AssignmentNotFoundError extends Error {
 }
 
 /** sidecar 的单条调度记录（按 clientRequestId 键控多记录）。 */
-interface DispatchRecord {
+export interface DispatchRecord {
   clientRequestId: string;
   scope?: AssignmentScopeRecord;
   action: "assign" | "reassign";
@@ -135,7 +135,7 @@ interface DispatchRecord {
   error?: string;
 }
 
-interface DispatchSidecar {
+export interface DispatchSidecar {
   records: DispatchRecord[];
 }
 
@@ -177,9 +177,15 @@ async function readSidecar(path: string, ticketId: string): Promise<DispatchSide
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { records: [] };
     throw error;
   }
+  let decoded: unknown;
+  try { decoded = JSON.parse(text); } catch { throw new AssignmentConflictError("工单的调度记录损坏或不一致。请核对记录后再派发。"); }
+  return parseDispatchSidecar(decoded,ticketId);
+}
+
+/** Same strict record decoder for the writer and bounded read-only evidence. */
+export function parseDispatchSidecar(decoded: unknown,ticketId:string): DispatchSidecar {
   const invalid = () => new AssignmentConflictError("工单的调度记录损坏或不一致。请核对记录后再派发。");
-  let data: DispatchSidecar;
-  try { data = JSON.parse(text); } catch { throw invalid(); }
+  const data=decoded as DispatchSidecar;
   if (!Array.isArray(data?.records)) throw invalid();
   const ids = new Set<string>();
   for (const r of data.records) {

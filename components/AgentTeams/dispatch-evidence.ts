@@ -2,6 +2,8 @@
  * no replay, network calls, or manufactured acceptance. Pending records
  * survive panel navigation/reload and conservatively lock the entire ticket.
  * Only IDs and receipt classifications are retained, never prompt/output. */
+import {decodeAssignmentReceiptObservation,type ReceiptObservationRequest} from "@/lib/team-contract/assignment-receipt-observation";
+
 export type AssignmentIdentity = { incarnationId: string; leadSessionId: string };
 export type AssignmentTarget = { name: string; memberId: string; expectedSessionId: string | null };
 export type AssignmentOutcome = "buffered" | "woken" | "injected" | "revived";
@@ -22,6 +24,8 @@ export interface AssignmentEvidence {
   phase: AssignmentPhase;
   outcome?: AssignmentOutcome;
   receipt?: AssignmentReceiptEvidence;
+  /** Explicit read-only server receipt review, not an execution or acceptance. */
+  readback?: true;
 }
 type EvidenceStorage = Pick<Storage,"getItem"|"setItem">;
 export const ASSIGNMENT_EVIDENCE_KEY = "pi-web:scoped-assignment-evidence:v1";
@@ -58,7 +62,8 @@ function validRecord(raw: unknown): raw is AssignmentEvidence {
     (item.phase==="delivered"
       ? ["buffered","woken","injected","revived"].includes(item.outcome??"")
       : item.outcome===undefined) &&
-    (item.phase==="delivered"||item.phase==="skipped" ? validReceipt(item.receipt) : item.receipt===undefined);
+    (item.phase==="delivered"||item.phase==="skipped" ? validReceipt(item.receipt) : item.receipt===undefined) &&
+    (item.readback===undefined || (item.readback===true && item.phase==="delivered"));
 }
 // In-flight/unknown evidence cannot disappear in this realm even if browser
 // storage is externally changed between admission and response.
@@ -164,4 +169,33 @@ export function reviewAssignmentConflict(record:AssignmentEvidence,storage=brows
   const saved=write(records,storage);
   if(saved)changed();
   return saved;
+}
+
+
+export function observationRequest(record:AssignmentEvidence):ReceiptObservationRequest {
+  return {team:record.team,ticketId:record.ticketId,clientRequestId:record.clientRequestId,action:record.action,rowKey:record.rowKey,
+    identity:{...record.identity},target:{...record.target}};
+}
+/** Reconciliation is a local journal CAS based only on an exact server
+ * readback. Unknown/failed/missing, a live pending POST or mismatched
+ * receipt never clears the whole-ticket hold. */
+export function reconcileAssignmentEvidence(record:AssignmentEvidence,payload:unknown,storage=browserStorage()):boolean {
+  if(!storage||isEvidenceRunning(record))return false;
+  const observed=decodeAssignmentReceiptObservation(payload,observationRequest(record));
+  if(!observed||observed.state!=="confirmed")return false;
+  const records=readAssignmentEvidence(storage);
+  if(!records)return false;
+  const i=records.findIndex(r=>sameOperation(r,record)&&(r.phase==="uncertain"||r.phase==="pending"));
+  if(i<0)return false;
+  const next:AssignmentEvidence={...records[i],phase:"delivered",outcome:observed.outcome,receipt:observed.receipt,readback:true};
+  if(!validRecord(next))return false;
+  records[i]=next;
+  if(!write(records,storage))return false;
+  const verified=readAssignmentEvidence(storage)?.find(r=>sameOperation(r,next)&&r.readback===true&&
+    r.phase==="delivered"&&r.outcome===next.outcome&&r.receipt?.assignmentId===next.receipt?.assignmentId&&
+    r.receipt?.status===next.receipt?.status&&r.receipt?.updatedAt===next.receipt?.updatedAt);
+  if(!verified)return false;
+  volatileLocks.delete(evidenceRequestKey(record));
+  changed();
+  return true;
 }

@@ -46,6 +46,7 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     webview_recovery::remember_main_url(&app_url);
     let navigation_origin = app_url.clone();
     let stored_theme = read_stored_theme(app);
+    let combined_probe = crate::combined_workbench_probe::initialization_script(app, &app_url);
 
     let mut builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::External(app_url))
         .title(crate::desktop_identity(app).product_name())
@@ -115,6 +116,9 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     // Lets native-theme.css apply desktop-only conventions (arrow cursors,
     // non-selectable chrome) without touching the browser build.
     builder = builder.initialization_script(DESKTOP_MARKER_SCRIPT);
+    if let Some(script) = combined_probe {
+        builder = builder.initialization_script(script);
+    }
 
     // Hide the native title bar. macOS keeps the traffic-light controls
     // (overlaid on our own top bar); other platforms go fully frameless and

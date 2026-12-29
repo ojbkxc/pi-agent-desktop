@@ -1,5 +1,5 @@
-import { join, sep } from "path";
-import { userHome } from "./user-home";
+import { join } from "path";
+import { displaySettingsPath } from "./settings-path-display";
 import { getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
@@ -17,6 +17,8 @@ import {
   type PatternResolution,
 } from "./enabled-models";
 import { getProjectTrustStatus } from "./project-trust";
+
+export { displaySettingsPath } from "./settings-path-display";
 
 /**
  * SDK adapter for the pure `enabledModels` editor in `lib/enabled-models.ts`.
@@ -201,15 +203,6 @@ export interface EnabledModelsSettings {
   scope: "global" | "project";
   /** The file that value came from, with the home directory shortened to `~`. */
   path: string;
-}
-
-/** `~/.pi/agent/settings.json` reads better in a banner than the full path. */
-export function displaySettingsPath(path: string): string {
-  // Even path display logic can make Next's tracer enumerate a static home path.
-  const home = userHome();
-  if (!home || !path.startsWith(home)) return path;
-  const rest = path.slice(home.length);
-  return rest === "" || rest.startsWith(sep) ? `~${rest}` : path;
 }
 
 /**

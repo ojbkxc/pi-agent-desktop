@@ -839,3 +839,21 @@ existing 16 KiB frame cap bound transport/allocation, **not** disk work
 or latency. This is a real synthetic journal read, not a production event
 feed or externally trusted anti-rollback proof. No new Tauri or network
 endpoint and no Windows V2 enablement.
+
+### Native closed-replay event evidence
+
+The existing independent development session IPC now accepts the additional
+fixed request kind `synthetic-v2-session-event-rehearsal`; its scope and
+opt-in are unchanged, and the old kind still returns exactly the original
+three-field reply. The new kind reads two actual cursor pages (2 events,
+then 1 event) from the stopped owned synthetic SQLite journal, rejects a
+stale snapshot and wrong prefix, confirms the empty terminal cursor, and
+rechecks both pages after exact resume and duplicate command. It returns
+canonical `eventPages` only alongside the independently pinned full replay,
+after successful actor shutdown/cleanup and within the existing 16 KiB
+outer response bound. The developer panel independently verifies each
+page's exact event bytes, scope, prefix continuity and snapshot head
+against the already-verified full receipt. Its next/previous controls never
+invoke native IPC: they reveal previously captured, closed replay pages.
+No arbitrary client cursor/path, long-lived native store, live event stream,
+worker/model call, production writer or Windows V2 support.

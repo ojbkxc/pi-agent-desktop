@@ -39,6 +39,7 @@
         "e2e/independent-lifecycle-scope.mjs",
         "e2e/independent-team-revive-recovery.mjs",
         "e2e/independent-assignment-scope.mjs",
+        "e2e/independent-assignment-receipt-readback.mjs",
         "e2e/synthetic-v2-replay-evidence.mjs",
         "e2e/synthetic-v2-developer-entry.mjs",
         "e2e/native-v2-session-probe-panel.mjs"
@@ -62,6 +63,7 @@
         "e2e/team-execution-evidence.mjs",
         "e2e/independent-sidebar-navigation.mjs",
         "e2e/independent-search-recovery.mjs",
+        "e2e/independent-project-session-start.mjs",
         "e2e/sidebar-navigation-frame.mjs",
         "e2e/independent-composer-attachments.mjs",
         "e2e/independent-team-context.mjs",

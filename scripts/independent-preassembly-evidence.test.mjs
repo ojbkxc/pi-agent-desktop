@@ -26,6 +26,9 @@ function fixture(){
     nativeProbeBytesVerified:true,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false,packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const developmentAssembly={status:"verified-partial-development-assembly-byte-boundary",source,readbackRun:run,identifier:verifiedNativeBinary.identifier,files:trace.files.length+2,bytes:trace.bytes+128+digest.bytes,layoutInventorySha256:"2".repeat(64),nativeProbeSha256:native.binarySha256,nodeSha256:digest.sha256,standaloneManifestSha256:trace.standalonePayload.manifestSha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,nativeProbeNonExecutable:true,nodeOwnerExecutable:true,nativeExecutionInAssembly:false,payloadVerified:false,installerVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  developmentAssembly.combinedWorkbench={schemaVersion:1,status:"verified-real-independent-debug-workbench",identifier:developmentAssembly.identifier,port:30142,
+    nativeSha256:developmentAssembly.nativeProbeSha256,nodeSha256:developmentAssembly.nodeSha256,ownLoopbackIdentity:true,actualProductionAssets:true,
+    actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanExit:true,packagedNativeServerLaunchVerified:false,installerVerified:false,releaseStatus:"blocked"};
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
@@ -59,6 +62,9 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-standalone-runtime-proof-missing",f=>f.verifiedStandalone.runtimeStartupVerified=false],
     ["actual-native-probe-binary-proof-missing",f=>f.verifiedNativeBinary.nativeProbeBytesVerified=false],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],
+    ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
+    ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
+    ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],
     ["committed-source-blob-mismatch",f=>f.readCommitted=()=>Buffer.from("changed")],
     ["invalid-trace-plan-input",f=>f.trace.files[3].sourcePath=".pi/mcp.json"],
     ["essential-payload-receipt-missing",f=>f.trace.files.shift()],

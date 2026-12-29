@@ -114,6 +114,11 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||assembly.identifier!==verifiedNativeBinary.identifier||!isDeepStrictEqual(assembly.source,candidate.source)||!isDeepStrictEqual(assembly.readbackRun,run)||!sha.test(assembly.layoutInventorySha256)||!Number.isSafeInteger(assembly.files)||assembly.files<trace.files.length+2
       ||!Number.isSafeInteger(assembly.bytes)||assembly.bytes<trace.bytes+verifiedNativeBinary.binary.bytes+verifiedNodeBinary.binary.bytes||assembly.nativeProbeSha256!==native.binarySha256||assembly.nodeSha256!==verifiedNodeBinary.binary.sha256
       ||assembly.standaloneManifestSha256!==verifiedStandalone.manifestSha256||assembly.staticPublicManifestSha256!==verifiedAssets.manifestSha256)return invalid("actual-partial-development-assembly-proof-missing");
+    const combined=assembly.combinedWorkbench;
+    if(combined?.schemaVersion!==1||combined.status!=="verified-real-independent-debug-workbench"||combined.identifier!==assembly.identifier||combined.port!==30142
+      ||combined.nativeSha256!==assembly.nativeProbeSha256||combined.nodeSha256!==assembly.nodeSha256||combined.ownLoopbackIdentity!==true||combined.actualProductionAssets!==true
+      ||combined.actualNativeSidebarComposerHistory!==true||combined.syntheticReadOnlySession!==true||combined.updateDenied!==true||combined.cleanExit!==true
+      ||combined.packagedNativeServerLaunchVerified!==false||combined.installerVerified!==false||combined.releaseStatus!=="blocked")return invalid("actual-combined-workbench-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{

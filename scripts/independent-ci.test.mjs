@@ -197,7 +197,10 @@ test("candidate readback binds only same-run independent artifacts with required
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
   assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
-  assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
+  assert.equal(commandList(job).length,2);
+  assert.match(commandList(job)[0],/libwebkit2gtk-4.1-dev/);
+  assert.match(commandList(job)[0],/xvfb xauth dbus-x11/);
+  assert.equal(commandList(job)[1],'xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24" dbus-run-session -- node scripts/independent-candidate-evidence.mjs');
   const manifest=job.steps.find(step=>step.uses?.startsWith("actions/upload-artifact@")).with;
   assert.equal(manifest.name,"independent-preassembly-gap-evidence");
   assert.match(manifest.path,/independent-preassembly-evidence\.json$/);
@@ -215,5 +218,5 @@ test("stable Linux store gate exercises all real synthetic Node-to-Rust bridge t
   assert.match(bridge.run,/cmp "\$binary" "\$stage\/owned-team-v2-session-rehearsal"/);
   assert.ok(bridge.run.includes('test "$(stat -c %h "$binary")" = 1'));
   assert.match(bridge.run,/node --test --test-reporter=tap lib\/team-contract\/native-v2-session-process.test.mjs/);
-  for(const marker of ["# tests 5","# pass 5","# fail 0","# skipped 0"])assert.ok(bridge.run.includes(marker));
+  for(const marker of ["# tests 6","# pass 6","# fail 0","# skipped 0"])assert.ok(bridge.run.includes(marker));
 });

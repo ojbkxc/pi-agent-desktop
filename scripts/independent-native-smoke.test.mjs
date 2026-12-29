@@ -154,7 +154,7 @@ test("query probe is separately capability-gated and opt-in by build and smoke r
   assert.ok(independent.app.security.capabilities.includes(capability.identifier));
   assert.deepEqual(capability.windows, ["main"]);
   assert.deepEqual(capability.remote.urls, ["http://127.0.0.1:30142/*"]);
-  assert.deepEqual(capability.permissions, ["allow-query-independent-team-probe"]);
+  assert.deepEqual(capability.permissions, ["allow-query-independent-team-probe", "allow-report-independent-combined-workbench-probe"]);
   assert.match(await source("src-tauri/permissions/independent-team-probe.toml"), /commands\.allow = \["query_independent_team_probe"\]/);
   const manifest = await source("src-tauri/Cargo.toml");
   assert.match(manifest, /team-store = \{ path = "crates\/team-store", optional = true \}/);
@@ -225,7 +225,7 @@ test("V2 probe requires separate feature, capability, marker and full canonical 
   const harness = await source("scripts/independent-native-smoke.mjs");
   assert.match(harness,/runtime\.PI_INDEPENDENT_V2_PROBE = "1"/);
   assert.match(harness,/fixture\.state\.v2Receipt, true/);
-  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256})"));
+  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256,binaryPayload})"));
 });
 
 
@@ -277,6 +277,8 @@ test("actual panel smoke receipt is a separate required gate, not inferred from 
   assert.equal((await submit("smoke-session-result",{...expectedSessionReceipt,capability:{status:"verified",requestId:"session-cap",capability:sessionCapability}})).status,204);
   assert.equal((await submit("smoke-result",validReceipt)).status,403,"raw actor receipt is not UI acceptance");
   assert.equal((await submit("smoke-session-ui-result",{...expectedSessionUiReceipt,queryBeforeClick:1})).status,400);
+  assert.equal((await submit("smoke-session-ui-result",{...expectedSessionUiReceipt,eventCounts:["2","2","2"]})).status,400);
+  assert.equal((await submit("smoke-session-ui-result",{...expectedSessionUiReceipt,queryAfterEventNavigation:2})).status,400);
   assert.equal(state.sessionUiReceipt,false);
   assert.equal((await submit("smoke-session-ui-result",expectedSessionUiReceipt)).status,204);
   assert.equal((await submit("smoke-session-ui-result",expectedSessionUiReceipt)).status,403);

@@ -3,7 +3,8 @@
 import { PRODUCT_NAME } from "@/lib/branding";
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { SidebarNavigationFrame, SidebarNavigationViewport } from "./SidebarNavigationFrame";
-import { SidebarStartActions } from "./SidebarStartActions";
+import { SidebarStartActions, ProjectSessionChoices } from "./SidebarStartActions";
+import { ProjectPickerModal } from "./ProjectPickerModal";
 import { SidebarSectionAction } from "./SidebarSectionAction";
 import { SidebarSectionHeading } from "./SidebarSectionHeading";
 import { SidebarSearchControls } from "./SidebarSearchControls";
@@ -27,7 +28,6 @@ import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
-import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
 import { ProjectPicker, selectProjectDirectoryNative } from "./ProjectPicker";
@@ -559,7 +559,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         : "sidebar.openInFileManager",
   );
   const projectMenuRef = useRef<HTMLDivElement>(null);
-  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [projectPickerOpen, setProjectPickerOpen] = useState<"add" | "start" | null>(null);
   // The chat whose conversation is being copied into a project (the picker is open for it).
   const [continueChat, setContinueChat] = useState<SessionInfo | null>(null);
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
@@ -1397,17 +1397,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   const handleAddProject = useCallback(async () => {
     if (!isTauriDesktop()) {
-      setProjectPickerOpen(true);
+      setProjectPickerOpen("add");
       return;
     }
 
     try {
-      const cwd = await selectProjectDirectoryNative(selectedCwd, homeDir);
+      const cwd = await selectProjectDirectoryNative(selectedCwdIsChat ? null : selectedCwd, homeDir);
       if (cwd) activateProject(cwd);
     } catch (error) {
       console.error("Failed to select project folder:", error);
     }
-  }, [selectedCwd, homeDir, activateProject]);
+  }, [selectedCwd, selectedCwdIsChat, homeDir, activateProject]);
 
   const archiveProject = useCallback((projectRoot: string) => {
     archiveProjectRoot(projectRoot);
@@ -2256,10 +2256,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           project={selectedCwd && !selectedCwdIsChat && !archivedProjectRoots.has(projectRootFor(selectedCwd) ?? selectedCwd)
             ? {
               cwd: selectedCwd,
-              name: getProjectDisplayName(projectRootFor(selectedCwd) ?? selectedCwd, activeProjectRoots),
+              name: getProjectDisplayName(projectRootFor(selectedCwd) ?? selectedCwd, availableProjectRoots),
             }
             : null}
           onCreate={handleNewSession}
+          onChooseProject={availableProjectRoots.length > 0 ? () => setProjectPickerOpen("start") : undefined}
+          onAddProject={() => void handleAddProject()}
         />
       }
       search={
@@ -2729,69 +2731,45 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       )}
       {projectPickerOpen && (
         <ProjectPickerModal
-          label={t("sidebar.addProject")}
-          onClose={() => setProjectPickerOpen(false)}
+          label={t(projectPickerOpen === "start" ? "sidebar.startProjectSession" : "sidebar.addProject")}
+          onClose={() => setProjectPickerOpen(null)}
+          contentKey={projectPickerOpen}
         >
-          <ProjectPicker
-            recentProjects={recentProjects}
-            selectedCwd={selectedCwdProp && !isChatCwd(selectedCwdProp) ? selectedCwdProp : null}
-            selectedProject={selectedProjectRoot}
-            homeDir={homeDir}
-            onSelectCwd={(cwd) => {
-              activateProject(cwd);
-              setProjectPickerOpen(false);
-            }}
-            variant="block"
-          />
+          {projectPickerOpen === "start" ? (
+            <ProjectSessionChoices
+              roots={availableProjectRoots}
+              onChoose={(cwd) => {
+                // The catalog can change while the picker is open. Only
+                // current active roots are eligible; the ordinary new-session
+                // controller still checks archive and creates just a draft.
+                if (!availableProjectRoots.includes(cwd)) return;
+                setProjectPickerOpen(null);
+                handleNewSession(cwd, "project");
+              }}
+              onAdd={() => {
+                setProjectPickerOpen(null);
+                void handleAddProject();
+              }}
+            />
+          ) : (
+            <ProjectPicker
+              recentProjects={recentProjects}
+              selectedCwd={selectedCwdProp && !isChatCwd(selectedCwdProp) ? selectedCwdProp : null}
+              selectedProject={selectedProjectRoot}
+              homeDir={homeDir}
+              onSelectCwd={(cwd) => {
+                activateProject(cwd);
+                setProjectPickerOpen(null);
+              }}
+              variant="block"
+            />
+          )}
         </ProjectPickerModal>
       )}
     </SidebarNavigationFrame>
   );
 }
 
-/**
- * 「继续到项目 / 添加项目」的全屏选择器。
- *
- * 两个入口过去只有「点遮罩」一条退出路径：Esc 无效、没有关闭按钮、初始焦点
- * 留在打开它的触发项上，Tab 会在被遮罩的背景控件里走——纯键盘用户只能一路
- * Tab 到项目列表并选中一个项目（从而改变当前项目）才能脱身（a11y P0）。
- * 共享 hook 负责 Esc、Tab 圈禁与焦点归还；底部补一个「取消」并让初始焦点落在
- * 它上面，避免回车即选中第一个项目。
- */
-function ProjectPickerModal({ label, onClose, children }: {
-  label: string;
-  onClose: () => void;
-  children: ReactNode;
-}) {
-  const { t } = useI18n();
-  const panelRef = useModalDismiss<HTMLDivElement>(onClose);
-  return createPortal(
-    <div
-      className="project-picker-modal-overlay"
-      role="presentation"
-      onClick={onClose}
-    >
-      <div
-        ref={panelRef}
-        className="project-picker-modal-shell"
-        role="dialog"
-        aria-modal="true"
-        aria-label={label}
-        tabIndex={-1}
-        style={{ outline: "none", position: "relative" }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {children}
-        <div style={{ display: "flex", justifyContent: "flex-end", padding: "8px 12px", borderTop: "var(--hairline) solid var(--border)" }}>
-          <button type="button" data-autofocus className="project-trust-button" onClick={onClose}>
-            {t("i18n.cancel")}
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
 
 function SessionFamilyItem({
   node,

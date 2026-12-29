@@ -4,7 +4,7 @@ import {createJiti} from "jiti";
 const jiti=createJiti(import.meta.url,{tsconfigPaths:true});
 const {
   ASSIGNMENT_EVIDENCE_KEY,readAssignmentEvidence,beginAssignmentEvidence,finishAssignmentEvidence,
-  blockingEvidence,reviewAssignmentConflict,evidenceScope,isEvidenceRunning
+  blockingEvidence,reviewAssignmentConflict,evidenceScope,isEvidenceRunning,observationRequest,reconcileAssignmentEvidence
 }=await jiti.import("./dispatch-evidence.ts");
 function storage(){
   const map=new Map();
@@ -56,4 +56,23 @@ test("blocked/corrupt storage fails closed; cleared in-flight storage is recover
   assert.equal(finishAssignmentEvidence(a,"delivered","buffered",s),false);
   assert.equal(readAssignmentEvidence(s)[0].phase,"uncertain");
   assert.equal(isEvidenceRunning(a),false);
+});
+
+
+test("only exact confirmed historical readback reconciles an unresolved operation, never in-flight or foreign records",()=>{
+  const s=storage(),r=record("readback"),input=observationRequest(r);
+  const valid={...input,state:"confirmed",outcome:"buffered",receipt:{assignmentId:"a",status:"pending",updatedAt:2}};
+  assert.equal(beginAssignmentEvidence(r,s),true);
+  assert.equal(reconcileAssignmentEvidence(r,valid,s),false,"live POST cannot be superseded");
+  assert.equal(finishAssignmentEvidence(r,"uncertain",undefined,s),true);
+  for(const wrong of [{...valid,rowKey:"other"},{...valid,target:{...r.target,memberId:"other"}},{...valid,identity:{...r.identity,incarnationId:"other"}},{...input,state:"unconfirmed",reason:"pending-send"},{...valid,outcome:"failed"},{...valid,reason:"failed"}]){
+    assert.equal(reconcileAssignmentEvidence(r,wrong,s),false);
+    assert.equal(blockingEvidence(readAssignmentEvidence(s),evidenceScope(r.team,r.identity),r.ticketId,"new").phase,"uncertain");
+  }
+  assert.equal(reconcileAssignmentEvidence(r,valid,s),true);
+  assert.equal(reconcileAssignmentEvidence(r,valid,s),false,"only unresolved record can transition");
+  const stored=readAssignmentEvidence(s).find(x=>x.clientRequestId===r.clientRequestId);
+  assert.equal(stored.phase,"delivered");assert.equal(stored.readback,true);assert.equal(stored.outcome,"buffered");
+  assert.equal(blockingEvidence(readAssignmentEvidence(s),evidenceScope(r.team,r.identity),r.ticketId,r.rowKey).phase,"delivered");
+  assert.equal(blockingEvidence(readAssignmentEvidence(s),evidenceScope(r.team,r.identity),r.ticketId,"new"),undefined);
 });

@@ -1,18 +1,20 @@
-import { join } from "path";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { displaySettingsPath } from "./enabled-models-runtime";
+import { join } from "node:path";
+import type { ChatThinkingLevel } from "./chat-settings-shared";
+import { displaySettingsPath } from "./settings-path-display";
+import type { DefaultPreferencesEdit } from "./project-model-preferences";
 
-const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+export { isThinkingLevel, type DefaultPreferencesEdit } from "./project-model-preferences";
 
-export function isThinkingLevel(value: unknown): value is ThinkingLevel {
-  return typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel);
-}
-
-/** What the model and reasoning selectors' "save as default" action writes. */
-export interface DefaultPreferencesEdit {
-  model?: { provider: string; modelId: string };
-  thinkingLevel?: ThinkingLevel;
+/** Only these operations are needed to persist defaults; the SDK implements
+ * this structurally at the compatibility boundary. The application policy
+ * needs no SettingsManager internals, credentials, or other settings values.
+ */
+export interface DefaultPreferencesStorage {
+  getProjectSettings(): { defaultProvider?: unknown; defaultModel?: unknown; defaultThinkingLevel?: unknown };
+  drainErrors(): readonly { scope: "global" | "project"; error: Error }[];
+  setDefaultModelAndProvider(provider: string, modelId: string): void;
+  setDefaultThinkingLevel(level: ChatThinkingLevel): void;
+  flush(): Promise<void>;
 }
 
 /**
@@ -24,7 +26,7 @@ export interface DefaultPreferencesEdit {
  * project's choice. The route refuses instead and names the file.
  */
 export function shadowingProjectKeys(
-  settingsManager: SettingsManager,
+  settingsManager: DefaultPreferencesStorage,
   edit: DefaultPreferencesEdit,
 ): string[] {
   const project = settingsManager.getProjectSettings();
@@ -50,12 +52,14 @@ export function projectSettingsPath(cwd: string): string {
  * here: a default that did not reach disk must not report success.
  */
 export async function writeDefaultPreferences(
-  settingsManager: SettingsManager,
+  settingsManager: DefaultPreferencesStorage,
   edit: DefaultPreferencesEdit,
 ): Promise<void> {
   const loadErrors = settingsManager.drainErrors();
-  const globalLoadError = loadErrors.find((entry) => entry.scope === "global");
-  if (globalLoadError) throw globalLoadError.error;
+  // Both files must be readable: an unreadable trusted project file might
+  // contain a default that would shadow a newly written global preference.
+  // Never report a save whose effective scope we could not verify.
+  if (loadErrors.length > 0) throw loadErrors[0].error;
   if (edit.model) settingsManager.setDefaultModelAndProvider(edit.model.provider, edit.model.modelId);
   if (edit.thinkingLevel) settingsManager.setDefaultThinkingLevel(edit.thinkingLevel);
   await settingsManager.flush();

@@ -50,7 +50,7 @@ createRoot(document.getElementById("root")).render(<Fixture/>);
 const bundle=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:"jsx"},bundle:true,platform:"browser",format:"iife",write:false,jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'}});
 const css=(await Promise.all(["app/globals.css","app/settings.css","app/native-theme.css"].map(p=>readFile(p,"utf8")))).map(s=>s.replace(/^@import[^;]*;/gm,"")).join("\n");
 const member=(id)=>({id,name:`Member ${id}`,color:"blue",status:"idle"});
-const ticket=(id,status,dependencies=[])=>({id,subject:`Ticket ${id}`,status,dependencies,assignments:[],ownerId:null});
+const ticket=(id,status,dependencies=[])=>({id,subject:`Ticket ${id}`,status,dependencies,source:"runtime",runtimeDependencies:dependencies,assignments:[],ownerId:null});
 const snapshot={team:{id:"alpha",name:"Alpha team: migration and long-running review",status:"running",incarnationId:"alpha-1"},members:Array.from({length:6},(_,i)=>member(i)),tickets:[ticket("1","ended"),ticket("2","open"),ticket("3","open",["2"])]};
 const server=createServer((req,res)=>{
  if(req.url==="/bundle.js"){res.setHeader("Content-Type","text/javascript");return res.end(bundle.outputFiles[0].contents);}

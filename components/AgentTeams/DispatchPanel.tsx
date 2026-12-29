@@ -26,6 +26,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AssignmentReceiptReadback } from "./AssignmentReceiptReadback";
 import { createPortal } from "react-dom";
 import { canStartTeamRuntimeMembers, runtimeCanStartMembers, teamRuntimeControlKey, useTeamRuntimeControlEntry, type TeamRuntimeScope } from "@/hooks/useTeamRuntimeControlStore";
 import { confirmMemberStarts, holdMemberStarts, readMemberStartEvidence } from "./member-start-evidence";
@@ -1141,10 +1142,13 @@ export function DispatchPanel({
             </p>
           )}
           {/* A disappeared suggestion must not hide its unresolved ticket lock. */}
-          {scopedEvidence.filter(record=>["pending","uncertain","conflict"].includes(record.phase) &&
-            !suggestions.some(item=>item.ticketId===record.ticketId&&item.kind!=="add-member")).map(record=>(
+          {scopedEvidence.filter(record=>(record.readback || ["pending","uncertain","conflict"].includes(record.phase)) &&
+            !suggestions.some(item=>item.ticketId===record.ticketId&&item.kind!=="add-member" &&
+              (!record.readback || suggestionRowKey(item)===record.rowKey))).map(record=>(
             <p key={record.clientRequestId} className="agent-teams-dispatch-result" role="status" data-testid="agent-teams-assignment-retained">
-              {ticketSubjects?.[record.ticketId]??record.ticketId}: {record.phase==="conflict"?t("teams.dispatch.conflict"):t("teams.dispatch.assignmentUncertain")}
+              {ticketSubjects?.[record.ticketId]??record.ticketId}: {!record.readback && (record.phase==="conflict"?t("teams.dispatch.conflict"):t("teams.dispatch.assignmentUncertain"))}
+              {(record.readback || record.phase==="uncertain" || (record.phase==="pending"&&!isEvidenceRunning(record))) &&
+                <AssignmentReceiptReadback key={record.clientRequestId} record={record} outcomeLabel={record.outcome?outcomeText(record.outcome,undefined,t):undefined}/>}
               {record.phase==="conflict"&&<button type="button" className="agent-teams-dispatch-inline" onClick={()=>void refreshConflict(record)}>{t("teams.dispatch.refresh")}</button>}
             </p>
           ))}
@@ -1211,6 +1215,8 @@ export function DispatchPanel({
                         aria-live="polite"
                       >
                         {result.text}
+                        {record && (record.readback || record.phase==="uncertain" || (record.phase==="pending"&&!isEvidenceRunning(record))) &&
+                          <AssignmentReceiptReadback key={record.clientRequestId} record={record} outcomeLabel={record.outcome?outcomeText(record.outcome,undefined,t):undefined}/>}
                         {result.phase === "conflict" && record && (
                           <button type="button" className="agent-teams-dispatch-inline" onClick={() => void refreshConflict(record)}>
                             {t("teams.dispatch.refresh")}

@@ -12,6 +12,8 @@ import { candidateRun } from "./independent-evidence-run.mjs";
 const sha = /^[a-f0-9]{64}$/;
 export const nativeEvidenceInputs = [
   "scripts/independent-native-smoke.mjs",
+  "src-tauri/src/combined_workbench_probe.rs", "src-tauri/src/combined_workbench_probe.js",
+  "src-tauri/src/shell/window.rs", "src-tauri/capabilities/independent-team-probe.json", "src-tauri/permissions/independent-team-probe.toml",
   "scripts/independent-native-evidence.mjs", "scripts/independent-native-binary.mjs",
   "src-tauri/tauri.independent.dev.conf.json",
   "src-tauri/src/lib.rs", "src-tauri/capabilities/independent-team-v2-command-probe.json", "src-tauri/permissions/independent-team-v2-command-probe.toml",
@@ -19,13 +21,13 @@ export const nativeEvidenceInputs = [
   "src-tauri/crates/team-store/Cargo.toml", "src-tauri/crates/team-store/Cargo.lock",
   "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
   "tests/fixtures/synthetic-team-plan-v2.json", "tests/fixtures/synthetic-v2-replay-receipts.json",
-  "src-tauri/crates/team-store/src/native_v2_session.rs", "src-tauri/crates/team-store/src/native_v2_event_page.rs", "tests/fixtures/synthetic-v2-session-replay-receipt.json",
+  "src-tauri/crates/team-store/src/native_v2_session.rs", "src-tauri/crates/team-store/src/native_v2_event_page.rs", "tests/fixtures/synthetic-v2-session-replay-receipt.json", "tests/fixtures/synthetic-v2-session-event-pages.json",
   "tests/fixtures/synthetic-v2-plan-ingress.json", "tests/fixtures/synthetic-v2-reviewed-plan.json",
   "components/AgentTeams/SyntheticV2SessionProbePanel.tsx", "components/AgentTeams/SyntheticV2DeveloperEntry.tsx", "lib/team-contract/native-v2-session-client.ts", "lib/team-contract/native-v2-session-fixture.ts", "lib/team-contract/baseline-v2-receipt.ts", "lib/team-contract/native-v2-capability.ts", "lib/edition-mode.ts", "hooks/useI18n.tsx", "lib/i18n/locale-plugins.ts",
 ].sort();
 export const nativeSmokeChecks = [
-  "identity-retry", "no-early-webview-navigation", "desktop-instance-lock-owned", "projection-validation-v1", "owned-query-v1-synthetic",
-  "owned-command-v1-synthetic", "owned-command-v2-synthetic", "native-v2-capability-allow-deny-scope", "native-v2-capability-no-opt-in-denied", "native-v2-reviewed-session-lifecycle", "native-v2-session-capability-and-opt-out", "native-v2-session-real-react-webview-positive-and-optout", "denied-autostart", "clean-process-group-exit", "temporary-state-removed",
+  "combined-workbench-probe-without-opt-in-denied", "identity-retry", "no-early-webview-navigation", "desktop-instance-lock-owned", "projection-validation-v1", "owned-query-v1-synthetic",
+  "owned-command-v1-synthetic", "owned-command-v2-synthetic", "native-v2-capability-allow-deny-scope", "native-v2-capability-no-opt-in-denied", "native-v2-reviewed-session-lifecycle", "native-v2-session-capability-and-opt-out", "native-v2-session-real-react-webview-positive-and-optout", "native-v2-session-real-react-event-pages-local-navigation", "denied-autostart", "clean-process-group-exit", "temporary-state-removed",
 ].sort();
 export const nativeProbeFeatures = ["independent-query-probe", "independent-v2-probe"];
 export function nativeInputEvidence(inputs) {

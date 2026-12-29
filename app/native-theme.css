@@ -18975,3 +18975,120 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .agent-teams-runtime-dependency-evidence ul { padding-inline-start: 18px; margin: 6px 0; }
 .agent-teams-runtime-dependency-evidence p { margin: 6px 0 0; }
 .agent-teams-dispatch-dependency-warning { font-size: var(--fs-caption); color: var(--text-muted); overflow-wrap: anywhere; }
+
+
+/* The project start action remains visible in chat scope. With an active
+   checkout, a separate chooser preserves the one-click checkout action. */
+.sidebar-project-start-row {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+.sidebar-project-start-row > .sidebar-start-project { flex: 1 1 0; min-width: 0; }
+.sidebar-start-project-choose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  min-height: 34px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.sidebar-start-project-choose:hover { background: var(--bg-hover); color: var(--text); }
+
+.project-session-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 16px;
+}
+.project-session-choices h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-title);
+}
+.project-session-choices p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+.project-session-filter {
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  background: var(--bg);
+  color: var(--text);
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+}
+.project-session-choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  max-height: min(45dvh, 340px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.project-session-choice,
+.project-session-choice-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+.project-session-choice:hover,
+.project-session-choice-add:hover { background: var(--bg-hover); }
+.project-session-choice svg,
+.project-session-choice-add svg { flex: none; color: var(--text-muted); }
+.project-session-choice-text { display: grid; gap: 2px; min-width: 0; }
+.project-session-choice-text > :is(strong,small) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-session-choice-text strong { font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.project-session-choice-text small { color: var(--text-muted); font-size: var(--fs-micro); }
+.project-session-choices :is(button,input):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.project-session-choice-add { color: var(--accent); flex-shrink: 0; }
+@media (max-width: 640px), (pointer: coarse) {
+  .sidebar-start-project-choose { width: 44px; min-height: 44px; }
+  .project-session-filter { min-height: 44px; }
+}
+
+/* R24 exact historical assignment receipt readback, never a resend action. */
+.agent-teams-assignment-readback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 6px 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.agent-teams-assignment-readback > span { display: flex; flex-direction: column; gap: 3px; color: var(--text-muted); }
+.agent-teams-assignment-readback strong { color: var(--text); }
+.agent-teams-assignment-readback :is(button):focus-visible,.agent-teams-assignment-readback:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media(max-width:640px){.agent-teams-assignment-readback button{min-height:44px}}

@@ -1001,7 +1001,9 @@ mod linux {
     // Exactly the same Session and bounded writer actor as the process
     // bridge. No second writer, arbitrary client command, implicit resume
     // or path. Every observed outcome must match before success is issued.
-    pub(super) fn run_native() -> Result<String, crate::native_probe::V2ProbeError> {
+    pub(super) fn run_native(
+        include_pages: bool,
+    ) -> Result<(String, Option<Vec<String>>), crate::native_probe::V2ProbeError> {
         use crate::native_probe::V2ProbeError as E;
         let mut session = Session::new().map_err(|_| E::FixtureUnavailable)?;
         let result = (|| {
@@ -1054,6 +1056,61 @@ mod linux {
                 return Err(E::ReplyLost);
             }
             let head = stopped["headSha256"].as_str().ok_or(E::ReplyLost)?;
+            let page_command =
+                |after_revision, after_head_sha256: &str, limit| WireCommand::ReadEvents {
+                    snapshot_revision: 3,
+                    snapshot_head_sha256: head.into(),
+                    after_revision,
+                    after_head_sha256: after_head_sha256.into(),
+                    limit,
+                };
+            // Real cursor reads from this actor's stopped, checked owned DB.
+            // No fixture recreation/client cursor/second writer. New-kind
+            // only; old rehearsal request still performs exactly its own path.
+            let pages = if include_pages {
+                dispatch(
+                    WireCommand::ReadEvents {
+                        snapshot_revision: 0,
+                        snapshot_head_sha256: PLAN.into(),
+                        after_revision: 0,
+                        after_head_sha256: PLAN.into(),
+                        limit: 2,
+                    },
+                    "rejected",
+                    Some("snapshot_changed"),
+                )?;
+                dispatch(
+                    page_command(1, PLAN, 2),
+                    "rejected",
+                    Some("cursor_mismatch"),
+                )?;
+                let first = dispatch(page_command(0, PLAN, 2), "reply", None)?;
+                let first = first["pageJson"].as_str().ok_or(E::ReplyLost)?.to_owned();
+                let marker: Value = serde_json::from_str(&first).map_err(|_| E::ReplyLost)?;
+                if marker["nextRevision"] != 2 || marker["hasMore"] != true {
+                    return Err(E::ReplyLost);
+                }
+                let prefix = marker["nextHeadSha256"].as_str().ok_or(E::ReplyLost)?;
+                let second = dispatch(page_command(2, prefix, 2), "reply", None)?;
+                let second = second["pageJson"].as_str().ok_or(E::ReplyLost)?.to_owned();
+                let marker: Value = serde_json::from_str(&second).map_err(|_| E::ReplyLost)?;
+                if marker["nextRevision"] != 3
+                    || marker["nextHeadSha256"] != head
+                    || marker["hasMore"] != false
+                {
+                    return Err(E::ReplyLost);
+                }
+                let terminal = dispatch(page_command(3, head, 1), "reply", None)?;
+                let terminal: Value =
+                    serde_json::from_str(terminal["pageJson"].as_str().ok_or(E::ReplyLost)?)
+                        .map_err(|_| E::ReplyLost)?;
+                if terminal["events"] != json!([]) || terminal["hasMore"] != false {
+                    return Err(E::ReplyLost);
+                }
+                Some(vec![first, second])
+            } else {
+                None
+            };
             dispatch(
                 WireCommand::Resume {
                     revision: 2,
@@ -1088,6 +1145,18 @@ mod linux {
             if inspected != stopped {
                 return Err(E::ReplyLost);
             }
+            if let Some(ref pages) = pages {
+                let again = dispatch(page_command(0, PLAN, 2), "reply", None)?;
+                if again["pageJson"] != pages[0] {
+                    return Err(E::ReplyLost);
+                }
+                let marker: Value = serde_json::from_str(&pages[0]).map_err(|_| E::ReplyLost)?;
+                let prefix = marker["nextHeadSha256"].as_str().ok_or(E::ReplyLost)?;
+                let again = dispatch(page_command(2, prefix, 2), "reply", None)?;
+                if again["pageJson"] != pages[1] {
+                    return Err(E::ReplyLost);
+                }
+            }
             let serialized = inspected["receiptJson"].as_str().ok_or(E::ReplyLost)?;
             if serialized.len() > crate::native_probe::MAX_V2_NATIVE_RECEIPT_BYTES
                 || head != "e1d30ba5794ede47ff705c491f395c8239f917ffd8675f075f2acd21ca15a31e"
@@ -1096,7 +1165,7 @@ mod linux {
             {
                 return Err(E::ReplyLost);
             }
-            Ok(serialized.to_owned())
+            Ok((serialized.to_owned(), pages))
         })();
         // Never report success (or a definite cleanup) if actor join or
         // owned temporary root cleanup fails. No retries/fallback.
@@ -1223,10 +1292,31 @@ struct NativeRequest {
     reviewed_snapshot_sha256: String,
 }
 
+/// Separate response type so adding native session event pages cannot
+/// alter the older V1/V2 command probe's wire representation.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum NativeSessionReply {
+    Reply {
+        request_id: String,
+        serialized: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        event_pages: Option<Vec<String>>,
+    },
+    Rejected {
+        code: crate::native_probe::V2ProbeError,
+    },
+}
+
 /// Only a fixed synthetic session lifecycle. Desktop must enforce its separate
 /// development feature, edition, exact root, runner and opt-in gates first.
-pub fn run_native_probe(frame: &[u8]) -> crate::native_probe::V2ProbeReply {
-    use crate::native_probe::{V2ProbeError as E, V2ProbeReply as R};
+pub fn run_native_probe(frame: &[u8]) -> NativeSessionReply {
+    use crate::native_probe::V2ProbeError as E;
+    use NativeSessionReply as R;
     let reject = |code| R::Rejected { code };
     if frame.len() > 4096 {
         return reject(E::FrameTooLarge);
@@ -1235,7 +1325,10 @@ pub fn run_native_probe(frame: &[u8]) -> crate::native_probe::V2ProbeReply {
         return reject(E::InvalidFrame);
     };
     if request.schema_version != 2
-        || request.kind != "synthetic-v2-session-rehearsal"
+        || !matches!(
+            request.kind.as_str(),
+            "synthetic-v2-session-rehearsal" | "synthetic-v2-session-event-rehearsal"
+        )
         || request.request_id.is_empty()
         || request.request_id.len() > 64
         || !request
@@ -1256,11 +1349,21 @@ pub fn run_native_probe(frame: &[u8]) -> crate::native_probe::V2ProbeReply {
     }
     #[cfg(target_os = "linux")]
     {
-        match linux::run_native() {
-            Ok(serialized) => R::Reply {
-                request_id: request.request_id,
-                serialized,
-            },
+        match linux::run_native(request.kind == "synthetic-v2-session-event-rehearsal") {
+            Ok((serialized, event_pages)) => {
+                let reply = R::Reply {
+                    request_id: request.request_id,
+                    serialized,
+                    event_pages,
+                };
+                if serde_json::to_vec(&reply).is_ok_and(|bytes| {
+                    bytes.len() <= crate::native_probe::MAX_V2_NATIVE_RECEIPT_BYTES
+                }) {
+                    reply
+                } else {
+                    reject(E::ReplyLost)
+                }
+            }
             Err(code) => reject(code),
         }
     }
@@ -1273,8 +1376,9 @@ pub fn run_native_probe(frame: &[u8]) -> crate::native_probe::V2ProbeReply {
 #[cfg(test)]
 mod native_tests {
     use super::*;
-    use crate::native_probe::{V2ProbeError as E, V2ProbeReply as R};
+    use crate::native_probe::V2ProbeError as E;
     use serde_json::json;
+    use NativeSessionReply as R;
 
     fn request() -> serde_json::Value {
         json!({"schemaVersion":2,"kind":"synthetic-v2-session-rehearsal","requestId":"native-session-q",
@@ -1322,6 +1426,17 @@ mod native_tests {
     fn native_session_actual_actor_review_resume_and_replay() {
         let request = request();
         let actual = run_native_probe(request.to_string().as_bytes());
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            serde_json::to_value(&actual)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["requestId", "serialized", "status"],
+            "old rehearsal wire shape remains exact, without eventPages",
+        );
         #[cfg(not(target_os = "linux"))]
         assert_eq!(
             actual,
@@ -1334,6 +1449,7 @@ mod native_tests {
             let R::Reply {
                 request_id,
                 serialized,
+                event_pages: None,
             } = actual
             else {
                 panic!("native session: {actual:?}")
@@ -1354,6 +1470,62 @@ mod native_tests {
                 "e000eaca30aaeff71b98760c46dc3d158d8dfa580a62f2e377a9c2b22731e2e8"
             );
             assert_eq!(parsed["importAuthorized"], false);
+        }
+    }
+    #[test]
+    fn native_session_event_pages_from_real_stopped_and_resumed_store() {
+        let mut request = request();
+        request["kind"] = json!("synthetic-v2-session-event-rehearsal");
+        for (key, value, code) in [
+            ("path", json!("/not-a-fixture"), E::InvalidFrame),
+            ("cursor", json!({}), E::InvalidFrame),
+            ("commands", json!([]), E::InvalidFrame),
+            ("reviewedSnapshotSha256", json!("wrong"), E::ScopeMismatch),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            assert_eq!(
+                run_native_probe(invalid.to_string().as_bytes()),
+                R::Rejected { code }
+            );
+        }
+        let actual = run_native_probe(request.to_string().as_bytes());
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            actual,
+            R::Rejected {
+                code: E::UnsupportedPlatform
+            }
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let R::Reply {
+                request_id,
+                serialized,
+                event_pages: Some(pages),
+            } = actual
+            else {
+                panic!("actual session pages: {actual:?}")
+            };
+            assert_eq!(request_id, "native-session-q");
+            assert_eq!(pages.len(), 2);
+            let receipt: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+            let first: serde_json::Value = serde_json::from_str(&pages[0]).unwrap();
+            let second: serde_json::Value = serde_json::from_str(&pages[1]).unwrap();
+            assert_eq!(
+                first["events"],
+                json!([receipt["events"][0], receipt["events"][1]])
+            );
+            assert_eq!(second["events"], json!([receipt["events"][2]]));
+            assert_eq!(first["hasMore"], true);
+            assert_eq!(second["hasMore"], false);
+            assert_eq!(second["nextHeadSha256"], receipt["headSha256"]);
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../tests/fixtures/synthetic-v2-session-event-pages.json"
+            )))
+            .unwrap();
+            assert_eq!(fixture["eventPages"], json!(pages));
         }
     }
 }

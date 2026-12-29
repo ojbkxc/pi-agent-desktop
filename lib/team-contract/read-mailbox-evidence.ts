@@ -1,43 +1,20 @@
 /** Bounded non-mutating current mailbox observation. No history, host, worker
  * session files, message bodies, or internal wake token are returned. */
 import { createHash } from "node:crypto";
-import { readdir, realpath } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { DESKTOP_LEAD_FILE, sanitizeTeamName, teamsRootDir, UNKNOWN_LEAD_SESSION } from "../agent-teams-swimlane-store";
-import { parseTeamPlanRecord } from "../team-engine/teamPlan";
-import { SnapshotReader, isExecutionTeamLookup } from "./read-legacy-execution";
+import { sanitizeTeamName } from "../agent-teams-swimlane-store";
+import { openScopedTeamObservation, ScopedTeamObservationChanged } from "./scoped-team-observation";
 import { MAILBOX_EVIDENCE_LIMIT, type MailboxEvidence, type MailboxEvidenceRow } from "./mailbox-evidence";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const obj = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const id = (value: unknown): value is string => typeof value === "string" && !!value.trim() && value.length <= 256;
 const invalid = () => Error("Mailbox evidence incomplete");
-export class MailboxScopeChanged extends Error {}
-
+export { ScopedTeamObservationChanged as MailboxScopeChanged };
 export async function readMailboxEvidence(teamId: string, incarnationId: string, leadSessionId: string): Promise<MailboxEvidence> {
-  if (!isExecutionTeamLookup(teamId) || teamId !== sanitizeTeamName(teamId)
-    || !/^[a-f0-9]{64}$/.test(incarnationId) || !id(leadSessionId) || leadSessionId === UNKNOWN_LEAD_SESSION) throw new MailboxScopeChanged();
-  const root = await realpath(teamsRootDir());
-  const reader = new SnapshotReader();
-  const dir = join(root, teamId);
-  if (!await reader.directory(dir)) throw new MailboxScopeChanged();
-  const config = await reader.json(join(dir, "config.json"));
-  if (!obj(config) || !id(config.name) || sanitizeTeamName(config.name) !== teamId
-    || typeof config.createdAt !== "number" || !Number.isFinite(config.createdAt)
-    || (config.leadSessionId !== undefined && !id(config.leadSessionId))) throw invalid();
-  const rawPlan = await reader.json(join(dir, "plan.json"));
-  if (!rawPlan) throw new MailboxScopeChanged();
-  const plan = parseTeamPlanRecord(rawPlan);
-  // Same fingerprint as teamPlanStore and scoped member operations. For older
-  // placeholder configs require the desktop lead marker; do not open worker
-  // session files to infer a parent from unrelated session history.
-  let currentLead = config.leadSessionId;
-  if (!currentLead || currentLead === UNKNOWN_LEAD_SESSION) {
-    const marker = await reader.json(join(dir, DESKTOP_LEAD_FILE));
-    currentLead = obj(marker) && id(marker.leadSessionId) ? marker.leadSessionId : undefined;
-  }
-  if (currentLead !== leadSessionId || plan.sessionId !== leadSessionId || plan.teamName !== config.name
-    || plan.incarnationId !== incarnationId || digest([config.name, config.leadSessionId ?? "", config.createdAt]) !== incarnationId) throw new MailboxScopeChanged();
+  if (teamId !== sanitizeTeamName(teamId)) throw new ScopedTeamObservationChanged();
+  const {reader,dir,plan}=await openScopedTeamObservation(teamId,{incarnationId,leadSessionId});
 
   const inboxDir = join(dir, "inboxes");
   const rows: MailboxEvidenceRow[] = [];

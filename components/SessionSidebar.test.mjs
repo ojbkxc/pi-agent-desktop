@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = (await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const pickerModalSource = await readFile(new URL("./ProjectPickerModal.tsx", import.meta.url), "utf8");
 const controls = await readFile(new URL("./SidebarSearchControls.tsx", import.meta.url), "utf8");
 const navigation = await readFile(new URL("../lib/sidebar-navigation.ts", import.meta.url), "utf8");
 const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
@@ -295,10 +296,10 @@ test("a chat's row menu can continue it in a project", () => {
   assert.match(source, /\{continueChat && \(/);
   assert.match(source, /\{projectPickerOpen && \(/);
   // Both pickers live in ProjectPickerModal, which portals to <body>.
-  assert.match(source, /function ProjectPickerModal\([\s\S]*?createPortal\([\s\S]*?document\.body/);
+  assert.match(pickerModalSource, /function ProjectPickerModal\([\s\S]*?createPortal\([\s\S]*?document\.body/);
   assert.match(continueBlock, /label=\{t\("sidebar\.continueInProject"\)\}/);
   // Both are real modals for assistive tech, each with its own name.
-  assert.match(source, /\{projectPickerOpen && \([\s\S]*?label=\{t\("sidebar\.addProject"\)\}/);
+  assert.match(source, /\{projectPickerOpen && \([\s\S]*?label=\{t\(projectPickerOpen === "start" \? "sidebar\.startProjectSession" : "sidebar\.addProject"\)\}/);
 });
 
 test("a chat cwd skips worktree lookup and stays out of project pickers", () => {
@@ -467,13 +468,14 @@ test("the favicon counts sessions that finished while the tab was hidden (#1484)
 // 关闭按钮、初始焦点不进浮层，纯键盘用户只能 Tab 到项目列表并选中一个项目才能
 // 脱身（从而改变当前项目）。哨兵钉住共享 hook、取消按钮与两条入口。
 test("project picker modals are keyboard-escapable", () => {
-  assert.match(source, /function ProjectPickerModal\(/);
-  assert.match(source, /const panelRef = useModalDismiss<HTMLDivElement>\(onClose\);/);
-  assert.match(source, /role="dialog"\n\s*aria-modal="true"\n\s*aria-label=\{label\}/);
-  assert.match(source, /<button type="button" data-autofocus className="project-trust-button" onClick=\{onClose\}>/);
+  assert.match(source, /import \{ ProjectPickerModal \} from "\.\/ProjectPickerModal"/);
+  assert.match(pickerModalSource, /function ProjectPickerModal\(/);
+  assert.match(pickerModalSource, /const panelRef = useModalDismiss<HTMLDivElement>\(onClose\);/);
+  assert.match(pickerModalSource, /role="dialog"\n\s*aria-modal="true"\n\s*aria-label=\{label\}/);
+  assert.match(pickerModalSource, /<button type="button" data-autofocus className="project-trust-button" onClick=\{onClose\}>/);
   assert.equal((source.match(/<ProjectPickerModal/g) ?? []).length, 2);
   // The dialog role moved off the bare overlay.
-  assert.doesNotMatch(source, /className="project-picker-modal-overlay" role="dialog"/);
+  assert.doesNotMatch(pickerModalSource, /className="project-picker-modal-overlay" role="dialog"/);
 });
 
 // A-7：粘贴 1 MB 文本会整段写进 session_info。前端复用服务端同一个常量

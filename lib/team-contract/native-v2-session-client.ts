@@ -21,8 +21,14 @@ export interface NativeV2SessionContext extends SyntheticV2ProbeEnvironment {
   invoke(command:typeof NATIVE_V2_SESSION_PROBE_COMMAND,args:{serialized:string}):Promise<unknown>;
 }
 type Counts=Readonly<Record<"pending"|"admitted"|"reported"|"accepted"|"rejected",number>>;
+export type NativeSessionEventPage=Readonly<{
+  schemaVersion:2;kind:"synthetic-v2-event-page";scope:ReadonlySyntheticReplayReceiptV2["scope"];
+  snapshotRevision:number;snapshotHeadSha256:string;afterRevision:number;afterHeadSha256:string;
+  nextRevision:number;nextHeadSha256:string;hasMore:boolean;
+  events:ReadonlySyntheticReplayReceiptV2["events"];importAuthorized:false;executionAuthorized:false;
+}>;
 type Ready=Readonly<{status:"ready";provenance:"native-fixed-reviewed-session-rehearsal";requestId:string;
-  receipt:ReadonlySyntheticReplayReceiptV2;counts:Counts}>;
+  receipt:ReadonlySyntheticReplayReceiptV2;counts:Counts;eventPages:readonly NativeSessionEventPage[]}>;
 type Failure=Readonly<{status:"unavailable"|"unsupported"|"invalid"|"rejected"|"spent";reason:string}>;
 export type NativeV2SessionProbeResult=Ready|Failure;
 const issuedCapabilities=new WeakSet<object>(),issuedResults=new WeakSet<object>();
@@ -89,6 +95,40 @@ export async function preflightNativeV2SessionWithContext(context:NativeV2Sessio
   if(value&&!options.signal?.aborted&&nativeV2EnvironmentAllowed(context)){issuedCapabilities.add(value);return value;}
   return null;
 }
+async function verifyEventPages(raw:unknown,receipt:ReadonlySyntheticReplayReceiptV2):Promise<readonly NativeSessionEventPage[]>{
+  // A successful native receipt contains exactly two pages from one stopped
+  // owned SQLite snapshot, read again after resume before cleanup. The full
+  // receipt has already passed independent scope, chain and state replay.
+  if(!Array.isArray(raw)||raw.length!==2||Reflect.ownKeys(raw).length!==3)throw Error("page-shape");
+  const pageStrings=[0,1].map(index=>{
+    const desc=Object.getOwnPropertyDescriptor(raw,String(index));
+    if(!desc||!Object.hasOwn(desc,"value")||typeof desc.value!=="string")throw Error("page-shape");
+    return desc.value as string;
+  });
+  const encoder=new TextEncoder(),subtle=globalThis.crypto?.subtle;
+  if(!subtle||pageStrings.some(page=>page.length>8192||encoder.encode(page).byteLength>8192))throw Error("page-bound");
+  // Pin each prefix independently from the verified canonical event history;
+  // never trust a page's asserted next cursor or infer pages from receipt
+  // alone. Require exact bytes, including fields, order and every event.
+  let head=PLAN as string,after=0;
+  const pages:NativeSessionEventPage[]=[];
+  for(const rawPage of pageStrings){
+    const startHead=head,next=Math.min(receipt.revision,after+2),events=receipt.events.slice(after,next);
+    for(const event of events){
+      const bytes=new Uint8Array(await subtle.digest("SHA-256",encoder.encode("pi-team-v2-event-chain\0"+head+JSON.stringify(event))));
+      head=Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+    }
+    const expected:NativeSessionEventPage={schemaVersion:2,kind:"synthetic-v2-event-page",scope:receipt.scope,
+      snapshotRevision:receipt.revision,snapshotHeadSha256:receipt.headSha256,
+      afterRevision:after,afterHeadSha256:startHead,nextRevision:next,nextHeadSha256:head,
+      hasMore:next<receipt.revision,events,importAuthorized:false,executionAuthorized:false};
+    if(JSON.stringify(expected)!==rawPage)throw Error("page-mismatch");
+    pages.push(JSON.parse(rawPage) as NativeSessionEventPage);
+    after=next;
+  }
+  if(after!==receipt.revision||head!==receipt.headSha256||pages.at(-1)?.hasMore!==false)throw Error("page-incomplete");
+  return pages;
+}
 async function verifyResult(raw:unknown,id:string):Promise<NativeV2SessionProbeResult>{
   try{
     const status=raw&&typeof raw==="object"?Object.getOwnPropertyDescriptor(raw,"status")?.value:undefined;
@@ -97,7 +137,7 @@ async function verifyResult(raw:unknown,id:string):Promise<NativeV2SessionProbeR
       const r=record(raw,["status","code"]);
       return r&&typeof r.code==="string"&&REJECTIONS.has(r.code)?failure("rejected",r.code):failure("invalid","malformed-reply");
     }
-    const r=record(raw,["status","requestId","serialized"]);
+    const r=record(raw,["status","requestId","serialized","eventPages"]);
     if(!r||r.status!=="reply"||typeof r.serialized!=="string")return failure("invalid","malformed-reply");
     if(r.requestId!==id)return failure("invalid","uncorrelated-reply");
     if(r.serialized.length>NATIVE_V2_PROBE_RESPONSE_MAX_BYTES||new TextEncoder().encode(r.serialized).byteLength>NATIVE_V2_PROBE_RESPONSE_MAX_BYTES)
@@ -107,7 +147,10 @@ async function verifyResult(raw:unknown,id:string):Promise<NativeV2SessionProbeR
     for(const task of receipt.taskStates)counts[task.state.state]++;
     if(counts.accepted!==1||counts.pending!==3||receipt.occupiedSlots!==0||receipt.importAuthorized!==false||receipt.executionAuthorized!==false)
       return failure("invalid","receipt-mismatch");
-    return {status:"ready",provenance:"native-fixed-reviewed-session-rehearsal",requestId:id,receipt,counts};
+    const eventPages=await verifyEventPages(r.eventPages,receipt);
+    if(new TextEncoder().encode(JSON.stringify({status:"reply",requestId:id,serialized:r.serialized,eventPages:eventPages.map(page=>JSON.stringify(page))})).byteLength>NATIVE_V2_PROBE_RESPONSE_MAX_BYTES)
+      return failure("invalid","receipt-too-large");
+    return {status:"ready",provenance:"native-fixed-reviewed-session-rehearsal",requestId:id,receipt,counts,eventPages};
   }catch{return failure("invalid","unverified-receipt");}
 }
 export async function queryNativeV2SessionReceiptWithContext(
@@ -122,7 +165,7 @@ export async function queryNativeV2SessionReceiptWithContext(
   // Spend before invocation: no blind second dispatch, even on timeout or
   // lost acknowledgement. Opaque capability IDs are never passed to native.
   spent.add(scope);
-  const serialized=JSON.stringify({schemaVersion:2,kind:"synthetic-v2-session-rehearsal",requestId,
+  const serialized=JSON.stringify({schemaVersion:2,kind:"synthetic-v2-session-event-rehearsal",requestId,
     fixtureId:FIXTURE,teamId:TEAM,incarnationId:INC,planSha256:PLAN,reviewedSnapshotSha256:REVIEW});
   const result=await bounded<NativeV2SessionProbeResult>(options,QUERY_MS,failure("unavailable","cancelled"),failure("unavailable","timeout"),async()=>{
     try{return await verifyResult(await context.invoke(NATIVE_V2_SESSION_PROBE_COMMAND,{serialized}),requestId);}

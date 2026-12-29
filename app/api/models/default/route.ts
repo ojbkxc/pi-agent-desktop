@@ -1,44 +1,12 @@
 import { stat } from "fs/promises";
-import { join, resolve } from "path";
-import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { createAppModelRuntime } from "@/lib/app-model-runtime";
-import {
-  isThinkingLevel,
-  projectSettingsPath,
-  shadowingProjectKeys,
-  writeDefaultPreferences,
-  type DefaultPreferencesEdit,
-} from "@/lib/default-preferences";
+import { resolve } from "path";
+import { parseDefaultPreferencesRequest } from "@/lib/project-model-preferences";
+import { openProjectModelPreferences } from "@/lib/project-model-preferences-runtime";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { resolveVisibleModels } from "@/lib/model-scope";
-import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { projectTrustReloadOptions } from "@/lib/project-trust";
-import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
-
-interface DefaultPreferencesRequest {
-  cwd?: unknown;
-  provider?: unknown;
-  modelId?: unknown;
-  thinkingLevel?: unknown;
-}
-
-function parseEdit(body: DefaultPreferencesRequest): DefaultPreferencesEdit | null {
-  const edit: DefaultPreferencesEdit = {};
-  if (body.provider !== undefined || body.modelId !== undefined) {
-    if (typeof body.provider !== "string" || !body.provider) return null;
-    if (typeof body.modelId !== "string" || !body.modelId) return null;
-    edit.model = { provider: body.provider, modelId: body.modelId };
-  }
-  if (body.thinkingLevel !== undefined) {
-    if (!isThinkingLevel(body.thinkingLevel)) return null;
-    edit.thinkingLevel = body.thinkingLevel;
-  }
-  return edit.model || edit.thinkingLevel ? edit : null;
-}
 
 /**
  * Save the model and/or reasoning level new sessions start with.
@@ -55,18 +23,17 @@ export async function PUT(req: Request) {
   if (!hasJsonContentType(req)) {
     return Response.json({ error: "Content-Type must be application/json" }, { status: 415 });
   }
-  let body: DefaultPreferencesRequest;
+  let body: unknown;
   try {
-    body = await req.json() as DefaultPreferencesRequest;
+    body = await req.json();
   } catch {
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
   }
-  const edit = parseEdit(body);
-  if (!edit) {
-    return Response.json({ error: "Expected provider and modelId, or a valid thinkingLevel" }, { status: 400 });
-  }
+  const parsed = parseDefaultPreferencesRequest(body);
+  if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
+  const { edit } = parsed;
 
-  const cwd = resolve(typeof body.cwd === "string" && body.cwd ? body.cwd : process.cwd());
+  const cwd = resolve(parsed.cwd || process.cwd());
   let cwdStat;
   try {
     cwdStat = await stat(cwd);
@@ -82,48 +49,28 @@ export async function PUT(req: Request) {
   }
 
   try {
-    const agentDir = getAgentDir();
-    const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
-    const services = await createAgentSessionServices({
-      cwd,
-      agentDir,
-      // Same reason as the picker: llama.cpp's models come from its inline
-      // extension factory, so a default on one has to be visible here.
-      modelRuntime: await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
-      resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
-      ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
-    });
-    const { settingsManager } = services;
-
-    const shadowed = shadowingProjectKeys(settingsManager, edit);
-    if (shadowed.length > 0) {
-      const settingsPath = projectSettingsPath(cwd);
+    const result = await (await openProjectModelPreferences(cwd)).saveDefault(edit);
+    if (result.kind === "project-scope") {
+      const { settingsPath, keys } = result;
       return Response.json({
-        error: `${settingsPath} sets ${shadowed.join(", ")} for this project, so a global default would not apply here.`,
+        error: `${settingsPath} sets ${keys.join(", ")} for this project, so a global default would not apply here.`,
         reason: "project-scope",
         settingsPath,
-        keys: shadowed,
+        keys,
       }, { status: 409 });
     }
-
-    if (edit.model) {
-      // Only a model the selector can offer is a default that actually takes
-      // effect: startup falls back to the first scoped model otherwise.
-      const scope = await resolveVisibleModels(withDeferredProviderModels(services.modelRuntime), settingsManager.getEnabledModels());
-      const { provider, modelId } = edit.model;
-      if (!scope.visible.some((model) => model.provider === provider && model.id === modelId)) {
-        return Response.json({ error: `Model not available: ${provider}/${modelId}` }, { status: 404 });
-      }
+    if (result.kind === "unavailable") {
+      return Response.json({ error: `Model not available: ${result.provider}/${result.modelId}` }, { status: 404 });
     }
 
-    await writeDefaultPreferences(settingsManager, edit);
     invalidateModelsCache();
     return Response.json({
       ok: true,
       ...(edit.model ? { defaultModel: edit.model } : {}),
       ...(edit.thinkingLevel ? { defaultThinkingLevel: edit.thinkingLevel } : {}),
     });
-  } catch (error) {
-    return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+  } catch {
+    // SDK/storage errors may contain provider configuration and paths.
+    return Response.json({ error: "Unable to save default preferences. Check your configuration and try again." }, { status: 500 });
   }
 }

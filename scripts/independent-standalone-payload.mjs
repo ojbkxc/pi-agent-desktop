@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { createCommittedBlobReader } from "./independent-preassembly-evidence.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
+import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
 import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly } from "./independent-development-assembly.mjs";
 
@@ -223,17 +224,18 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     await mkdir(dirname(runtime),{recursive:true});
     const actual=await prepareStandalonePayloadReadback({directory,destination:runtime,trace,source,run,lock});
     const assetChecks=await overlayVerifiedWebAssets({directory:assetsDirectory,destination:runtime,trace,verifiedAssets});
-    const {nodePath}=await stageDevelopmentExecutables({directory:assembly,nativeDirectory,executable,source,run,verifiedNative,verifiedNode});
+    const {nodePath,nativePath}=await stageDevelopmentExecutables({directory:assembly,nativeDirectory,executable,source,run,verifiedNative,verifiedNode});
     const assemblyInput={directory:assembly,assetsDirectory,trace,source,run,verifiedAssets,verifiedNative,verifiedNode};
     const before=await verifyDevelopmentAssembly(assemblyInput);
     const probe=await runtimeProbe(runtime,isolated,{executable:nodePath,assetChecks});
+    const combinedWorkbench=await verifyCombinedWorkbench({runtime,nodePath,nativePath,verifiedNative,verifiedNode});
     // Prove exact byte boundary both before launch and after cleanup of the
     // child. A hidden mutation or extra resource file must not go unnoticed.
     if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("standalone-payload-assembly-mutation");
     if(probe.identity!=="verified-own-child"||probe.compiledIndependentUpdate!=="denied-stable-feed"||probe.servedAssets?.length!==2)throw new Error("standalone-payload-loopback-proof");
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
-      ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
+      ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
       actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){

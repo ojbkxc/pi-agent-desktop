@@ -7,6 +7,7 @@ import {build} from "esbuild";
 import {chromium} from "playwright";
 import {pinLocale} from "./helpers/locale.mjs";
 const fixture=JSON.parse(await readFile("tests/fixtures/synthetic-v2-session-replay-receipt.json","utf8"));
+const pages=JSON.parse(await readFile("tests/fixtures/synthetic-v2-session-event-pages.json","utf8"));
 const source=`
 import React from "react";
 import {createRoot} from "react-dom/client";
@@ -15,7 +16,7 @@ import {SyntheticV2DeveloperEntryWithContext} from "./components/AgentTeams/Synt
 import {SyntheticV2SessionProbePanelWithContext} from "./components/AgentTeams/SyntheticV2SessionProbePanel";
 import {queryNativeV2ProbeCapabilityWithContext} from "./lib/team-contract/native-v2-capability";
 import {preflightNativeV2SessionWithContext,queryNativeV2SessionReceiptWithContext,NATIVE_V2_SESSION_CAPABILITY_COMMAND} from "./lib/team-contract/native-v2-session-client";
-const receipt=${JSON.stringify(fixture.receiptJson)},root="http://127.0.0.1:30142/";
+const receipt=${JSON.stringify(fixture.receiptJson)},eventPages=${JSON.stringify(pages.eventPages)},root="http://127.0.0.1:30142/";
 const env={independentDevelopment:true,nativeBridgePresent:true,href:root};
 const oldCap={schemaVersion:1,kind:"native-independent-v2-rehearsal-capability",edition:"independent-dev",root,feature:"independent-v2-probe",queryFeature:true,queryOptIn:true,v2OptIn:true,isolatedRunner:true,instanceId:"1".repeat(64),capabilityId:"2".repeat(64)};
 const cap={...oldCap,kind:"native-independent-v2-session-rehearsal-capability",sessionOptIn:true,instanceId:"3".repeat(64),capabilityId:"4".repeat(64)};
@@ -27,7 +28,7 @@ const sessionContext={...env,invoke:async(command,args)=>{
    return new URLSearchParams(location.search).has("unsupported")?{status:"unsupported",requestId:args.requestId}:{status:"verified",requestId:args.requestId,capability:cap};
  }
  const request=JSON.parse(args.serialized);
- return await new Promise(resolve=>{window.__release=()=>resolve({status:"reply",requestId:request.requestId,serialized:receipt});});
+ return await new Promise(resolve=>{window.__release=()=>resolve({status:"reply",requestId:request.requestId,serialized:receipt,eventPages});});
 }};
 const getEnvironment=()=>env;
 function Fixture(){return <I18nProvider><SyntheticV2DeveloperEntryWithContext getEnvironment={getEnvironment}
@@ -81,6 +82,15 @@ try{
     for(const [id,value] of [["v2-session-accepted","1/4"],["v2-session-pending","3"],["v2-session-occupied","0/2"],["v2-session-revision","3"]])
       assert.equal(await page.getByTestId(id).textContent(),value);
     assert.equal(await page.locator('[data-testid="v2-session-task-list"] [data-task-state="accepted"]').count(),1);
+    const firstPage=page.getByTestId("v2-session-event-page"),count=page.getByTestId("v2-session-event-count");
+    const prev=page.getByTestId("v2-session-event-previous"),next=page.getByTestId("v2-session-event-next");
+    assert.equal(await count.textContent(),"2");
+    assert.equal(await prev.isDisabled(),true);assert.equal(await next.isDisabled(),false);
+    assert.deepEqual(await firstPage.locator("[data-event-revision]").evaluateAll(rows=>rows.map(row=>row.dataset.eventRevision)),["1","2"]);
+    await next.click();await page.waitForFunction(()=>document.querySelector('[data-testid="v2-session-event-count"]')?.textContent==="1");
+    assert.deepEqual(await firstPage.locator("[data-event-revision]").evaluateAll(rows=>rows.map(row=>row.dataset.eventRevision)),["3"]);
+    assert.equal(await next.isDisabled(),true);assert.equal(await prev.isDisabled(),false);
+    await prev.click();await page.waitForFunction(()=>document.querySelector('[data-testid="v2-session-event-count"]')?.textContent==="2");
     const all=await records();assert.equal(all.filter(r=>r.command==="command_independent_team_v2_session_probe").length,1);
     assert.equal(all.filter(r=>r.command==="preflight_independent_team_v2_session_probe").length,3);
     assert.ok(!all.some(r=>r.command==="command_independent_team_v2_probe"));

@@ -364,8 +364,17 @@ jobs:
         with:
           name: independent-native-probe-binary
           path: ${{ runner.temp }}/independent-candidate-evidence/native-binary
-      - name: Verify actual native probe and assemble Node, standalone and static-public bytes with fixed loopback execution
-        run: node scripts/independent-candidate-evidence.mjs
+      - name: Install Linux WebView and virtual display for real combined candidate
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev \
+            xvfb xauth dbus-x11
+      - name: Verify exact assembled bytes and launch real independent native workbench
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24" dbus-run-session -- node scripts/independent-candidate-evidence.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: independent-preassembly-gap-evidence

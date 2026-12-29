@@ -18,6 +18,7 @@ use std::os::windows::process::CommandExt as _;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
 mod edition_identity;
+mod combined_workbench_probe;
 mod logging;
 mod native_prefs;
 mod native_team_projection;
@@ -2132,7 +2133,8 @@ pub fn run() {
             command_independent_team_v2_probe,
             preflight_independent_team_v2_probe,
             command_independent_team_v2_session_probe,
-            preflight_independent_team_v2_session_probe
+            preflight_independent_team_v2_session_probe,
+            combined_workbench_probe::report_independent_combined_workbench_probe
         ])
         .setup(move |app| {
             desktop_log(

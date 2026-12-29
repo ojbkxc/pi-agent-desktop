@@ -103,8 +103,8 @@ jobs:
           sha256sum "$binary" | cut -d' ' -f1 > "$binary.sha256"
           report="$RUNNER_TEMP/independent-native-session-bridge.tap"
           node --test --test-reporter=tap lib/team-contract/native-v2-session-process.test.mjs | tee "$report"
-          grep -Fx '# tests 5' "$report"
-          grep -Fx '# pass 5' "$report"
+          grep -Fx '# tests 6' "$report"
+          grep -Fx '# pass 6' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

@@ -553,8 +553,25 @@ removed; it must match its prelaunch hash, have the exact Linux x64 ELF format,
 and be copied byte-for-byte from the smoke-owned path. The manifest binds
 commit/tree, run/attempt, dev identifier, probe features, byte size and SHA-256
 (512 MiB maximum, seven-day retention) to the final receipt. The independent
-readback rehashes the actual bytes, does not execute them, and includes them
-as non-executable probe evidence in the partial development layout above.
+readback rehashes the actual bytes and includes them as non-executable probe
+evidence in the partial development layout above. The assembled binary remains
+non-executable. A separately copied, rehashed private executable is launched only
+in Linux CI under an isolated Xvfb/D-Bus session, using the same already verified
+Node and standalone/static/public bytes. This extra combined gate requires a fresh
+private HOME, exact fixed loopback port and child instance identity, compiled
+independent-dev identifier, query feature and distinct synthetic opt-in. It
+observes real production Next assets, the native desktop marker, sidebar,
+composer and one preseeded synthetic transcript; it checks the actual local
+session list and independent update denial, then uses the native quit command.
+No prompts are submitted, no real account or credential is loaded, and the
+isolated server uses the existing strict loopback socket guard. The receipt
+requires owned native lock release, clean process-group exit, server port release,
+temporary-state deletion and unchanged assembled bytes. Both earlier native
+smoke WebViews assert this extra observer is refused without opt-in. This tests
+a real **debug native shell connected to an externally started standalone
+server**, not the packaged server launcher, candidate production binary, signed
+installer, platform license clearance or user-data migration. The combined
+gate remains CI-dependent until that run has actually succeeded.
 The candidate evidence readback depends on the native-smoke job,
 downloads these exact same-run independent artifacts, and rejects a missing/foreign
 source or run, non-Linux platform, different architecture, inactive/absent V2

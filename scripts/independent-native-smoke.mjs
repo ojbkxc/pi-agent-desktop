@@ -134,7 +134,7 @@ export async function buildSessionPanelBundle() {
   assert.ok(bytes?.length>0&&bytes.length<=8*1024*1024,"invalid actual native panel bundle");
   return bytes;
 }
-export const expectedSessionUiReceipt={queryBeforeClick:0,queryAfterClick:1,queryAfterSecondClick:1,accepted:"1/4",pending:"3",occupied:"0/2",revision:"3",tasks:4,phase:"finished",sourcePresent:true};
+export const expectedSessionUiReceipt={queryBeforeClick:0,queryAfterClick:1,queryAfterSecondClick:1,accepted:"1/4",pending:"3",occupied:"0/2",revision:"3",tasks:4,phase:"finished",sourcePresent:true,eventCounts:["2","1","2"],queryAfterEventNavigation:1};
 export const expectedSessionUiOptout={preflightObserved:true,queries:0,buttonPresent:false};
 const uiMountScript=`
   const panelScript=document.createElement("script");
@@ -159,7 +159,18 @@ const positiveUiScript=uiMountScript+`
   selectUi("v2-session-run-probe").click();
   await new Promise(resolve=>setTimeout(resolve,100));
   const textUi=id=>selectUi(id)?.textContent?.trim();
-  const uiReceipt={queryBeforeClick,queryAfterClick,queryAfterSecondClick:observedUi.queries,
+  const queryAfterSecondClick=observedUi.queries;
+  await waitForPanel(()=>textUi("v2-session-event-count")==="2");
+  if(!selectUi("v2-session-event-page")||!selectUi("v2-session-event-previous").disabled||selectUi("v2-session-event-next").disabled)throw new Error("Native initial event page invalid");
+  const eventCounts=[textUi("v2-session-event-count")];
+  selectUi("v2-session-event-next").click();
+  await waitForPanel(()=>textUi("v2-session-event-count")==="1");
+  if(!selectUi("v2-session-event-next").disabled||selectUi("v2-session-event-previous").disabled)throw new Error("Native terminal event page invalid");
+  eventCounts.push(textUi("v2-session-event-count"));
+  selectUi("v2-session-event-previous").click();
+  await waitForPanel(()=>textUi("v2-session-event-count")==="2");
+  eventCounts.push(textUi("v2-session-event-count"));
+  const uiReceipt={queryBeforeClick,queryAfterClick,queryAfterSecondClick,eventCounts,queryAfterEventNavigation:observedUi.queries,
     accepted:textUi("v2-session-accepted"),pending:textUi("v2-session-pending"),occupied:textUi("v2-session-occupied"),
     revision:textUi("v2-session-revision"),tasks:selectUi("v2-session-task-list")?.querySelectorAll("li").length,
     phase:selectUi("v2-session-probe-status")?.dataset.phase,sourcePresent:!!selectUi("v2-session-receipt-source")};
@@ -175,6 +186,8 @@ const pageScript = `
 (async () => {
   // This is the same native invoke bridge used by @tauri-apps/api/core.
   const invoke = (command, args = {}) => window.__TAURI_INTERNALS__.invoke(command, args);
+  const combinedDenied=await invoke("report_independent_combined_workbench_probe",{serialized:"{}"});
+  if(combinedDenied.status!=="unsupported")throw new Error("Combined workbench opt-out gate failed");
   const token = await invoke("get_desktop_api_token");
   const preflight = (requestId) => invoke("preflight_independent_team_v2_probe", { requestId });
   const first = await preflight("cap-first");
@@ -277,6 +290,8 @@ const pageScript = `
 const optoutPageScript = `
 (async () => {
   const invoke = (command, args = {}) => window.__TAURI_INTERNALS__.invoke(command, args);
+  const combinedDenied=await invoke("report_independent_combined_workbench_probe",{serialized:"{}"});
+  if(combinedDenied.status!=="unsupported")throw new Error("Combined workbench opt-out gate failed");
   const token = await invoke("get_desktop_api_token");
   const capability = await invoke("preflight_independent_team_v2_probe", { requestId: "cap-no-opt-in" });
   const command = await invoke("command_independent_team_v2_probe", { serialized: ${JSON.stringify(JSON.stringify(v2Request))} });
