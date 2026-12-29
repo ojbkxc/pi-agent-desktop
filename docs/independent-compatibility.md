@@ -55,3 +55,31 @@ should consume versioned command/event scenarios with explicit expected state an
 reason, record the same fixture hash on both tracks, and never write both engines' production
 stores at once. A behavioral gate can move from partial to verified only after its independent
 implementation and corresponding tests exist and the exact revision is verified.
+
+## SDK dependency boundary
+
+The independent workbench is being separated from the upstream presentation and
+orchestration, not yet from the Pi session/model/extension engine. Keep this
+distinction measurable: the reviewed
+[direct SDK import inventory](independent-sdk-boundary.json) covers tracked
+production TypeScript under app, components, hooks, lib and the server entry
+points. The initial R20 inventory contains 148 literal package/subpath edges
+across 124 files (84 files with runtime edges; 40 type-only). This is a scoped
+source measurement, **not** a count of transitive dependencies or evidence of
+native runtime replacement.
+
+New workspace UI should use local view models, props and typed commands rather
+than importing Pi directly. Narrow the current SDK access through existing
+session and team-host application ports, then move projection/replay and
+writer-owned lifecycle operations behind the Rust boundary. Keep the current
+Pi worker adapter until model/extension/session settlement and authorization
+parity are proven; migration must never create two active writers.
+
+`node scripts/independent-sdk-boundary.mjs` prints the current inventory.
+The test compares exact reviewed edges (both additions and removals).
+Deliberately refresh the inventory and explain any dependency-boundary
+change in its review; do not add imports merely to keep the old shape.
+It detects literal imports, exports, import types, dynamic imports and common
+require forms in the stated scope, including escaped literals. It does not
+resolve arbitrary computed module names, bundler aliases or complete transitive
+graphs; those remain separate packaging and runtime checks.

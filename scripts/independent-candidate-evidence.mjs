@@ -10,6 +10,7 @@ import { verifyIndependentAttribution } from "./independent-attribution-verify.m
 import { candidateRun, sameCandidateRun } from "./independent-evidence-run.mjs";
 import { nativeInputEvidence, nativeSmokeChecks, nativeProbeFeatures } from "./independent-native-evidence.mjs";
 import { verifyIndependentWebAssets } from "./independent-web-assets.mjs";
+import { verifyIndependentNodeBinary } from "./independent-node-binary.mjs";
 import { createPreassemblyEvidence, createCommittedBlobReader } from "./independent-preassembly-evidence.mjs";
 export { candidateRun };
 
@@ -111,7 +112,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     if (process.argv.length !== 2 || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("same-run CI only");
     const root = resolve(process.env.RUNNER_TEMP, "independent-candidate-evidence");
-    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "assets|attribution|native|runtime|trace") throw new Error("invalid candidate readback layout");
+    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "assets|attribution|native|node|runtime|trace") throw new Error("invalid candidate readback layout");
     for (const [dir, name] of [["runtime", "independent-runtime-inputs.json"], ["trace", "independent-standalone-trace.json"], ["native", "independent-native-smoke-evidence.json"]]) {
       if (realpathSync(resolve(root, dir)) !== resolve(root, dir) || readdirSync(resolve(root, dir)).join("|") !== name) throw new Error("unexpected candidate receipt files");
     }
@@ -127,8 +128,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256, native: n.sha256 };
         const assets = await verifyIndependentWebAssets({directory:resolve(root,"assets"),trace:t.value,source:inventory.source,run:candidateRun()});
         if (assets.status!=="verified-actual-static-public-byte-readback") result=invalid(assets.code);
+        const nodeBinary = result.evidenceStatus==="verified-same-run-development-receipts"?await verifyIndependentNodeBinary({directory:resolve(root,"node"),runtime:r.value,source:inventory.source,run:candidateRun()}):null;
+        if(nodeBinary&&nodeBinary.status!=="verified-actual-node-binary-offline-execution")result=invalid(nodeBinary.code);
         const preassembly = result.evidenceStatus==="verified-same-run-development-receipts"?createPreassemblyEvidence({candidate:result,run:candidateRun(),attribution:a.value,runtime:r.value,trace:t.value,native:n.value,verifiedAttribution,
-          receiptSha256:result.receiptSha256,verifiedAssets:assets,readCommitted:createCommittedBlobReader(inventory.source)}):{status:"invalid",code:result.code};
+          receiptSha256:result.receiptSha256,verifiedAssets:assets,verifiedNodeBinary:nodeBinary,readCommitted:createCommittedBlobReader(inventory.source)}):{status:"invalid",code:result.code};
         if (preassembly.status !== "verified-preassembly-relationships-payload-unavailable") result = invalid(preassembly.code);
         else {
           const bytes=Buffer.from(`${JSON.stringify(preassembly,null,2)}\n`);

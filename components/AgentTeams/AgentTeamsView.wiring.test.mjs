@@ -109,9 +109,10 @@ test("#58：DispatchPanel 已挂载并传快照票标题映射（建议只展示
 test("右列桌面宽度随视口收缩，移动抽屉内检查器填满全宽", async () => {
   const view = await read("./AgentTeamsView.tsx");
   const inspector = await read("./AgentTeamsMemberInspector.tsx");
-  assert.match(view, /width: "min\(380px, 40vw\)"/, "通信列随视口收缩");
+  assert.match(view, /className="agent-teams-comm-panel"/, "通信列样式挂点");
   assert.match(inspector, /width: "var\(--agent-teams-inspector-width, min\(380px, 40vw\)\)"/, "检查器桌面保留收缩宽度并接受抽屉覆盖");
   const css=await read("../../app/native-theme.css");
+  assert.match(css,/\.agent-teams-view \.agent-teams-comm-panel\s*\{[^}]*width:\s*min\(380px, 40vw\)/s,"通信列桌面随视口收缩");
   assert.match(css,/\.agent-teams-right-dock--overlay\s*\{[^}]*--agent-teams-inspector-width:\s*100%;/s,"移动抽屉必须全宽");
   assert.doesNotMatch(view, /^\s*width: 380,\s*$/m, "不得再死钉 380");
   assert.doesNotMatch(inspector, /^\s*width: 380,\s*$/m, "不得再死钉 380");
@@ -235,8 +236,10 @@ test("T8 窄屏：右栏以 data-layout 标出抽屉形态（几何交样式层�
   assert.match(source, /const isMobile = useIsMobile\(\);/);
   assert.match(source, /agent-teams-right-dock--overlay/);
   assert.match(source, /data-layout=\{isMobile \? \(dockOpen \? "drawer" : "rail"\) : "side"\}/);
-  assert.match(source, /width: "min\(380px, 40vw\)"/);
-  assert.match(source, /width: "100%"/, "窄屏分支整宽");
+  assert.match(source, /className="agent-teams-comm-panel"/);
+  const css=await read("../../app/native-theme.css");
+  assert.match(css,/\.agent-teams-view \.agent-teams-comm-panel\s*\{[^}]*width:\s*min\(380px, 40vw\)/s);
+  assert.match(css,/\.agent-teams-view \.agent-teams-comm-panel\s*\{[^}]*width:\s*100%/s,"窄屏分支整宽");
 });
 
 test("T8：编队带活动消息来自飞线 head（不再是队列下标）", async () => {

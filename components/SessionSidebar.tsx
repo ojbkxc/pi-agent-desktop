@@ -2,7 +2,9 @@
 
 import { PRODUCT_NAME } from "@/lib/branding";
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { SidebarNavigationFrame, SidebarNavigationViewport } from "./SidebarNavigationFrame";
 import { SidebarStartActions } from "./SidebarStartActions";
+import { SidebarSectionAction } from "./SidebarSectionAction";
 import { SidebarSectionHeading } from "./SidebarSectionHeading";
 import { SidebarSearchControls } from "./SidebarSearchControls";
 import { handleSidebarTreeKeyDown } from "@/lib/sidebar-navigation";
@@ -2239,28 +2241,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   };
 
   return (
-    <div className="session-sidebar" style={{ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0, height: "100%", overflow: "hidden" }}>
-      {/* Header */}
-      <div
-        className={`session-sidebar-header${desktopPlatform === "macos" ? " session-sidebar-header--mac-inset" : ""}`}
-        data-tauri-drag-region={desktopPlatform ? "deep" : undefined}
-        {...windowDrag}
-        style={{
-          padding: "12px 10px 10px",
-          borderBottom: "var(--hairline) solid var(--border)",
-          flexShrink: 0,
-        }}
-      >
-        {/* Window-chrome controls row: right-aligned (theme + collapse). On
-            macOS the native traffic lights share the row's 48px centre line. */}
-        {headerControls && (
-          <div className="sidebar-controls-row">
-            {headerControls}
-          </div>
-        )}
-
-        {/* Conversation first; project execution is a separate explicit action.
-            Keep the selected checkout (including a worktree) for project tasks. */}
+    <SidebarNavigationFrame
+      desktopPlatform={desktopPlatform}
+      onWindowMouseDown={windowDrag.onMouseDown}
+      headerControls={headerControls}
+      startActions={
+        // Keep the chosen checkout (including a worktree) for project tasks.
         <SidebarStartActions
           chatCwd={chatWorkspaceCwd}
           project={selectedCwd && !selectedCwdIsChat && !archivedProjectRoots.has(projectRootFor(selectedCwd) ?? selectedCwd)
@@ -2271,13 +2257,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             : null}
           onCreate={handleNewSession}
         />
-      </div>
-      <SidebarSearchControls
-        query={sessionQuery}
-        contentSearch={contentSearch}
-        onChange={setSessionQuery}
-        onContentSearchChange={setContentSearch}
-      />
+      }
+      search={
+        <SidebarSearchControls
+          query={sessionQuery}
+          contentSearch={contentSearch}
+          onChange={setSessionQuery}
+          onContentSearchChange={setContentSearch}
+        />
+      }
+    >
+      <SidebarNavigationViewport>
       {/* Chats sit beside Projects: the same session model and event stream,
           but a model-only workspace that never enters project grouping. */}
       <SessionSearch
@@ -2426,35 +2416,21 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             )}
           </SidebarSectionHeading>
           <div className="sidebar-project-tree-tools">
-            <button
+            <SidebarSectionAction
               ref={chatsMenuButtonRef}
-              type="button"
+              kind="menu"
               className={`sidebar-project-tree-menu${chatsMenuOpen ? " is-open" : ""}`}
-              title={t("sidebar.chatsMenu")}
-              aria-label={t("sidebar.chatsMenu")}
-              aria-haspopup="menu"
-              aria-expanded={chatsMenuOpen}
+              label={t("sidebar.chatsMenu")}
+              expanded={chatsMenuOpen}
               onClick={toggleChatsMenu}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.6" />
-                <circle cx="12" cy="12" r="1.6" />
-                <circle cx="19" cy="12" r="1.6" />
-              </svg>
-            </button>
-            <button
-              type="button"
+            />
+            <SidebarSectionAction
+              kind="add"
               className="sidebar-project-tree-add"
               onClick={() => handleNewSession(chatWorkspaceCwd ?? undefined, "chat")}
               disabled={!chatWorkspaceCwd}
-              title={t("sidebar.newChatTitle")}
-              aria-label={t("sidebar.newChatTitle")}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
+              label={t("sidebar.newChatTitle")}
+            />
           </div>
         </div>
         {!chatsFolded && (
@@ -2511,34 +2487,20 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
             <span className="sidebar-project-tree-count">({activeProjects.length})</span>
           </SidebarSectionHeading>
           <div className="sidebar-project-tree-tools">
-            <button
+            <SidebarSectionAction
               ref={projectViewMenuButtonRef}
-              type="button"
+              kind="menu"
               className={`sidebar-project-tree-menu${projectViewMenuOpen ? " is-open" : ""}`}
-              title={t("sidebar.projectViewMenu")}
-              aria-label={t("sidebar.projectViewMenu")}
-              aria-haspopup="menu"
-              aria-expanded={projectViewMenuOpen}
+              label={t("sidebar.projectViewMenu")}
+              expanded={projectViewMenuOpen}
               onClick={toggleProjectViewMenu}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.6" />
-                <circle cx="12" cy="12" r="1.6" />
-                <circle cx="19" cy="12" r="1.6" />
-              </svg>
-            </button>
-            <button
-              type="button"
+            />
+            <SidebarSectionAction
+              kind="add"
               className="sidebar-project-tree-add"
               onClick={() => void handleAddProject()}
-              title={t("sidebar.addProject")}
-              aria-label={t("sidebar.addProject")}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
+              label={t("sidebar.addProject")}
+            />
           </div>
         </div>
         {!projectsSectionFolded && (activeProjects.length === 0 && !(trimmedSessionQuery && archivedProjects.length > 0) ? (
@@ -2598,6 +2560,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         )}
       </div>
       </SessionSearch>
+      </SidebarNavigationViewport>
       {(onOpenTasks || onOpenMarket || onOpenTeams || onOpenScheduled || onOpenAutofix || onOpenCampaigns || onOpenArtifacts) && (
         <WorkspaceSidebarGroup
           activeLabel={tasksOpen ? t("sidebar.tasks")
@@ -2778,7 +2741,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           />
         </ProjectPickerModal>
       )}
-    </div>
+    </SidebarNavigationFrame>
   );
 }
 

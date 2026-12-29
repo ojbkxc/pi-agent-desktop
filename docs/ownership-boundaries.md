@@ -125,6 +125,18 @@ interaction design, so `AppShell.tsx` stays a permanent review point rather than
 something to fix. The same will be true of any file where the fork's design genuinely
 diverges from upstream's.
 
+The independent conversation workbench now has a fork-owned
+`components/ConversationWorkspaceFrame.tsx` boundary. It owns viewport and
+safe-area geometry, the full-height navigation rail, the reading column and
+covering-page/terminal-dock placement, and the split/modal tool pane. AppShell
+continues to own session, project, permission, keyboard, persistence and
+resize state and supplies the actual feature slots and refs. A frame change
+must not replace these mounted surfaces or introduce an alternate controller.
+The historical CSS hooks remain intact while the independent UI can evolve
+behind this boundary. The extraction guard rejects silent reintroduction of
+a second geometry tree into AppShell. AppShell stays high risk due to its
+remaining feature wiring and upstream merge surface.
+
 ## The failure mode this guards against
 
 `git merge` conflicts are the *safe* outcome — the sync workflow runs under

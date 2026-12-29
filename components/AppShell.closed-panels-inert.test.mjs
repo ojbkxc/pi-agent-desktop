@@ -4,12 +4,13 @@ import test from "node:test";
 
 // This checkout is CRLF; normalize so the multi-line anchors below match.
 const shell = (await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const frame = (await readFile(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const theme = (await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
 function openingTag(id) {
-  const start = shell.indexOf(`id="${id}"`);
+  const start = frame.indexOf(`id="${id}"`);
   assert.ok(start > 0, `#${id} not found`);
-  return shell.slice(start, shell.indexOf(">\n", start));
+  return frame.slice(start, frame.indexOf(">\n", start));
 }
 
 // Closed, both side panels are only slid off-screen or squeezed to 0px. Without
@@ -24,9 +25,11 @@ test("the closed right panel is inert", () => {
 
 test("workspace overlays remove obscured conversation and sidebar controls from the focus tree", () => {
   assert.match(shell, /rightPanelOverlay = rightPanelOpen && \(compactWorkspace \|\| rightPanelFullWidth\)/);
-  assert.match(shell, /className="app-main-column" inert=\{rightPanelOverlay\}/);
+  assert.match(frame, /className="app-main-column" inert=\{rightPanelOverlay\}/);
   assert.match(openingTag("file-panel"), /role=\{rightPanelOverlay \? "dialog" : undefined\}/);
   assert.match(openingTag("file-panel"), /aria-modal=\{rightPanelOverlay \|\| undefined\}/);
+  assert.match(shell, /rightPanelOverlay=\{rightPanelOverlay\}/);
+  assert.match(shell, /rightPanelRef=\{setRightPanelRef\}/);
   assert.match(shell, /useWorkspaceOverlayFocus\(handleRightPanelClose, rightPanelOverlay, rightPanelOpen, isMobile\)/);
   assert.match(shell, /workspaceOverlayRef\.current = node/);
   assert.match(shell, /className="file-workbench-icon-button right-panel-close-button"\s+data-autofocus/);

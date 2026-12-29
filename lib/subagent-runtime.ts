@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionLike } from "./pi-types";
 import { withWindowsBashFallback } from "./windows-bash-fallback";
+import { createScheduledCachePolicy, type ScheduledCachePolicy } from "./team-engine/scheduledCachePolicy";
 import {
   subagentNotificationText,
   subagentToolDetails,
@@ -82,7 +83,7 @@ export interface SubagentRuntimeDependencies {
   getSession(sessionId: string): HostSession | undefined;
   registerSession(
     inner: AgentSessionLike,
-    options?: { exactSystemPrompt?: () => string; chatOnly?: boolean; mcpHost?: SubagentMcpHost },
+    options?: { exactSystemPrompt?: () => string; chatOnly?: boolean; mcpHost?: SubagentMcpHost; scheduledCachePolicy?: ScheduledCachePolicy },
   ): HostSession | void;
   /** `parentModelRuntime`: a child's, so it reopens on the runtime it was spawned on. */
   reopenSession(sessionId: string, sessionFile: string, options?: { parentModelRuntime?: ModelRuntime }): Promise<HostSession>;
@@ -825,9 +826,10 @@ export function createSubagentController(
       const baseSettingsManager = SettingsManager.create(childCwd, agentDir, { projectTrusted });
       // 成员会话与普通会话同规则（见 lib/rpc-manager.ts）：Windows 上 Git 不在
       // %ProgramFiles% 时补 shellPath，否则成员的 bash 工具同样报 "No bash shell found"。
-      const settingsManager = compactionEnabled
+      const scheduledCachePolicy = createScheduledCachePolicy(compactionEnabled
         ? createCompactionSettingsManager(withWindowsBashFallback(baseSettingsManager))
-        : withWindowsBashFallback(baseSettingsManager);
+        : withWindowsBashFallback(baseSettingsManager));
+      const settingsManager = scheduledCachePolicy.settingsManager;
       const services = await createAgentSessionServices({
         cwd: childCwd,
         agentDir,
@@ -961,6 +963,7 @@ export function createSubagentController(
       persistChildSession(sessionManager);
       skillsBinding.setActiveToolsGetter(() => inner.getActiveToolNames());
       const childSession = dependencies.registerSession(inner, {
+        scheduledCachePolicy,
         ...(skillsBinding.getExactSystemPrompt !== undefined
           ? { exactSystemPrompt: skillsBinding.getExactSystemPrompt }
           : {}),

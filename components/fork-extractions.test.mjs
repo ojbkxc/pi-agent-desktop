@@ -74,6 +74,15 @@ const EXTRACTIONS = [
     requiredInOrigin: ["ProjectPicker"],
   },
   {
+    name: "conversation workspace frame",
+    origin: "components/AppShell.tsx",
+    movedTo: ["components/ConversationWorkspaceFrame.tsx"],
+    movedDefinitions: ["ConversationWorkspaceFrame"],
+    absentFromOrigin: ['id="session-sidebar"', 'id="file-panel"', 'className="app-main-column"', 'className="center-content"'],
+    requiredInOrigin: ["<ConversationWorkspaceFrame", "navigation={sidebarContent}", "conversation={<", "toolPanel={<", "appOverlays={<"],
+    presentInTargets: ['data-workspace-region="navigation"', 'data-workspace-region="conversation"', 'data-workspace-region="tools"'],
+  },
+  {
     name: "AppShell window chrome",
     origin: "components/AppShell.tsx",
     // Desktop-only UI belongs in components/desktop/, so upstream layout files

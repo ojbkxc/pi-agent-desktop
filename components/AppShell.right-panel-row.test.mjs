@@ -1,92 +1,83 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import ts from "typescript";
 
-// The checkout may use CRLF (Windows); normalize so the exact multiline
-// probes below match regardless of line endings.
-const source = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const read = file => readFileSync(new URL(file, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const source = read("./AppShell.tsx");
+const frameSource = read("./ConversationWorkspaceFrame.tsx");
+const css = read("../app/native-theme.css");
+const ast = ts.createSourceFile("ConversationWorkspaceFrame.tsx", frameSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const elements = [];
+function visit(node) {
+  if (ts.isJsxElement(node)) elements.push(node);
+  ts.forEachChild(node, visit);
+}
+visit(ast);
+function elementByAttribute(name, value) {
+  const matches = elements.filter(element => element.openingElement.attributes.properties.some(prop =>
+    ts.isJsxAttribute(prop) && prop.name.getText(ast) === name &&
+    (value === undefined || (prop.initializer && ts.isStringLiteral(prop.initializer) && prop.initializer.text === value))));
+  assert.equal(matches.length, 1, `${name} ${value ?? ""} must identify one frame element`);
+  return matches[0];
+}
+function childSlot(element, name) {
+  return element.children.find(child => ts.isJsxExpression(child) && child.expression?.getText(ast) === name);
+}
+const root = elementByAttribute("data-workspace-frame");
+const row = elementByAttribute("data-workspace-row");
+const sidebar = elementByAttribute("id", "session-sidebar");
+const main = elementByAttribute("className", "app-main-column");
+const center = elementByAttribute("data-workspace-region", "center");
+const content = elementByAttribute("className", "center-content");
+const conversation = elementByAttribute("data-workspace-region", "conversation");
+const tools = elementByAttribute("id", "file-panel");
 
-/**
- * Layout sentinels.
- *
- * The first two guard upstream segment D regressions (0e36743):
- *
- * 1. The "Center: chat" column closed right after the topbar, turning the
- *    chat wrapper into a second flex:1 ROW child: the viewport split 50/50
- *    between an empty topbar column and the chat (the "huge blank middle").
- * 2. The right-panel toggle/backdrop/resizer/panel block sat AFTER the row
- *    close, i.e. as flex-COLUMN children of .app-shell: the closed panel's
- *    content height still stole vertical space from the chat row.
- *
- * The third pins the 2026-09 full-height sidebar restructure: the sidebar is
- * a direct child of the outer row and the topbar moved into the main column
- * that follows it, so the topbar starts at the center column and the sidebar
- * runs the full window height (no blank strip above the sidebar).
- *
- * The fourth pins the right panel as a full-height embedded pane: it remains
- * a sibling of the main column, while hairline chrome and a shared header
- * surface tie it back into the shell.
- */
-test("chat wrapper stays inside the center column (no 50/50 topbar split)", () => {
-  // The column must NOT close between the topbar and the chat content block:
-  // the early close looked like `</div>` directly between the mobile trust
-  // warning and the Chat content comment.
-  assert.doesNotMatch(
-    source,
-    /renderProjectTrustWarning\(true\)\}\n\s*<\/div>\n\s*\{\/\* Chat content \*\//,
-    "column closed before the chat wrapper — chat would split 50/50 with the topbar column",
-  );
+test("navigation and tools remain full-height siblings of the main column", () => {
+  assert.equal(row.parent, root);
+  for (const node of [sidebar, main, tools]) assert.equal(node.parent, row);
+  assert.ok(row.children.indexOf(sidebar) < row.children.indexOf(main));
+  assert.ok(row.children.indexOf(main) < row.children.indexOf(tools));
+  assert.ok(childSlot(root, "notice"));
+  assert.ok(childSlot(root, "appOverlays"));
+  assert.ok(root.children.indexOf(childSlot(root, "notice")) < root.children.indexOf(row));
+  assert.ok(root.children.indexOf(row) < root.children.indexOf(childSlot(root, "appOverlays")));
 });
 
-test("right panel block is a row child (row closes after the panel, not before)", () => {
-  const rowOpen = source.indexOf('display: "flex", flex: 1, minHeight: 0, overflow: "hidden"');
-  assert.ok(rowOpen !== -1, "row container not found");
-  const panelIdx = source.indexOf("right-panel-container");
-  assert.ok(panelIdx > rowOpen, "right panel JSX must come after the row opens");
+test("chat wrapper remains within the main column below its header (no 50/50 split)", () => {
+  const header = childSlot(main, "header");
+  const innerRow = center.parent;
+  assert.ok(header);
+  assert.equal(innerRow.parent, main);
+  assert.ok(main.children.indexOf(header) < main.children.indexOf(innerRow));
+  assert.equal(content.parent, center);
+  assert.equal(conversation.parent, content);
+  assert.ok(childSlot(conversation, "conversation"));
+  assert.ok(childSlot(content, "coveringPage"));
+  assert.ok(content.children.indexOf(conversation) < content.children.indexOf(childSlot(content, "coveringPage")));
+  assert.ok(center.children.indexOf(content) < center.children.indexOf(childSlot(center, "terminalDock")));
 });
 
-test("topbar sits in the main column after the sidebar (sidebar runs full height)", () => {
-  const sidebarHandle = source.indexOf('data-resize-handle="sidebar"');
-  assert.ok(sidebarHandle !== -1, "sidebar resize handle not found");
-  const topbar = source.indexOf("Top bar with sidebar toggle");
-  assert.ok(topbar > sidebarHandle, "topbar must render after the sidebar, inside the main column");
-
-  // The tail must close panel → outer row → shell in direct succession; more
-  // closes means the panel slid back under the topbar inside the main column.
-  const panelIdx = source.indexOf("right-panel-container");
-  const tail = source.slice(panelIdx);
-  const nesting = tail.indexOf("          )}\n      </div>\n      </div>\n    </div>\n    {settingsSection");
-  assert.ok(nesting !== -1, "panel close must be followed by outer row, then shell close");
-});
-
-test("the topbar is not pushed right by the sidebar's width", () => {
-  // The sidebar is a full-height sibling of the main column, so the topbar
-  // already starts after it; padding it by the sidebar width doubled the gap.
-  const topbar = source.slice(source.indexOf("Top bar with sidebar toggle"), source.indexOf("{/* Center: chat */}"));
-  assert.ok(topbar.length > 0, "topbar markers not found");
-  assert.doesNotMatch(topbar, /paddingLeft:\s*sidebarResizer\.width/);
+test("the controller passes the actual features and refs without duplicating layout", () => {
+  assert.match(source, /<ConversationWorkspaceFrame\b/);
+  assert.match(source, /navigation=\{sidebarContent\}/);
+  assert.match(source, /header=\{\s*<div[\s\S]*?ref=\{topBarRef\}/);
+  assert.match(source, /conversation=\{<>[\s\S]*?<ChatWindow/);
+  assert.match(source, /coveringPage=\{<>[\s\S]*?<AgentTeamsView/);
+  assert.match(source, /toolPanel=\{<>[\s\S]*?<TabBar[\s\S]*?<FileViewer/);
+  assert.match(source, /terminalDock=\{\s*<TerminalDock/);
+  assert.match(source, /centerColumnRef=\{centerColumnRef\}/);
+  assert.match(source, /rightPanelRef=\{setRightPanelRef\}/);
+  assert.match(source, /sidebarRef=\{sidebarResizer.panelRef\}/);
   assert.doesNotMatch(source, /paddingLeft:\s*sidebarResizer\.width/);
+  assert.doesNotMatch(source, /id="(?:session-sidebar|file-panel)"/);
+  assert.doesNotMatch(frameSource, /paddingLeft:\s*(?:sidebarResizer|sidebarResize)\.width/);
+  assert.doesNotMatch(frameSource, /\b(?:useState|useEffect|fetch|localStorage)\s*\(/,
+    "presentation must not take over business or persistence state");
 });
 
-test("file panel stays a full-height embedded pane", () => {
-  const mainColumn = source.indexOf('className="app-main-column"');
-  const center = source.indexOf("{/* Center: chat */}");
-  const panelIdx = source.indexOf("right-panel-container");
-  assert.ok(mainColumn !== -1 && center > mainColumn && panelIdx > center, "layout markers not found in order");
-  // Between the center column and the panel, the inner row and the main
-  // column must both close; otherwise the topbar spans the panel again.
-  const between = source.slice(center, panelIdx);
-  assert.match(
-    between,
-    /\n      <\/div>\n        <\/div>\n      <\/div>\n\n      \{\/\* Mobile keeps this fixed toggle/,
-    "center column, inner row and main column must close before the panel block",
-  );
-  assert.match(
-    source,
-    /borderLeft: "var\(--hairline\) solid var\(--separator\)"/,
-    "the embedded pane must keep a neutral fallback edge for full-width mode",
-  );
-  const css = readFileSync(new URL("../app/native-theme.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+test("file panel keeps the existing embedded pane surface and neutral fallback edge", () => {
+  assert.match(tools.getText(ast), /borderLeft: "var\(--hairline\) solid var\(--separator\)"/);
   assert.match(css, /Right panel as an embedded workbench/);
   assert.match(css, /\.right-panel-container:not\(\.right-panel-full-width\) \{\s*\n\s*border-left: var\(--hairline\) solid var\(--separator\) !important;/);
 });

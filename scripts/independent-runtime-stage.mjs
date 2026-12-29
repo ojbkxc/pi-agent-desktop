@@ -13,6 +13,7 @@ import { externalPackageSpecifiers, stageCompletePackage, stageResolvedClosure }
 import { SDK_BUNDLE_KEEP, SDK_BUNDLE_ENTRY, switchSdkToBundle } from "./sdk-bundle.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { auditBundledRuntime } from "./independent-license-audit.mjs";
+import { stageIndependentNodeBinary } from "./independent-node-binary.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -224,6 +225,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (JSON.stringify(result) !== JSON.stringify(replica)) throw new Error("runtime input staging not reproducible");
       const output = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, "independent-runtime-inputs.json") : join(parent, "runtime-inputs.json");
       const receipt = { ...result, candidateRun: candidateRun(), reproductionStatus: "verified-two-source-stages" };
+      if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
+        receipt.nodeBinaryPayload=await stageIndependentNodeBinary({stagedRoot:join(parent,"candidate"),destination:join(process.env.RUNNER_TEMP,"independent-node-binary-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun});
+      }
       const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
       await writeFile(output, receiptBytes, { flag: "wx" });
       console.log(JSON.stringify({ scope: result.scope, files: result.files.length, bytes: result.bytes, packages: result.packages.length,

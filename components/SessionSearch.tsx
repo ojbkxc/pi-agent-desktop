@@ -48,13 +48,13 @@ export function SessionSearch({ open, query, children, selectedSessionId, onSele
 
   return !open || !search ? children : (
     <div className="sidebar-content-search-results min-h-20 flex-1 overflow-y-auto">
-      <div role="status" className="px-3 py-2 text-xs text-text-muted">
+      <div role="status" className="sidebar-content-search-status">
         {failed ? t("sidebar.sessionSearchFailed") : !response ? t("sidebar.sessionSearching")
           : response.results.length === 0 ? t("sidebar.sessionSearchEmpty")
           : t("sidebar.sessionSearchCount", { count: response.results.length })}
       </div>
       {response?.truncated && (
-        <div role="status" className="px-3 pb-2 text-xs text-text-muted">{t("sidebar.sessionSearchPartial")}</div>
+        <div role="status" className="sidebar-content-search-status is-partial">{t("sidebar.sessionSearchPartial")}</div>
       )}
       {response?.results.map(({ session, entryId, blockIndex, before, match, after, projectName }) => (
         <button
@@ -64,25 +64,25 @@ export function SessionSearch({ open, query, children, selectedSessionId, onSele
           onKeyDown={handleSidebarSearchResultKey}
           onClick={() => onSelectSession(session, entryId, blockIndex)}
           aria-current={session.id === selectedSessionId ? "true" : undefined}
-          className={`block w-full cursor-pointer border-b border-border px-3 py-2 text-left hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent ${session.id === selectedSessionId ? "bg-bg-selected" : ""}`}
+          className="sidebar-content-search-result"
         >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate text-xs font-medium text-text">{session.name || session.firstMessage}</span>
+          <span className="sidebar-content-search-title-row">
+            <span className="sidebar-content-search-title">{session.name || session.firstMessage}</span>
             {archivedSessionIds?.has(session.id) && (
-              <span className="shrink-0 rounded-[4px] border border-border px-1 text-[10px] leading-[14px] text-text-dim">{t("sidebar.archived")}</span>
+              <span className="sidebar-content-search-archived">{t("sidebar.archived")}</span>
             )}
           </span>
-          <span className="mt-1 flex min-w-0 gap-2 text-[10px] text-text-dim">
+          <span className="sidebar-content-search-meta">
             <span
-              className="min-w-0 flex-1 truncate"
+              className="sidebar-content-search-location"
               title={session.workspaceKind === "chat" ? t("sidebar.chats") : session.cwd}
             >
               {session.workspaceKind === "chat" ? t("sidebar.chats") : projectName ?? session.cwd}
             </span>
-            <span className="shrink-0">{formatRelativeTime(session.modified, locale)}</span>
+            <span className="sidebar-content-search-time">{formatRelativeTime(session.modified, locale)}</span>
           </span>
-          <span className="mt-1 block text-xs leading-relaxed wrap-anywhere text-text-muted">
-            {before}<mark className="rounded-sm bg-accent/20 text-text">{match}</mark>{after}
+          <span className="sidebar-content-search-excerpt">
+            {before}<mark className="sidebar-content-search-match">{match}</mark>{after}
           </span>
         </button>
       ))}

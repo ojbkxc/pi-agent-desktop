@@ -140,13 +140,18 @@ test("attribution artifact readback is a separate read-only job with pinned down
 });
 
 
-test("runtime input gate uses public locked packages and publishes only inventory, not runtime files", () => {
+test("runtime input gate uses public locked packages and publishes inventory plus exact Node executable bytes", () => {
   const { config } = workflow("independent-checks");
   const job = config.jobs["runtime-input-evidence"];
   assert.deepEqual(commandList(job), ["npm ci --ignore-scripts", "node scripts/independent-runtime-stage.mjs"]);
   const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with;
   assert.equal(artifact.name, "independent-runtime-input-evidence");
   assert.match(artifact.path, /independent-runtime-inputs\.json$/);
+  const payload=job.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@"))[1].with;
+  assert.equal(payload.name,"independent-node-binary-payload");
+  assert.match(payload.path,/independent-node-binary-payload\/$/);
+  assert.equal(payload["if-no-files-found"],"error");
+  assert.equal(payload["retention-days"],7);
 });
 
 
@@ -170,7 +175,7 @@ test("candidate readback binds only same-run independent artifacts with required
   const job = config.jobs["candidate-evidence-readback"];
   assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
   const manifest=job.steps.find(step=>step.uses?.startsWith("actions/upload-artifact@")).with;

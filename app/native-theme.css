@@ -18144,3 +18144,344 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .team-plan-dialog .team-plan-decision-footer button { min-height: 44px; }
   .team-plan-dialog .team-plan-discard-actions > button { flex: 1 1 110px; }
 }
+
+/* Conversation navigation frame: shared desktop/drawer layout; independent
+   from the session/project controller and window chrome actions. */
+.sidebar-navigation-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.sidebar-navigation-frame > .session-sidebar-header {
+  flex: none;
+}
+
+.sidebar-navigation-viewport {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sidebar-navigation-viewport > .sidebar-content-search-results {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+/* On short windows/phone landscape the tool list must not squeeze the entire
+   conversation navigation out of view. The existing workspace list scrolls
+   within its own disclosure; the title/search controls stay reachable. */
+@media (max-height: 540px) {
+  .sidebar-navigation-frame > .sidebar-workspace-group .sidebar-workspace-list {
+    max-height: min(25dvh, 140px);
+  }
+}
+
+/* Mark the current conversation position even when the pointer is away. */
+.conversation-navigator-tick.is-active {
+  width: 18px;
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+}
+
+/* Message-search results share the conversation row palette and compact
+   hierarchy instead of a separate edge-to-edge table. */
+.sidebar-content-search-results {
+  padding: 0 8px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.sidebar-content-search-status {
+  padding: 8px 8px 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+
+.sidebar-content-search-status.is-partial { color: var(--text-dim); }
+
+.sidebar-content-search-result {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  margin: 2px 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+.sidebar-content-search-result:hover { background: var(--bg-hover); }
+.sidebar-content-search-result[aria-current="true"] { background: var(--bg-selected); }
+.sidebar-content-search-result:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.sidebar-content-search-title-row,
+.sidebar-content-search-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.sidebar-content-search-title,
+.sidebar-content-search-location {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sidebar-content-search-title {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+.sidebar-content-search-meta {
+  margin-top: 4px;
+  color: var(--text-dim);
+  font-size: var(--fs-caption);
+}
+.sidebar-content-search-time,
+.sidebar-content-search-archived { flex: none; }
+.sidebar-content-search-archived {
+  padding-inline: 4px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: var(--fs-micro);
+}
+.sidebar-content-search-excerpt {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.sidebar-content-search-match {
+  border-radius: 2px;
+  padding-inline: 1px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+/* R20 team workspace: persistent section navigation, grouped reading surfaces
+   and a reusable context dock. No section is unmounted by navigation. */
+.agent-teams-view .agent-teams-workbench-row {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.agent-teams-view .agent-teams-shell {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding-block-start: 0;
+  gap: 22px;
+  scrollbar-width: thin;
+}
+.agent-teams-view .agent-teams-header {
+  padding-block-start: 28px;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.agent-teams-workspace-nav {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: var(--z-sticky);
+  flex: none;
+  min-width: 0;
+  margin-inline: -8px;
+  padding: 6px 8px;
+  background: var(--bg);
+  border-bottom: var(--hairline) solid var(--border);
+}
+.agent-teams-workspace-nav-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  padding: 2px;
+}
+.agent-teams-workspace-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-lg);
+  white-space: nowrap;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.agent-teams-workspace-link:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.agent-teams-workspace-link[aria-current="location"],
+.agent-teams-workspace-link[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--bg-selected);
+  border-color: var(--border);
+  font-weight: var(--fw-semibold);
+}
+.agent-teams-workspace-link:focus-visible,
+.agent-teams-comm-rail:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.agent-teams-workspace-link:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+.agent-teams-workspace-nav-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  min-height: 20px;
+  padding-inline: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+.agent-teams-workspace-link--communication {
+  margin-inline-start: auto;
+  border-color: var(--border);
+}
+.agent-teams-workspace-link--communication svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.agent-teams-workspace-section {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  gap: 12px;
+  scroll-margin-top: 68px;
+}
+.agent-teams-workspace-section:focus-visible { outline: none; }
+.agent-teams-workspace-section:focus-visible > .agent-teams-section-title,
+.agent-teams-workspace-section:focus-visible > .agent-teams-overview {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.agent-teams-workspace-section + .agent-teams-workspace-section {
+  border-top: var(--hairline) solid var(--border);
+  padding-top: 20px;
+}
+.agent-teams-workspace-section > .agent-teams-section-title {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-body);
+}
+.agent-teams-workspace-section .agent-teams-admin-group {
+  margin-top: 0;
+}
+.agent-teams-view .agent-teams-right-dock {
+  display: flex;
+  flex: none;
+  min-height: 0;
+}
+.agent-teams-view .agent-teams-comm-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(380px, 40vw);
+  flex: none;
+  min-height: 0;
+  height: 100%;
+  border-inline-start: var(--hairline) solid var(--border);
+  background: var(--bg-panel);
+}
+.agent-teams-view .agent-teams-comm-panel[hidden] {
+  display: none;
+}
+.agent-teams-view .agent-teams-comm-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: var(--hairline) solid var(--border);
+}
+.agent-teams-view .agent-teams-comm-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.agent-teams-view .agent-teams-comm-rail {
+  width: 52px;
+  flex: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border: 0;
+  border-inline-start: var(--hairline) solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text);
+  cursor: pointer;
+}
+.agent-teams-view .agent-teams-comm-rail:hover {
+  background: var(--bg-hover);
+}
+.agent-teams-comm-rail-arrow {
+  font-size: var(--fs-body);
+  color: var(--text-dim);
+}
+.agent-teams-comm-rail-title {
+  writing-mode: vertical-rl;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  color: var(--text-muted);
+}
+.agent-teams-comm-rail-count {
+  padding: 1px 6px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-hover);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+@media (max-width: 640px) {
+  .agent-teams-view .agent-teams-shell {
+    padding-inline: 12px;
+    gap: 16px;
+  }
+  .agent-teams-view .agent-teams-header { padding-block-start: 20px; }
+  .agent-teams-workspace-nav { margin-inline: -4px; padding-inline: 4px; }
+  .agent-teams-workspace-link { min-height: 44px; padding-inline: 11px; }
+  .agent-teams-workspace-section + .agent-teams-workspace-section { padding-top: 16px; }
+  .agent-teams-view .agent-teams-comm-panel { width: 100%; border-inline-start: 0; }
+  .agent-teams-view .agent-teams-comm-rail { width: 44px; }
+  .agent-teams-view .agent-teams-comm-header > button { min-height: 44px; min-width: 44px; }
+}

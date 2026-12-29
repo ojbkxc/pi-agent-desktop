@@ -8,6 +8,7 @@ import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
 import { selectProjectDirectoryNative } from "./ProjectPicker";
+import { ConversationWorkspaceFrame } from "./ConversationWorkspaceFrame";
 import { SessionSidebar } from "./SessionSidebar";
 import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
@@ -2560,30 +2561,26 @@ export function AppShell() {
           display: none !important;
         }
       }
-      @media (max-width: 640px) {
-        .sidebar-overlay-backdrop.sidebar-mobile-pending {
-          opacity: 0 !important;
-          pointer-events: none !important;
-        }
-        .sidebar-container.sidebar-mobile-pending.sidebar-open {
-          transform: translateX(calc(-100% - env(safe-area-inset-left)));
-          box-shadow: none;
-        }
-      }
     `}</style>
-    <div
-      className="app-shell"
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        width: "100%",
-        height: "var(--app-viewport-height, 100dvh)",
-        paddingLeft: "env(safe-area-inset-left)",
-        paddingRight: "env(safe-area-inset-right)",
-        overflow: "hidden",
-        background: "var(--bg)",
-      } as React.CSSProperties}
-    >
+    <ConversationWorkspaceFrame
+      isMobile={isMobile}
+      sidebarOpen={sidebarOpen}
+      mobileSidebarReady={mobileSidebarReady}
+      rightPanelOpen={rightPanelOpen}
+      rightPanelFullWidth={rightPanelFullWidth}
+      rightPanelOverlay={rightPanelOverlay}
+      pageOpen={pageOpen}
+      sidebarRef={sidebarResizer.panelRef}
+      centerColumnRef={centerColumnRef}
+      rightPanelRef={setRightPanelRef}
+      sidebarResize={sidebarResizer}
+      rightPanelResize={rightPanelResizer}
+      sidebarResizeTitle={`${translate("layout.resizeSidebar")}: ${translate("layout.resizeHint")}`}
+      rightPanelResizeTitle={`${translate("layout.resizeFilePanel")}: ${translate("layout.resizeHint")} · ${translate("files.closePanelHint")}`}
+      panelDialogLabel={translate("workspace.panelDialog")}
+      onSidebarClose={() => setSidebarOpen(false)}
+      onRightPanelClose={handleRightPanelClose}
+      notice={<>
       {connectionState === "offline" && (
         <div
           role="alert"
@@ -2621,59 +2618,9 @@ export function AppShell() {
           </button>
         </div>
       )}
-      <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-      {/* Mobile overlay backdrop */}
-      <div
-        className={`sidebar-overlay-backdrop${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
-        onClick={() => setSidebarOpen(false)}
-        style={{
-          position: "fixed",
-          inset: 0,
-          zIndex: 199,
-          background: "rgba(0,0,0,0.4)",
-          opacity: sidebarOpen ? 1 : 0,
-          pointerEvents: sidebarOpen ? "auto" : "none",
-          transition: "opacity 0.25s var(--ease-native)",
-        }}
-      />
-
-      {/* Left sidebar */}
-      <div
-        ref={sidebarResizer.panelRef}
-        id="session-sidebar"
-        className={`app-sidebar sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
-        // 关闭的侧栏只是滑出画布（手机）或压到 0px（桌面）：不加 inert 时它的行仍在
-        // Tab 序里并被读屏念出。手机在 mobile-pending 期间同样隐藏。
-        inert={rightPanelOverlay || !sidebarOpen || (isMobile && !mobileSidebarReady)}
-        style={{
-          "--sidebar-width": `${sidebarResizer.width}px`,
-          background: "var(--bg-panel)",
-          borderRight: "var(--hairline) solid var(--border)",
-          display: "flex",
-          flexDirection: "column",
-          flexShrink: 0,
-          paddingTop: "env(safe-area-inset-top)",
-          paddingBottom: "env(safe-area-inset-bottom)",
-          zIndex: 200,
-        } as React.CSSProperties}
-      >
-        {sidebarContent}
-      </div>
-      {sidebarOpen && (
-        <div
-          {...sidebarResizer.separatorProps}
-          inert={rightPanelOverlay}
-          aria-controls="session-sidebar"
-          className={`panel-resize-handle sidebar-resize-handle${sidebarResizer.isResizing ? " is-resizing" : ""}`}
-          data-resize-handle="sidebar"
-          title={`${translate("layout.resizeSidebar")}: ${translate("layout.resizeHint")}`}
-        />
-      )}
-
-      {/* Main column: everything right of the sidebar. The topbar starts at the
-          center column so the sidebar runs the full window height. */}
-      <div className="app-main-column" inert={rightPanelOverlay} style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
-        {/* Top bar with sidebar toggle */}
+      </>}
+      navigation={sidebarContent}
+      header={
         <div
           ref={topBarRef}
           className={`app-topbar${macLightsOverTopbar ? " app-topbar--mac-inset" : ""}${!rightPanelOpen ? " app-topbar--panel-closed" : ""}${headerWorkspace ? " app-topbar--workspace" : ""}`}
@@ -3371,15 +3318,9 @@ export function AppShell() {
               panel is a separate card; the topbar still owns the visible edge. */}
           {(!rightPanelOpen || isMobile) && <WindowControls />}
         </div>
-        <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
-      {/* Center: chat */}
-      <div ref={centerColumnRef} inert={rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, position: "relative" }}>
-        {/* The chat and the pages covering it; the terminal dock below stays clear of both. */}
-        <div className="center-content">
-        {isMobile && renderProjectTrustWarning(true)}
-
-        {/* Chat content */}
-        <div inert={pageOpen} aria-hidden={pageOpen || undefined} style={{ flex: 1, overflow: "hidden", position: "relative" }}>
+      }
+      centerNotice={isMobile && renderProjectTrustWarning(true)}
+      conversation={<>
           {showChat ? (
             <ChatWindow
               key={sessionKey}
@@ -3478,8 +3419,8 @@ export function AppShell() {
               </div>
             )
           ) : null}
-        </div>
-
+      </>}
+      coveringPage={<>
         {tasksOpen && (
           <TasksView
             sessions={sessionCatalog}
@@ -3564,7 +3505,8 @@ export function AppShell() {
             onContinueInNewChat={handleContinueArtifact}
           />
         )}
-        </div>
+      </>}
+      terminalDock={
         <TerminalDock
           visible={terminalDockVisible}
           columnRef={centerColumnRef}
@@ -3579,14 +3521,8 @@ export function AppShell() {
           onRestart={activeDockTab && !activeDockTab.closing ? () => restartTerminal(activeDockTab.id) : undefined}
           onMoveRight={() => handleMoveTerminals("right")}
         />
-      </div>
-        </div>
-      </div>
-
-      {/* Mobile keeps this fixed toggle (the desktop topbar renders its own);
-          rendering both on desktop stacks two overlapping icons whose clicks
-          intercept each other. Scheduled keeps it available because closing
-          that page must not strand an open mobile overlay. */}
+      }
+      mobilePanelToggle={<>
       {isMobile && showFilePanelToggle && (
         <button
           type="button"
@@ -3605,12 +3541,8 @@ export function AppShell() {
           </svg>
         </button>
       )}
-
-      <div
-        aria-hidden="true"
-        className={`right-panel-overlay-backdrop${rightPanelOpen ? " is-open" : ""}`}
-        onClick={handleRightPanelClose}
-      />
+      </>}
+      rowOverlay={<>
       {shortcutHelpOpen && createPortal(
         <div
           className="shortcut-help-backdrop"
@@ -3655,35 +3587,8 @@ export function AppShell() {
         </div>,
         document.body,
       )}
-      {rightPanelOpen && (
-        <div
-          {...rightPanelResizer.separatorProps}
-          inert={rightPanelOverlay}
-          aria-controls="file-panel"
-          className={`panel-resize-handle right-panel-resize-handle${rightPanelResizer.isResizing ? " is-resizing" : ""}`}
-          data-resize-handle="right-panel"
-          title={`${translate("layout.resizeFilePanel")}: ${translate("layout.resizeHint")} · ${translate("files.closePanelHint")}`}
-        />
-      )}
-
-      {/* Right panel: local files, browser, or diff — width animated via CSS */}
-      <div
-        ref={setRightPanelRef}
-        id="file-panel"
-        role={rightPanelOverlay ? "dialog" : undefined}
-        aria-modal={rightPanelOverlay || undefined}
-        aria-label={rightPanelOverlay ? translate("workspace.panelDialog") : undefined}
-        className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
-        // 关闭时面板宽 0 或滑出画布：和侧栏一样移出 Tab 序与无障碍树。
-        inert={!rightPanelOpen}
-        style={{
-          "--right-panel-width": `${rightPanelResizer.width}px`,
-          display: "flex",
-          flexDirection: "column",
-          borderLeft: "var(--hairline) solid var(--separator)",
-          background: "var(--bg)",
-        } as React.CSSProperties}
-      >
+      </>}
+      toolPanel={<>
         {/* The panel is intentionally focused on local files. */}
         {/*
           <button
@@ -3957,8 +3862,8 @@ export function AppShell() {
             </>
           )}
       </div>
-      </div>
-    </div>
+      </>}
+      appOverlays={<>
     {settingsSection && (
       <SettingsPanel
         cwd={projectTrustCwd}
@@ -4021,7 +3926,8 @@ export function AppShell() {
         </TerminalHost>
       );
     })}
-    </div>
+      </>}
+    />
     </>
   );
 }

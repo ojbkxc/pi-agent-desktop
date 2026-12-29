@@ -1,23 +1,25 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import ts from "typescript";
 
 const source = (await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
 function fileContentBlock() {
-  const start = source.indexOf("{/* Only the active viewer");
-  // The fork's right panel appends an always-on file-tree column after the
-  // viewer, so the block ends at the tree conditional's close instead. The
-  // panel (with the viewer inside it) closes inside the inner row, so the
-  // sequence is panel close → inner row close (the older shapes are kept as
-  // fallbacks for merge resilience; the layout itself is pinned by
-  // AppShell.right-panel-row.test.mjs).
-  let end = source.indexOf("</>\n          )}\n      </div>\n        </div>", start);
-  if (end === -1) end = source.indexOf("</>\n          )}\n      </div>\n      </div>", start);
-  if (end === -1) end = source.indexOf("</>\n          )}\n      </div>\n    </div>", start);
-  assert.notEqual(start, -1, "file content comment not found");
-  assert.notEqual(end, -1, "end of file content block not found");
-  return source.slice(start, end);
+  const ast = ts.createSourceFile("AppShell.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const matches = [];
+  function visit(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(ast) === "ConversationWorkspaceFrame") {
+      const attribute = node.attributes.properties.find(prop =>
+        ts.isJsxAttribute(prop) && prop.name.getText(ast) === "toolPanel");
+      if (attribute) matches.push(attribute.getText(ast));
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.equal(matches.length, 1, "controller must supply one actual tool panel slot");
+  assert.match(matches[0], /Only the active viewer/);
+  return matches[0];
 }
 
 test("only the active file tab mounts a FileViewer", () => {

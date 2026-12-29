@@ -1,18 +1,19 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ConversationNavigator } from "../components/ConversationNavigator";
 import { I18nProvider } from "../hooks/useI18n";
 
-const turns = Array.from({ length: 12 }, (_, index) => ({ index, question: `Question ${index + 1}`, answer: "Example answer" }));
 
 function Fixture() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [rightOpen, setRightOpen] = useState(false);
+  const [turnCount,setTurnCount]=useState(12);
+  const turns=useMemo(()=>Array.from({length:turnCount},(_,index)=>({index,question:`Question ${index+1}`,answer:"Example answer"})),[turnCount]);
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [textWidth, setTextWidth] = useState(820);
   const [fontSize, setFontSize] = useState(14);
-  Object.assign(window, { navigatorFixture: { setRightOpen, setSidebarWidth, setTextWidth, setFontSize } });
+  Object.assign(window, { navigatorFixture: { setRightOpen, setSidebarWidth, setTextWidth, setFontSize, setTurnCount } });
   return <div className="app-shell" style={{ display: "flex", flexDirection: "column", height: "100dvh" }}>
     <header style={{ display: "flex", alignItems: "center", gap: 16, height: 48, paddingInline: 20 }}>
       <button onClick={() => setRightOpen((open) => !open)}>Toggle workspace</button>

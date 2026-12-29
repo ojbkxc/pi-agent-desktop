@@ -647,3 +647,88 @@ temporary database replay finds the correct durable revision. A separate
 leased actor FIFO test observes Unknown, NotAttempted, closed admission,
 and explicit replay/resume with exact command-ID deduplication. No actual
 disk/power-loss claim or production/native Windows enablement follows.
+
+### Actual standalone native V2 reviewed session protocol (R20)
+
+`owned-team-v2-session-rehearsal --synthetic-fixture` is a real standalone
+Rust process for a **Linux local synthetic development fixture**. It is not
+linked to the actual desktop application or model/session SDK. It accepts
+only inherited stdin/stdout pipes, not a client path, terminal, regular file,
+listener, real account, live worker, or arbitrary command. Non-Linux
+returns explicit unsupported; existing Windows V2 refusal is unchanged.
+
+Run the exact subprocess tests (no model or server needed):
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/crates/team-store/Cargo.toml --bin owned-team-v2-session-rehearsal --test v2_session_rehearsal_cli
+```
+
+Protocol is newline-delimited, strict schema version 2. Every request must
+have unique ASCII `requestId` (1..64), exact scope, and one declared command:
+
+```json
+{"schemaVersion":2,"requestId":"prepare-1","scope":{"fixtureId":"fixture-ingress-dag","teamId":"fixture-ingress-dag:v2-team","incarnationId":"fixture-ingress-dag:v2-inc:review-01","planSha256":"8752a1581a149760b527ba45a3e062400e5342429ff277d8269635d3a14e6c79","reviewedSnapshotSha256":"d1aaf9d41c935e9b2866966ffe17113e73a83ea5b01e85c9e7ea0b40025cf202"},"command":{"kind":"prepare"}}
+```
+
+The fixed compiled-in signed reviewed ingress is re-derived via actual
+Ed25519 verification. A request cannot submit another plan, approval,
+filesystem root, model, shell or worker payload.
+
+| Command object | Actual effect |
+|---|---|
+| `{"kind":"prepare"}` | Create runner-owned temporary profile only (not team/DB); derive and return exact affine preparation receipt plus SHA-256. |
+| `{"kind":"commit","preparationSha256":"<returned digest>"}` | Consume preparation, explicit exact confirm, durable reviewed scope pin and leased actor create; verify revision-zero pinned replay. Mismatch consumes/cancels with no team creation. |
+| `{"kind":"cancel"}` | Consume prepared token, remove temporary profile; no implicit commit. |
+| `{"kind":"apply","step":"admit_t1","expectedRevision":0}` | Actual V2 actor transaction. Only four fixed synthetic steps `admit_t1`, `report_t1`, `accept_t1`, `admit_t4` are allowed; exact native command IDs, actors, task/result IDs. Applied/duplicate receipts come from durable commit, dependency/revision/command conflicts from authoritative domain. No external worker execution. |
+| `{"kind":"inspect"}` | Re-derive same review, pinned read-only full replay receipt and exact committed revision/head; canonical `receiptJson` contains accepted event list and task state. |
+| `{"kind":"stop"}` | Close admission, drain/join actor and release lease, real replay checkpoint. |
+| `{"kind":"resume","revision":3,"headSha256":"<reviewed checkpoint>"}` | Explicit exact replay/lease restart; stale revision or digest denied. Never resubmit previous commands automatically. |
+| `{"kind":"shutdown"}` | Join/close owner and remove generated fixture; successful response only after cleanup. |
+
+Replies are one JSON line with `schemaVersion`, exact validated
+`requestId` (or null if not trustworthy), `status` (`reply`, `rejected`,
+`unknown`), current `state` (fresh/prepared/running/stopped/cancelled/faulted/
+closed/unsupported), stable `code` or null, and structured `data`. Request
+IDs correlate a transport frame only; duplicate transport request IDs are
+rejected, while exact **command** idempotency is checked by the journal across
+distinct requests. A missing/partial/uncertain reply never establishes
+rollback; no automatic retry or external dispatch.
+
+Limits: 4 KiB request before newline, 16 KiB serialized reply including
+newline, 64 frames per process, bounded actor queue of two batches with a
+single synthetic command per frame, five-second input/output pipe deadline
+(includes incomplete frame/peer that stops reading), six-second actor receipt
+wait. These are **pipe/receipt deadlines, not a hard end-to-end actor or
+SQLite/filesystem timeout**: create/startup, transaction I/O, owner drain/join
+and cleanup may take longer or become stuck in OS I/O. The process does not
+detach or forcibly cancel a running SQLite operation. Invalid/extra/duplicate
+fields are not normalized into valid input. EOF, timeout, oversized/truncated/
+frame-budget failure, output failure or shutdown request owner closure and
+cleanup; evidence of success is only the actual normal completion/cleanup
+reply. Output failure may leave an incomplete reply; process failure is not a
+committed-result receipt. Explicit cleanup failure yields unknown, not success.
+External kill, power loss or a kernel-stuck process may leave a temporary
+directory; there is no automatic external-profile discovery or recovery.
+
+The child retains a no-follow directory handle and verifies its full
+device/inode identity against the current generated root before cleanup.
+Observed replacement invalidates cleanup (no removal of the replacement).
+This is **not** a defense against same-UID hostile ABA between identity check
+and path-based removal. The parent test harness separately uses nonblocking
+deadline-bounded reads/writes and a 40-second watchdog that kills and attempts
+bounded reaping of its child (5-second grace). A deliberate stalled synthetic
+child proves kill/reap in the normal OS case; a replaced scratch directory
+test proves observed replacement refusal and preserved sentinel. The parent
+test fixture destructor removes its own test root only after all spawned
+children are confirmed exited/reaped: an unreaped kernel-stuck process leaves
+that fixture intact. Forced kill never proves child-side cleanup or durable
+transaction outcome.
+
+Actual Linux subprocess tests drive the entire reviewed synthetic lifecycle
+through OS pipes, including real admit/report/accepted events, dependency
+rejection, stale CAS, exact command and transport duplicate distinction,
+read-only head/state, stop and explicit resume, cancellation and confirmation
+mismatch, oversize/truncation/frame budget, idle/EOF, and blocked output
+termination, plus the external watchdog and observed-replacement checks. This is a development protocol slice towards native team
+execution, **not** completed independent desktop runtime, real model SDK
+replacement, production writer, migration, Windows admission, or a release.

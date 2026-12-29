@@ -20,7 +20,7 @@ const server = createServer((req, res) => {
     '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-const browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : undefined, headless: true });
+const browser = await chromium.launch({ channel: process.platform === "win32" ? "msedge" : undefined, headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
 const results = [];
 try {
   for (const theme of ["light", "dark"]) {
@@ -77,6 +77,28 @@ try {
     await page.mouse.move(box.x + 5, box.y + 5); await page.locator(".conversation-navigator-preview").waitFor();
     await page.locator(".conversation-navigator-preview").click();
     await page.screenshot({ path: `${out}/${theme}-wide.png` });
+    // Huge conversations must not render a rail taller than the viewport;
+    // every turn remains reachable even though visual marks are sampled.
+    await change({setTurnCount:1000});
+    await page.waitForFunction(()=>document.querySelectorAll("article").length===1000);
+    await visible();
+    const longBox=await navigator.boundingBox();
+    assert.ok(longBox.height<=280&&longBox.y>=0&&longBox.y+longBox.height<=900,JSON.stringify(longBox));
+    assert.ok(await page.locator(".conversation-navigator-tick").count()<=30);
+    await navigator.focus();
+    await page.keyboard.press("End");
+    await page.waitForFunction(()=>document.documentElement.dataset.selectedTurn==="999");
+    await page.keyboard.press("Home");
+    await page.waitForFunction(()=>document.documentElement.dataset.selectedTurn==="0");
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(()=>document.documentElement.dataset.selectedTurn==="100");
+    await page.keyboard.press("PageUp");
+    await page.waitForFunction(()=>document.documentElement.dataset.selectedTurn==="0");
+    await page.mouse.click(longBox.x+5,longBox.y+longBox.height-0.1);
+    await page.waitForFunction(()=>Number(document.documentElement.dataset.selectedTurn)>=995);
+    await page.screenshot({path:`${out}/${theme}-long.png`});
+    await change({setTurnCount:12});
+    await page.waitForFunction(()=>document.querySelectorAll("article").length===12);
     await change({ setTextWidth: 2000 }); await hidden();
     await page.setViewportSize({ width: 2560, height: 900 }); await visible();
     for (const width of [960, 640, 390, 320]) {

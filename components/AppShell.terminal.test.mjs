@@ -48,8 +48,11 @@ test("a move between the right panel and the dock relocates a DOM node, never th
 
 test("the dock is inside the center column, below the chat and the pages over it", () => {
   const shell = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const content = shell.indexOf('className="center-content"');
-  const dock = shell.indexOf("<TerminalDock\n");
-  assert.ok(content > shell.indexOf("{/* Center: chat */}") && shell.indexOf("{artifactsOpen && (") > content);
-  assert.ok(dock > shell.indexOf("{artifactsOpen && (") && dock < shell.indexOf("right-panel-container"));
+  const frame = readFileSync(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const content = frame.indexOf('className="center-content"');
+  const dock = frame.indexOf("{terminalDock}", content);
+  assert.ok(content > frame.indexOf('data-workspace-region="center"'));
+  assert.ok(dock > frame.indexOf("{coveringPage}", content) && dock < frame.indexOf('id="file-panel"'));
+  assert.match(shell, /terminalDock=\{\s*<TerminalDock[\s\S]*?columnRef=\{centerColumnRef\}/);
+  assert.match(shell, /coveringPage=\{<>[\s\S]*?\{artifactsOpen && \(/);
 });

@@ -7,6 +7,7 @@ const settingsCssSource = await readFile(new URL("../app/settings.css", import.m
 const cssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const nativeThemeSource = await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8");
 const appShellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+const workspaceFrameSource = await readFile(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url), "utf8");
 const chatWindowSource = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 const chatInputSource = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
 const viewportHookSource = await readFile(new URL("../hooks/useViewportHeight.ts", import.meta.url), "utf8");
@@ -30,17 +31,18 @@ test("configures iOS standalone mode to use the full screen", () => {
 
 test("tracks the visual viewport while the software keyboard is open", () => {
   assert.match(appShellSource, /useViewportHeight\(\)/);
-  assert.match(appShellSource, /paddingTop: "env\(safe-area-inset-top\)"/);
+  assert.match(workspaceFrameSource, /paddingTop: "env\(safe-area-inset-top\)"/);
+  assert.match(workspaceFrameSource, /paddingBottom: "env\(safe-area-inset-bottom\)"/);
   assert.match(appShellSource, /paddingBottom: "env\(safe-area-inset-bottom\)"/);
-  assert.match(appShellSource, /paddingLeft: "env\(safe-area-inset-left\)"/);
-  assert.match(appShellSource, /paddingRight: "env\(safe-area-inset-right\)"/);
+  assert.match(workspaceFrameSource, /paddingLeft: "env\(safe-area-inset-left\)"/);
+  assert.match(workspaceFrameSource, /paddingRight: "env\(safe-area-inset-right\)"/);
   assert.match(appShellSource, /height: "calc\(36px \+ env\(safe-area-inset-top\)\)"/);
   assert.match(appShellSource, /className=\{`right-panel-tab-strip/);
   assert.match(nativeThemeSource, /\.right-panel-tab-strip \{[\s\S]*?height: 48px/);
-  assert.match(appShellSource, /height: "var\(--app-viewport-height, 100dvh\)"/);
+  assert.match(workspaceFrameSource, /height: "var\(--app-viewport-height, 100dvh\)"/);
   // The desktop fork keeps the file-panel opener inside the padded shell
   // instead of positioning it against the viewport edge.
-  assert.match(appShellSource, /paddingRight: "env\(safe-area-inset-right\)"/);
+  assert.match(workspaceFrameSource, /paddingRight: "env\(safe-area-inset-right\)"/);
   assert.match(viewportHookSource, /window\.visualViewport/);
   assert.match(viewportHookSource, /window\.requestAnimationFrame\(update\)/);
   assert.match(viewportHookSource, /window\.addEventListener\("resize", scheduleUpdate\)/);

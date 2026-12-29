@@ -235,6 +235,12 @@ jobs:
           name: independent-runtime-input-evidence
           path: ${{ runner.temp }}/independent-runtime-inputs.json
           retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-node-binary-payload
+          path: ${{ runner.temp }}/independent-node-binary-payload/
+          if-no-files-found: error
+          retention-days: 7
 
   standalone-trace-evidence:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
@@ -268,7 +274,7 @@ jobs:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     needs: [attribution-readback, runtime-input-evidence, standalone-trace-evidence, native-smoke]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -296,7 +302,11 @@ jobs:
         with:
           name: independent-web-asset-payload
           path: ${{ runner.temp }}/independent-candidate-evidence/assets
-      - name: Verify same-run source, receipt provenance, attribution and actual static-public bytes
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-node-binary-payload
+          path: ${{ runner.temp }}/independent-candidate-evidence/node
+      - name: Verify same-run provenance, actual static-public bytes and pinned Node offline execution
         run: node scripts/independent-candidate-evidence.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

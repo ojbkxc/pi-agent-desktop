@@ -14,13 +14,15 @@ function fixture(){
   const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[]}};
   const receipts={attribution:"c".repeat(64),runtime:"d".repeat(64),trace:"e".repeat(64),native:"f".repeat(64)};
   const native={...common,binarySha256:"9".repeat(64),packagedPayloadVerified:false,signedVerified:false};
-  const runtime={...common,runtime:runtimeMetadata,bytes:48,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
+  const runtime={...common,runtime:runtimeMetadata,nodeBinaryPayload:{manifestSha256:"6".repeat(64),binarySha256:digest.sha256,bytes:digest.bytes,version:"22.19.0"},bytes:48,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
   const trace={...common,bytes:58,webAssets:{buildId:"fixture",manifestSha256:"7".repeat(64),files:3,bytes:30},files:[{path:"server.js",sourcePath:null,origin:"next-generated-standalone-entry",...digest},{path:sdk,sourcePath:sdk,origin:"locked-local-package-copy",...digest},{path:jiti,sourcePath:jiti,origin:"locked-local-package-copy",...digest},{path:"package.json",sourcePath:"package.json",origin:"tracked-project-source-copy",...file(committed)}]};
   const attribution={...common,runtime:runtimeMetadata,files:[{path:"texts/a.txt",...digest}]};
   const candidate={evidenceStatus:"verified-same-run-development-receipts",source,runId:run.runId,platform:"linux",architecture:"x64",producerAttempts:[],nativeBinarySha256:native.binarySha256,licenseStatus:"unverified",releaseStatus:"blocked"};
   const verifiedAttribution={artifactStatus:"verified-source-candidate",source,manifestSha256:receipts.attribution,textFiles:1,totalBytes:digest.bytes};
   const verifiedAssets={status:"verified-actual-static-public-byte-readback",source,candidateRun:trace.candidateRun,manifestSha256:trace.webAssets.manifestSha256,buildId:"fixture",static:{files:2,bytes:20},public:{files:1,bytes:10},partialAssetPayloadVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
+  const verifiedNodeBinary={status:"verified-actual-node-binary-offline-execution",source,candidateRun:runtime.candidateRun,manifestSha256:runtime.nodeBinaryPayload.manifestSha256,platform:"linux",architecture:"x64",version:"22.19.0",abi:"127",binary:digest,
+    trustedPinnedDistributionMatched:true,actualNodeExecutableVerified:true,offlineBuiltinProbeVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -30,6 +32,7 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.relationships.destinationCollisions.count,0);
   assert.equal(r.components.attribution.actualTextReadback,true);
   assert.equal(r.components.staticPublic.actualPayloadReadback,true);
+  assert.equal(r.components.nodeExecutable.verifiedOfflineExecution,true);
   for(const key of ["native","standalone","runtime"])assert.equal(r.components[key].actualPayloadReadback,false);
   assert.ok(r.requiredMissingPayload.includes("Node-npm-full-runtime-byte-inventory"));
   assert.equal(r.payloadVerified,false);assert.equal(r.installerVerified,false);assert.equal(r.releaseStatus,"blocked");
@@ -41,6 +44,7 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["runtime-distribution-evidence-mismatch",f=>f.runtime.runtime={node:{version:"99"}}],
     ["attribution-byte-proof-missing",f=>f.verifiedAttribution.textFiles=0],
     ["actual-static-public-proof-missing",f=>f.verifiedAssets.partialAssetPayloadVerified=false],
+    ["actual-node-binary-proof-missing",f=>f.verifiedNodeBinary.trustedPinnedDistributionMatched=false],
     ["committed-source-blob-mismatch",f=>f.readCommitted=()=>Buffer.from("changed")],
     ["invalid-trace-plan-input",f=>f.trace.files[3].sourcePath=".pi/mcp.json"],
     ["essential-payload-receipt-missing",f=>f.trace.files.shift()],

@@ -1,5 +1,5 @@
 /** Partial preassembly consistency check. Actual attribution and static/public
- * assets plus committed source blobs are read back; full Node/Next/native
+ * assets, the Node binary and committed source blobs are read back; full SDK/Next/native
  * runtime files remain deliberately receipt-only. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -46,7 +46,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -95,10 +95,15 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
     shared.sort((a,b)=>compare(a.sourcePath,b.sourcePath));tracked.sort((a,b)=>compare(a.sourcePath,b.sourcePath));collisions.sort((a,b)=>compare(a.destination,b.destination));
     const node=runtimeByDestination.get("resources/node/node"),server=trace.files.find(row=>row.path==="server.js");
     if(!node||!server||!sha.test(native.binarySha256)||native.binarySha256!==candidate.nativeBinarySha256||native.packagedPayloadVerified!==false||native.signedVerified!==false)return invalid("essential-payload-receipt-missing");
+    if(verifiedNodeBinary?.status!=="verified-actual-node-binary-offline-execution"||verifiedNodeBinary.actualNodeExecutableVerified!==true||verifiedNodeBinary.offlineBuiltinProbeVerified!==true||verifiedNodeBinary.trustedPinnedDistributionMatched!==true
+      ||verifiedNodeBinary.payloadVerified!==false||verifiedNodeBinary.releaseStatus!=="blocked"||verifiedNodeBinary.licenseStatus!=="unverified"||verifiedNodeBinary.platform!==candidate.platform||verifiedNodeBinary.architecture!==candidate.architecture
+      ||!isDeepStrictEqual(verifiedNodeBinary.source,candidate.source)||!isDeepStrictEqual(verifiedNodeBinary.candidateRun,runtime.candidateRun)||verifiedNodeBinary.manifestSha256!==runtime.nodeBinaryPayload?.manifestSha256
+      ||!sha.test(verifiedNodeBinary.manifestSha256)||verifiedNodeBinary.version!==runtime.runtime?.node?.version||!/^\d{1,8}$/.test(verifiedNodeBinary.abi)||!sameBytes(node.staged,verifiedNodeBinary.binary))return invalid("actual-node-binary-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{
-        runtime:{transport:"receipt-only",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
+        nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
+        runtime:{transport:"receipt-only-except-Node-binary",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
         standalone:{transport:"receipt-only",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:false},
         native:{transport:"receipt-only",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:false},
         staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
@@ -107,7 +112,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},
         sameDistributionMetadata:true},
       requiredMissingPayload:[
-        "actual-runtime-and-Node-binary-byte-readback","actual-standalone-output-byte-readback","actual-native-binary-without-probe-features-and-linked-library-audit",
+        "actual-full-SDK-and-dynamic-runtime-byte-readback","actual-standalone-output-byte-readback","actual-native-binary-without-probe-features-and-linked-library-audit",
         "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],

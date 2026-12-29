@@ -31,6 +31,7 @@ import { notifySessionEvent } from "./web-push";
 import { notifySessionStopped } from "./attention-push";
 import { cancelOutageOnStop, isSessionWaitingForProvider, onAgentRunSettled } from "./outage/rpc-hook";
 import { ScheduledExecutionBlocked, ScheduledPromptOutcomeUncertain, type ScheduledPromptGuard } from "./team-engine/scheduledPromptGuard";
+import { createScheduledCachePolicy, type ScheduledCachePolicy } from "./team-engine/scheduledCachePolicy";
 import type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
@@ -272,6 +273,7 @@ type ExtensionUiRequestBody = Record<string, unknown> & {
 type WrapperMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
 
 type AgentSessionWrapperOptions = {
+  scheduledCachePolicy?: ScheduledCachePolicy;
   exactSystemPrompt?: () => string;
   chatOnly?: boolean;
   /** A non-project chat. Chats reject tool commands, and shell commands unless unlocked. */
@@ -534,6 +536,7 @@ export class AgentSessionWrapper {
   private pendingPromptCount = 0;
   // Internal abort on revoked SDK start must not erase a replacement outage.
   private revokedScheduledPromptStart = false;
+  private readonly scheduledCachePolicy?: ScheduledCachePolicy;
   private settledCustodyEpoch = 0;
   // Prompts waiting for the running compaction to finish (ParkedPrompt above).
   private parkedDuringCompaction: ParkedPrompt[] = [];
@@ -619,6 +622,7 @@ export class AgentSessionWrapper {
     options: AgentSessionWrapperOptions = {},
   ) {
     this.exactSystemPrompt = options.exactSystemPrompt;
+    this.scheduledCachePolicy = options.scheduledCachePolicy;
     this.policy = deriveSessionPolicy({
       chatOnly: options.chatOnly,
       chatWorkspace: options.chatWorkspace,
@@ -1962,6 +1966,7 @@ this.emit(this.promptDoneEvent());
           // the message is not a sent one yet.
           let parked = false;
           let revokedAtSdkStart=false;
+          let releaseScheduledCacheSuppression: (() => void) | undefined;
           let scheduledWithoutAck=false;
 // `handled` means an extension command / skill ran in place and **no agent
           // run started**; `queued` and `started` both begin (or join) a run.
@@ -1989,6 +1994,7 @@ this.emit(this.promptDoneEvent());
           const finishPrompt = () => {
             if (promptSettled) return;
             promptSettled = true;
+            releaseScheduledCacheSuppression?.();
             this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
             if (this.pendingPromptCount === 0) {
               this.pendingPromptPreview = null;
@@ -2086,6 +2092,7 @@ this.emit(this.promptDoneEvent());
                     // (SDK cleanup starts later), nor claim a successful send.
                     revokedAtSdkStart=true;
                     this.revokedScheduledPromptStart=true;
+                    releaseScheduledCacheSuppression ??= this.scheduledCachePolicy?.suppress();
                     this.lastRunAborted=true;
                     rejectPreflight(new ScheduledPromptOutcomeUncertain());
                     try{void this.inner.abort().catch(()=>{});}catch{/* no definite acceptance or provider cancellation */}
@@ -3766,6 +3773,7 @@ const SUBAGENT_CONTROLLER = createSubagentController({
       // 团队成员也会连 MCP：宿主必须交给包装器，否则永远不会 prepareForPrompt / dispose。
       ...(options?.mcpHost ? { mcpHost: options.mcpHost } : {}),
       suppressCompletionNotifications: true,
+      scheduledCachePolicy: options?.scheduledCachePolicy,
       onDirectTurnSettled: (aborted) => SUBAGENT_CONTROLLER.settleDirectTurn(inner.sessionId, aborted),
       ...(options?.mcpHost ? { mcpHost: options.mcpHost } : {}),
     });
@@ -4678,9 +4686,10 @@ export async function startRpcSession(
     // v0.8.2：只包 getCompactionSettings，按模型的真实 contextWindow 套 balanced/long 档位；
     // native 档返回 base 本身（同一对象），其余方法与属性全部透传。压缩扩展在
     // session_before_compact 里另行读取同一份 compactionPolicy（每次压缩重读，改设置免重启）。
-    const settingsManager = compactionEnabled
+    const scheduledCachePolicy = createScheduledCachePolicy(compactionEnabled
       ? createCompactionSettingsManager(shellAwareSettingsManager)
-      : shellAwareSettingsManager;
+      : shellAwareSettingsManager);
+    const settingsManager = scheduledCachePolicy.settingsManager;
     // Here the allow-list is the point: extensions stay loaded, their tools and what
     // the parent did not have stay out of the registry.
     if (sideChatTools) toolsOption = resolveShellTools(selectedToolNames ?? [], settingsManager.getDefaultTools());
@@ -5033,6 +5042,7 @@ export async function startRpcSession(
       }
       : undefined;
     const wrapper = new AgentSessionWrapper(inner, {
+      scheduledCachePolicy,
       exactSystemPrompt,
       chatOnly,
       chatWorkspace,

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useTeamTimeline } from "@/hooks/useTeamTimeline";
@@ -31,6 +31,7 @@ import { AgentTeamTaskDetail } from "@/components/AgentTeams/AgentTeamTaskDetail
 import { AgentTeamsCommunicationFeed } from "@/components/AgentTeams/AgentTeamsCommunicationFeed";
 import { AgentTeamsLiveClock } from "@/components/AgentTeams/AgentTeamsLiveClock";
 import { AgentTeamsReplayBar } from "@/components/AgentTeams/AgentTeamsReplayBar";
+import { TeamWorkspaceNavigation, TeamWorkspaceSection, type TeamWorkspaceSectionId } from "./TeamWorkspaceLayout";
 import { formationNaturalWidth } from "@/lib/agent-teams-formation-layout";
 import { deriveMemberWorkloads, idleMemberIds } from "./member-workload";
 import { formatTeamActivityDate, formatTeamBytes, hasDisplayableUsage, shouldNoticeIdleTeam } from "./team-usage-display";
@@ -530,28 +531,19 @@ export function AgentTeamsView({
     return () => window.cancelAnimationFrame(frame);
   }, [focusPanelKey, topPanelKey, teamIdentity]);
 
-  // 通信列样式：桌面按视口收缩（min(380px, 40vw)，固定 380 会压瘪左栏）；
-  // 窄屏整宽，位置/阴影交给 --overlay 的样式层。
-  const commPanelStyle: CSSProperties = isMobile
-    ? {
-        width: "100%",
-        flex: "none",
-        minHeight: 0,
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        background: "var(--bg-panel)",
-      }
-    : {
-        width: "min(380px, 40vw)",
-        flex: "none",
-        minHeight: 0,
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        borderLeft: "var(--hairline) solid var(--border)",
-        background: "var(--bg-panel)",
-      };
+  const workspaceSections: {id: TeamWorkspaceSectionId; label: string; count?: number}[] = [
+    {id:"overview",label:t("teams.workspace.overview")},
+    {id:"tasks",label:t("teams.ticketsHeading"),count:snapshot?.tickets.length},
+    {id:"members",label:t("teams.membersHeading"),count:snapshot?.members.length},
+    {id:"activity",label:t("teams.workspace.activity")},
+    ...(!timeline.isReplaying?[{id:"settings" as const,label:t("teams.workspace.settings")}]:[]),
+  ];
+  const toggleCommunication = (opener: HTMLButtonElement) => {
+    if (!selectionCurrent || selectedMember) return;
+    if (commOpen) { setCommOpen(false); return; }
+    evidenceOpener.current = { scope: teamIdentity, element: opener, rail: false };
+    setCommOpen(true);
+  };
 
   return (
     <main
@@ -566,8 +558,8 @@ export function AgentTeamsView({
       onKeyDown={(event) => { if (event.key === "Escape") event.preventDefault(); handleEscapeKey(event); }}
     >
       {/* 左右分栏：左=既有整页工作台（自身滚动），右=成员检查器/通信流/导轨（C7/C11）。 */}
-      <div className="agent-teams-workbench-row" style={{ display: "flex", height: "100%", minHeight: 0 }}>
-      <div className="scheduled-shell agent-teams-shell" style={{ flex: 1, minWidth: 0, overflowY: "auto" }}>
+      <div className="agent-teams-workbench-row">
+      <div className="scheduled-shell agent-teams-shell">
         <header className="scheduled-header agent-teams-header">
           <div>
             {onRequestClose && (
@@ -611,6 +603,15 @@ export function AgentTeamsView({
 
         {snapshot && (
           <>
+            <TeamWorkspaceNavigation
+              scope={teamIdentity}
+              sections={workspaceSections}
+              communicationOpen={commOpen}
+              communicationDisabled={!selectionCurrent || Boolean(selectedMember)}
+              messageCount={messageCount}
+              onCommunication={toggleCommunication}
+            />
+            <TeamWorkspaceSection id="overview" label={t("teams.workspace.overview")}>
             <section className="agent-teams-overview" data-testid="agent-teams-overview" aria-label={t("teams.overview.heading")}>
               <div className="agent-teams-overview-title">
                 <div>
@@ -692,13 +693,6 @@ export function AgentTeamsView({
                   onClick={refreshAfterAction}>{t("teams.needsYou.checkStatus")}</button>}
               </div>
             ))}
-            <TeamExecutionEvidence
-              key={`execution:${teamIdentity ?? ""}:${canControlTeam}`}
-              snapshot={snapshot}
-              enabled={canControlTeam}
-              onInspectMember={(id) => navigateEvidence("member", id)}
-              onInspectTask={(id) => navigateEvidence("task", id)}
-            />
             {/* 团队运行时控件（cc-haha AgentTeamsRuntimeControls 移植）：暂停/恢复。
                 回放（非实时）时 readOnly 不渲染——运行时操作只作用于实时 incarnation。 */}
             {snapshot && (
@@ -788,7 +782,8 @@ export function AgentTeamsView({
             {snapshot && timeline.isReplaying && timeline.frameExpired && (
               <p className="scheduled-hint agent-teams-timeline-expired" role="status">{t("teams.frameExpired")}</p>
             )}
-            <section className="agent-teams-section" aria-label={t("teams.ticketsHeading")}>
+            </TeamWorkspaceSection>
+            <TeamWorkspaceSection id="tasks" label={t("teams.ticketsHeading")} className="agent-teams-section">
               <h3 className="agent-teams-section-title">{t("teams.ticketsHeading")}</h3>
               {/* #58 一键调度：建议只展示，执行需用户两段式确认；workload 拉取失败
                   只降级面板本身，不阻断泳道/编队带/统计头。 */}
@@ -821,8 +816,8 @@ export function AgentTeamsView({
                   />
                 )}
               />
-            </section>
-            <section className="agent-teams-section" aria-label={t("teams.membersHeading")}>
+            </TeamWorkspaceSection>
+            <TeamWorkspaceSection id="members" label={t("teams.membersHeading")} className="agent-teams-section">
               <div className="agent-teams-section-head">
                 <h3 className="agent-teams-section-title">{t("teams.membersHeading")}</h3>
                 {canControlTeam && !memberModelIdentity && <span className="agent-teams-members-idle-hint">{t("teams.memberModel.scopeUnavailable")}</span>}
@@ -886,8 +881,17 @@ export function AgentTeamsView({
                   onClose={() => setModelPanel(null)}
                 />
               )}
-            </section>
-            <details className="agent-teams-activity-details" key={`activity:${teamIdentity ?? ""}`}>
+            </TeamWorkspaceSection>
+            <TeamWorkspaceSection id="activity" label={t("teams.workspace.activity")}>
+              <h3 className="agent-teams-section-title">{t("teams.workspace.activity")}</h3>
+            <TeamExecutionEvidence
+              key={`execution:${teamIdentity ?? ""}:${canControlTeam}`}
+              snapshot={snapshot}
+              enabled={canControlTeam}
+              onInspectMember={(id) => navigateEvidence("member", id)}
+              onInspectTask={(id) => navigateEvidence("task", id)}
+            />
+            <details className="agent-teams-activity-details" key={`activity:${teamIdentity ?? ""}`} data-workspace-expand-on-navigate>
               <summary>{t("teams.overview.activity")}</summary>
               <section className="agent-teams-section" aria-label={t("teams.lanesHeading")}>
                 <h3 className="agent-teams-section-title">{t("teams.lanesHeading")}</h3>
@@ -968,6 +972,13 @@ export function AgentTeamsView({
                 </>
               )}
             </details>
+            </TeamWorkspaceSection>
+          </>
+        )}
+
+        {!timeline.isReplaying && (
+          <TeamWorkspaceSection id="settings" label={t("teams.workspace.settings")}>
+            <h3 className="agent-teams-section-title">{t("teams.workspace.settings")}</h3>
             {canControlTeam && selected && (
               <section className="agent-teams-section" aria-label={t("teams.lifecycle.heading")}>
                 <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
@@ -983,11 +994,8 @@ export function AgentTeamsView({
                 />
               </section>
             )}
-          </>
-        )}
 
-        {!timeline.isReplaying && (
-          <details className="agent-teams-admin-group">
+          <details className="agent-teams-admin-group" data-workspace-expand-on-navigate>
             <summary className="agent-teams-admin-summary">{t("teams.adminGroup.heading")}</summary>
             <section className="agent-teams-section" aria-label={t("teams.approval.heading")}>
               <h3 className="agent-teams-section-title">{t("teams.approval.heading")}</h3>
@@ -1004,6 +1012,7 @@ export function AgentTeamsView({
               <QuotaSettings />
             </section>
           </details>
+          </TeamWorkspaceSection>
         )}
       </div>
 
@@ -1017,7 +1026,6 @@ export function AgentTeamsView({
           className={`agent-teams-right-dock${isMobile && dockOpen ? " agent-teams-right-dock--overlay" : ""}`}
           data-layout={isMobile ? (dockOpen ? "drawer" : "rail") : "side"}
           data-narrow={isMobile ? "true" : undefined}
-          style={{ display: "flex", flex: "none", minHeight: 0 }}
         >
           {selectedMember ? (
             <AgentTeamsMemberInspector
@@ -1047,19 +1055,8 @@ export function AgentTeamsView({
               data-narrow={isMobile ? "true" : undefined}
               hidden={Boolean(selectedMember)}
               inert={Boolean(selectedMember)}
-              style={selectedMember ? { ...commPanelStyle, display: "none" } : commPanelStyle}
             >
-              <div
-                style={{
-                  flex: "none",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "10px 12px",
-                  borderBottom: "var(--hairline) solid var(--border)",
-                }}
-              >
+              <div className="agent-teams-comm-header">
                 <span style={{ fontWeight: "var(--fw-semibold)" }}>{t("teams.communication.title")}</span>
                 <button
                   type="button"
@@ -1070,7 +1067,7 @@ export function AgentTeamsView({
                   ✕
                 </button>
               </div>
-              <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+              <div className="agent-teams-comm-body">
                 <AgentTeamsCommunicationFeed
                   key={`communication:${teamIdentity ?? ""}`}
                   snapshot={snapshot}
@@ -1106,43 +1103,10 @@ export function AgentTeamsView({
                 evidenceOpener.current = { scope: teamIdentity, element: event.currentTarget, rail: true };
                 setCommOpen(true);
               }}
-              style={{
-                width: 56,
-                flex: "none",
-                height: "100%",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 12,
-                padding: "12px 0",
-                borderLeft: "var(--hairline) solid var(--border)",
-                background: "var(--bg-panel)",
-                color: "var(--text)",
-                cursor: "pointer",
-              }}
             >
-              <span style={{ fontSize: "var(--fs-body)", color: "var(--text-dim)" }} aria-hidden="true">‹</span>
-              <span
-                style={{
-                  writingMode: "vertical-rl",
-                  fontSize: "var(--fs-micro)",
-                  fontWeight: "var(--fw-semibold)",
-                  color: "var(--text-muted)",
-                }}
-              >
-                {t("teams.communication.title")}
-              </span>
-              <span
-                style={{
-                  padding: "1px 6px",
-                  borderRadius: "var(--radius-lg)",
-                  background: "var(--bg-hover)",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "var(--fs-micro)",
-                }}
-              >
-                {messageCount}
-              </span>
+              <span className="agent-teams-comm-rail-arrow" aria-hidden="true">‹</span>
+              <span className="agent-teams-comm-rail-title">{t("teams.communication.title")}</span>
+              <span className="agent-teams-comm-rail-count">{messageCount}</span>
               <span
                 className={`agent-teams-timeline-dot${canControlTeam ? " agent-teams-timeline-dot--live" : ""}`}
                 aria-hidden="true"

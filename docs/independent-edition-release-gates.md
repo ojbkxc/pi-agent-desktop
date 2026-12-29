@@ -308,8 +308,28 @@ path and byte count/hash must match the admitted original (the deterministic SDK
 manifest rewrite is labeled separately). The existing payload scanner must also
 pass. Two separate stages must yield identical inventories before reporting success.
 The CI `runtime-input-evidence` gate uses fresh locked npm dependencies and uploads
-only the JSON receipt, not executable code or a runtime/package artifact. No stable
-build or resource directory is touched; the temporary rehearsal trees are removed.
+the JSON receipt plus the **actual Node executable only**, copied from the
+already verified stage into an isolated artifact, with a 256 MiB bound, seven-day
+retention and a small manifest. This is not the SDK/npm runtime tree or an app
+package; no additional compilation occurs. No stable build or resource
+directory is touched; the temporary rehearsal trees are removed.
+
+The executable manifest binds the clean commit/tree, exact producer run/attempt,
+Linux x64 ELF architecture, Node **22.19.0**, byte size and SHA-256 to the actual
+runtime receipt's original/staged Node row. In the independent same-run readback,
+the downloaded binary is hashed against a **separate setup-node@22.19.0 runner
+installation executable** before it is ever allowed to execute. Receipt-only,
+empty, altered, wrong-architecture/version or mutually forged manifest/binary
+proofs cannot bypass that pinned-distribution comparison. Only after a matching
+digest is the binary copied into a fresh private temporary directory, rehashed,
+and given owner-only execution mode. A fixed built-in Node crypto/filesystem
+probe checks actual platform, architecture, version, ABI, executable identity
+and a deterministic local file hash challenge. The child has a minimal isolated
+environment; it does not run app code, caller-provided inputs, user configuration
+or a model/provider. It must exit successfully, remove its probe file, retain
+the expected executable hash, and clean the temporary directory. The original
+artifact is never chmod'd or executed. This proves the actual partial Node
+executable can run, not the full independent runtime, native shell or installer.
 
 This is not the app's traced standalone payload. It does not build Next, include all
 traced dependencies, stage bundled npm, link native system libraries, install, sign
@@ -370,7 +390,7 @@ integrate dynamic runtime closures, Node/npm, native libraries or installer.
 The `candidate-evidence-readback` gate is separate from compatible releases. It
 requires the successful attribution readback, runtime-input staging and actual
 standalone trace/loopback preflight and Linux native smoke jobs, downloads their
-four receipts/attribution artifacts plus the actual static/public asset artifact
+four receipts/attribution artifacts plus the actual static/public assets and Node executable artifacts
 from the **same run** in a fresh checkout (no cross-run IDs, repositories or
 feeds), and records an evidence receipt only if all agree on the clean exact
 source commit/tree, Linux platform/architecture, Node source identity and run ID.
@@ -392,9 +412,11 @@ source against ordinary committed Git blob IDs from the exact tree. It records
 distinct-source destination collisions as unresolved assembly-order evidence,
 rather than selecting an overwrite. It also records the actual attribution text
 readback, Node and standalone entry digests, and the native debug probe binary
-digest. The attribution texts, committed source blobs and isolated generated
-static/public assets are physically read back; the **full** runtime/standalone
-and native binary artifacts remain **receipt-only**. The
+digest. Attribution texts, committed source blobs, isolated generated
+static/public assets and the exact Node executable are physically read back;
+the Node executable also passes the offline built-in runtime probe. The **full**
+SDK/dynamic/npm runtime, standalone output and native binary artifacts remain
+**receipt-only**. The
 `independent-preassembly-gap-evidence` artifact therefore has
 `payloadVerified: false`, `installerVerified: false`, lists exact missing
 integrated-assets/dynamic/npm/native/launcher/scan/notice/brand/signing/installer
@@ -404,8 +426,8 @@ fail the job.
 
 This is a consistency contract for development evidence from the same CI run, not
 an independently signed attestation, complete payload re-download or SBOM:
-original attribution documents and exact partial web asset bytes are present
-in the artifacts. Full runtime and standalone inventories remain verified
+original attribution documents, exact partial web asset bytes and the verified
+Node executable are present in the artifacts. Full runtime and standalone inventories remain verified
 receipts of the producer jobs, not final
 combined payload bytes. The candidate still has `licenseStatus: unverified` and
 `releaseStatus: blocked`, regardless of successful evidence. A final approved
