@@ -264,7 +264,7 @@ test("窄屏分支接入：组件用 useIsMobile 喂几何，且不再有未夹�
 // ── a11y.md P2：非模态抽屉关闭后把焦点还给任务卡 ──────────────────────────────
 test("焦点归还：记录打开前的 activeElement，关闭时仅在焦点仍在抽屉内/落到 body 时归还", async () => {
   const source = await readFile(new URL("./AgentTeamTaskDetail.tsx", import.meta.url), "utf8");
-  assert.match(source, /openerRef\.current = .*document\.activeElement/s, "打开前记录 opener");
+  assert.match(source, /openerRef\.current = explicitOpenerRef\.current \?\? .*document\.activeElement/s, "优先精确触发元素，缺省才记录 activeElement");
   assert.match(source, /asideRef\.current\?\.focus\(\{ preventScroll: true \}\)/, "打开时聚焦自身");
   // 归还条件与 focusModalPanel 同口径：焦点仍在抽屉内 / 落到 body / 丢失才归还。
   assert.match(source, /openedAside\?\.contains\(active\)/, "焦点在抽屉内才归还");

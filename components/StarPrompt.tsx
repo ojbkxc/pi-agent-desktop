@@ -1,6 +1,6 @@
 "use client";
 
-import { APP_REPOSITORY_URL, PRODUCT_NAME } from "@/lib/branding";
+import { APP_REPOSITORY_URL, PRODUCT_NAME, isIndependentDevelopment } from "@/lib/branding";
 import { handleExternalLinkClick } from "@/lib/desktop-native";
 import { resolveStarPrompt } from "@/lib/star-prompt";
 import { useI18n } from "@/hooks/useI18n";
@@ -17,6 +17,7 @@ export function StarPrompt({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
+  if (isIndependentDevelopment()) return null;
   return (
     <aside className="native-star-prompt" aria-label={t("starPrompt.title", { product: PRODUCT_NAME })} aria-live="polite">
       <button

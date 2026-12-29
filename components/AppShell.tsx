@@ -47,6 +47,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { useFonts } from "@/hooks/useFonts";
 import { useI18n } from "@/hooks/useI18n";
 import { useActiveTeamStrip } from "@/hooks/useActiveTeamStrip";
+import { useTeamWorkbenchReturnFocus } from "@/hooks/useTeamWorkbenchReturnFocus";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { APP_PREF_KEYS, getPref, getPrefBool, getPrefJson, setPref } from "@/lib/app-prefs";
@@ -249,6 +250,7 @@ export function AppShell() {
   // D2：从会话团队条点「打开」时记下要选中的团队（目录名），供工作台初始选中；
   // 从侧栏入口打开时为 null，由工作台自选（最新创建的团队）。
   const [openedTeamName, setOpenedTeamName] = useState<string | null>(null);
+  const { rememberTeamOpener, requestTeamReturnFocus } = useTeamWorkbenchReturnFocus(selectedSession?.id ?? null, teamsOpen);
   // Read by restoreWorkspaceContext and handleSelectSession; those identities
   // must not change when a page opens.
   const pageOpenRef = useRef(pageOpen);
@@ -1547,17 +1549,25 @@ export function AppShell() {
     if (isMobile) setSidebarOpen(false);
     // Skip the replace when the URL already says so (see handleSelectSession).
     if (new URLSearchParams(window.location.search).get("view") !== view) {
-      router.replace(`?view=${view}`, { scroll: false });
+      const target = view === "teams" && selectedSession
+        ? `?view=teams&session=${encodeURIComponent(selectedSession.id)}`
+        : `?view=${view}`;
+      router.replace(target, { scroll: false });
     }
-  }, [isMobile, router]);
+  }, [isMobile, router, selectedSession]);
   // D2「← 返回对话」：关闭当前页覆盖视图，清掉 URL 的 ?view=（镜像 openWorkspaceView）。
   // 覆盖视图是叠加而非替换（对话不卸载，见 p0-recon），所以这里只收掉覆盖层。
   const closeWorkspaceView = useCallback(() => {
+    requestTeamReturnFocus();
     setWorkspaceView(null);
     if (new URLSearchParams(window.location.search).get("view") !== null) {
-      router.replace(window.location.pathname, { scroll: false });
+      // Returning from a session's team workbench keeps the session deep link.
+      const target = teamsOpen && selectedSession
+        ? `?session=${encodeURIComponent(selectedSession.id)}`
+        : window.location.pathname;
+      router.replace(target, { scroll: false });
     }
-  }, [router]);
+  }, [router, requestTeamReturnFocus, teamsOpen, selectedSession]);
   const handleOpenTasks = useCallback(() => openWorkspaceView("tasks"), [openWorkspaceView]);
   // The task the Scheduled page opens on; null opens its list. Bumped per open so
   // picking the same task again from the Tasks calendar still remounts on it.
@@ -1576,10 +1586,11 @@ export function AppShell() {
   const handleOpenMarket = useCallback(() => openWorkspaceView("market"), [openWorkspaceView]);
   // 会话团队条「打开」：带着该会话所属团队（目录名）打开，工作台初始即选中它。
   // 这是团队工作台**唯一**入口（侧栏那一行已移除，与 cc-haha 一致）。
-  const handleOpenTeamWorkbench = useCallback((teamName: string | null) => {
+  const handleOpenTeamWorkbench = useCallback((teamName: string | null, trigger?: HTMLButtonElement) => {
+    rememberTeamOpener(trigger);
     setOpenedTeamName(teamName);
     openWorkspaceView("teams");
-  }, [openWorkspaceView]);
+  }, [openWorkspaceView, rememberTeamOpener]);
 
   // Validated and allow-listed like any project pick, which /api/models needs for the new folder.
   const handleBrowseScheduledFolder = useCallback(
@@ -3386,12 +3397,13 @@ export function AppShell() {
               onSessionStatsChange={handleSessionStatsChange}
               onSessionStatsPanelOpen={openSessionStatsPanel}
               // 团队状态横幅现在住在会话头部（与 GoalStrip 相邻），不再挤在顶栏。
-              teamStrip={activeTeamStrip.phase !== "none" ? (
+              teamStrip={activeTeamStrip.phase !== "none" || activeTeamStrip.error ? (
                 <AgentTeamStrip
                   snapshot={activeTeamStrip.snapshot}
                   phase={activeTeamStrip.phase}
                   progress={activeTeamStrip.progress}
-                  onOpen={() => handleOpenTeamWorkbench(activeTeamStrip.snapshot?.team.id ?? null)}
+                  onOpen={(trigger) => handleOpenTeamWorkbench(activeTeamStrip.snapshot?.team.id ?? null, trigger)}
+                  error={activeTeamStrip.error}
                   compact={isMobile}
                 />
               ) : null}

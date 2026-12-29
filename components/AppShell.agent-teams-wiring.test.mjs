@@ -10,7 +10,7 @@ import test from "node:test";
 //   S1 —— AppShell 渲染 <AgentTeamsView> 时五个 prop 必须齐全。少了 onRequestClose，
 //         workbench-ui 在 AgentTeamsView.tsx 写的「← 返回会话」按钮（`onRequestClose && …`）
 //         永远为假、是死代码；少了 sourceSessionId，根节点 data-source-session-id 永远是空。
-//   M1 —— 团队条 `--compact`（窄屏）必须真的把文字标签 / 进度 / 阶段文字收敛掉（display:none）。
+//   M1 —— 团队条窄屏只隐藏重复标签，不得隐藏关键状态文字或进度。
 //   M2 —— armed 的 composer 团队 chip 必须有高亮规则。
 
 const read = async (file) =>
@@ -61,19 +61,20 @@ test("S1：AppShell 传齐 <AgentTeamsView> 的五个 prop（缺一即断/死代
   }
 });
 
-test("M1：团队条 --compact 收敛文字标签 / 进度 / 阶段文字（display:none）", async () => {
+test("M1：团队条 --compact 隐藏重复标签，但保留可读阶段与任务进度", async () => {
   const css = await read("../app/native-theme.css");
-  for (const cls of ["agent-team-strip-label", "agent-team-strip-progress", "agent-team-strip-phase-label"]) {
-    const selector = `.agent-team-strip--compact .${cls}`;
-    assert.ok(
-      css.includes(selector),
-      `native-theme.css 缺 ${selector} 选择器（窄屏该文字不会收敛）`,
-    );
-    assert.ok(
-      hasDisplayNoneRule(css, selector),
-      `${selector} 没有 display:none —— 窄屏下该文字仍会占位`,
-    );
+  assert.ok(hasDisplayNoneRule(css, ".agent-team-strip--compact .agent-team-strip-label"));
+  for (const cls of ["agent-team-strip-progress", "agent-team-strip-phase-label"]) {
+    assert.equal(hasDisplayNoneRule(css, `.agent-team-strip--compact .${cls}`), false);
   }
+});
+
+test("AppShell forwards load errors, proper opener and same-session return focus", async () => {
+  const source = await read("./AppShell.tsx");
+  assert.match(source, /activeTeamStrip\.phase !== "none" \|\| activeTeamStrip\.error/);
+  assert.match(source, /error=\{activeTeamStrip\.error\}/);
+  assert.match(source, /onOpen=\{\(trigger\) => handleOpenTeamWorkbench\(activeTeamStrip\.snapshot\?\.team\.id \?\? null, trigger\)\}/);
+  assert.match(source, /requestTeamReturnFocus\(\);\s*setWorkspaceView\(null\)/);
 });
 
 test("M2：armed 的 composer 团队 chip 有高亮规则", async () => {

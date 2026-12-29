@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -79,6 +79,8 @@ export interface AgentTeamTaskDetailProps {
   onSelectTicket?: (ticketId: string) => void;
   /** 右列是否展开（决定抽屉的右偏移，避免压住右列）。 */
   dockOpen?: boolean;
+  /** Exact trigger supplied by the originating UI; never a selector by task ID. */
+  returnFocusTo?: HTMLElement | null;
 }
 
 /**
@@ -93,6 +95,7 @@ export function AgentTeamTaskDetailBody({
   onSelectMember,
   onSelectTicket,
   dockOpen = false,
+  returnFocusTo = null,
 }: AgentTeamTaskDetailProps) {
   const { t } = useI18n();
   const asideRef = useRef<HTMLElement>(null);
@@ -102,10 +105,15 @@ export function AgentTeamTaskDetailBody({
   // 仍在抽屉内或已掉到 body 就还给它。与 focusModalPanel 的归还条件同一口径：
   // 用户中途把焦点移到别处就不抢。
   const openerRef = useRef<HTMLElement | null>(null);
+  const explicitOpenerRef = useRef(returnFocusTo);
+  useLayoutEffect(() => {
+    explicitOpenerRef.current = returnFocusTo;
+    if (returnFocusTo) openerRef.current = returnFocusTo;
+  }, [returnFocusTo]);
 
   // 打开即聚焦（键盘可达）：抽屉非模态，只需把焦点落到本面板，Esc 即可关闭。
-  useEffect(() => {
-    openerRef.current = (typeof document === "undefined"
+  useLayoutEffect(() => {
+    openerRef.current = explicitOpenerRef.current ?? (typeof document === "undefined"
       ? null
       : document.activeElement as HTMLElement | null);
     const openedAside = asideRef.current;

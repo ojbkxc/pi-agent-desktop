@@ -1,0 +1,102 @@
+{
+  "expectedSource": {
+    "teamId": "team-migrate",
+    "incarnationId": "inc-migrate"
+  },
+  "metadata": {
+    "schemaVersion": 1,
+    "source": {
+      "teamId": "team-migrate",
+      "incarnationId": "inc-migrate",
+      "planRevision": 3,
+      "ticketRevision": 0,
+      "ticketGeneration": 1,
+      "manifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "evidence": {
+      "teamId": "team-migrate",
+      "team": {
+        "leadAgentId": "lead",
+        "members": [
+          {
+            "agentId": "lead",
+            "name": "team-lead"
+          },
+          {
+            "agentId": "worker-a",
+            "name": "alice"
+          }
+        ]
+      },
+      "plan": {
+        "planId": "plan-1",
+        "incarnationId": "inc-migrate",
+        "revision": 3,
+        "state": "review_pending",
+        "approvedSnapshotPresent": false,
+        "members": [
+          {
+            "id": "p-alice",
+            "name": "alice"
+          },
+          {
+            "id": "worker-b",
+            "name": "bob"
+          }
+        ],
+        "tasks": [
+          {
+            "id": "task-b",
+            "subject": "not included in report",
+            "ownerId": "worker-b",
+            "dependencies": [
+              "task-a"
+            ]
+          },
+          {
+            "id": "task-a",
+            "subject": "not included in report",
+            "ownerId": "p-alice",
+            "dependencies": []
+          }
+        ]
+      },
+      "tickets": [
+        {
+          "id": "ticket-c",
+          "subject": "not included in report",
+          "status": "open",
+          "createdBy": "team-lead",
+          "createdAt": 1,
+          "updatedAt": 1,
+          "assignments": [],
+          "dependsOn": []
+        }
+      ],
+      "dispatch": []
+    },
+    "ticketList": {
+      "revision": 0,
+      "generation": 1,
+      "deleted": false
+    },
+    "lifecycleRecordCount": 0,
+    "acceptanceRecordCount": 0
+  },
+  "verification": {
+    "method": "offline-frozen-backup",
+    "source": {
+      "teamId": "team-migrate",
+      "incarnationId": "inc-migrate",
+      "planRevision": 3,
+      "ticketRevision": 0,
+      "ticketGeneration": 1,
+      "manifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "evidenceId": "archive-verification-1",
+    "verifierId": "operator",
+    "completeMetadata": true,
+    "sourceQuiescent": true,
+    "noPendingDispatch": true
+  }
+}

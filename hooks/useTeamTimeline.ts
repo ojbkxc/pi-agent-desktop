@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 
 /** 历史快照上限：3 秒一轮询时约等于最近 3 分钟的团队动态。 */
@@ -335,11 +335,18 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
   const [loading, setLoading] = useState(Boolean(teamName));
   const [failed, setFailed] = useState(false);
 
+  const previousTeam = useRef<string | null>(null);
+  // An action receipt or explicit retry restarts polling, not the workbench.
+  // Keep context for the same team while it becomes read-only until reverified.
+  // A different team still clears all history and pin state.
   // 换团队时清空时间线；轮询、可见性与重试都收在 createSnapshotPoller 里。
   useEffect(() => {
-    setSnapshots([]);
-    setPinnedFrame(null);
-    setPlaying(false);
+    if (previousTeam.current !== teamName) {
+      setSnapshots([]);
+      setPinnedFrame(null);
+      setPlaying(false);
+    }
+    previousTeam.current = teamName;
     setFailed(false);
     // 每次轮询独有缓存；只有由仍有效的 poller 接收的帧才能成为下次 304 的基准。
     let lastSnapshot: TeamWorkbenchSnapshot | null = null;

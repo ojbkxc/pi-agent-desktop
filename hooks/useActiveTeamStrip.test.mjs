@@ -132,28 +132,6 @@ test("isActiveTeamPhase 仅活跃期", () => {
   assert.equal(isActiveTeamPhase(undefined), false);
 });
 
-// ── state.md P2：refreshKey（消息计数）不能把已显示的团队条清空再挂回 ─────────
-// 无 DOM 渲染器，hook 的 effect 驱动不了；这里钉住接线形状：setSnapshot(null) 必须
-// 在只依赖 sessionId 的独立 effect 里，主轮询 effect 的开头不得再无条件清空。
-test("接线：setSnapshot(null) 只在 sessionId 变化时执行（refreshKey 只补拉，不清旧快照）", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const raw = await readFile(new URL("./useActiveTeamStrip.ts", import.meta.url), "utf8");
-  const source = raw.replace(/\r\n/g, "\n");
-
-  // 独立的清空 effect：依赖数组里只有 sessionId（快照与 error 一并随换会话清掉）。
-  assert.match(
-    source,
-    /useEffect\(\(\) => \{\s*\n\s*setSnapshot\(null\);\s*\n\s*setError\(null\);\s*\n\s*\}, \[sessionId\]\);/,
-    "setSnapshot(null)/setError(null) 必须住在只依赖 sessionId 的 effect 里",
-  );
-  // 主轮询 effect 的依赖仍是 sessionId + refreshKey（refreshKey 继续触发补拉）。
-  assert.match(source, /\}, \[sessionId, refreshKey\]\);/);
-  // 主 effect 开头不得再无条件清空（旧缺陷：每发一条消息条就闪一次）。
-  const mainEffect = source.slice(source.indexOf("if (!sessionId) return;"));
-  const head = mainEffect.slice(0, mainEffect.indexOf("let stopped"));
-  assert.doesNotMatch(head, /setSnapshot\(null\)/, "主 effect 开头不得清空快照");
-});
-
 // ── T9：hook 轮询的失败/超时出口（fake-react 手动驱动 effect）──────────────────
 const realFetch = globalThis.fetch;
 const realSetTimeout = globalThis.setTimeout;
@@ -276,3 +254,30 @@ test("hook：同会话 refreshKey 补拉不闪空旧快照；失败也保留最�
   assert.ok(h.current.snapshot, "失败也保留最后一次快照");
 });
 
+
+test("switching sessions masks stale snapshot and error synchronously before effect cleanup", async (t) => {
+  const env = installDeferredEnv();
+  t.after(restoreEnv);
+  const h = mountHook("s1", 0);
+  h.flush();
+  await flush();
+  env.pending[0].resolve({ ok: true, json: async () => snapshot({ members: [member("lead")] }) });
+  await flush();
+  assert.ok(h.current.snapshot);
+  h.setArgs("s1", 1);
+  h.flush();
+  await flush();
+  env.pending[1].resolve({ ok: false, status: 503 });
+  await flush();
+  assert.ok(h.current.error);
+  const newSessionFrame = h.setArgs("s2", 0);
+  assert.equal(newSessionFrame.snapshot, null);
+  assert.equal(newSessionFrame.phase, "none");
+  assert.equal(newSessionFrame.error, null);
+  h.flush();
+  await flush();
+  env.pending[2].resolve({ ok: true, json: async () => ({ team: null }) });
+  await flush();
+  assert.equal(h.current.snapshot, null);
+  assert.equal(h.current.error, null);
+});

@@ -17,6 +17,7 @@ use std::os::windows::process::CommandExt as _;
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
+mod edition_identity;
 mod logging;
 mod native_prefs;
 mod native_team_projection;
@@ -73,6 +74,15 @@ const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
 const DEV_SERVER_URL: &str = "http://127.0.0.1:30141";
 const INDEPENDENT_DEV_IDENTIFIER: &str = "com.ojbkxc.pi-agent-independent-dev";
 const INDEPENDENT_DEV: bool = cfg!(pi_agent_independent_dev);
+fn desktop_identity(app: &AppHandle) -> edition_identity::DesktopIdentity {
+    let config = app.config();
+    edition_identity::DesktopIdentity::new(
+        INDEPENDENT_DEV,
+        config.product_name.as_deref(),
+        &config.identifier,
+    )
+}
+
 /// Preferred localhost port for the packaged Next server. Keeping this stable
 /// matters because the webview's localStorage is origin-scoped (`host:port`).
 #[cfg(feature = "custom-protocol")]
@@ -1496,11 +1506,13 @@ fn report_startup_failure(app: &AppHandle, error: &str) {
     }
     use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
     let handle = app.clone();
+    let identity = desktop_identity(app);
+    let name = identity.product_name();
     app.dialog()
         .message(format!(
-            "Pi Agent could not start its background service.\n\n{error}\n\nOpening the app again retries."
+            "{name} could not start its background service.\n\n{error}\n\nOpening the app again retries."
         ))
-        .title("Pi Agent")
+        .title(name)
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
 }
@@ -1829,13 +1841,9 @@ pub fn run() {
                 }
                 return;
             }
-            let action = match event.id().as_ref() {
-                "new-session" => Some("new-session"),
-                "settings-general" => Some("settings-general"),
-                "settings-models" => Some("settings-models"),
-                _ => None,
+            let Some(action) = desktop_identity(app).menu_action(event.id().as_ref()) else {
+                return;
             };
-            let Some(action) = action else { return };
             if let Err(error) = app.emit("pi-agent-menu-action", action) {
                 eprintln!("Pi Agent menu action failed: {error}");
             }

@@ -339,3 +339,6 @@ fn load_within(tx: &Transaction<'_>, expected: &Genesis) -> Result<(Team, usize)
     }
     Ok((team, bytes))
 }
+
+/// Isolated bounded writer actor; not connected to live desktop state.
+pub mod actor;

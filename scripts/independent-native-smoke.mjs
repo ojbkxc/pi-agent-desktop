@@ -5,12 +5,13 @@
  * provider, real account, signing material or persistent user data is used.
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, access } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   independentDataRoot, independentEnvironment, independentIdentifier,
@@ -132,6 +133,43 @@ async function cargo(args, env) {
   if (code !== 0) throw new Error(`Native Cargo preparation failed: ${signal || code}`);
 }
 
+// Detached WebKit/Mesa helpers may finish flushing after the application
+// exits and releases its lock. Only inspect or terminate the process group
+// owned by this launch, then allow Node's bounded recursive-rm retries.
+function groupExists(pid) {
+  try {
+    process.kill(-pid, 0);
+    // A detached WebView helper may already be a zombie waiting to be
+    // reaped by init. It cannot write files, so do not count it as a live
+    // helper. Inspect only this launch's own session, not process arguments.
+    const members = spawnSync("ps", ["--sid", String(pid), "-o", "stat="], { encoding: "utf8" });
+    if (!members.error && (members.status === 0 || (members.status === 1 && !members.stderr.trim()))) {
+      return members.stdout.trim().split(/\s+/).some((state) => state && !state.startsWith("Z"));
+    }
+    // If process state cannot be confirmed, fail closed after the timeout.
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function waitForGroupExit(pid, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (groupExists(pid)) {
+    if (Date.now() >= deadline) throw new Error("Native smoke helper process group did not exit");
+    await delay(100);
+  }
+}
+
+export async function removeSmokeRoot(root, remove = rm) {
+  // Never recursively clean a caller's arbitrary home or workspace.
+  if (!basename(root).startsWith("pi-independent-native-smoke-") || dirname(resolve(root)) !== resolve(tmpdir())) {
+    throw new Error("Refusing to remove a non-smoke directory");
+  }
+  await remove(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+}
+
 async function smoke() {
   if (process.platform !== "linux" || !process.env.DISPLAY || !process.env.DBUS_SESSION_BUS_ADDRESS) {
     throw new Error("Run the Linux native smoke inside Xvfb and a D-Bus session");
@@ -142,6 +180,8 @@ async function smoke() {
   const instance = randomBytes(32).toString("hex");
   const launch = { token, instance };
   let server, app, appExit, timeout;
+  let groupActive = false;
+  let failure;
   try {
     const env = independentEnvironment(process.env, root, { launch });
     await prepareIndependentStorage(root, env);
@@ -189,6 +229,7 @@ async function smoke() {
     app = spawn(binary, [], {
       cwd: root, env: runtime, stdio: ["ignore", "inherit", "inherit"], detached: true,
     });
+    groupActive = !!app.pid;
     appExit = waitForExit(app);
     const result = await Promise.race([
       appExit,
@@ -202,22 +243,44 @@ async function smoke() {
     assert.equal(fixture.state.pageLoaded, true);
     assert.equal(fixture.state.receipt, true, "actual native IPC receipt required");
     await assert.rejects(access(lock), { code: "ENOENT" }, "native exit must release its independent instance lock");
-    console.log("Independent native smoke: verified identity retry, WebView IPC validation, denied autostart, clean exit");
+    await waitForGroupExit(app.pid);
+    groupActive = false;
+  } catch (error) {
+    failure = error;
   } finally {
     clearTimeout(timeout);
-    if (app?.pid && app.exitCode === null && app.signalCode === null) {
-      // The smoke owns this detached process group, including WebKit helpers.
-      try { process.kill(-app.pid, "SIGKILL"); } catch (error) {
-        if (error.code !== "ESRCH") throw error;
+    const cleanupErrors = [];
+    try {
+      if (app?.pid && groupActive) {
+        // The smoke owns this detached process group, including WebKit helpers.
+        try { process.kill(-app.pid, "SIGKILL"); } catch (error) {
+          if (error.code !== "ESRCH") throw error;
+        }
+        await appExit.catch(() => {});
+        await waitForGroupExit(app.pid);
       }
-      await appExit.catch(() => {});
+    } catch (error) {
+      cleanupErrors.push(error);
     }
-    if (server?.listening) {
-      server.closeAllConnections();
-      await new Promise((done) => server.close(done));
+    try {
+      if (server?.listening) {
+        server.closeAllConnections();
+        await new Promise((done, reject) => server.close((error) => error ? reject(error) : done()));
+      }
+    } catch (error) {
+      cleanupErrors.push(error);
     }
-    await rm(base, { recursive: true, force: true });
+    try {
+      await removeSmokeRoot(base);
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    if (cleanupErrors.length) {
+      failure = new AggregateError([...(failure ? [failure] : []), ...cleanupErrors], "Native smoke or cleanup failed");
+    }
   }
+  if (failure) throw failure;
+  console.log("Independent native smoke: verified identity retry, WebView IPC validation, denied autostart, clean exit and cleaned temporary state");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

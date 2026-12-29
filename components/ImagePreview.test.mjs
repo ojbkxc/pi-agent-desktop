@@ -8,10 +8,23 @@ const cssSource = await readFile(new URL("../app/globals.css", import.meta.url),
 test("composer attachments open in the shared preview with a separate remove button", async () => {
   const inputSource = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
   assert.match(inputSource, /import \{ ImagePreview \} from "\.\/ImagePreview"/);
-  assert.match(
-    inputSource,
-    /<ImagePreview key=\{img\.previewUrl\} src=\{img\.previewUrl\}>[\s\S]*?<img[\s\S]*?src=\{img\.previewUrl\}[\s\S]*?<\/ImagePreview>\s*<button\s*type="button"\s*onClick=\{\(\) => removeImage\(i\)\}/,
-  );
+  // Scope to one mapped attachment: the remove control must be a *sibling*
+  // of the shared preview, not nested in its trigger (nested buttons break
+  // pointer/keyboard activation). Permit independent JSX attributes.
+  const attachment = inputSource.match(/<div key=\{i\} className="composer-image-chip">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(attachment, "missing composer image attachment");
+  const controls = attachment.match(/(<ImagePreview\b[^>]*>[\s\S]*?<\/ImagePreview>)\s*(<button\b[\s\S]*?<\/button>)/);
+  assert.ok(controls, "preview and remove must be separate sibling controls");
+  assert.match(controls[1], /key=\{img\.previewUrl\}/);
+  assert.match(controls[1], /src=\{img\.previewUrl\}/);
+  assert.match(controls[1], /alt=\{t\("chat\.imageAttachmentNumber", \{ number: i \+ 1 \}\)\}/);
+  assert.match(controls[1], /<img[\s\S]*?src=\{img\.previewUrl\}/);
+  assert.doesNotMatch(controls[1], /<button\b/);
+  assert.match(controls[2], /type="button"/);
+  assert.match(controls[2], /className="composer-image-remove"/);
+  assert.match(controls[2], /aria-label=\{t\("chat\.removeAttachment", \{ name: t\("chat\.imageAttachmentNumber", \{ number: i \+ 1 \}\) \}\)\}/);
+  assert.match(controls[2], /onClick=\{\(event\) => \{\s*removeImage\(i\);\s*if \(event\.detail === 0\) textareaRef\.current\?\.focus\(\);\s*\}\}/);
+
 });
 
 test("uses a native modal dialog and restores focus to its trigger", () => {

@@ -87,6 +87,19 @@ try {
    await fileInput.setInputFiles(Array.from({length:11},(_,i)=>image(i)));
    await page.waitForFunction(()=>document.querySelectorAll(".composer-image-remove").length===10);
    await warning.waitFor();
+   // The second item's remove action must actually remove only that item.
+   // All thumbnails share valid image bytes, but their object URLs identify
+   // the individual attachment instances. The selection must not drift.
+   const thumbnails=page.locator(".composer-image-chip > button:first-child img");
+   const beforeRemoval=await thumbnails.evaluateAll(nodes=>nodes.map(node=>node.getAttribute("src")));
+   assert.equal(beforeRemoval.length,10);
+   const secondRemove=page.getByRole("button",{name:"Remove Image 2",exact:true});
+   await secondRemove.focus();
+   await page.keyboard.press("Enter");
+   await page.waitForFunction(()=>document.querySelectorAll(".composer-image-remove").length===9);
+   assert.deepEqual(await thumbnails.evaluateAll(nodes=>nodes.map(node=>node.getAttribute("src"))), beforeRemoval.filter((_,i)=>i!==1));
+   assert.ok(await textarea.evaluate(el=>document.activeElement===el));
+   assert.equal(await textarea.inputValue(),"my unsent draft");
    await page.evaluate(()=>window.addText());
    const textRemove=page.getByRole("button",{name:"Remove very-long-attachment-name-for-a-narrow-touch-screen.txt"});
    await textRemove.waitFor();
@@ -106,7 +119,7 @@ try {
    assert.equal(await warning.count(),0);
    await page.evaluate(()=>window.switchDraft());
    await page.waitForFunction(()=>document.querySelector(".chat-input-textarea")?.value==="my unsent draft");
-   assert.equal(await page.locator(".composer-image-remove").count(),10);
+   assert.equal(await page.locator(".composer-image-remove").count(),9);
    assert.deepEqual(await page.evaluate(()=>[window.__send,window.__abort]),[0,0]);
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
    console.log(`PASS: attachments ${width}px ${colorScheme}: partial rejection, capacity, preview, focus, bounded touch, scope isolation`);

@@ -135,3 +135,22 @@ unit tests are not native-launch evidence: only a successful `native-smoke`
 job establishes the Linux development-shell result. It does not establish
 Windows/macOS behavior, full application/Next lifecycle, packaging, update
 or stable/independent installed coexistence. Those gates remain blocked.
+
+Development presentation identity is also isolated: the independent native
+window, startup dialog, tray ID/menu/tooltips and macOS custom menu IDs derive
+their working labels from the dev overlay. The Linux development tray uses
+its embedded icon pixmap instead of resolving the compatible app's installed
+icon name. The compatible edition keeps its existing presentation. The web
+build uses the public compile-time marker derived from the independent runtime
+marker; either positive marker disables compatible update access, even if the
+markers disagree. The independent PWA uses the dev overlay name/manifest
+identity, and the UI, update route, native-updater bridge and repository
+promotion all refuse the compatible release channel. This does not designate
+a final product brand, update feed, icon, or public repository.
+
+Native smoke success is emitted only after the clean app exit, lock release,
+live helper process group quiescence, and removal of the harness's own temporary
+tree. Mesa/WebKit may flush cache files after app exit, so recursive cleanup
+uses bounded retries; permission failures, unreleased live processes and other
+unrecoverable errors still fail the job. No general home/workspace cleanup is
+permitted.

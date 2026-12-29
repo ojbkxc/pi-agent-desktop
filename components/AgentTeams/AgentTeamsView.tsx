@@ -141,6 +141,7 @@ export function AgentTeamsView({
   // C7 成员检查器 / C8 任务详情抽屉 / C11 通信列表面板的选择态。
   const [storedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [storedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [taskOpener, setTaskOpener] = useState<{ scope: string | null; element: HTMLElement } | null>(null);
   // 通信流悬停行的「画布聚焦」通道：只点亮对应任务，不打开任务抽屉（与点击不同）。
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
   const [storedCommOpen, setCommOpen] = useState(false);
@@ -279,6 +280,7 @@ export function AgentTeamsView({
   useEffect(() => {
     setSelectedMemberId(null);
     setSelectedTicketId(null);
+    setTaskOpener(null);
     setFocusedTicketId(null);
     setCommOpen(false);
     setSelectionIdentity(teamIdentity);
@@ -386,6 +388,7 @@ export function AgentTeamsView({
 
   // C7：点成员 → 打开检查器并展开右列。
   const openMemberInspector = useCallback((memberId: string) => {
+    setTaskOpener(null);
     setSelectedTicketId(null);
     setSelectedMemberId(memberId);
     setCommOpen(true);
@@ -399,6 +402,7 @@ export function AgentTeamsView({
     if (matches.length !== 1) return;
     const active = document.activeElement;
     evidenceOpener.current = active instanceof HTMLElement ? active : null;
+    setTaskOpener(kind === "task" && active instanceof HTMLElement ? { scope: teamIdentity, element: active } : null);
     setCommOpen(false);
     setSelectedMemberId(kind === "member" ? id : null);
     setSelectedTicketId(kind === "task" ? id : null);
@@ -606,7 +610,7 @@ export function AgentTeamsView({
               teamName={selected}
               isLive={canControlTeam}
               onSelectMember={openMemberInspector}
-              onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)}
+              onSelectTicket={(ticketId) => { setTaskOpener(null); setSelectedTicketId(ticketId); }}
               onActionDone={refreshAfterAction}
             />
             <TeamExecutionEvidence
@@ -723,7 +727,7 @@ export function AgentTeamsView({
                 requestedWidth={boardWidth}
                 focusedTicketId={focusedTicketId}
                 previousSnapshot={previousSnapshot}
-                onSelectTask={(ticketId) => setSelectedTicketId(ticketId)}
+                onSelectTask={(ticketId) => { setTaskOpener(null); setSelectedTicketId(ticketId); }}
                 formation={(width) => (
                   <FormationBand
                     snapshot={snapshot}
@@ -977,8 +981,11 @@ export function AgentTeamsView({
                   snapshot={snapshot}
                   fill
                   onFocusTask={setFocusedTicketId}
-                  onOpenTask={(id) => {
-                    if (selectionCurrent && snapshot.tickets.filter(ticket => ticket.id === id).length === 1) setSelectedTicketId(id);
+                  onOpenTask={(id, opener) => {
+                    if (selectionCurrent && snapshot.tickets.filter(ticket => ticket.id === id).length === 1) {
+                      setTaskOpener({ scope: teamIdentity, element: opener });
+                      setSelectedTicketId(id);
+                    }
                   }}
                   onOpenMember={(member) => openMemberInspector(member.id)}
                   activeMessageId={activeMessageId}
@@ -1045,7 +1052,8 @@ export function AgentTeamsView({
         <AgentTeamTaskDetail
           snapshot={snapshot}
           ticketId={selectedTicketId}
-          onClose={() => setSelectedTicketId(null)}
+          onClose={() => { setTaskOpener(null); setSelectedTicketId(null); }}
+          returnFocusTo={taskOpener?.scope === teamIdentity ? taskOpener?.element : null}
           onSelectMember={openMemberInspector}
           // 依赖/解锁票可点：抽屉直接切到那张票（同一抽屉，不叠开）。
           onSelectTicket={setSelectedTicketId}

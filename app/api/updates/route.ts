@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { isIndependentDevelopment } from "@/lib/branding";
 import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -214,6 +215,9 @@ async function performUpdateCheck(forceRefresh = false): Promise<AppUpdatesRespo
 }
 
 export async function GET(request: Request) {
+  if (isIndependentDevelopment()) {
+    return Response.json({ error: "Independent development has no configured release feed" }, { status: 403 });
+  }
   const forceRefresh = new URL(request.url).searchParams.get("refresh") === "1";
   // A forced check (Settings) must not settle for a background check that
   // may answer from the cache; it waits for that one and then asks GitHub.

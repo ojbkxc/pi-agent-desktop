@@ -12567,9 +12567,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 /* 窄屏（isMobile → `--compact`）：条收敛成「图标 + 头像 + 阶段点 + 打开」，
    标签/进度/阶段文字让位给标题。用 `--compact` 而不是媒体查询，断点只有一个来源
    （useIsMobile），不必再维护一份 CSS 断点。 */
-.agent-team-strip--compact .agent-team-strip-label,
-.agent-team-strip--compact .agent-team-strip-progress,
-.agent-team-strip--compact .agent-team-strip-phase-label { display: none; }
+.agent-team-strip--compact .agent-team-strip-label { display: none; }
 
 /* Agent Team cost confirmation (components/AgentTeams/AgentTeamCostDialog.tsx). */
 .agent-team-cost-backdrop {
@@ -17392,6 +17390,14 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.agent-teams-needs-you-receipt {
+  flex-basis: 100%;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.agent-teams-needs-you-receipt[role="alert"] { color: var(--danger); }
+.agent-teams-needs-you-actions button[aria-disabled="true"] { cursor: default; opacity: 0.55; }
 .agent-teams-needs-you-actions {
   display: flex;
   align-items: center;
@@ -17737,4 +17743,38 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .composer-file-chip .composer-file-action {
     min-height: 44px;
   }
+}
+
+/* The conversation strip identifies the real team and keeps its status
+   legible even on touch screens; the full workbench remains one click away. */
+.agent-team-strip-name {
+  min-width: 0;
+  flex: 1 1 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.agent-team-strip .agent-team-strip-open { margin-left: 0; }
+.agent-team-strip-blocked { color: var(--warning); font-variant-numeric: tabular-nums; }
+.agent-team-strip--stale .agent-team-strip-dot { animation: none; opacity: .65; }
+.agent-team-strip-stale {
+  order: 1;
+  flex: 1 0 100%;
+  min-width: 0;
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+.agent-team-strip--compact {
+  min-height: 44px;
+  gap: 6px;
+}
+.agent-team-strip--compact .agent-team-strip-name {
+  flex-basis: calc(100% - 106px);
+}
+.agent-team-strip--compact .agent-team-strip-open { margin-left: auto; }
+.agent-team-strip--error .agent-team-strip-error-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

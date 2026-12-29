@@ -6,19 +6,29 @@ use tauri::{
 
 #[cfg(target_os = "macos")]
 pub fn build_macos_app_menu(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let app_name = app.package_info().name.clone();
-    let new_session =
-        MacMenuItem::with_id(app, "new-session", "New Session", true, Some("CmdOrCtrl+N"))?;
+    let identity = crate::desktop_identity(app);
+    let app_name = if crate::INDEPENDENT_DEV {
+        identity.product_name().to_owned()
+    } else {
+        app.package_info().name.clone()
+    };
+    let new_session = MacMenuItem::with_id(
+        app,
+        identity.menu_id("new-session"),
+        "New Session",
+        true,
+        Some("CmdOrCtrl+N"),
+    )?;
     let general_settings = MacMenuItem::with_id(
         app,
-        "settings-general",
+        identity.menu_id("settings-general"),
         "General Settings…",
         true,
         Some("CmdOrCtrl+,"),
     )?;
     let model_settings = MacMenuItem::with_id(
         app,
-        "settings-models",
+        identity.menu_id("settings-models"),
         "Model Settings…",
         true,
         Some("CmdOrCtrl+M"),

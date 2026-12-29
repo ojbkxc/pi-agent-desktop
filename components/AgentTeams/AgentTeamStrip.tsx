@@ -3,6 +3,7 @@
 import { useI18n } from "@/hooks/useI18n";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 import type { TeamStripPhase, TeamStripProgress } from "@/hooks/useActiveTeamStrip";
+import { getTicketUrgency } from "@/lib/agent-teams-task-layout";
 
 /**
  * 会话头部常驻团队条（B1，对齐 cc-haha 的 header Agent Teams 条）。
@@ -13,7 +14,7 @@ import type { TeamStripPhase, TeamStripProgress } from "@/hooks/useActiveTeamStr
  * - `snapshot === null` 或显示态为 `none`（含未进成员就取消的团队）→ 渲染 null，不占位；
  * - 头像为成员首字母/首字的圆形堆叠，不引外部资源（配色走 `agent-team-strip-avatar--{color}` 类，由 CSS 提供）；
  * - 阶段点类名 `agent-team-strip-dot--{phase}`：running 脉冲、interrupted 黄、failed 红等由 CSS 提供；
- * - `compact`（窄屏）收敛为「头像堆叠 + 阶段点 + 打开」，文字标签与任务数由 CSS 隐藏。
+ * - `compact`（窄屏）隐藏重复的通用标签、压缩头像，保留团队名、文字阶段/任务进度。
  *
  * 样式不在本文件内联——统一交给 `agent-team-strip` 前缀的 CSS（由 lead 添加），
  * 以免内联样式压过主题规则。
@@ -26,7 +27,7 @@ interface Props {
   phase: TeamStripPhase;
   progress: TeamStripProgress;
   /** 打开该会话对应团队的工作台。 */
-  onOpen: () => void;
+  onOpen: (trigger: HTMLButtonElement) => void;
   /** 窄屏紧凑档。 */
   compact?: boolean;
   /** 拉取失败/超时信息（来自 useActiveTeamStrip）；非空时渲染可见提示。 */
@@ -71,23 +72,28 @@ export function AgentTeamStrip({ snapshot, phase, progress, onOpen, compact = fa
   }
 
   const members = snapshot.members;
-  const shown = members.slice(0, MAX_AVATARS);
+  const shown = members.slice(0, compact ? 3 : MAX_AVATARS);
   const overflow = members.length - shown.length;
   const phaseLabel = t(phaseLabelKey(phase));
   // cc-haha titles the strip with `team.name`: with more than one team on the
   // machine, "Agent Team · 并行执行" alone does not say which one this session
   // belongs to. Falls back to the open hint when the name is missing.
-  const teamName = snapshot.team.name?.trim();
+  const teamName = snapshot.team.name?.trim() || t("teams.strip.label");
+  const byId = new Map(snapshot.tickets.map((ticket) => [ticket.id, ticket]));
+  const blocked = snapshot.tickets.filter((ticket) => getTicketUrgency(ticket, byId) === "blocked").length;
+  const blockedLabel = blocked > 0 ? t("teams.boardBlockedBadge", { count: blocked }) : null;
+  const progressLabel = t("teams.strip.tasks", { completed: progress.completed, total: progress.total });
+  const staleLabel = errorText ? t("teams.strip.lastKnown") : null;
+  const label = [t("teams.strip.openWorkbench"), staleLabel, teamName, phaseLabel, progressLabel, blockedLabel]
+    .filter(Boolean).join(" · ");
 
   return (
     <button
       type="button"
-      className={`agent-team-strip agent-team-strip--${phase}${compact ? " agent-team-strip--compact" : ""}`}
-      onClick={onOpen}
-      title={teamName ? `${teamName} · ${t("teams.strip.open")}` : t("teams.strip.open")}
-      aria-label={teamName
-        ? `${t("teams.strip.label")} ${teamName} · ${phaseLabel}`
-        : `${t("teams.strip.label")} · ${phaseLabel}`}
+      className={`agent-team-strip agent-team-strip--${phase}${compact ? " agent-team-strip--compact" : ""}${staleLabel ? " agent-team-strip--stale" : ""}`}
+      onClick={(event) => onOpen(event.currentTarget)}
+      title={label}
+      aria-label={label}
     >
       <svg
         className="agent-team-strip-icon"
@@ -106,7 +112,9 @@ export function AgentTeamStrip({ snapshot, phase, progress, onOpen, compact = fa
         <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
         <path d="M16 3.13a4 4 0 0 1 0 7.75" />
       </svg>
-      <span className="agent-team-strip-label">{t("teams.strip.label")}</span>
+      <span className="agent-team-strip-name" title={teamName}>
+        <span className="agent-team-strip-label">{t("teams.strip.label")} · </span>{teamName}
+      </span>
       <span className="agent-team-strip-avatars" aria-hidden="true">
         {shown.map((member) => (
           <span
@@ -128,14 +136,9 @@ export function AgentTeamStrip({ snapshot, phase, progress, onOpen, compact = fa
         />
         <span className="agent-team-strip-phase-label">{phaseLabel}</span>
       </span>
-      <span className="agent-team-strip-progress">
-        {t("teams.strip.tasks", { completed: progress.completed, total: progress.total })}
-      </span>
-      {errorText ? (
-        <span className="agent-team-strip-error-text" title={error ?? undefined}>
-          {errorText}
-        </span>
-      ) : null}
+      <span className="agent-team-strip-progress">{progressLabel}</span>
+      {blockedLabel && <span className="agent-team-strip-blocked">{blockedLabel}</span>}
+      {staleLabel && <span className="agent-team-strip-stale" title={error ?? undefined}>{staleLabel} · {errorText}</span>}
       <span className="agent-team-strip-open" aria-hidden="true">
         {t("teams.strip.open")}
         <span className="agent-team-strip-open-chevron"> ›</span>

@@ -142,3 +142,56 @@ Orca (`816325ec9236003c93ab441cb6477c73f08cd2b0`),
 agent-reported activity and a host's liveness verdict; no assumption that
 contact loss means an exited worker. We use our own domain and wire names;
 no reference source or private code is imported.
+
+## Legacy migration dry-run (offline planning only)
+
+`lib/team-contract/migration-plan.ts` assesses identity-only metadata from
+an already-authorized offline reader. It does not call the live execution
+endpoint, discover data on disk, create a database, emit native events,
+schedule a worker, or alter either edition. No automatic migration path exists.
+
+Input binds an independently expected team/incarnation to a v1 legacy
+projection and the captured config/plan/ticket/dispatch metadata. The capture
+must identify the legacy plan revision, ticket-list revision/generation and
+a frozen-backup manifest digest. It also identifies the ticket-list marker
+(deleted lists are blocked) and explicit lifecycle/acceptance inventory
+counts. A separate offline verification declaration must match the same
+capture and declare completeness, source quiescence and no pending dispatch.
+The pure planner compares these fields and reprojects metadata against the
+supplied read model. It does **not** hash the original backup or authenticate
+the verifier; `matching-declaration` means the supplied fields match, not
+that migration has been authorized.
+
+The deterministic report is versioned v1. `blocked` has machine-readable
+reason codes and no baseline. `baseline-review-required` can only list
+canonical roster IDs and untouched task IDs/dependencies when the source is
+a draft or review-pending plan with no parent-plan or approved/launch history, no ticket
+assignments, no lifecycle/acceptance/dispatch records, a valid acyclic
+identity graph, and matching offline declaration. It transfers no task
+owner, prompts, model, credentials, result, permission, session, or worktree
+configuration. Plan and runtime ticket IDs are independent legacy namespaces;
+duplicate IDs or cross-source dependency references are blocked rather than
+merging them opportunistically. Missing versions/identity, duplicate
+assignment IDs, stale projection, unverified quiescence, historical or
+ambiguous dispatch, corrupted input, and incomplete inventory all block.
+The planner bounds inventory rows (8192) and graph edges (32768).
+
+Execution history is always `not-migratable` on this legacy path. Old
+assignment IDs and dispatch commands do not establish native attempt IDs;
+old acceptance/member records do not prove independent attempt-result
+acceptance; idle, unavailable, or persisted terminal states do not establish
+host exit. Missing native revisions and logs cannot be replaced by plan
+revisions. No fake RegisterTask/AdmitAttempt/approval events are generated.
+
+Even a baseline-review-required report is only a proposal. The user must
+explicitly approve a later offline import. That future importer must obtain
+an independent frozen backup with verified digest and generation, recheck
+source inactivity and identity immediately before import, select a separate
+new destination, verify trial replay/backup/rollback, and never mutate the
+original sessions or open a parallel active scheduler. It may construct a
+new empty-domain baseline from explicitly reviewed metadata, not replay
+fabricated old execution events. `importAuthorized` is always false in this
+prototype.
+
+Fixture: `tests/fixtures/legacy-migration-v1.json` (synthetic identity/task
+metadata; no live user data).

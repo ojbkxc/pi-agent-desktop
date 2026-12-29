@@ -213,7 +213,7 @@ interface Props {
   /** 悬停某行时点亮画布上对应任务（复用其 focus 通道）。 */
   onFocusTask?: (taskId: string | null) => void;
   /** Open only a verified current task in the existing detail drawer. */
-  onOpenTask?: (taskId: string) => void;
+  onOpenTask?: (taskId: string, opener: HTMLButtonElement) => void;
   /**
    * 点击参与者名字打开其成员面板（仅在解析到 roster 成员且有 sessionId 时生效）。
    * 可选：不传时参与者名字保持纯文本，行为与原实现一致。
@@ -493,7 +493,7 @@ const FeedRow = memo(function FeedRow({
   focusedTicketId: string | null;
   snapshot: TeamWorkbenchSnapshot;
   onFocusTask?: (taskId: string | null) => void;
-  onOpenTask?: (taskId: string) => void;
+  onOpenTask?: (taskId: string, opener: HTMLButtonElement) => void;
   onOpenMember?: (member: WorkbenchMember) => void;
   t: TranslationFn;
   /** 应用语言（不是 OS locale）：时间戳按它格式化（A-9）。 */
@@ -506,7 +506,7 @@ const FeedRow = memo(function FeedRow({
     <button type="button" className="agent-teams-timeline-button min-w-0 truncate"
       aria-label={t("teams.communication.inspectTask", { id: focusedTaskId })}
       title={`#${focusedTaskId}`}
-      onClick={() => onOpenTask(focusedTaskId)}>#{focusedTaskId}</button>
+      onClick={(event) => onOpenTask(focusedTaskId, event.currentTarget)}>#{focusedTaskId}</button>
   ) : (
     <span className="min-w-0 truncate text-[11px] text-[var(--text-dim)]"
       title={taskReference.id ? `#${taskReference.id}` : undefined}>

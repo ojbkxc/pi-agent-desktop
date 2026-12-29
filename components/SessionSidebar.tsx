@@ -1,5 +1,6 @@
 "use client";
 
+import { PRODUCT_NAME } from "@/lib/branding";
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { SidebarStartActions } from "./SidebarStartActions";
 import { SidebarSectionHeading } from "./SidebarSectionHeading";
@@ -1010,7 +1011,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       };
       for (const id of completedWithNotifications) {
         void notifyDesktop({
-          title: "Pi Agent",
+          title: PRODUCT_NAME,
           body: `Finished: ${sessionName(id)}`,
         });
       }

@@ -5,6 +5,7 @@
  * STAR_PROMPT_MIN_AGE_MS and a run that did real work (see isComplexRun)
  * has just finished. Dismissing or starring both retire it for good.
  */
+import { isIndependentDevelopment } from "./branding";
 import { APP_PREF_KEYS, getPrefJson, setPrefJson } from "./app-prefs";
 
 export const STAR_PROMPT_MIN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -39,7 +40,7 @@ export function isComplexRun(run: RunSummary): boolean {
 }
 
 export function shouldShowStarPrompt(state: StarPromptState, run: RunSummary, now: number): boolean {
-  if (state.resolvedAt !== undefined) return false;
+  if (isIndependentDevelopment() || state.resolvedAt !== undefined) return false;
   if (now - state.firstSeenAt < STAR_PROMPT_MIN_AGE_MS) return false;
   return isComplexRun(run);
 }

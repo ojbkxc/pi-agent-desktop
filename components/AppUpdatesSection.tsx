@@ -7,6 +7,7 @@ import {
   APP_RELEASES_URL,
   APP_VERSION,
   APP_VERSION_DISPLAY,
+  isIndependentDevelopment,
 } from "@/lib/branding";
 import { handleExternalLinkClick } from "@/lib/desktop-native";
 import { summarizeReleaseHighlights } from "@/lib/app-update-summary";
@@ -35,6 +36,7 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
   const [upgradeError, setUpgradeError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (isIndependentDevelopment()) return;
     const controller = new AbortController();
     fetch("/api/updates?refresh=1", { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
@@ -131,6 +133,13 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
       setUpgradeError(error instanceof Error ? error.message : String(error));
     }
   };
+
+  if (isIndependentDevelopment()) return (
+    <section className="settings-general-section settings-updates">
+      <h3 className="settings-general-heading">{t("appSettings.updatesSection")}</h3>
+      <p className="settings-general-description" role="status">{t("appSettings.independentUpdatesBlocked")}</p>
+    </section>
+  );
 
   return (
     <section className="settings-general-section settings-updates">

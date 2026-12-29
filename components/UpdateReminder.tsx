@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { AppUpdateInfo, AppUpdatesResponse } from "@/lib/app-update-types";
-import { PRODUCT_NAME } from "@/lib/branding";
+import { PRODUCT_NAME, isIndependentDevelopment } from "@/lib/branding";
 import { APP_PREF_KEYS, getPrefJson, setPrefJson } from "@/lib/app-prefs";
 import { handleExternalLinkClick } from "@/lib/desktop-native";
 import { useI18n } from "@/hooks/useI18n";
@@ -47,6 +47,7 @@ export function UpdateReminder({ onOpenSettings }: { onOpenSettings: () => void 
   const [updates, setUpdates] = useState<AppUpdateInfo[]>([]);
 
   useEffect(() => {
+    if (isIndependentDevelopment()) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;

@@ -4,7 +4,7 @@ import type {
   AppUpdateInfo,
   AppUpdateProjectId,
 } from "@/lib/app-update-types";
-import { APP_DISTRIBUTION_NAME, APP_REPOSITORY, APP_VERSION } from "./branding";
+import { APP_DISTRIBUTION_NAME, APP_REPOSITORY, APP_VERSION, isIndependentDevelopment } from "./branding";
 
 export const APP_UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const APP_UPDATE_RETRY_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -237,6 +237,7 @@ export async function getLatestAppRelease(
   project: AppUpdateProject,
   options: AppReleaseRequestOptions = {},
 ): Promise<AppComponentReleaseInfo> {
+  if (isIndependentDevelopment()) throw new Error("Independent development has no configured release feed");
   const fetcher = options.fetcher ?? fetch;
   const request = (token: string | undefined) => fetcher(
     `https://api.github.com/repos/${project.repository}/releases/latest`,

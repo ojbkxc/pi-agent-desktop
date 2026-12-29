@@ -1,3 +1,5 @@
+import { isIndependentDevelopment } from "./branding";
+
 export type DesktopUpgradePhase = "checking" | "downloading" | "installing";
 
 export interface DesktopUpgradeProgress {
@@ -60,6 +62,9 @@ export async function installLatestDesktopRelease(
   onProgress: (progress: DesktopUpgradeProgress) => void,
   options: InstallDesktopReleaseOptions = {},
 ): Promise<DesktopUpgradeResult> {
+  if (isIndependentDevelopment()) {
+    throw new Error("Independent development cannot install compatible releases");
+  }
   if (!isTauriDesktop()) {
     throw new Error("Automatic installation is only available in the packaged desktop app.");
   }

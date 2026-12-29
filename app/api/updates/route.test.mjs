@@ -120,3 +120,33 @@ test("a forced refresh does not settle for a background check already in flight"
   assert.equal(calls.length, 1);
   assert.equal(forcedData.components[0].latestVersion, newer);
 });
+
+test("independent markers reject compatible update checks before network/cache access", async () => {
+  const previousRuntime = process.env.PI_AGENT_INDEPENDENT_DEV;
+  const previousPublic = process.env.NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV;
+  const fetchBefore = globalThis.fetch;
+  let requests = 0;
+  try {
+    // A compatible release cache must not leak into the independent UI.
+    const before = JSON.stringify(cachedState(newer));
+    await writeFile(statePath, before);
+    globalThis.fetch = async () => { requests++; throw new Error("unexpected network call"); };
+    for (const [runtime, bundle] of [["1", "0"], ["0", "1"], ["1", "1"]]) {
+      process.env.PI_AGENT_INDEPENDENT_DEV = runtime;
+      process.env.NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV = bundle;
+      for (const query of ["", "?refresh=1"]) {
+        const response = await GET(new Request(`http://localhost/api/updates${query}`));
+        assert.equal(response.status, 403);
+        assert.deepEqual(await response.json(), { error: "Independent development has no configured release feed" });
+      }
+    }
+    assert.equal(requests, 0);
+    assert.equal(await readFile(statePath, "utf8"), before);
+  } finally {
+    if (previousRuntime === undefined) delete process.env.PI_AGENT_INDEPENDENT_DEV;
+    else process.env.PI_AGENT_INDEPENDENT_DEV = previousRuntime;
+    if (previousPublic === undefined) delete process.env.NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV;
+    else process.env.NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV = previousPublic;
+    globalThis.fetch = fetchBefore;
+  }
+});

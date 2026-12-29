@@ -1,11 +1,13 @@
 import type { MetadataRoute } from "next";
+import { INDEPENDENT_APP_IDENTIFIER, INDEPENDENT_PRODUCT_NAME, isIndependentDevelopment } from "../../lib/branding";
 
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  const appName = process.env.PI_WEB_APP_NAME?.trim() || "Pi Web";
+  const independent = isIndependentDevelopment();
+  const appName = independent ? INDEPENDENT_PRODUCT_NAME : process.env.PI_WEB_APP_NAME?.trim() || "Pi Web";
   const manifest: MetadataRoute.Manifest = {
-    id: "/",
+    id: independent ? `/${INDEPENDENT_APP_IDENTIFIER}` : "/",
     name: appName,
     short_name: appName,
     description: "Local web interface for the pi coding agent",

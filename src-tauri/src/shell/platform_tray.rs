@@ -14,28 +14,24 @@ use tauri::Manager;
 use super::{quit_application, show_main_window};
 
 #[cfg(target_os = "linux")]
-const LINUX_TRAY_SHOW_LABEL: &str = "Show Pi Agent";
-#[cfg(target_os = "linux")]
-const LINUX_TRAY_QUIT_LABEL: &str = "Quit Pi Agent";
-
-#[cfg(target_os = "linux")]
 struct LinuxTray {
     app: AppHandle,
     icon: ksni::Icon,
+    identity: crate::edition_identity::DesktopIdentity,
 }
 
 #[cfg(target_os = "linux")]
 impl ksni::Tray for LinuxTray {
     fn id(&self) -> String {
-        "pi-agent-desktop".into()
+        self.identity.tray_id().into()
     }
 
     fn title(&self) -> String {
-        "Pi Agent".into()
+        self.identity.product_name().into()
     }
 
     fn icon_name(&self) -> String {
-        "pi-agent-desktop".into()
+        self.identity.tray_icon_name().into()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
@@ -44,7 +40,7 @@ impl ksni::Tray for LinuxTray {
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: "Pi Agent".into(),
+            title: self.identity.product_name().into(),
             ..Default::default()
         }
     }
@@ -58,10 +54,10 @@ impl ksni::Tray for LinuxTray {
         let quit_app = self.app.clone();
 
         vec![
-            visible_linux_tray_item(LINUX_TRAY_SHOW_LABEL, move |_| {
+            visible_linux_tray_item(&self.identity.tray_label("Show"), move |_| {
                 show_main_window_on_main_thread(&show_app)
             }),
-            visible_linux_tray_item(LINUX_TRAY_QUIT_LABEL, move |_| {
+            visible_linux_tray_item(&self.identity.tray_label("Quit"), move |_| {
                 quit_application_on_main_thread(&quit_app)
             }),
         ]
@@ -117,6 +113,7 @@ pub fn build_linux_tray(app: &tauri::App) -> Result<(), std::io::Error> {
     let service = ksni::TrayService::new(LinuxTray {
         app: app.handle().clone(),
         icon: linux_tray_icon(icon),
+        identity: crate::desktop_identity(app.handle()),
     });
 
     std::thread::spawn(move || {
@@ -133,22 +130,44 @@ pub fn build_linux_tray(app: &tauri::App) -> Result<(), std::io::Error> {
 // hidden on close.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn build_platform_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let show_item = MenuItem::with_id(app, "show", "Show Pi Agent", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit Pi Agent", true, None::<&str>)?;
+    let identity = crate::desktop_identity(app.handle());
+    let show_id = identity.menu_id("show");
+    let quit_id = identity.menu_id("quit");
+    let show_item = MenuItem::with_id(
+        app,
+        show_id.clone(),
+        identity.tray_label("Show"),
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(
+        app,
+        quit_id.clone(),
+        identity.tray_label("Quit"),
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
     let icon = app
         .default_window_icon()
         .cloned()
         .ok_or_else(|| std::io::Error::other("missing default window icon"))?;
 
-    let _tray = TrayIconBuilder::new()
+    let builder = if crate::INDEPENDENT_DEV {
+        TrayIconBuilder::with_id(identity.tray_id())
+    } else {
+        TrayIconBuilder::new()
+    };
+    let _tray = builder
         .icon(icon)
         .menu(&menu)
-        .tooltip("Pi Agent")
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "quit" => quit_application(app),
-            _ => {}
+        .tooltip(identity.product_name())
+        .on_menu_event(move |app, event| {
+            if event.id.as_ref() == show_id.as_str() {
+                show_main_window(app);
+            } else if event.id.as_ref() == quit_id.as_str() {
+                quit_application(app);
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -167,11 +186,16 @@ pub fn build_platform_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::E
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{visible_linux_tray_item, LinuxTray, LINUX_TRAY_QUIT_LABEL, LINUX_TRAY_SHOW_LABEL};
+    use super::{visible_linux_tray_item, LinuxTray};
 
     #[test]
     fn linux_tray_menu_items_publish_visible_labels() {
-        for label in [LINUX_TRAY_SHOW_LABEL, LINUX_TRAY_QUIT_LABEL] {
+        for label in [
+            "Show Pi Agent",
+            "Quit Pi Agent",
+            "Show Fixture development",
+            "Quit Fixture development",
+        ] {
             let item = visible_linux_tray_item(label, |_: &mut LinuxTray| {});
             let ksni::MenuItem::Standard(item) = item else {
                 panic!("Linux tray command must be a standard menu item");

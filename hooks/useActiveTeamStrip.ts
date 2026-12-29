@@ -110,22 +110,30 @@ export function isActiveTeamPhase(status: string | undefined): boolean {
  *                   已完成的旧团队被替换；缺省 0。
  */
 export function useActiveTeamStrip(sessionId: string | null, refreshKey: number = 0): ActiveTeamStrip {
-  const [snapshot, setSnapshot] = useState<TeamWorkbenchSnapshot | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Key the last snapshot/error to the request's session. Passive effects can
+  // run after a new session paints, so clearing bare state in an effect lets
+  // another team's button briefly open the wrong workbench.
+  const [result, setResult] = useState<{
+    sessionId: string;
+    snapshot: TeamWorkbenchSnapshot | null;
+    error: string | null;
+  } | null>(null);
+  const current = result?.sessionId === sessionId ? result : null;
+  const snapshot = current?.snapshot ?? null;
+  const error = current?.error ?? null;
 
-  // 换会话时才清空（同一条会话的刷新键不动旧快照）：之前 setSnapshot(null) 在
-  // 主 effect 开头无条件执行，而 refreshKey（AppShell 传消息计数）每发一条消息
-  // 都会重跑 effect → 头部团队条先卸载再挂回，团队运行期间每轮消息闪一次
-  // （state.md P2）。拆成只依赖 sessionId 的小 effect 后，refreshKey 只负责补拉。
+  // Forget the previous session's result on navigation; same-session
+  // refreshKey changes deliberately keep its last snapshot visible.
   useEffect(() => {
-    setSnapshot(null);
-    setError(null);
+    setResult((previous) => previous?.sessionId === sessionId ? previous : null);
   }, [sessionId]);
 
   useEffect(() => {
     if (!sessionId) return;
+    const requestedSessionId = sessionId;
 
     let stopped = false;
+    let loading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const url = `/api/teams/session/${encodeURIComponent(sessionId)}/workbench`;
     const doc = typeof document === "undefined" ? null : document;
@@ -142,10 +150,20 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
       timer = setTimeout(() => { void load(); }, delay);
     };
 
+    function recordFailure(message: string) {
+      setResult((previous) => ({
+        sessionId: requestedSessionId,
+        snapshot: previous?.sessionId === sessionId ? previous.snapshot : null,
+        error: message,
+      }));
+      schedule(TEAM_STRIP_RETRY_MS);
+    }
+
     async function load(): Promise<void> {
-      if (stopped) return;
+      if (stopped || loading) return;
       // 页面不可见：暂停（不拉取），等 visibilitychange 回到前台再补。
       if (doc && doc.visibilityState !== "visible") return;
+      loading = true;
       try {
         // 超时按失败处理：半开/挂死的连接不能永久停摆，AbortError 走下面的 catch
         // 落 error 并按 TEAM_STRIP_RETRY_MS 重排。
@@ -157,8 +175,7 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
         if (!response.ok) {
           // 404 = 团队目录在但读不出快照（真异常）；按网络类失败重试——并且**必须**
           // 重排（失败也要重新排期，不能永久停摆）与暴露 error 供头部条提示。
-          setError(`HTTP ${response.status}`);
-          schedule(TEAM_STRIP_RETRY_MS);
+          recordFailure(`HTTP ${response.status}`);
           return;
         }
         const data = await response.json() as TeamWorkbenchSnapshot | { team?: null };
@@ -166,19 +183,18 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
         // 200 且 team 为 null = 该会话不属于任何团队（常态）。停止轮询、快照置空
         // （条不占位），等 refreshKey / 重新可见再拉。
         if (!data.team) {
-          setSnapshot(null);
-          setError(null);
+          setResult({ sessionId: requestedSessionId, snapshot: null, error: null });
           return;
         }
         const snapshot = data as TeamWorkbenchSnapshot;
-        setSnapshot(snapshot);
-        setError(null);
+        setResult({ sessionId: requestedSessionId, snapshot, error: null });
         // 仅活跃期继续 3 秒轮询；completed / ended 停止，保留最后一次快照。
         if (isActiveTeamPhase(snapshot.team.status)) schedule(TEAM_STRIP_POLL_MS);
       } catch (err) {
         if (stopped) return;
-        setError(err instanceof Error ? err.message : String(err));
-        schedule(TEAM_STRIP_RETRY_MS);
+        recordFailure(err instanceof Error ? err.message : String(err));
+      } finally {
+        loading = false;
       }
     }
 

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSmokeFixture } from "./independent-native-smoke.mjs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSmokeFixture, removeSmokeRoot } from "./independent-native-smoke.mjs";
 
 const token = "a".repeat(64);
 const instance = "b".repeat(64);
@@ -77,4 +79,17 @@ test("native smoke fixture refuses even valid IPC results when native lock evide
   });
   assert.equal(result.status, 400);
   assert.equal(state.receipt, false);
+});
+
+test("native smoke cleanup retries only its own temporary tree, and never hides unrecoverable errors", async () => {
+  const calls = [];
+  const temporary = join(tmpdir(), "pi-independent-native-smoke-fixture");
+  await removeSmokeRoot(temporary, async (root, options) => calls.push({ root, options }));
+  assert.deepEqual(calls, [{ root: temporary, options: {
+    recursive: true, force: true, maxRetries: 10, retryDelay: 150,
+  } }]);
+  await assert.rejects(removeSmokeRoot("/home/user", async () => assert.fail("unsafe cleanup")), /non-smoke directory/);
+  await assert.rejects(removeSmokeRoot(temporary, async () => {
+    throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+  }), { code: "EACCES" });
 });

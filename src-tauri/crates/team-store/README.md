@@ -85,3 +85,54 @@ from concurrent independent writers, full desktop performance, or power loss.
 
 See [measured results and method](BENCHMARK.md) for the historical baseline and
 three alternating comparisons.
+
+## Bounded single-owner writer actor (prototype)
+
+`actor::Writer::create(path, genesis, capacity)` or `Writer::open` creates the
+connection **inside** a dedicated owner thread. Initialization/replay must
+succeed before returning a handle. One process should construct only one
+writer actor per database; this API does not enforce an OS-wide exclusive
+owner, and other SQLite connections remain serialized by SQLite.
+
+- Clone `writer.client()` for producers. `try_submit(Vec<Envelope>)` attempts
+  nonblocking admission (only a brief shared admission mutex, never waiting
+  for queue capacity). The queue holds 1–64 batches, plus at most one in
+  service. Each batch has 1–64 commands and must pass native wire validation
+  before admission. No unbounded backlog or automatic coalescing.
+- `AdmissionError` returns the original unadmitted batch and reason
+  (invalid batch/envelope, full, closed). A successful `PendingReceipt` is
+  **not** a commit. `wait()` returns ordered per-command outcomes only
+  after `TeamStore::apply_batch` commits, or a store error. The owner checks
+  the authoritative CAS/replay inside each transaction; competing callers
+  can still get revision conflicts.
+- Dropping a receipt abandons the acknowledgement, not the work. Reply
+  channel loss means `ReceiptError::Unknown`, not "uncommitted". A store
+  error (especially an I/O/commit fault) is not blanket proof of durable
+  rollback either. Reconcile and, if instructed, retry only **exact original**
+  envelopes/IDs. The actor never retries or sends external work.
+- `writer.shutdown()` closes admission under the same mutex used by producers,
+  then joins the owner after draining all admitted FIFO requests. Producers
+  racing closure get either a receipt for admitted work or a definite closed
+  response. Dropping a writer also closes/drains/joins, possibly blocking while
+  SQLite and the bounded backlog finish; explicit shutdown reports owner panic.
+  An abnormal thread/process crash may leave outstanding receipts unknown.
+  The actor is not automatically restarted, and admission itself is not a
+  durable queue. To resume, explicitly reopen the database and reconcile
+  the original command IDs through the store.
+- No UI, IPC, live runtime, external dispatch or user-data migration is
+  connected to this prototype. Caller authentication and policy controls
+  remain prerequisites for any such integration.
+
+Example sequence (prototype only):
+
+    let writer = Writer::open(explicit_test_path, expected_genesis, 8)?;
+    let client = writer.client();
+    let receipt = client.try_submit(ordered_native_envelopes)?;
+    let outcomes = receipt.wait()?;
+    writer.shutdown()?;
+
+Tests cover actual SQLite reservation/backpressure, concurrent clients and
+CAS, bounded admission, shutdown racing producers, draining, abandoned
+acknowledgements across restart, exact duplicates, initialization errors, and
+an injected SQLite head-update fault rolling back the entire batch. No power
+loss, process-kill durability, or production concurrency benchmark is claimed.

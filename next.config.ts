@@ -6,6 +6,7 @@ import { isVerboseLogging } from "./bin/pi-web-options.js";
 const configDir = dirname(fileURLToPath(import.meta.url));
 
 const isDesktopBuild = process.env.PI_WEB_DESKTOP_BUILD === "1";
+const independentDev = process.env.PI_AGENT_INDEPENDENT_DEV === "1";
 
 // mdast-util-gfm-autolink-literal (remark-gfm) ships a RegExp lookbehind that
 // Safari parses only from 16.4, which blanked `/` on iOS 16.2 (#753). The loader
@@ -13,6 +14,9 @@ const isDesktopBuild = process.env.PI_WEB_DESKTOP_BUILD === "1";
 const gfmAutolinkEmailLoader = join(configDir, "lib/gfm-autolink-email-loader.cjs");
 
 const nextConfig: NextConfig = {
+  // Compile the same identity marker into browser and SSR bundles. Never
+  // inherit a caller-supplied NEXT_PUBLIC_* identity.
+  env: { NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV: independentDev ? "1" : "0" },
   logging: {
     // Use Next's source-level switch rather than filtering arbitrary stdout.
     // Query strings can carry credentials, even when diagnostics are enabled.
@@ -27,7 +31,7 @@ const nextConfig: NextConfig = {
   // Windows paths on another drive and enumerate the user's profile.
   ...(isDesktopBuild
     ? { output: "standalone" as const, distDir: ".next-desktop" }
-    : process.env.PI_AGENT_INDEPENDENT_DEV === "1" ? { distDir: ".next-independent-dev" } : {}),
+    : independentDev ? { distDir: ".next-independent-dev" } : {}),
   outputFileTracingRoot: configDir,
   // Keep build output and this checkout's tool configuration out of the
   // standalone trace. `lib/branding.ts` imports a JSON file from `src-tauri/`, so
@@ -50,6 +54,7 @@ const nextConfig: NextConfig = {
     "/*": [
       ".next/**",
       ".next-desktop/**",
+      ".next-independent-dev/**",
       ".pi/**",
       "src-tauri/target/**",
       "src-tauri/resources/server/**",

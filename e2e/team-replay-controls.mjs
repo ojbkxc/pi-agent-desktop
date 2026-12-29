@@ -51,7 +51,7 @@ try {
     const page = await browser.newPage({ viewport:{width,height:800}, locale:"en-US", reducedMotion:"reduce" });
     await pinLocale(page, "en");
     const writes = [], errors = [];
-    let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, incarnationId = "first";
+    let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, reviveReceipt = {}, incarnationId = "first";
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", async route => {
       const req = route.request(), url = new URL(req.url());
@@ -59,7 +59,7 @@ try {
       if (!url.pathname.startsWith("/api/")) return route.continue();
       if (req.method() !== "GET") {
         writes.push(req.method()+" "+url.pathname);
-        if (allowFixtureMutation) return route.fulfill({ status:200, json:url.pathname.endsWith("/message") ? directReceipt : {} });
+        if (allowFixtureMutation) return route.fulfill({ status:200, json:url.pathname.endsWith("/message") ? directReceipt : reviveReceipt });
         return route.abort();
       }
       if (url.pathname === "/api/teams") return route.fulfill({ json:{ teams:[{ name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2 }] } });
@@ -142,15 +142,25 @@ try {
       await valid.waitFor();
       await conflict.waitFor({state:"detached"});
       await feed.getByTestId("agent-teams-message-m-peer").waitFor({state:"detached"});
+      // Radix closes the select and restores its trigger focus asynchronously.
+      // Enter the next interaction only once that actual user-visible transition ends.
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Filter communication by task");
       const taskLink=valid.getByRole("button",{name:"Inspect task task"});
       await taskLink.focus();
+      assert.ok(await taskLink.evaluate(el=>el===document.activeElement),"explicit message task trigger focused");
       await page.keyboard.press("Enter");
       const commDetail=page.getByTestId("agent-teams-task-detail");
       await commDetail.waitFor();
       assert.equal(await commDetail.getAttribute("data-task-id"),"task");
+      await page.waitForFunction(()=>document.querySelector("[data-testid=agent-teams-task-detail]")?.contains(document.activeElement));
       await page.keyboard.press("Escape");
       await commDetail.waitFor({state:"detached"});
-      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Inspect task task");
+      try {
+        await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Inspect task task");
+      } catch(error) {
+        console.error("Task return focus diagnostic",await page.evaluate(()=>({active:document.activeElement?.outerHTML?.slice(0,400),opener:!!document.querySelector("[aria-label=\"Inspect task task\"]"),communication:!!document.querySelector("[data-testid=agent-teams-communication-pane]")})));
+        throw error;
+      }
       await taskPicker.click();
       await page.getByRole("option",{name:"All tasks",exact:true}).click();
       await conflict.waitFor();
@@ -208,6 +218,32 @@ try {
         && document.querySelectorAll('[data-testid="agent-teams-needs-you"] [data-attention-kind="circuit_broken"]').length === 1);
       await attention.getByRole("button",{name:"Reset & revive",exact:true}).click();
       await page.getByText("The action result could not be confirmed.",{exact:false}).waitFor();
+      // A live receipt is not a historical fact.
+      await replay.click();
+      await page.getByText("Replay is read-only.", {exact:false}).waitFor();
+      assert.equal(await attention.getByRole("alert").count(), 0);
+      const historyBeforeRevive = Number(await page.getByTestId("agent-teams-replay-range").getAttribute("max"));
+      assert.ok(historyBeforeRevive >= 1);
+      await page.getByRole("button", {name:"Back to live"}).click();
+      await attention.getByRole("alert").waitFor();
+      // Success acknowledges the operation, not the worker’s recovery. Keep
+      // history/context after revalidation, block the same symptom’s repeat.
+      reviveReceipt = {ok:true, team:"red", action:"revive", results:[{name:"QA",status:"revived"}]};
+      const revive = attention.getByRole("button",{name:"Reset & revive",exact:true});
+      await revive.focus();
+      await page.keyboard.press("Enter");
+      await attention.getByText("Revive acknowledged;",{exact:false}).waitFor();
+      await page.waitForFunction(() => document.activeElement?.textContent === "Inspect");
+      assert.equal(await revive.getAttribute("aria-disabled"), "true");
+      await revive.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(writes.filter(w=>w==="POST /api/teams/red/members").length,2);
+      await replay.click();
+      assert.ok(Number(await page.getByTestId("agent-teams-replay-range").getAttribute("max")) >= historyBeforeRevive,
+        "same-team receipt refresh preserves the history");
+      assert.equal(await attention.getByText("Revive acknowledged;",{exact:false}).count(),0);
+      await page.getByRole("button", {name:"Back to live"}).click();
+      await attention.getByText("Revive acknowledged;",{exact:false}).waitFor();
       await page.locator(".agent-teams-member-chip").last().click();
       const composer = page.getByTestId("agent-teams-member-composer");
       await composer.locator("textarea").fill("fixture-only instruction");
@@ -223,7 +259,7 @@ try {
       // the earlier inspector's actionable controls open.
       incarnationId = "third";
       await page.getByTestId("agent-teams-member-inspector").waitFor({state:"detached"});
-      assert.deepEqual(writes, ["POST /api/teams/red/members","POST /api/teams/red/message","POST /api/teams/red/message"]);
+      assert.deepEqual(writes, ["POST /api/teams/red/members","POST /api/teams/red/members","POST /api/teams/red/message","POST /api/teams/red/message"]);
       assert.deepEqual(errors, []);
       console.log(`PASS: real workbench at ${width}px (newest/older replay, read-only inspection, explicit live return, mismatch/recovery; no historical writes, unconfirmed live fixture receipts)`);
     } finally { await page.close(); }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { APP_RELEASES_URL, PRODUCT_NAME } from "@/lib/branding";
+import { APP_RELEASES_URL, PRODUCT_NAME, isIndependentDevelopment } from "@/lib/branding";
 import { isTauriDesktop, installLatestDesktopRelease } from "@/lib/desktop-updater";
 import { openExternal, quitAppNative, reportDesktopReadyNative } from "@/lib/desktop-native";
 import { runStartupUpdateAttempt, type StartupUpdateState } from "@/lib/startup-update";
@@ -22,7 +22,7 @@ const STARTUP_CHECK_TIMEOUT_MS = 10_000;
 export function StartupUpdateGate({ children }: { children: ReactNode }) {
   // On the server / browser / e2e (no Tauri runtime) this is true immediately
   // so the app renders normally; only the packaged desktop waits on the gate.
-  const [ready, setReady] = useState(() => !isTauriDesktop());
+  const [ready, setReady] = useState(() => !isTauriDesktop() || isIndependentDevelopment());
   const [state, setState] = useState<StartupUpdateState>({ phase: "checking" });
   const [openError, setOpenError] = useState("");
   const [openingRelease, setOpeningRelease] = useState(false);
@@ -74,7 +74,7 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
   }, [ready, run]);
 
   const openReleasePage = useCallback(async () => {
-    if (openingRef.current) return;
+    if (isIndependentDevelopment() || openingRef.current) return;
     openingRef.current = true;
     const attempt = attemptRef.current;
     setOpeningRelease(true);

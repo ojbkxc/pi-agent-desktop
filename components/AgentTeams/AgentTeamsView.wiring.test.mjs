@@ -175,8 +175,16 @@ test("T8 焦点通道：通信流 onFocusTask 只聚焦，不再打开任务抽�
   assert.match(source, /const \[focusedTicketId, setFocusedTicketId\] = useState<string \| null>\(null\)/);
   assert.match(source, /onFocusTask=\{setFocusedTicketId\}/);
   assert.doesNotMatch(source, /onFocusTask=\{\(taskId\) => setSelectedTicketId\(taskId\)\}/, "悬停不得打开任务抽屉");
-  // 任务点击仍走抽屉。
-  assert.match(source, /onSelectTask=\{\(ticketId\) => setSelectedTicketId\(ticketId\)\}/);
+  // 任务点击仍走抽屉：任务板点击不会复用旧通信按钮作为归还焦点。
+  assert.match(source, /onSelectTask=\{\(ticketId\) => \{ setTaskOpener\(null\); setSelectedTicketId\(ticketId\); \}\}/);
+});
+
+test("communication task drawer captures the exact connected trigger scoped to the current team", async () => {
+  const source = await read("./AgentTeamsView.tsx");
+  const feed = await read("./AgentTeamsCommunicationFeed.tsx");
+  assert.match(feed, /onClick=\{\(event\) => onOpenTask\(focusedTaskId, event\.currentTarget\)\}/);
+  assert.match(source, /onOpenTask=\{\(id, opener\) => \{[\s\S]*?setTaskOpener\(\{ scope: teamIdentity, element: opener \}\);[\s\S]*?setSelectedTicketId\(id\)/);
+  assert.match(source, /returnFocusTo=\{taskOpener\?\.scope === teamIdentity \? taskOpener\?\.element : null\}/);
 });
 
 test("T8 名册：加载成功清空 listFailed，失败告警旁有重试按钮（teams.retry）", async () => {
@@ -235,7 +243,7 @@ test("T8 接线：TaskBoardCanvas 收到 focusedTicketId 与 previousSnapshot", 
   // previousSnapshot 与当前帧同源（时间线的前一格），不是别的缓存。
   assert.match(source, /const previousSnapshot = timeline\.selectedIndex > 0\s*\n\s*\? timeline\.snapshots\[timeline\.selectedIndex - 1\]\s*\n\s*: undefined;/);
   // 任务点击仍打开抽屉（与悬停聚焦互不混淆）。
-  assert.match(source, /onSelectTask=\{\(ticketId\) => setSelectedTicketId\(ticketId\)\}/);
+  assert.match(source, /onSelectTask=\{\(ticketId\) => \{ setTaskOpener\(null\); setSelectedTicketId\(ticketId\); \}\}/);
 });
 
 test("T8 接线：运行时控件拿到 onAbort=onAbortLead 与 onEditMembers（新 Props 可选）", async () => {
