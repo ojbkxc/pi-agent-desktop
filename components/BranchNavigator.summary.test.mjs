@@ -4,6 +4,7 @@ import test from "node:test";
 
 const navigatorSource = (await readFile(new URL("./BranchNavigator.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const chatInputSource = (await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const composerNoticesSource = (await readFile(new URL("./ComposerRuntimeNotices.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const hookSource = (await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const branchSummarySource = (await readFile(new URL("../hooks/useBranchSummary.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const themeSource = (await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
@@ -32,5 +33,7 @@ test("the summary runs server-first, can be stopped, and holds the composer", ()
   assert.match(branchSummarySource, /type: "navigate_tree",\s*targetId: leafId,\s*summarize: true,/);
   assert.match(branchSummarySource, /sendAgentCommand\(sid, \{ type: "abort_branch_summary" \}\)/);
   assert.match(hookSource, /agentRunningRef\.current \|\| bashRunningRef\.current \|\| branchSummaryHolds\(branchSummarySessionIdRef\.current, sessionIdRef\.current\)\) \{\s*restoreSubmission/);
-  assert.match(chatInputSource, /\{branchSummaryPending && \([\s\S]*?chat\.branchSummarizing[\s\S]*?onClick=\{onAbortBranchSummary\}/);
+  assert.match(chatInputSource, /<ComposerRuntimeNotices[\s\S]*?branchSummaryPending=\{branchSummaryPending\}[\s\S]*?onAbortBranchSummary=\{onAbortBranchSummary\}/);
+  assert.match(composerNoticesSource, /\{branchSummaryPending && <Notice[\s\S]*?onClick=\{onAbortBranchSummary\}[\s\S]*?chat\.branchSummarizing/);
+  assert.match(composerNoticesSource, /function NoticeAction[\s\S]*?<button type="button" className="composer-runtime-notice-action" onClick=\{onClick\}/);
 });

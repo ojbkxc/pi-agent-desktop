@@ -26,6 +26,7 @@
         "e2e/team-replay-controls.mjs",
         "e2e/independent-conversation-start.mjs",
         "e2e/independent-conversation-activity.mjs",
+        "e2e/independent-message-presentation.mjs",
         "e2e/composer-support-shelf.mjs",
         "e2e/independent-team-communication-search.mjs",
         "e2e/independent-team-task-owner-drill.mjs",
@@ -38,7 +39,8 @@
         "e2e/independent-team-revive-recovery.mjs",
         "e2e/independent-assignment-scope.mjs",
         "e2e/synthetic-v2-replay-evidence.mjs",
-        "e2e/synthetic-v2-developer-entry.mjs"
+        "e2e/synthetic-v2-developer-entry.mjs",
+        "e2e/native-v2-session-probe-panel.mjs"
       ]
     },
     {
@@ -67,6 +69,7 @@
         "e2e/independent-workspace-headers.mjs",
         "e2e/independent-approval-recovery.mjs",
         "e2e/independent-member-add-scope.mjs",
+        "e2e/independent-team-direct-members.mjs",
         "e2e/independent-team-member-remove.mjs",
         "e2e/independent-team-runtime-controls.mjs",
         "e2e/synthetic-v2-probe-panel.mjs"

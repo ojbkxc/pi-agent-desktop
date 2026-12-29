@@ -110,7 +110,12 @@ try{
       assert.ok((await textarea.inputValue()).includes("local attachment body"));
       assert.equal(await fileChip.count(),0);
       const retry=rail.getByRole("button",{name:label.retry,exact:true});
-      await retry.focus();await page.keyboard.press("Enter");
+      await retry.focus();
+      // A deferred attachment-to-editor focus restoration must not steal
+      // this later explicit action. Cover fast/slow browser scheduling.
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(await retry.evaluate(el=>document.activeElement===el),true,"later retry focus must survive attachment restoration");
+      await page.keyboard.press("Enter");
       const branch=rail.getByRole("button",{name:label.branch,exact:true});
       await branch.focus();await page.keyboard.press("Enter");
       await rail.locator(".composer-queue-recall").click();

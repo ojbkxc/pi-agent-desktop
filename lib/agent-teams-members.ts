@@ -57,6 +57,8 @@ export interface AddMemberInput {
   prompt?: string;
   model?: string;
   isolation?: "worktree";
+  /** Explicit new-member start must never revive an existing name. */
+  newOnly?: true;
 }
 
 export type AddMemberStatus = "spawned" | "respawned" | "failed" | "uncertain";
@@ -378,6 +380,10 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
         throw new RosterEvidenceError();
       }
       const planned = await readPlanRosterMembers(deps.teamDir, true);
+      if (input.newOnly && (
+        members.some(item => isMemberObject(item) && (memberName(item) || String(item.agentId ?? "")).toLowerCase() === name.toLowerCase())
+        || planned.some(member => member.name.toLowerCase() === name.toLowerCase())
+      )) throw new MemberConflictError(`成员「${name}」已存在，请使用既有成员操作。`);
       const sameNameIndex = members.findIndex((item) => isMemberObject(item) && (memberName(item) || item.agentId) === name);
       const sameName = sameNameIndex >= 0 ? members[sameNameIndex] as Record<string, unknown> : undefined;
       if (sameName) {

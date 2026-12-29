@@ -8,6 +8,7 @@ const cssSource = (await readFile(new URL("../app/settings.css", import.meta.url
 const nativeThemeSource = (await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const globalCssSource = (await readFile(new URL("../app/globals.css", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const shellSource = (await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const headerSource = (await readFile(new URL("./ConversationWorkspaceHeader.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const sidebarSource = (await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const themeSource = (await readFile(new URL("../hooks/useTheme.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const themeOptionsSource = (await readFile(new URL("../lib/theme.ts", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
@@ -119,7 +120,13 @@ test("Settings › MCP offers Trust through the page's trust dialog, which opens
   assert.match(panelSource, /<McpConfig embedded key=\{cwd \?\? ""\} cwd=\{cwd\} trust=\{projectTrust\} onTrustProject=\{onOpenTrustDialog\} onProjectTrustChanged=\{onProjectTrustChanged\} onClose=\{onClose\} \/>/);
   // The banner and Settings open the same dialog, for the same folder Settings shows.
   assert.match(shellSource, /const openProjectTrustDialog = useCallback\(\(\) => \{\n\s*setProjectTrustError\(null\);\n\s*setProjectTrustDialogOpen\(true\);\n\s*\}, \[\]\);/);
-  assert.match(shellSource, /onClick=\{openProjectTrustDialog\}/);
+  assert.match(shellSource, /const projectTrustWarning = !isChatWorkspaceActive && showChat && projectTrust\?\.requiresTrust && !projectTrust\.trusted\s*\? \{ label: translate\("trust\.resourcesNotLoaded"\), onSelect: openProjectTrustDialog \}\s*: undefined;/);
+  // The same exact controller action is mutually exclusive at the two
+  // responsive locations; both real buttons invoke the provided handler.
+  assert.match(shellSource, /<ConversationWorkspaceHeader[\s\S]*?trustAction=\{!isMobile \? projectTrustWarning : undefined\}/);
+  assert.match(shellSource, /centerNotice=\{isMobile && projectTrustWarning && <MobileWorkspaceTrustNotice action=\{projectTrustWarning\} \/>\}/);
+  assert.match(headerSource, /\{trustAction && \(\s*<button type="button" className="conversation-header-trust"\s*onClick=\{trustAction\.onSelect\}/);
+  assert.match(headerSource, /export function MobileWorkspaceTrustNotice\(\{ action \}[\s\S]*?return \(\s*<button type="button" onClick=\{action\.onSelect\}/);
   assert.match(shellSource, /<SettingsPanel\n\s*cwd=\{projectTrustCwd\}/);
   assert.match(shellSource, /<ProjectTrustDialog\n\s*cwd=\{projectTrustCwd\}/);
   // Rendered after Settings and stacked above it.

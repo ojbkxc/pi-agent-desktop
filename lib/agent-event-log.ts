@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { parseAgentResumePointV1 } from "./agent-event-contract";
 import { isDroppableEvent, toClientAgentEvent, type AgentEventLike } from "./agent-event-wire";
 
 /**
@@ -11,7 +12,7 @@ import { isDroppableEvent, toClientAgentEvent, type AgentEventLike } from "./age
  * result or a finished reply that ended while it was away still arrives.
  *
  * Only what the client cannot rebuild is kept, in its wire form (`toClientAgentEvent()`): no
- * `*_delta` and no `tool_execution_update`, which the stream may drop anyway and whose loss the
+ * known rebuildable deltas and no `tool_execution_update`, which the stream may drop anyway and whose loss the
  * streaming snapshot after a replay repairs, and no `partial`. That bounds the log to a few
  * events per message; the limits below only guard against an extension that floods it.
  */
@@ -47,7 +48,7 @@ export class AgentEventLog {
     if (!clientEvent || isDroppableEvent(clientEvent)) return seq;
     let bytes: number;
     try {
-      bytes = JSON.stringify(clientEvent).length;
+      bytes = Buffer.byteLength(JSON.stringify(clientEvent), "utf8");
     } catch {
       // Not serializable, so no stream could send it either; a resume across it starts over.
       this.gapThrough = seq;
@@ -74,10 +75,5 @@ export class AgentEventLog {
   }
 }
 
-/** Parse `<epoch>:<seq>` from the events route's `resume` parameter. */
-export function parseResumePoint(value: string | null): { epoch: string; seq: number } | null {
-  if (!value) return null;
-  const match = /^([0-9a-f-]{36}):(\d{1,15})$/i.exec(value);
-  if (!match) return null;
-  return { epoch: match[1], seq: Number(match[2]) };
-}
+/** Parse the application-owned existing v1 resume parameter. */
+export const parseResumePoint = parseAgentResumePointV1;

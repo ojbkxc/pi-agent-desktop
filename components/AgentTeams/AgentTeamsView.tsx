@@ -24,6 +24,7 @@ import { AgentTeamsRuntimeControls } from "@/components/AgentTeams/AgentTeamsRun
 import { FallbackSettings } from "@/components/AgentTeams/FallbackSettings";
 import { QuotaSettings } from "@/components/AgentTeams/QuotaSettings";
 import { TeamApprovalModeSettings } from "@/components/AgentTeams/TeamApprovalModeSettings";
+import { teamRuntimeScope } from "@/hooks/useTeamRuntimeControlStore";
 import { TeamMailboxEvidence } from "./TeamMailboxEvidence";
 import { TeamExecutionEvidence } from "@/components/AgentTeams/TeamExecutionEvidence";
 import { AgentTeamsNeedsYou } from "@/components/AgentTeams/AgentTeamsNeedsYou";
@@ -217,6 +218,7 @@ export function AgentTeamsView({
     && snapshot.team.leadSessionId && snapshot.team.leadSessionId !== "unknown-session"
     ? { incarnationId: snapshot.team.incarnationId, leadSessionId: snapshot.team.leadSessionId } : null;
   const modelIdentityKey = memberModelIdentity ? JSON.stringify([teamIdentity, memberModelIdentity.leadSessionId]) : null;
+  const [memberStartMount,setMemberStartMount] = useState<HTMLDivElement|null>(null);
   const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null;
   const reviveActions = useTeamReviveActions(snapshot, selected, canControlTeam && selectionCurrent, memberModelIdentity);
   const selectedMemberId = selectionCurrent ? storedMemberId : null;
@@ -793,6 +795,10 @@ export function AgentTeamsView({
                   key={modelIdentityKey ?? teamIdentity}
                   team={selected}
                   addIdentity={selectionCurrent ? memberModelIdentity : null}
+                  memberStartMount={memberStartMount}
+                  memberStartScope={selectionCurrent ? teamRuntimeScope(snapshot.team) : null}
+                  rosterNames={snapshot.members.map(member=>member.name)}
+                  onRefreshRoster={refreshAfterAction}
                   assignmentTargets={selectionCurrent && snapshot ? snapshot.members.filter(member=>!member.isLead).map(member=>({name:member.name,memberId:member.id,expectedSessionId:member.sessionId})) : []}
                   snapshotStamp={snapshot?.generatedAt ?? null}
                   ticketSubjects={ticketSubjects}
@@ -844,6 +850,7 @@ export function AgentTeamsView({
                   {t("teams.memberModel.batchOpen")}
                 </button>
               </div>
+              <div ref={setMemberStartMount} className="agent-teams-member-start-mount" />
               <ul className="agent-teams-members">
                 {snapshot.members.map((member) => (
                   <li key={member.id} className="agent-teams-member">

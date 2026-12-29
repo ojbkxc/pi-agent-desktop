@@ -100,10 +100,15 @@ const labels={
  "zh-CN":{trust:"受限模式",preview:"工作区预览",close:"隐藏工作区",tabs:"工作区标签页",tree:"显示文件列表"},
  "zh-TW":{trust:"受限模式",preview:"工作區預覽",close:"隱藏工作區",tabs:"工作區分頁",tree:"顯示檔案清單"},
 };
+const widths=[1280,800,320],themes=["light","dark"];
+const widthFilter=process.env.WORKSPACE_HEADERS_WIDTH;
+const themeFilter=process.env.WORKSPACE_HEADERS_THEME;
+assert.ok(!widthFilter||widths.includes(Number(widthFilter)),"invalid workspace headers width");
+assert.ok(!themeFilter||themes.includes(themeFilter),"invalid workspace headers theme");
 let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
- for(const width of [1280,800,320])for(const colorScheme of ["light","dark"]){
+ for(const width of widths.filter(w=>!widthFilter||w===Number(widthFilter)))for(const colorScheme of themes.filter(t=>!themeFilter||t===themeFilter)){
   const mobile=width<=640,compact=width<=959;
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:mobile,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
@@ -133,7 +138,13 @@ try{
    if(!mobile){
     await page.getByRole("button",{name:"Hide sidebar",exact:true}).click();
     await page.getByRole("button",{name:"Show sidebar",exact:true}).waitFor();
-    await page.waitForFunction(()=>document.querySelector("#session-sidebar")?.inert===true);
+    // Inert and the Show button commit immediately, but the real sidebar
+    // still animates width/min-width. Wait for its actual collapsed geometry,
+    // rather than measuring a transitioning title (especially on CI).
+    await page.waitForFunction(()=>{
+     const sidebar=document.querySelector("#session-sidebar");
+     return sidebar?.inert===true&&sidebar.getBoundingClientRect().width<=1;
+    },undefined,{timeout:5000});
     const idBox=await identity.boundingBox();assert.ok(idBox.width>300,"title must grow into the available column: "+JSON.stringify(idBox));
     await usage.waitFor();assert.ok(await usage.isVisible());
    }else{

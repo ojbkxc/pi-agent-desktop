@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, readdir, rm, access } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -62,6 +62,31 @@ export const expectedV2Receipt = {
   commands: { status: "rejected", code: "invalid_frame" },
   oversize: { status: "rejected", code: "frame_too_large" },
 };
+const sessionRequest = {
+  schemaVersion: 2, kind: "synthetic-v2-session-rehearsal", requestId: "native-session-q",
+  fixtureId: "fixture-ingress-dag", teamId: "fixture-ingress-dag:v2-team",
+  incarnationId: "fixture-ingress-dag:v2-inc:review-01",
+  planSha256: "8752a1581a149760b527ba45a3e062400e5342429ff277d8269635d3a14e6c79",
+  reviewedSnapshotSha256: "d1aaf9d41c935e9b2866966ffe17113e73a83ea5b01e85c9e7ea0b40025cf202",
+};
+const sessionFixture = JSON.parse(readFileSync(new URL("../tests/fixtures/synthetic-v2-session-replay-receipt.json", import.meta.url), "utf8"));
+assert.equal(createHash("sha256").update(sessionFixture.receiptJson).digest("hex"), "e000eaca30aaeff71b98760c46dc3d158d8dfa580a62f2e377a9c2b22731e2e8");
+assert.equal(JSON.parse(sessionFixture.receiptJson).headSha256,"e1d30ba5794ede47ff705c491f395c8239f917ffd8675f075f2acd21ca15a31e");
+export const expectedSessionReceipt = {
+  result: {status:"reply", requestId:sessionRequest.requestId, serialized:sessionFixture.receiptJson},
+  schema: {status:"rejected",code:"invalid_frame"}, scope:{status:"rejected",code:"scope_mismatch"},
+  path:{status:"rejected",code:"invalid_frame"}, commands:{status:"rejected",code:"invalid_frame"},
+  oversize:{status:"rejected",code:"frame_too_large"},
+  offRoot:{status:"unsupported"}, preflightOffRoot:{status:"unsupported",requestId:"session-cap-path"},
+};
+export function verifySessionReceipt(receipt, token, instance) {
+  const first = receipt?.capability?.capability;
+  assert.match(first?.instanceId,/^[a-f0-9]{64}$/);
+  assert.match(first?.capabilityId,/^[a-f0-9]{64}$/);
+  assert.equal(new Set([first.instanceId,first.capabilityId,token,instance]).size,4);
+  const capability = {...capabilityFields, kind:"native-independent-v2-session-rehearsal-capability", sessionOptIn:true, instanceId:first.instanceId, capabilityId:first.capabilityId};
+  assert.deepEqual(receipt,{...expectedSessionReceipt,capability:{status:"verified",requestId:"session-cap",capability}});
+}
 const MAX_V2_SMOKE_RECEIPT_BYTES = 16 * 1024;
 const MAX_CAPABILITY_RECEIPT_BYTES = 4096;
 const capabilityFields = {
@@ -84,6 +109,68 @@ export function verifyCapabilityReceipt(receipt, token, instance) {
     restored: { status: "verified", requestId: "cap-restored", capability },
   });
 }
+/** Bundle the real React session panel, delegating to the actual production
+ * native preflight/query functions. The fixture observes only dispatch count
+ * and rendered synthetic metrics; it never injects a capability or receipt. */
+export async function buildSessionPanelBundle() {
+  const {build}=await import("esbuild");
+  const source=`
+    import React from "react";
+    import {createRoot} from "react-dom/client";
+    import {I18nProvider} from "./hooks/useI18n";
+    import {SyntheticV2SessionProbePanelWithContext} from "./components/AgentTeams/SyntheticV2SessionProbePanel";
+    import {currentNativeV2Environment} from "./lib/team-contract/native-v2-capability";
+    import {preflightNativeV2Session,queryNativeV2SessionReceipt} from "./lib/team-contract/native-v2-session-client";
+    const observed={preflights:0,preflightFinished:0,queries:0};
+    window.__nativeSessionUiObserved=observed;
+    const preflight=async options=>{observed.preflights++;try{return await preflightNativeV2Session(options);}finally{observed.preflightFinished++;}};
+    const query=async (capability,options)=>{observed.queries++;return queryNativeV2SessionReceipt(capability,options);};
+    createRoot(document.getElementById("native-session-ui-root")).render(<I18nProvider><SyntheticV2SessionProbePanelWithContext
+      getEnvironment={currentNativeV2Environment} preflight={preflight} query={query}/></I18nProvider>);
+  `;
+  const bundle=await build({stdin:{contents:source,resolveDir:checkout,loader:"jsx"},bundle:true,platform:"browser",format:"iife",write:false,jsx:"automatic",
+    define:{"process.env.NODE_ENV":'"production"',"process.env.NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV":'"1"',"process.env.PI_AGENT_INDEPENDENT_DEV":'"1"'}});
+  const bytes=bundle.outputFiles?.[0]?.contents;
+  assert.ok(bytes?.length>0&&bytes.length<=8*1024*1024,"invalid actual native panel bundle");
+  return bytes;
+}
+export const expectedSessionUiReceipt={queryBeforeClick:0,queryAfterClick:1,queryAfterSecondClick:1,accepted:"1/4",pending:"3",occupied:"0/2",revision:"3",tasks:4,phase:"finished",sourcePresent:true};
+export const expectedSessionUiOptout={preflightObserved:true,queries:0,buttonPresent:false};
+const uiMountScript=`
+  const panelScript=document.createElement("script");
+  panelScript.src="/smoke-session-panel.js";
+  await new Promise((resolve,reject)=>{panelScript.onload=resolve;panelScript.onerror=reject;document.head.append(panelScript);});
+  const waitForPanel=async predicate=>{
+    const deadline=Date.now()+20000;
+    while(Date.now()<deadline){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,25));}
+    throw new Error("Native React session panel timed out");
+  };
+  await waitForPanel(()=>window.__nativeSessionUiObserved?.preflightFinished>=1);
+  const observedUi=window.__nativeSessionUiObserved, selectUi=id=>document.querySelector('[data-testid="'+id+'"]');
+`;
+const positiveUiScript=uiMountScript+`
+  await waitForPanel(()=>!!selectUi("v2-session-run-probe"));
+  const queryBeforeClick=observedUi.queries;
+  if(queryBeforeClick!==0)throw new Error("Native UI executed without an explicit action");
+  selectUi("v2-session-run-probe").click();
+  await waitForPanel(()=>selectUi("v2-session-probe-status")?.dataset.phase==="finished"&&!!selectUi("v2-session-receipt-source"));
+  const queryAfterClick=observedUi.queries;
+  if(selectUi("v2-session-run-probe").getAttribute("aria-disabled")!=="true")throw new Error("Native UI action still enabled");
+  selectUi("v2-session-run-probe").click();
+  await new Promise(resolve=>setTimeout(resolve,100));
+  const textUi=id=>selectUi(id)?.textContent?.trim();
+  const uiReceipt={queryBeforeClick,queryAfterClick,queryAfterSecondClick:observedUi.queries,
+    accepted:textUi("v2-session-accepted"),pending:textUi("v2-session-pending"),occupied:textUi("v2-session-occupied"),
+    revision:textUi("v2-session-revision"),tasks:selectUi("v2-session-task-list")?.querySelectorAll("li").length,
+    phase:selectUi("v2-session-probe-status")?.dataset.phase,sourcePresent:!!selectUi("v2-session-receipt-source")};
+  const uiResponse=await fetch("/smoke-session-ui-result",{method:"POST",headers:{"content-type":"application/json","x-pi-desktop-token":token},body:JSON.stringify(uiReceipt)});
+  if(!uiResponse.ok)throw new Error("Actual React native session receipt rejected");
+`;
+const optoutUiScript=uiMountScript+`
+  const uiResponse=await fetch("/smoke-session-ui-optout-result",{method:"POST",headers:{"content-type":"application/json","x-pi-desktop-token":token},
+    body:JSON.stringify({preflightObserved:true,queries:observedUi.queries,buttonPresent:!!selectUi("v2-session-run-probe")})});
+  if(!uiResponse.ok)throw new Error("Actual React native session opt-out rejected");
+`;
 const pageScript = `
 (async () => {
   // This is the same native invoke bridge used by @tauri-apps/api/core.
@@ -152,6 +239,25 @@ const pageScript = `
     body: JSON.stringify({ result: v2Result, wrongSchema, wrongScope, path: v2Path, commands: v2Commands, oversize: v2Oversize }),
   });
   if (!v2Response.ok) throw new Error("Native V2 replay receipt rejected");
+  const sessionFrame = ${JSON.stringify(sessionRequest)};
+  const session = value => invoke("command_independent_team_v2_session_probe",{serialized:JSON.stringify(value)});
+  const sessionPreflight = requestId => invoke("preflight_independent_team_v2_session_probe",{requestId});
+  const sessionCapability = await sessionPreflight("session-cap");
+  const sessionResult = await session(sessionFrame);
+  const sessionSchema = await session({...sessionFrame,schemaVersion:1});
+  const sessionScope = await session({...sessionFrame,reviewedSnapshotSha256:"wrong"});
+  const sessionPath = await session({...sessionFrame,path:"/not-a-fixture"});
+  const sessionCommands = await session({...sessionFrame,commands:[]});
+  const sessionOversize = await invoke("command_independent_team_v2_session_probe",{serialized:"x".repeat(4097)});
+  history.replaceState(null,"","/wrong-path");
+  const sessionOffRoot = await session(sessionFrame);
+  const sessionPreflightOffRoot = await sessionPreflight("session-cap-path");
+  history.replaceState(null,"","/");
+  const sessionResponse = await fetch("/smoke-session-result",{method:"POST",headers:{"content-type":"application/json","x-pi-desktop-token":token},body:JSON.stringify({
+    capability:sessionCapability,result:sessionResult,schema:sessionSchema,scope:sessionScope,path:sessionPath,commands:sessionCommands,oversize:sessionOversize,offRoot:sessionOffRoot,preflightOffRoot:sessionPreflightOffRoot,
+  })});
+  if (!sessionResponse.ok) throw new Error("Native fixed session receipt rejected");
+  /* ACTUAL_SESSION_PANEL */
 
   await invoke("app_ready", { reason: "independent-native-smoke" });
   const response = await fetch("/smoke-result", {
@@ -174,15 +280,18 @@ const optoutPageScript = `
   const token = await invoke("get_desktop_api_token");
   const capability = await invoke("preflight_independent_team_v2_probe", { requestId: "cap-no-opt-in" });
   const command = await invoke("command_independent_team_v2_probe", { serialized: ${JSON.stringify(JSON.stringify(v2Request))} });
-  const response = await fetch("/smoke-optout-result", { method: "POST", headers: { "content-type": "application/json", "x-pi-desktop-token": token }, body: JSON.stringify({ capability, command }) });
+  const sessionCapability = await invoke("preflight_independent_team_v2_session_probe",{requestId:"session-cap-no-opt-in"});
+  const sessionCommand = await invoke("command_independent_team_v2_session_probe",{serialized:${JSON.stringify(JSON.stringify(sessionRequest))}});
+  const response = await fetch("/smoke-optout-result", { method: "POST", headers: { "content-type": "application/json", "x-pi-desktop-token": token }, body: JSON.stringify({ capability, command, sessionCapability, sessionCommand }) });
   if (!response.ok) throw new Error("Native opt-out receipt rejected");
+  /* ACTUAL_SESSION_PANEL */
   await invoke("app_ready", { reason: "independent-native-smoke-optout" });
   await invoke("quit_app");
 })().catch(() => { document.body.textContent = "Native opt-out smoke failed"; });
 `;
-export const expectedOptoutReceipt = { capability: { status: "unsupported", requestId: "cap-no-opt-in" }, command: { status: "unsupported" } };
+export const expectedOptoutReceipt = { capability: { status: "unsupported", requestId: "cap-no-opt-in" }, command: { status: "unsupported" }, sessionCapability:{status:"unsupported",requestId:"session-cap-no-opt-in"},sessionCommand:{status:"unsupported"} };
 
-const page = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Native smoke fixture</title><body>Native smoke fixture<script src="/smoke.js"></script></body></html>';
+const page = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Native smoke fixture</title><body>Native smoke fixture<div id="native-session-ui-root"></div><script src="/smoke.js"></script></body></html>';
 export const expectedReceipt = {
   valid: { status: "valid" },
   invalid: { status: "invalid", code: "invalid-projection" },
@@ -197,11 +306,11 @@ export const expectedReceipt = {
 /** Test server uses the real native identity contract. The first two answers
  * are deliberately not valid identities; a WebView navigation before a
  * verified answer is a failure, even if a later request would succeed. */
-export function createSmokeFixture({ token, instance, verifyNativeLock = async () => {}, optout = false }) {
+export function createSmokeFixture({ token, instance, verifyNativeLock = async () => {}, optout = false, sessionPanelBundle = null }) {
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.match(instance, /^[a-f0-9]{64}$/);
   assert.notEqual(token, instance);
-  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, v2Receipt: false, capabilityReceipt: false, optoutReceipt: false, receiptInFlight: false, badNavigation: false };
+  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, v2Receipt: false, sessionReceipt: false, sessionUiReceipt:false, sessionUiOptoutReceipt:false, capabilityReceipt: false, optoutReceipt: false, receiptInFlight: false, badNavigation: false };
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.method === "GET" && req.url === "/api/desktop/identity") {
@@ -219,7 +328,7 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       res.writeHead(204, { "x-pi-desktop-instance": instance });
       return res.end();
     }
-    if (req.method === "GET" && (req.url === "/" || req.url === "/smoke.js")) {
+    if (req.method === "GET" && (req.url === "/" || req.url === "/smoke.js" || req.url === "/smoke-session-panel.js")) {
       if (!state.confirmed) {
         state.badNavigation = true;
         res.writeHead(503);
@@ -228,18 +337,29 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'");
       if (req.url === "/smoke.js") {
         res.setHeader("content-type", "application/javascript");
-        return res.end(optout ? optoutPageScript : pageScript);
+        const script=optout?optoutPageScript:pageScript;
+        return res.end(script.replace("/* ACTUAL_SESSION_PANEL */",sessionPanelBundle?(optout?optoutUiScript:positiveUiScript):""));
+      }
+      if(req.url==="/smoke-session-panel.js"){
+        if(!sessionPanelBundle){res.writeHead(404);return res.end();}
+        res.setHeader("content-type","application/javascript");return res.end(sessionPanelBundle);
       }
       state.pageLoaded = true;
       res.setHeader("content-type", "text/html; charset=utf-8");
       return res.end(page);
     }
-    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result" || req.url === "/smoke-v2-result" || req.url === "/smoke-capability-result" || req.url === "/smoke-optout-result")) {
+    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result" || req.url === "/smoke-v2-result" || req.url === "/smoke-session-result" || req.url === "/smoke-capability-result" || req.url === "/smoke-optout-result" || req.url === "/smoke-session-ui-result" || req.url === "/smoke-session-ui-optout-result")) {
       const command = req.url === "/smoke-command-result";
       const v2 = req.url === "/smoke-v2-result";
+      const session = req.url === "/smoke-session-result";
       const capability = req.url === "/smoke-capability-result";
       const optoutResult = req.url === "/smoke-optout-result";
-      const forbidden = optout !== optoutResult || (optout ? state.optoutReceipt : capability ? state.capabilityReceipt : command ? state.commandReceipt || !state.capabilityReceipt : v2 ? state.v2Receipt || !state.commandReceipt : state.receipt || !state.commandReceipt || !state.v2Receipt || !state.capabilityReceipt);
+      const sessionUi=req.url==="/smoke-session-ui-result",sessionUiOptout=req.url==="/smoke-session-ui-optout-result";
+      const forbidden = optout !== (optoutResult||sessionUiOptout) ||
+        (optoutResult ? state.optoutReceipt : sessionUiOptout ? !sessionPanelBundle||state.sessionUiOptoutReceipt||!state.optoutReceipt
+        : sessionUi ? !sessionPanelBundle||state.sessionUiReceipt||!state.sessionReceipt
+        : capability ? state.capabilityReceipt : command ? state.commandReceipt || !state.capabilityReceipt : v2 ? state.v2Receipt || !state.commandReceipt : session ? state.sessionReceipt || !state.v2Receipt
+        : state.receipt || !state.commandReceipt || !state.v2Receipt || !state.sessionReceipt || !state.capabilityReceipt || Boolean(sessionPanelBundle&&!state.sessionUiReceipt));
       if (!state.confirmed || !state.pageLoaded || state.receiptInFlight || forbidden || req.headers["x-pi-desktop-token"] !== token) {
         res.writeHead(403);
         return res.end();
@@ -250,12 +370,15 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       try {
         for await (const chunk of req) {
           bytes += chunk.length;
-          if (bytes > (capability ? MAX_CAPABILITY_RECEIPT_BYTES : v2 ? MAX_V2_SMOKE_RECEIPT_BYTES : 1024)) throw new Error("oversize");
+          if (bytes > (capability ? MAX_CAPABILITY_RECEIPT_BYTES : v2 || session ? MAX_V2_SMOKE_RECEIPT_BYTES : 1024)) throw new Error("oversize");
           chunks.push(chunk);
         }
         const receipt = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        if (optoutResult) assert.deepEqual(receipt, expectedOptoutReceipt);
+        if (sessionUi) assert.deepEqual(receipt,expectedSessionUiReceipt);
+        else if(sessionUiOptout) assert.deepEqual(receipt,expectedSessionUiOptout);
+        else if (optoutResult) assert.deepEqual(receipt, expectedOptoutReceipt);
         else if (capability) verifyCapabilityReceipt(receipt, token, instance);
+        else if (session) verifySessionReceipt(receipt, token, instance);
         else assert.deepEqual(receipt, command ? expectedCommandReceipt : v2 ? expectedV2Receipt : expectedReceipt);
         await verifyNativeLock();
       } catch {
@@ -264,10 +387,13 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       } finally {
         state.receiptInFlight = false;
       }
-      if (optoutResult) state.optoutReceipt = true;
+      if(sessionUi)state.sessionUiReceipt=true;
+      else if(sessionUiOptout)state.sessionUiOptoutReceipt=true;
+      else if (optoutResult) state.optoutReceipt = true;
       else if (capability) state.capabilityReceipt = true;
       else if (command) state.commandReceipt = true;
       else if (v2) state.v2Receipt = true;
+      else if (session) state.sessionReceipt = true;
       else state.receipt = true;
       res.writeHead(204);
       return res.end();
@@ -372,10 +498,11 @@ async function smoke() {
     // The root is ours and the lock is expected to contain this app's PID
     // while its WebView sends the successful native receipt.
     const lock = join(env.PI_AGENT_HOME, ".runtime", independentIdentifier, "pi-agent.lock");
-    const fixture = createSmokeFixture({ ...launch, verifyNativeLock: async () => {
+    const sessionPanelBundle=await buildSessionPanelBundle();
+    const fixture = createSmokeFixture({ ...launch, sessionPanelBundle, verifyNativeLock: async () => {
       assert.equal((await readFile(lock, "utf8")).trim(), String(app?.pid));
       const entries = await readdir(join(env.PI_AGENT_HOME, "tmp"));
-      assert.equal(entries.some((name) => name.startsWith("pi-native-query-probe-") || name.startsWith("pi-native-v2-probe-")), false, "synthetic query/V2 stores must be cleaned before receipt");
+      assert.equal(entries.some((name) => name.startsWith("pi-native-query-probe-") || name.startsWith("pi-native-v2-probe-") || name.startsWith("pi-v2-session-rehearsal-")), false, "synthetic query/V2 stores must be cleaned before receipt");
     } });
     server = fixture.server;
     await new Promise((resolveListen, reject) => {
@@ -388,6 +515,7 @@ async function smoke() {
     // Never inherited by the generic independent launcher or stable app.
     runtime.PI_INDEPENDENT_QUERY_PROBE = "1";
     runtime.PI_INDEPENDENT_V2_PROBE = "1";
+    runtime.PI_INDEPENDENT_V2_SESSION_PROBE = "1";
     for (const key of ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]) {
       if (process.env[key]) runtime[key] = process.env[key];
     }
@@ -409,6 +537,8 @@ async function smoke() {
     assert.equal(fixture.state.capabilityReceipt, true, "actual native preflight allow/deny/scope receipt required");
     assert.equal(fixture.state.commandReceipt, true, "actual native actor receipt required");
     assert.equal(fixture.state.v2Receipt, true, "actual native V2 owned-journal receipt required");
+    assert.equal(fixture.state.sessionReceipt,true,"actual native reviewed actor session receipt required");
+    assert.equal(fixture.state.sessionUiReceipt,true,"actual React panel used native IPC only after click");
     assert.equal(fixture.state.receipt, true, "actual native IPC receipt required");
     await assert.rejects(access(lock), { code: "ENOENT" }, "native exit must release its independent instance lock");
     await waitForGroupExit(app.pid);
@@ -420,10 +550,10 @@ async function smoke() {
     server.closeAllConnections();
     await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
     const optoutLaunch = { token: randomBytes(32).toString("hex"), instance: randomBytes(32).toString("hex") };
-    const denied = createSmokeFixture({ ...optoutLaunch, optout: true, verifyNativeLock: async () => {
+    const denied = createSmokeFixture({ ...optoutLaunch, optout: true, sessionPanelBundle, verifyNativeLock: async () => {
       assert.equal((await readFile(lock, "utf8")).trim(), String(app?.pid));
       const entries = await readdir(join(env.PI_AGENT_HOME, "tmp"));
-      assert.equal(entries.some(name => name.startsWith("pi-native-query-probe-") || name.startsWith("pi-native-v2-probe-")), false);
+      assert.equal(entries.some(name => name.startsWith("pi-native-query-probe-") || name.startsWith("pi-native-v2-probe-") || name.startsWith("pi-v2-session-rehearsal-")), false);
     } });
     server = denied.server;
     await new Promise((done, reject) => { server.once("error", reject); server.listen(independentPort, "127.0.0.1", done); });
@@ -440,6 +570,8 @@ async function smoke() {
     assert.equal(denied.state.badNavigation, false);
     assert.equal(denied.state.optoutReceipt, true, "actual missing-opt-in native denial required");
     assert.equal(denied.state.v2Receipt, false);
+    assert.equal(denied.state.sessionReceipt,false);
+    assert.equal(denied.state.sessionUiOptoutReceipt,true,"actual React panel remains hidden with no opt-in");
     await assert.rejects(access(lock), { code: "ENOENT" });
     await waitForGroupExit(app.pid);
     groupActive = false;
@@ -478,7 +610,7 @@ async function smoke() {
     }
   }
   if (failure) throw failure;
-  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, binarySha256});
+  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256});
   console.log("Independent native smoke: verified identity retry, WebView V1/V2 IPC and capability scope evidence, denied autostart, clean exit and cleaned temporary state");
 }
 

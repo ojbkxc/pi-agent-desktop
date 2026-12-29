@@ -13,6 +13,8 @@ const {
   resetTeamRuntimeControlForTest,
   teamRuntimeScope,
   teamRuntimeControlKey,
+  runtimeCanStartMembers,
+  canStartTeamRuntimeMembers,
   PAUSE_CONFIRM_TIMEOUT_MS,
 } = await jiti.import("@/hooks/useTeamRuntimeControlStore.ts");
 
@@ -435,4 +437,22 @@ test("same-revision verified risk downgrade enables explicit re-pause, never res
   assert.equal(posts,1);
   assert.equal(canEditTeamRuntimeMembers(SCOPE,6),true);
  }finally{globalThis.fetch=original;}
+});
+
+
+test("member start admission only trusts current exact running revision and epoch",async()=>{
+  resetTeamRuntimeControlForTest();
+  const view=VIEW({revision:4,epoch:2});
+  const restore=stubFetch(route=>route==="GET /api/teams/demo/runtime-control"?()=>Response.json(view):null);
+  try{
+    await teamRuntimeControl.refresh(SCOPE);
+    assert.equal(runtimeCanStartMembers(entry()),true);
+    assert.equal(canStartTeamRuntimeMembers(SCOPE,4,2),true);
+    assert.equal(canStartTeamRuntimeMembers(SCOPE,3,2),false);
+    assert.equal(canStartTeamRuntimeMembers(SCOPE,4,1),false);
+    assert.equal(canStartTeamRuntimeMembers({...SCOPE,incarnationId:"other"},4,2),false);
+    for(const patch of [{busy:true},{error:"unavailable"},{pauseRequested:true},{pauseUnknownRevision:4},{uncertainAction:"resume"},{view:{...view,status:"paused"}},{view:{...view,status:"partial"}}]){
+      assert.equal(runtimeCanStartMembers({...entry(),...patch}),false);
+    }
+  }finally{restore.restore();resetTeamRuntimeControlForTest();}
 });

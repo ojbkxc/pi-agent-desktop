@@ -799,3 +799,21 @@ This is the application-side native **development** bridge; actual desktop
 origin/capability registration, real model SDK and extension execution,
 installer resources, Windows secure VFS, migration and production authority
 remain separate unimplemented integration/acceptance boundaries.
+
+### Native reviewed session development rehearsal
+
+The Linux synthetic CLI now delegates to the same `native_v2_session` module
+as the independent Tauri development IPC. A **separate** session preflight
+and one-shot action require the independent query/V2 feature and both
+existing opt-ins plus `PI_INDEPENDENT_V2_SESSION_PROBE=1`, the exact localhost
+root and runner-owned temporary storage. The old probe is not a session
+capability. No ordinary, packaged or non-Linux host can use this action.
+The fixed actor lifecycle is signed synthetic prepare/confirmation, admit,
+report, independent accept, dependency rejection, stop, stale checkpoint
+rejection, exact resume, duplicate and final read-only projection, then
+shutdown/cleanup before success. The three durable events yield revision 3
+and a pinned canonical receipt. No client-supplied command, profile, path,
+real model or worker, migration permission or production execution.
+The in-process Tauri blocking actor cannot promise a hard SQLite/OS deadline;
+client timeout is absence of verified evidence, not a definite rollback.
+The standalone bounded process/pipe protocol remains separately available.

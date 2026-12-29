@@ -26,6 +26,9 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { canStartTeamRuntimeMembers, runtimeCanStartMembers, teamRuntimeControlKey, useTeamRuntimeControlEntry, type TeamRuntimeScope } from "@/hooks/useTeamRuntimeControlStore";
+import { confirmMemberStarts, holdMemberStarts, readMemberStartEvidence } from "./member-start-evidence";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "@/components/AppSelect";
 import type { TranslationParams } from "@/lib/i18n/types";
@@ -256,11 +259,13 @@ export interface MemberReceipt {
 
 /** A forged, duplicate or foreign receipt cannot prove a worker started. */
 export function parseAddMemberReceipts(
-  team: string, requested: readonly string[], payload: unknown,
+  team: string, requested: readonly string[], payload: unknown, expectedIdentity?: AssignmentIdentity,
 ): { results: MemberReceipt[]; missing: string[]; stopped: boolean; knownOmitted: boolean } | null {
   if (!payload || typeof payload !== "object") return null;
-  const data = payload as { team?: unknown; action?: unknown; results?: unknown; code?: unknown; error?: unknown };
+  const data = payload as { team?: unknown; action?: unknown; results?: unknown; code?: unknown; error?: unknown; identity?: unknown };
   if (data.team !== team || data.action !== "add" || !Array.isArray(data.results)) return null;
+  if (expectedIdentity && (!validAssignmentIdentity(data.identity) ||
+    data.identity.incarnationId !== expectedIdentity.incarnationId || data.identity.leadSessionId !== expectedIdentity.leadSessionId)) return null;
   const names = new Set(requested), seen = new Set<string>();
   const results: MemberReceipt[] = [];
   for (const raw of data.results) {
@@ -277,7 +282,8 @@ export function parseAddMemberReceipts(
       ...(item.reason ? { reason: item.reason } : {}), ...(item.warning ? { warning: item.warning } : {}),
       ...(item.code === "team_scope_changed" ? { code: item.code } : {}) });
   }
-  const knownOmitted = data.code === "team_scope_changed" || data.code === "roster_snapshot_unavailable" ||
+  if (data.code === "team_runtime_blocked" && results.length !== 0) return null;
+  const knownOmitted = data.code === "team_runtime_blocked" || data.code === "team_scope_changed" || data.code === "roster_snapshot_unavailable" ||
     (typeof data.error === "string" && data.error.startsWith("LIMIT_EXCEEDED: global worker limit"));
   return { results, missing: requested.filter(name => !seen.has(name)), knownOmitted,
     stopped: knownOmitted || results.some(row => row.code === "team_scope_changed" || row.status === "uncertain") };
@@ -449,11 +455,20 @@ export function DispatchPanel({
   ticketSubjects,
   addIdentity,
   assignmentTargets,
+  memberStartMount,
+  memberStartScope,
+  rosterNames,
+  onRefreshRoster,
 }: {
   team: string | null;
   /** null/undefined = workbench cannot prove identity; no write fallback. */
   addIdentity?: AssignmentIdentity | null;
   assignmentTargets?: AssignmentTarget[];
+  /** Mounted by the live Members workspace. Undefined only for standalone legacy callers. */
+  memberStartMount?: HTMLElement | null;
+  memberStartScope?: TeamRuntimeScope | null;
+  rosterNames?: readonly string[];
+  onRefreshRoster?: () => void;
   /** workbench 快照的 generatedAt：快照更新即随节奏重拉建议（无独立定时器）。 */
   snapshotStamp?: string | null;
   /** ticketId → subject（来自既有快照，纯展示用；缺票回退显示 ticketId）。 */
@@ -472,8 +487,18 @@ export function DispatchPanel({
   const [evidenceWriteUnavailable,setEvidenceWriteUnavailable]=useState(false);
   const confirmationRef = useRef<{ rowKey:string; scope:string; signature:string }|null>(null);
   const batchConfirmationRef = useRef<string|null>(null);
-  // 加成员表单（仅 add-member 建议行内展开）：名字支持一次多个（逗号/空格/换行分隔）。
+  // 共用加成员表单（主动入口或 add-member 建议行内展开）：名字支持一次多个（逗号/空格/换行分隔）。
   const [addNames, setAddNames] = useState("");
+  const [directStart, setDirectStart] = useState(false);
+  const [startEvidence, setStartEvidence] = useState<string[] | null>(null);
+  const startOpener = useRef<HTMLButtonElement>(null);
+  const startInput = useRef<HTMLTextAreaElement>(null);
+  const startReview = useRef<{revision:number;epoch:number}|null>(null);
+  const runtimeEntry = useTeamRuntimeControlEntry(memberStartScope ? teamRuntimeControlKey(memberStartScope) : null);
+  const runtimeGated = memberStartScope !== undefined;
+  const runtimeReady = !runtimeGated || runtimeCanStartMembers(runtimeEntry);
+  const rosterRef = useRef(rosterNames);
+  rosterRef.current = rosterNames;
   const [addAgentType, setAddAgentType] = useState("");
   const [addModel, setAddModel] = useState("");
   const [membersPending, setMembersPending] = useState(false);
@@ -488,6 +513,12 @@ export function DispatchPanel({
   const aliveRef = useRef(true);
   const recommendationEpoch = useRef(0);
   const scope = evidenceScope(team,addIdentity);
+  useEffect(() => {
+    const refresh = () => setStartEvidence(scope ? readMemberStartEvidence(scope) : null);
+    refresh();
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  },[scope]);
   const addScope = JSON.stringify([team, addIdentity?.incarnationId ?? null, addIdentity?.leadSessionId ?? null, addIdentity === null]);
   const targetSignature=JSON.stringify(assignmentTargets??[]);
   const targetsRef=useRef(targetSignature);
@@ -552,6 +583,8 @@ export function DispatchPanel({
     setMemberReceipts(null);
     setMembersError(null);
     setMembersProgress(null);
+    setDirectStart(false);
+    startReview.current=null;
     setAddNames("");
     setAddAgentType("");
     setAddModel("");
@@ -751,9 +784,18 @@ export function DispatchPanel({
   },[refresh,scope]);
 
   const submitMembers = useCallback(async () => {
-    if (!team || !validAssignmentIdentity(addIdentity)) return;
+    if (!team || !scope || !validAssignmentIdentity(addIdentity)) return;
+    const reviewed = startReview.current;
+    const runtimeCurrent = () => !runtimeGated || Boolean(memberStartScope && reviewed &&
+      canStartTeamRuntimeMembers(memberStartScope, reviewed.revision, reviewed.epoch));
+    if (!runtimeCurrent() || (runtimeGated && (!workload || workloadErrorRef.current))) return;
     const parsedNow = parseMemberNames(addNames);
     if (parsedNow.names.length === 0 || parsedNow.invalid.length) return;
+    const locks=readMemberStartEvidence(scope);
+    if (!locks || parsedNow.names.some(name=>locks.includes(name.toLowerCase()) || (directStart && rosterRef.current?.some(n=>n.toLowerCase()===name.toLowerCase())))) return;
+    if(runtimeGated && workload && (
+      (workload.quota.perTeamLimit>0 && workload.quota.rosterWorkers+parsedNow.names.length>workload.quota.perTeamLimit) ||
+      (workload.quota.globalLimit>0 && workload.quota.globalWorkers+parsedNow.names.length>workload.quota.globalLimit))) return;
     if (membersPendingRef.current) return;
     const generation = addGeneration.current;
     const epoch = recommendationEpoch.current;
@@ -776,18 +818,33 @@ export function DispatchPanel({
       await runWithConcurrency(chunks, ADD_MEMBER_MAX_CONCURRENCY, async (chunk) => {
         if (!stillCurrent()) return;
         try {
-          if (stopped || recommendationEpoch.current !== epoch) {
+          if (stopped || recommendationEpoch.current !== epoch || !runtimeCurrent() || (runtimeGated && workloadErrorRef.current)) {
             merge(chunk.map(name => ({ name, status: "not_sent" })));
             return;
           }
+          if (!holdMemberStarts(scope,chunk)) {
+            stopped=true;
+            merge(chunk.map(name=>({name,status:"not_sent"})));
+            if(stillCurrent())setMembersError(t("teams.memberStart.evidenceBlocked"));
+            return;
+          }
+          if(stillCurrent())setStartEvidence(readMemberStartEvidence(scope));
           const members = chunk.map(name => ({ name, ...(role ? { agentType: role } : {}), ...(model ? { model } : {}) }));
           const response = await fetch(`/api/teams/${encodeURIComponent(team)}/members`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "add", members, identity: addIdentity }),
+            body: JSON.stringify({ action: "add", members, identity: addIdentity, ...(directStart ? {newOnly:true} : {}) }),
           });
           const payload = await response.json().catch(() => null);
+          const parsedReceipt = parseAddMemberReceipts(team, chunk, payload, runtimeGated ? addIdentity : undefined);
+          const receipt = directStart && parsedReceipt?.results.some(row=>row.status==="respawned") ? null : parsedReceipt;
+          // Exact known receipt can clear its original scope even after unmount.
+          // Unknown outcomes never clear the held names.
+          if(receipt)confirmMemberStarts(scope,[
+            ...receipt.results.filter(row=>row.status!=="uncertain").map(row=>row.name),
+            ...(receipt.knownOmitted ? receipt.missing : []),
+          ]);
           if (!stillCurrent()) return;
-          const receipt = parseAddMemberReceipts(team, chunk, payload);
+          setStartEvidence(readMemberStartEvidence(scope));
           if (!receipt) {
             stopped = true;
             merge(chunk.map(name => ({ name, status: "uncertain" })));
@@ -823,7 +880,7 @@ export function DispatchPanel({
     } finally {
       if (stillCurrent()) { membersPendingRef.current = false; setMembersPending(false); }
     }
-  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t]);
+  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t, scope, runtimeGated, memberStartScope, workload, directStart]);
 
   const candidates = idleCandidateNames(workload).filter(name=>!!scope && !!evidence && !!exactAssignmentTarget(assignmentTargets,name));
   const parsedNames = useMemo(() => parseMemberNames(addNames), [addNames]);
@@ -838,12 +895,174 @@ export function DispatchPanel({
   const memberListBusy = membersPending;
   const anyPending = scopedEvidence.some(record=>record.phase==="pending"&&isEvidenceRunning(record));
 
+  const readyToOpen = Boolean(validAssignmentIdentity(addIdentity) && runtimeReady && startEvidence!==null
+    && (!runtimeGated || (workload && !loadError && quotaRemaining!==0)));
+  const reviewed = startReview.current;
+  const canStartReviewed = readyToOpen && (!runtimeGated || (reviewed && runtimeEntry?.view?.revision===reviewed.revision
+    && runtimeEntry.view.epoch===reviewed.epoch));
+  const blockedNames = parsedNames.names.filter(name=>startEvidence?.includes(name.toLowerCase()) || (directStart && rosterNames?.some(n=>n.toLowerCase()===name.toLowerCase())));
+  const quotaExceeded = runtimeGated && quotaRemaining!==null && parsedNames.names.length>quotaRemaining;
+  const captureReview = () => {
+    if(runtimeGated && (!memberStartScope || !runtimeEntry?.view || !runtimeCanStartMembers(runtimeEntry)
+      || !canStartTeamRuntimeMembers(memberStartScope,runtimeEntry.view.revision,runtimeEntry.view.epoch)))return false;
+    startReview.current=runtimeEntry?.view ? {revision:runtimeEntry.view.revision,epoch:runtimeEntry.view.epoch} : null;
+    return true;
+  };
+  const closeAddForm = () => {
+    if(memberListBusy)return;
+    const key=confirming;
+    setDirectStart(false);setConfirming(null);startReview.current=null;
+    setAddNames("");setAddAgentType("");setAddModel("");
+    if(directStart)startOpener.current?.focus({preventScroll:true});
+    else if(key)setFocusRequest({key,target:"execute",nonce:Date.now()});
+  };
+  useEffect(()=>{
+    if(directStart || confirming?.startsWith("add-member:"))startInput.current?.focus({preventScroll:true});
+  },[directStart,confirming]);
+  const renderAddForm = () => (
+                      <div className="agent-teams-dispatch-confirm agent-teams-dispatch-member-form" role="group" aria-label={t(runtimeGated ? "teams.memberStart.title" : "teams.dispatch.addMember")} onKeyDown={event=>{
+                          if(event.key==="Escape" && !memberListBusy){event.stopPropagation();event.preventDefault();closeAddForm();}
+                        }}>
+                        <span className="agent-teams-dispatch-confirm-note">{t("teams.memberStart.explain")}</span>
+                        {workload && (
+                          <span
+                            className="agent-teams-dispatch-quota"
+                            data-quota-remaining={quotaRemaining !== null && Number.isFinite(quotaRemaining) ? quotaRemaining : undefined}
+                          >
+                            {t("teams.dispatch.quota", {
+                              roster: workload.quota.rosterWorkers,
+                              perTeam: workload.quota.perTeamLimit,
+                              global: workload.quota.globalWorkers,
+                              globalLimit: workload.quota.globalLimit,
+                            })}
+                          </span>
+                        )}
+                        <label className="agent-teams-dispatch-field">
+                          <span>{t("teams.dispatch.memberName")}</span>
+                          {/* 一次可填多个名字（逗号/空格/换行分隔）：后端单请求支持 1..8 个，
+                              超出自动分块并发——20 个成员不再需要 20 次输入 + 20 次往返。 */}
+                          <textarea
+                            className="agent-teams-dispatch-input"
+                            ref={startInput}
+                            data-testid="agent-teams-dispatch-member-names"
+                            rows={2}
+                            style={{ minWidth: 0, resize: "vertical", fontFamily: "var(--font-mono)" }}
+                            value={addNames}
+                            disabled={memberListBusy}
+                            onChange={(event) => setAddNames(event.target.value)}
+                            placeholder="worker-two, worker-three"
+                          />
+                        </label>
+                        {nameInvalid && (
+                          <span className="agent-teams-dispatch-field-error">
+                            {t("teams.dispatch.memberNameInvalid")}: {parsedNames.invalid.join(", ")}
+                          </span>
+                        )}
+                        {parsedNames.duplicates.length > 0 && (
+                          <span className="agent-teams-dispatch-confirm-note" data-duplicate-names={parsedNames.duplicates.join(",")}>
+                            ×{parsedNames.duplicates.length}
+                          </span>
+                        )}
+                        <label className="agent-teams-dispatch-field">
+                          <span>{t("teams.dispatch.memberRole")}</span>
+                          <input
+                            className="agent-teams-dispatch-input"
+                            value={addAgentType}
+                            disabled={memberListBusy}
+                            onChange={(event) => setAddAgentType(event.target.value)}
+                            placeholder="member"
+                          />
+                        </label>
+                        <label className="agent-teams-dispatch-field">
+                          <span>{t("teams.dispatch.memberModel")}</span>
+                          <input
+                            className="agent-teams-dispatch-input"
+                            value={addModel}
+                            disabled={memberListBusy}
+                            onChange={(event) => setAddModel(event.target.value)}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="agent-teams-dispatch-execute"
+                          disabled={memberListBusy || !canStartReviewed || parsedNames.names.length === 0 || nameInvalid || blockedNames.length>0 || quotaExceeded}
+                          data-batch-size={parsedNames.names.length || undefined}
+                          onClick={() => void submitMembers()}
+                        >
+                          {memberListBusy ? t("teams.dispatch.inFlight") : t("teams.memberStart.submit")}
+                          {parsedNames.names.length > 1 ? <span aria-hidden="true"> ×{parsedNames.names.length}</span> : null}
+                        </button>
+                        <button
+                          type="button"
+                          className="agent-teams-dispatch-inline"
+                          disabled={memberListBusy}
+                          onClick={closeAddForm}
+                        >
+                          {t("i18n.cancel")}
+                        </button>
+                        {blockedNames.length>0 && <span role="alert">{t("teams.memberStart.blockedNames",{names:blockedNames.join(", ")})}</span>}
+                        {quotaExceeded && <span role="alert">{t("teams.memberStart.quotaBlocked")}</span>}
+                        {!canStartReviewed && <span role="status">{t("teams.memberStart.unavailable")}</span>}
+                        {membersProgress && membersProgress.total > 1 && (
+                          <span className="agent-teams-dispatch-quota" aria-hidden="true" data-members-progress={membersProgress.done}>
+                            {membersProgress.done}/{membersProgress.total}
+                          </span>
+                        )}
+                        {!validAssignmentIdentity(addIdentity) && <span role="alert">{t("teams.memberModel.scopeUnavailable")}</span>}
+                        {membersError && (
+                          <span className="agent-teams-dispatch-result agent-teams-dispatch-result--failed" role="alert">
+                            {membersError}
+                          </span>
+                        )}
+                        {memberReceipts && memberReceipts.map((receipt) => {
+                          const label = receipt.status === "spawned"
+                            ? t("teams.dispatch.member.spawned")
+                            : receipt.status === "respawned"
+                              ? t("teams.dispatch.member.respawned")
+                              : receipt.status === "failed"
+                                ? t("teams.dispatch.member.failed")
+                                : receipt.status === "uncertain"
+                                  ? t("teams.dispatch.member.uncertain")
+                                  : t("teams.dispatch.member.notSent");
+                          return (
+                            <span
+                              key={receipt.name}
+                              className={`agent-teams-dispatch-result agent-teams-dispatch-result--${receipt.status === "spawned" || receipt.status === "respawned" ? "ok" : "failed"}`}
+                              data-member-status={receipt.status}
+                            >
+                              {receipt.name}: {label}
+                              {receipt.reason ? ` — ${receipt.reason}` : ""}
+                              {receipt.warning ? ` (${receipt.warning})` : ""}
+                            </span>
+                          );
+                        })}
+                      </div>
+  );
+  const directEntry = memberStartMount && createPortal(
+    <div className="agent-teams-direct-member-start" data-testid="team-direct-member-start">
+      <div className="agent-teams-direct-start-head">
+        <button type="button" ref={startOpener} className="agent-teams-timeline-button"
+          disabled={memberListBusy || (!directStart && (!readyToOpen || Boolean(confirming?.startsWith("add-member"))))}
+          aria-expanded={directStart}
+          onClick={()=>{
+            if(directStart){closeAddForm();return;}
+            if(!readyToOpen || !captureReview())return;
+            setConfirming(null);setAddNames("");setMembersError(null);setDirectStart(true);
+          }}>{t("teams.memberStart.title")}</button>
+        {onRefreshRoster && <button type="button" className="agent-teams-timeline-button"
+          disabled={memberListBusy} onClick={onRefreshRoster}>{t("teams.memberStart.checkRoster")}</button>}
+        {(!readyToOpen && !directStart) && <span role="status">{t("teams.memberStart.unavailable")}</span>}
+      </div>
+      {startEvidence && startEvidence.length>0 && <p role="status">{t("teams.memberStart.held",{names:startEvidence.join(", ")})}</p>}
+      {directStart && renderAddForm()}
+    </div>,memberStartMount);
   return (
     <div
       className="agent-teams-dispatch"
       data-testid="agent-teams-dispatch"
       aria-busy={loading || anyPending || membersPending}
     >
+      {directEntry}
       <div className="agent-teams-dispatch-head">
         <span className="agent-teams-dispatch-title">{t("teams.dispatch.title")}</span>
         {batchTargets.length > 1 && (
@@ -1042,125 +1261,17 @@ export function DispatchPanel({
                       </div>
                     )}
                     {confirming === rowKey && isAddMember && (
-                      <div className="agent-teams-dispatch-confirm agent-teams-dispatch-member-form" role="group" aria-label={t("teams.dispatch.addMember")}>
-                        {workload && (
-                          <span
-                            className="agent-teams-dispatch-quota"
-                            data-quota-remaining={quotaRemaining !== null && Number.isFinite(quotaRemaining) ? quotaRemaining : undefined}
-                          >
-                            {t("teams.dispatch.quota", {
-                              roster: workload.quota.rosterWorkers,
-                              perTeam: workload.quota.perTeamLimit,
-                              global: workload.quota.globalWorkers,
-                              globalLimit: workload.quota.globalLimit,
-                            })}
-                          </span>
-                        )}
-                        <label className="agent-teams-dispatch-field">
-                          <span>{t("teams.dispatch.memberName")}</span>
-                          {/* 一次可填多个名字（逗号/空格/换行分隔）：后端单请求支持 1..8 个，
-                              超出自动分块并发——20 个成员不再需要 20 次输入 + 20 次往返。 */}
-                          <textarea
-                            className="agent-teams-dispatch-input"
-                            data-testid="agent-teams-dispatch-member-names"
-                            rows={2}
-                            style={{ minWidth: 0, resize: "vertical", fontFamily: "var(--font-mono)" }}
-                            value={addNames}
-                            disabled={memberListBusy}
-                            onChange={(event) => setAddNames(event.target.value)}
-                            placeholder="worker-two, worker-three"
-                          />
-                        </label>
-                        {nameInvalid && (
-                          <span className="agent-teams-dispatch-field-error">
-                            {t("teams.dispatch.memberNameInvalid")}: {parsedNames.invalid.join(", ")}
-                          </span>
-                        )}
-                        {parsedNames.duplicates.length > 0 && (
-                          <span className="agent-teams-dispatch-confirm-note" data-duplicate-names={parsedNames.duplicates.join(",")}>
-                            ×{parsedNames.duplicates.length}
-                          </span>
-                        )}
-                        <label className="agent-teams-dispatch-field">
-                          <span>{t("teams.dispatch.memberRole")}</span>
-                          <input
-                            className="agent-teams-dispatch-input"
-                            value={addAgentType}
-                            disabled={memberListBusy}
-                            onChange={(event) => setAddAgentType(event.target.value)}
-                            placeholder="member"
-                          />
-                        </label>
-                        <label className="agent-teams-dispatch-field">
-                          <span>{t("teams.dispatch.memberModel")}</span>
-                          <input
-                            className="agent-teams-dispatch-input"
-                            value={addModel}
-                            disabled={memberListBusy}
-                            onChange={(event) => setAddModel(event.target.value)}
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          className="agent-teams-dispatch-execute"
-                          disabled={memberListBusy || !validAssignmentIdentity(addIdentity) || parsedNames.names.length === 0 || nameInvalid}
-                          data-batch-size={parsedNames.names.length || undefined}
-                          onClick={() => void submitMembers()}
-                        >
-                          {memberListBusy ? t("teams.dispatch.inFlight") : t("teams.dispatch.memberSubmit")}
-                          {parsedNames.names.length > 1 ? <span aria-hidden="true"> ×{parsedNames.names.length}</span> : null}
-                        </button>
-                        <button
-                          type="button"
-                          className="agent-teams-dispatch-inline"
-                          disabled={memberListBusy}
-                          onClick={() => setConfirming(null)}
-                        >
-                          {t("i18n.cancel")}
-                        </button>
-                        {membersProgress && membersProgress.total > 1 && (
-                          <span className="agent-teams-dispatch-quota" aria-hidden="true" data-members-progress={membersProgress.done}>
-                            {membersProgress.done}/{membersProgress.total}
-                          </span>
-                        )}
-                        {!validAssignmentIdentity(addIdentity) && <span role="alert">{t("teams.memberModel.scopeUnavailable")}</span>}
-                        {membersError && (
-                          <span className="agent-teams-dispatch-result agent-teams-dispatch-result--failed" role="alert">
-                            {membersError}
-                          </span>
-                        )}
-                        {memberReceipts && memberReceipts.map((receipt) => {
-                          const label = receipt.status === "spawned"
-                            ? t("teams.dispatch.member.spawned")
-                            : receipt.status === "respawned"
-                              ? t("teams.dispatch.member.respawned")
-                              : receipt.status === "failed"
-                                ? t("teams.dispatch.member.failed")
-                                : receipt.status === "uncertain"
-                                  ? t("teams.dispatch.member.uncertain")
-                                  : t("teams.dispatch.member.notSent");
-                          return (
-                            <span
-                              key={receipt.name}
-                              className={`agent-teams-dispatch-result agent-teams-dispatch-result--${receipt.status === "spawned" || receipt.status === "respawned" ? "ok" : "failed"}`}
-                              data-member-status={receipt.status}
-                            >
-                              {receipt.name}: {label}
-                              {receipt.reason ? ` — ${receipt.reason}` : ""}
-                              {receipt.warning ? ` (${receipt.warning})` : ""}
-                            </span>
-                          );
-                        })}
-                      </div>
+                      renderAddForm()
                     )}
                     {!result && confirming !== rowKey && (
                       <button
                         type="button"
                         ref={(node) => setRowNodes(rowKey, "execute", node)}
                         className="agent-teams-dispatch-execute"
-                        disabled={inFlight || (!isAddMember && !canAssign)}
+                        disabled={inFlight || (isAddMember ? (memberListBusy || directStart || (runtimeGated && !readyToOpen)) : !canAssign)}
                         onClick={() => {
                           const next = confirming === rowKey ? null : rowKey;
+                          if(isAddMember && (directStart || memberListBusy || (runtimeGated && !readyToOpen) || !captureReview()))return;
                           if(!isAddMember){
                             if(!canAssign||!scope||!target)return;
                             confirmationRef.current={rowKey,scope,signature:confirmationSignature(suggestion,target)};
@@ -1168,7 +1279,7 @@ export function DispatchPanel({
                           setConfirming(next);
                           // 展开确认区后，原来这个按钮会被替换掉：主动把焦点搬到
                           // 确认按钮上（否则焦点掉到 body，键盘用户直接迷路）。
-                          if (next) setFocusRequest({ key: rowKey, target: "confirm", nonce: Date.now() });
+                          if (next && !isAddMember) setFocusRequest({ key: rowKey, target: "confirm", nonce: Date.now() });
                         }}
                       >
                         {inFlight ? t("teams.dispatch.inFlight") : t("teams.dispatch.execute")}

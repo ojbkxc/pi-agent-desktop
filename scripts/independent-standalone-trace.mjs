@@ -1,20 +1,21 @@
 /** Isolated actual Next standalone trace rehearsal. No prepare-desktop, Tauri,
  * stable resource mutation, signing, caller credentials, external requests, or
  * installer. Only a source/trace inventory and loopback capability probes. */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, lstat, realpath, readdir, readFile, rm, statfs, writeFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { setTimeout as delay } from "node:timers/promises";
-import { candidateRun } from "./independent-candidate-evidence.mjs";
+import { candidateRun } from "./independent-evidence-run.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
-import { independentEnvironment, prepareIndependentStorage } from "./independent-dev.mjs";
+import { prepareIndependentStorage } from "./independent-dev.mjs";
+import { rehearsalEnvironment,runtimeProbe } from "./independent-standalone-probe.mjs";
+export { rehearsalEnvironment } from "./independent-standalone-probe.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { stageIndependentWebAssets } from "./independent-web-assets.mjs";
+import { stageStandalonePayload } from "./independent-standalone-payload.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const buildName = ".next-desktop";
@@ -33,7 +34,7 @@ const safeReasons = new Set(["non-admitted trace path", "redirected trace path",
   "standalone build requires physical node_modules inside tracing root", "web asset scan rejected", "public source set mismatch",
   "public blob bytes mismatch", "trace build identity mismatch", "essential web assets missing", "trace evidence prerequisite",
   "asset total bound", "asset stage bytes mismatch", "redirected asset source", "asset size limit", "unsafe asset layout"]);
-const safeReason = error => safeReasons.has(error?.message) ? error.message : "unreadable-or-unavailable-rehearsal-input";
+const safeReason = error => safeReasons.has(error?.message)||/^standalone-payload-[a-z-]{1,65}$/.test(error?.message||"") ? error.message : "unreadable-or-unavailable-rehearsal-input";
 const validPath = path => typeof path === "string" && path.split("/").every(x => x && x !== "." && x !== ".." && !/[\\/\p{Cc}]/u.test(x) && !forbidden.test(x));
 async function ordinary(root, rel, directory = false) {
   if (!validPath(rel)) throw new Error("non-admitted trace path");
@@ -137,52 +138,6 @@ export async function inventoryStandaloneTrace({ root = project, source = create
     gaps: ["static and public assets are separate prepare-desktop copies", "dynamic runtime staging/Node/npm/attribution not integrated into this trace", "platform native libraries and installer not built", "brand/signing/feed not approved"] };
 }
 
-export function rehearsalEnvironment(env, isolated, { runtime = false, port, token, instance } = {}) {
-  const result = independentEnvironment(env, isolated, { server: true });
-  Object.assign(result, { NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1", PI_WEB_DESKTOP_BUILD: "1", PI_WEB_DISABLE_RELAY: "1",
-    PI_WEB_DISABLE_SCHEDULER: "1", PI_WEB_DISABLE_KEEPALIVE: "1", PI_WEB_DISABLE_TEAMS_FALLBACK: "1",
-    NODE_OPTIONS: `--require=${JSON.stringify(join(project, "scripts/independent-standalone-network.cjs"))}` });
-  if (runtime) {
-    // Prove compiled independent identity rather than relying on the runtime
-    // marker. Isolation paths and all network/scheduler restrictions stay set.
-    delete result.PI_AGENT_INDEPENDENT_DEV;
-    result.PORT = String(port); result.PI_DESKTOP_API_TOKEN = token; result.PI_DESKTOP_INSTANCE_ID = instance;
-  }
-  return result;
-}
-async function vacantPort() {
-  const probe = createServer();
-  await new Promise((resolve, reject) => { probe.once("error", reject); probe.listen(0, "127.0.0.1", resolve); });
-  const port = probe.address().port;
-  await new Promise(resolve => probe.close(resolve));
-  return port;
-}
-async function runtimeProbe(standalone, isolated) {
-  const port = await vacantPort(), token = randomBytes(32).toString("hex"), instance = randomBytes(32).toString("hex");
-  const env = rehearsalEnvironment(process.env, isolated, { runtime: true, port, token, instance });
-  const child = spawn(process.execPath, ["server.js"], { cwd: standalone, env, stdio: ["ignore", "pipe", "pipe"] });
-  // Output may contain generated synthetic instance values; never echo it.
-  child.stdout.resume(); child.stderr.resume();
-  const exited = new Promise(resolve => { child.once("error", () => resolve(true)); child.once("exit", () => resolve(true)); });
-  try {
-    for (let i = 0; i < 120; i++) {
-      if (child.exitCode !== null || child.signalCode !== null) throw new Error("standalone server exited before identity");
-      let identity;
-      try { identity = await fetch(`http://127.0.0.1:${port}/api/desktop/identity`, { signal: AbortSignal.timeout(1500) }); } catch { await delay(500); continue; }
-      // Do not touch any other API if the probed endpoint is not our own child.
-      if (identity.status !== 204 || identity.headers.get("x-pi-desktop-instance") !== instance) throw new Error("standalone identity mismatch");
-      const response = await fetch(`http://127.0.0.1:${port}/api/updates?refresh=1`, { headers: { "x-pi-desktop-token": token }, signal: AbortSignal.timeout(10000) });
-      if (response.status !== 403 || (await response.json()).error !== "Independent development has no configured release feed") throw new Error("compiled independent update guard did not refuse");
-      return { identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
-    }
-    throw new Error("standalone identity probe timed out");
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-    let clean = await Promise.race([exited, delay(5000, false)]);
-    if (!clean) { child.kill("SIGKILL"); clean = await Promise.race([exited, delay(5000, false)]); }
-    if (!clean) throw new Error("standalone probe child failed to exit");
-  }
-}
 async function refuseLocalConfig(root) {
   // Never open ignored config. A dedicated fresh source checkout is required.
   for (const name of await readdir(root)) if (name !== ".env.example" && forbidden.test(name) && name !== ".git") throw new Error("local configuration exists in source checkout");
@@ -233,11 +188,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (Number(fs.bavail) * Number(fs.bsize) < 4 * 1024 * 1024 * 1024) throw new Error("insufficient isolated build disk space");
       await buildStandalone(root, isolated);
       const evidence = await inventoryStandaloneTrace({ root, source });
+      evidence.candidateRun=candidateRun();
+      if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
+        evidence.standalonePayload=await stageStandalonePayload({standalone:join(output,"standalone"),destination:join(process.env.RUNNER_TEMP,"independent-next-standalone-payload"),source,trace:evidence,run:evidence.candidateRun});
+      }
       let runtime;
       try { runtime = { status: "verified", ...await runtimeProbe(join(output, "standalone"), isolated) }; }
       catch (error) { runtime = { status: "blocked", reason: safeReason(error) }; process.exitCode = 1; }
       evidence.runtimePreflight = runtime;
-      evidence.candidateRun = candidateRun();
       if (runtime.status === "verified" && process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) {
         evidence.webAssets = await stageIndependentWebAssets({root,destination:join(process.env.RUNNER_TEMP,"independent-web-asset-payload"),source,trace:evidence,run:evidence.candidateRun});
       }

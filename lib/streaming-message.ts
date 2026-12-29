@@ -1,4 +1,4 @@
-import type { ClientAssistantMessageEvent } from "./agent-event-wire";
+import type { ClientAssistantMessageEvent } from "./agent-event-contract";
 import { normalizeStreamingToolCalls } from "./normalize";
 import type {
   AgentMessage,
@@ -6,7 +6,7 @@ import type {
   AssistantMessage,
 } from "./types";
 
-export type { ClientAssistantMessageEvent } from "./agent-event-wire";
+export type { ClientAssistantMessageEvent } from "./agent-event-contract";
 
 export interface StreamingState {
   isStreaming: boolean;

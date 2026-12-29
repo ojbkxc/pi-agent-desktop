@@ -472,6 +472,18 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
   },
 };
 
+/** A start admits work, unlike paused roster editing. Only a current verified
+ * running revision with no outstanding control uncertainty can authorize it. */
+export function runtimeCanStartMembers(entry: TeamRuntimeControlEntry | null): boolean {
+  return Boolean(entry?.view?.status === "running" && !entry.view.error && !entry.view.resumeBlocked && !entry.error && !entry.busy
+    && !entry.pauseRequested && entry.operation === null && entry.pauseUnknownRevision === undefined
+    && entry.uncertainAction === undefined);
+}
+export function canStartTeamRuntimeMembers(scope: TeamRuntimeScope, revision: number, epoch: number): boolean {
+  const entry = getEntry(teamRuntimeControlKey(scope));
+  return runtimeCanStartMembers(entry) && entry.view?.revision === revision && entry.view?.epoch === epoch;
+}
+
 /** Recheck the current verified revision at the instant the edit entry opens. */
 export function canEditTeamRuntimeMembers(scope: TeamRuntimeScope, reviewedRevision: number): boolean {
   const entry = getEntry(teamRuntimeControlKey(scope));

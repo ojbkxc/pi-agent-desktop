@@ -4,6 +4,7 @@ import test from "node:test";
 
 const sidebarSource = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const messageSource = readFileSync(new URL("./MessageView.tsx", import.meta.url), "utf8");
+const footerSource = readFileSync(new URL("./ConversationMessageFooter.tsx", import.meta.url), "utf8");
 const chatSource = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 
 test("session rows keep the action menu reachable on touch devices", () => {
@@ -14,7 +15,8 @@ test("session rows keep the action menu reachable on touch devices", () => {
 test("message actions stay reachable for keyboard and touch users", () => {
   assert.match(messageSource, /className="message-copy-actions"/);
   assert.match(messageSource, /className="user-msg-actions"/);
-  assert.match(messageSource, /aria-live="polite"/);
+  assert.match(footerSource, /aria-live="polite"/);
+  assert.match(messageSource, /<MessageCopyButton[\s\S]*onCopy=\{copyContent\}/);
   assert.doesNotMatch(messageSource, /pointerEvents: hovered/);
   assert.doesNotMatch(messageSource, /opacity: hovered/);
 });

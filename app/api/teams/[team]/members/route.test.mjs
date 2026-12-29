@@ -339,6 +339,7 @@ test("scoped ADD rejects wrong identity before quota, staging or spawn", async t
   const result=await post({incarnationId:"stale",leadSessionId:"lead-session"});
   assert.equal(result.status,409);
   const body=await result.json();assert.equal(body.code,"team_scope_changed");assert.deepEqual(body.results,[]);
+  assert.deepEqual(body.identity,{incarnationId:"stale",leadSessionId:"lead-session"});
   assert.equal(await readFile(configPath,"utf8"),before);
 });
 

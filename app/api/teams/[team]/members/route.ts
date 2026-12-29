@@ -174,6 +174,7 @@ interface PostMembersBody {
   resetCircuit?: unknown;
   identity?: unknown;
   targets?: unknown;
+  newOnly?: unknown;
 }
 
 /** POST 的 deps 装配（真实宿主；members.ts 保持纯模块可测）。 */
@@ -257,6 +258,17 @@ export async function POST(
     return NextResponse.json({ error: "action 必须是 add、remove 或 revive" }, { status: 400 });
   }
 
+  let addIdentity: TeamMemberModelIdentity | undefined;
+  if (action === "add" && body.identity !== undefined) {
+    const raw = body.identity as Partial<TeamMemberModelIdentity> | null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)
+      || typeof raw.incarnationId !== "string" || !raw.incarnationId.trim()
+      || typeof raw.leadSessionId !== "string" || !raw.leadSessionId.trim()) {
+      return NextResponse.json({ error: "identity 必须包含 incarnationId 与 leadSessionId" }, { status: 400 });
+    }
+    addIdentity = { incarnationId: raw.incarnationId, leadSessionId: raw.leadSessionId };
+  }
+  const addEcho = addIdentity ? { identity: addIdentity } : {};
   const config = await readTeamConfigForPost(teamDirName);
   if (!config) {
     return NextResponse.json({ error: "团队不存在" }, { status: 404 });
@@ -265,7 +277,7 @@ export async function POST(
   const limits = readTeamQuotaResolution();
   if(action==="add"||action==="revive"){
     const gate=await teamExecutionDecision(config.rawName,action==="add"?"start":"revive");
-    if(!gate.allowed)return NextResponse.json({team:teamDirName,action,ok:false,results:[],code:"team_runtime_blocked",error:gate.reason},{status:409,headers:{"Cache-Control":"no-store"}});
+    if(!gate.allowed)return NextResponse.json({team:teamDirName,action,ok:false,results:[],...addEcho,code:"team_runtime_blocked",error:gate.reason},{status:409,headers:{"Cache-Control":"no-store"}});
   }
 
   if (action === "add") {
@@ -273,25 +285,22 @@ export async function POST(
     if (!parsed.ok) {
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
-    const inputs = parsed.value;
+    if (body.newOnly !== undefined && (body.newOnly !== true || !addIdentity)) {
+      return NextResponse.json({ error: "newOnly requires scoped add" }, { status: 400 });
+    }
+    const inputs = body.newOnly === true ? parsed.value.map(input => ({ ...input, newOnly: true as const })) : parsed.value;
 
     // 全局配额闸 = lib runGlobalQuotaGate（route 与测试共用同一函数）。名额判定在
     // `.quota.lock` 内原子完成（读盘名册 + 在途预留，不会超卖），**spawn 在锁外**按
     // PI_TEAM_MAX_SPAWN_CONCURRENCY 并行；批内单个成员失败只记 failed，不中止其余。
     let deps = buildMembersDeps(teamDirName, teamDir, config.rawName, limits.perTeamLimit, config.leadSessionId);
-    if (body.identity !== undefined) {
-      const raw = body.identity as Partial<TeamMemberModelIdentity> | null;
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)
-        || typeof raw.incarnationId !== "string" || !raw.incarnationId.trim()
-        || typeof raw.leadSessionId !== "string" || !raw.leadSessionId.trim()) {
-        return NextResponse.json({ error: "identity 必须包含 incarnationId 与 leadSessionId" }, { status: 400 });
-      }
-      const identity = { incarnationId: raw.incarnationId, leadSessionId: raw.leadSessionId };
+    if (addIdentity) {
+      const identity = addIdentity;
       let planId: string;
       try {
         planId = await verifyTeamMemberOperationScope(teamDirName, identity, undefined, undefined, undefined, config.rawName);
       } catch {
-        return NextResponse.json({ team: teamDirName, action, ok: false, results: [], code: "team_scope_changed",
+        return NextResponse.json({ team: teamDirName, action, ...addEcho, ok: false, results: [], code: "team_scope_changed",
           error: new AddMemberScopeConflict().message }, { status: 409, headers: { "Cache-Control": "no-store" } });
       }
       deps = buildMembersDeps(teamDirName, teamDir, config.rawName, limits.perTeamLimit, identity.leadSessionId);
@@ -318,7 +327,7 @@ export async function POST(
     );
     const quota = { perTeamLimit: limits.perTeamLimit, globalLimit: limits.globalLimit };
     if (results.some(result => result.code === "team_scope_changed")) {
-      return NextResponse.json({ team: teamDirName, action, ok: false, results, quota,
+      return NextResponse.json({ team: teamDirName, action, ...addEcho, ok: false, results, quota,
         code: "team_scope_changed", error: new AddMemberScopeConflict().message },
         { status: 409, headers: { "Cache-Control": "no-store" } });
     }
@@ -326,13 +335,13 @@ export async function POST(
       // 409 只用于「全局名额耗尽」：整批里已成功的照实带出（results 非空 = 部分成功），
       // 用户据 status 只重派剩余成员即可，不必整批重发。
       return NextResponse.json(
-        { team: teamDirName, action, ok: false, results, quota, error: conflict, ...(unavailable ? { code: "roster_snapshot_unavailable" } : {}) },
+        { team: teamDirName, action, ...addEcho, ok: false, results, quota, error: conflict, ...(unavailable ? { code: "roster_snapshot_unavailable" } : {}) },
         { status: unavailable ? 503 : 409, headers: { "Cache-Control": "no-store" } },
       );
     }
     const ok = results.every((result) => result.status === "spawned" || result.status === "respawned");
     return NextResponse.json(
-      { team: teamDirName, action, ok, results, quota },
+      { team: teamDirName, action, ...addEcho, ok, results, quota },
       { headers: { "Cache-Control": "no-store" } },
     );
   }

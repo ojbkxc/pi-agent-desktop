@@ -75,7 +75,7 @@ const probe=`
     executable:process.execPath,abi:process.versions.modules,challengeSha256:createHash('sha256').update(bytes).digest('hex')}));
 `;
 
-export async function verifyIndependentNodeBinary({directory,runtime,source,run,expectedVersion=pinnedNodeVersion}){
+export async function verifyIndependentNodeBinary({directory,runtime,source,run,expectedVersion=pinnedNodeVersion,onVerifiedExecutable}){
   let scratch;
   try{
     if(process.platform!=="linux"||process.arch!=="x64"||process.versions.node!==expectedVersion)return rejected("node-readback-host-version");
@@ -110,10 +110,18 @@ export async function verifyIndependentNodeBinary({directory,runtime,source,run,
       ||output.challengeSha256!==digest(Buffer.from(challenge))||!isDeepStrictEqual(await readdir(scratch),["node"])||!same(await executableEvidence(executable),trusted))return rejected("node-offline-execution-proof-mismatch");
     // Cleanup before reporting success. No private path or environment value
     // is returned; original downloaded bytes are never chmod'd or executed.
-    await rm(scratch,{recursive:true,force:false});scratch=null;
-    return {schemaVersion:1,status:"verified-actual-node-binary-offline-execution",scope:manifest.scope,source,candidateRun:manifest.candidateRun,manifestSha256:binding.manifestSha256,
+    const evidence={schemaVersion:1,status:"verified-actual-node-binary-offline-execution",scope:manifest.scope,source,candidateRun:manifest.candidateRun,manifestSha256:binding.manifestSha256,
       platform:"linux",architecture:"x64",version:expectedVersion,abi:output.abi,binary:expected,trustedPinnedDistributionMatched:true,actualNodeExecutableVerified:true,offlineBuiltinProbeVerified:true,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+    // The only production caller of this optional internal hook is the fixed
+    // same-run standalone readback. It receives a verified private executable
+    // after the independent pinned-distribution and offline-probe checks.
+    if(onVerifiedExecutable){
+      await onVerifiedExecutable(executable,evidence);
+      if(!same(await executableEvidence(executable),trusted)||!isDeepStrictEqual(await readdir(scratch),["node"]))return rejected("node-dependent-probe-mutated-executable");
+    }
+    await rm(scratch,{recursive:true,force:false});scratch=null;
+    return evidence;
   }catch{return rejected("unreadable-or-malformed-node-artifact");}
   finally{if(scratch)await rm(scratch,{recursive:true,force:true});}
 }

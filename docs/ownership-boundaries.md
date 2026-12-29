@@ -138,7 +138,11 @@ a second geometry tree into AppShell. The conversation and tool tab headers
 are also owned by `components/ConversationWorkspaceHeader.tsx`: the controller
 passes current identity/context, one permission action, actual tab content,
 tool handlers, and its existing More/feature portal nodes. This keeps the
-visual control bar independent of session and native-menu state. AppShell
+visual control bar independent of session and native-menu state.
+The conversation message footer is owned by `components/ConversationMessageFooter.tsx`:
+localized copy affordance, visible feedback, timestamps and responsive action
+flow receive existing handlers and slots. MessageView retains the content,
+streaming, history identity, permission and payload decisions. AppShell
 stays high risk due to its remaining feature wiring and upstream merge surface.
 
 ## The failure mode this guards against

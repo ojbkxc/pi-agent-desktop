@@ -1,5 +1,5 @@
 /** Partial preassembly consistency check. Actual attribution and static/public
- * assets, the Node binary and committed source blobs are read back; full SDK/Next/native
+ * assets, Node binary, standalone bytes and committed source blobs are read back; full SDK/native
  * runtime files remain deliberately receipt-only. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -46,7 +46,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedStandalone,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -99,12 +99,18 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||verifiedNodeBinary.payloadVerified!==false||verifiedNodeBinary.releaseStatus!=="blocked"||verifiedNodeBinary.licenseStatus!=="unverified"||verifiedNodeBinary.platform!==candidate.platform||verifiedNodeBinary.architecture!==candidate.architecture
       ||!isDeepStrictEqual(verifiedNodeBinary.source,candidate.source)||!isDeepStrictEqual(verifiedNodeBinary.candidateRun,runtime.candidateRun)||verifiedNodeBinary.manifestSha256!==runtime.nodeBinaryPayload?.manifestSha256
       ||!sha.test(verifiedNodeBinary.manifestSha256)||verifiedNodeBinary.version!==runtime.runtime?.node?.version||!/^\d{1,8}$/.test(verifiedNodeBinary.abi)||!sameBytes(node.staged,verifiedNodeBinary.binary))return invalid("actual-node-binary-proof-missing");
+    if(verifiedStandalone?.status!=="verified-actual-standalone-bytes-loopback-runtime"||verifiedStandalone.actualStandaloneBytesVerified!==true||verifiedStandalone.runtimeStartupVerified!==true||verifiedStandalone.payloadVerified!==false
+      ||verifiedStandalone.releaseStatus!=="blocked"||verifiedStandalone.licenseStatus!=="unverified"||verifiedStandalone.platform!==candidate.platform||verifiedStandalone.architecture!==candidate.architecture
+      ||!isDeepStrictEqual(verifiedStandalone.source,candidate.source)||!isDeepStrictEqual(verifiedStandalone.candidateRun,trace.candidateRun)||verifiedStandalone.manifestSha256!==trace.standalonePayload?.manifestSha256||verifiedStandalone.traceInventorySha256!==trace.standalonePayload?.traceInventorySha256
+      ||verifiedStandalone.bytes!==trace.bytes||verifiedStandalone.files!==trace.files.length||verifiedStandalone.nodeManifestSha256!==verifiedNodeBinary.manifestSha256||verifiedStandalone.nodeSha256!==verifiedNodeBinary.binary.sha256
+      ||verifiedStandalone.staticPublicManifestSha256!==verifiedAssets.manifestSha256||verifiedStandalone.identity!=="verified-own-child"||verifiedStandalone.compiledIndependentUpdate!=="denied-stable-feed"
+      ||!Array.isArray(verifiedStandalone.servedAssets)||verifiedStandalone.servedAssets.length!==2||!isDeepStrictEqual(verifiedStandalone.servedAssets.map(x=>x.kind),["static","public"])||verifiedStandalone.servedAssets.some(x=>!ordinary(x)||x.bytes<1))return invalid("actual-standalone-runtime-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{
         nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
         runtime:{transport:"receipt-only-except-Node-binary",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
-        standalone:{transport:"receipt-only",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:false},
+        standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets},
         native:{transport:"receipt-only",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:false},
         staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
         attribution:{transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
@@ -112,7 +118,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},
         sameDistributionMetadata:true},
       requiredMissingPayload:[
-        "actual-full-SDK-and-dynamic-runtime-byte-readback","actual-standalone-output-byte-readback","actual-native-binary-without-probe-features-and-linked-library-audit",
+        "actual-full-SDK-and-dynamic-runtime-byte-readback","integrate-verified-standalone-Node-static-public-with-dynamic-runtime","actual-native-binary-without-probe-features-and-linked-library-audit",
         "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],

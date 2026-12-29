@@ -30,7 +30,14 @@ test("real local Node executable stages actual bytes and independently runs fixe
   const runtime=receipt(row,expectedVersion),input={runtime,source,run,expectedVersion};
   runtime.nodeBinaryPayload=await stageIndependentNodeBinary({stagedRoot,destination:directory,...input});
   const downloaded=join(directory,"node"),beforeMode=(await lstat(downloaded)).mode;
-  const verified=await verifyIndependentNodeBinary({directory,...input});
+  let dependentExecutable;
+  const verified=await verifyIndependentNodeBinary({directory,...input,onVerifiedExecutable:async(executable,proof)=>{
+    dependentExecutable=executable;
+    assert.equal(proof.actualNodeExecutableVerified,true);assert.notEqual(executable,downloaded);
+    assert.deepEqual(await evidence(executable),row);
+  }});
+  assert.ok(dependentExecutable);
+  await assert.rejects(lstat(dependentExecutable),error=>error.code==="ENOENT");
   assert.equal(verified.status,"verified-actual-node-binary-offline-execution");
   assert.deepEqual(verified.binary,row);
   assert.equal(verified.version,expectedVersion);
@@ -42,7 +49,7 @@ test("real local Node executable stages actual bytes and independently runs fixe
   if(expectedVersion!==pinnedNodeVersion)assert.equal((await verifyIndependentNodeBinary({directory,runtime,source,run})).code,"node-readback-host-version");
   const fd=await open(downloaded,"r+");
   try{const b=Buffer.alloc(1);await fd.read(b,0,1,4096);b[0]^=1;await fd.write(b,0,1,4096);}finally{await fd.close();}
-  assert.equal((await verifyIndependentNodeBinary({directory,...input})).code,"node-artifact-binary-mismatch");
+  assert.equal((await verifyIndependentNodeBinary({directory,...input,onVerifiedExecutable:()=>{assert.fail("tampered binary must not reach hook");}})).code,"node-artifact-binary-mismatch");
   // Even a self-consistent altered manifest and runtime row cannot make
   // changed bytes executable: the fresh setup-node distribution is separate.
   const changed=await evidence(downloaded),forged=receipt(changed,expectedVersion);

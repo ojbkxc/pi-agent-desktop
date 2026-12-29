@@ -402,8 +402,16 @@ will it request the update endpoint; the *compiled* independent marker must deny
 the compatible updater even without the independent runtime marker. No model or
 real provider request is made. Runtime failure is explicitly `blocked` and fails the
 gate rather than reporting a passed startup test. The independent CI uses a fresh
-checkout and uploads the trace inventory receipt, never the traced executable
-payload. After a successful loopback preflight, that **same** Next build also
+checkout. Before the producer launches it, the **same** build's complete
+actual standalone file set is copied into a new isolated artifact root.
+The producer compares every byte/hash against the trace, records original
+ordinary-file mode intent and source/path provenance, and scans the copied tree.
+Only after the existing real standalone preflight succeeds does CI upload the
+trace receipt and actual file artifact; no second build runs. The file artifact
+is bounded to 40,000 files / 512 MiB total / 128 MiB per file, seven-day
+retention. Hidden generated files in .next-desktop are transported only from
+the exact scanned owned directory; config/credentials/symlinks/untracked files
+are rejected. After a successful loopback preflight, that **same** Next build also
 stages actual `.next-desktop/static/` plus the complete committed `public/`
 tree in a new isolated artifact directory (not stable resources). No additional
 Next build runs. The manifest binds exact generated BUILD_ID bytes, source
@@ -416,15 +424,42 @@ and a seven-day artifact retention. Independent readback downloads and hashes
 the actual bytes, verifies the trace-bound manifest digest and BUILD_ID, and
 rechecks the public blobs and scanner. Essential nonempty build JS chunks and
 BUILD_ID assets are required; an empty directory or receipt alone cannot pass.
-This is a **partial web asset payload**, not a complete app: it does not
-integrate dynamic runtime closures, Node/npm, native libraries or installer.
+This is a **partial web asset payload**, not a complete app.
+
+In same-run readback, the standalone artifact's actual regular-file set, SHA-256,
+source/provenance, committed Git blobs and exact lock package identities are
+checked against the producer's trace-bound manifest; shared locked originals are
+also corroborated with the independent runtime input producer before any launch.
+Receipt-only, empty, extra, absent, linked, changed or wrong-source payloads fail
+closed. The downloaded files are not executed in place: a new disposable server
+directory receives byte-verified copies with only recorded owner execute intent
+restored (not a packaged permission audit). Already verified static/public bytes
+are overlaid at their exact runtime paths only when any pre-existing file has
+the same digest, never by overwriting a conflicting source. The independent
+Node verifier supplies its **private, pinned-distribution-verified, already
+offline-probed executable**; unverified artifact bytes or arbitrary executable
+paths are not executable inputs.
+
+This assembled *partial Next server* starts once in a fresh isolated home
+using the fixed loopback-only identity and stable-feed-refusal checks. It also
+serves one real generated nonempty JS chunk and the committed provider icon
+through actual HTTP; bounded response bytes must match their verified asset SHA-256.
+No model, real session, authentication credentials or external service is
+requested. Redirects and non-loopback Node socket connections are refused; the
+readback additionally refuses Unix socket connections (not an OS network sandbox).
+The owned child/group, temporary server and isolated home are cleaned before
+reporting success; the Node verifier rechecks its executable before removal.
+This proves the trace, the verified Node executable and selected static/public
+assets work together. It does **not** establish full SDK/dynamic/npm closure,
+native libraries/helper, application launch, packaged modes, installer,
+complete attribution or signature/update readiness.
 
 #### Same-run candidate evidence contract (independent development only)
 
 The `candidate-evidence-readback` gate is separate from compatible releases. It
 requires the successful attribution readback, runtime-input staging and actual
 standalone trace/loopback preflight and Linux native smoke jobs, downloads their
-four receipts/attribution artifacts plus the actual static/public assets and Node executable artifacts
+four receipts/attribution artifacts plus the actual standalone, static/public and Node executable artifacts
 from the **same run** in a fresh checkout (no cross-run IDs, repositories or
 feeds), and records an evidence receipt only if all agree on the clean exact
 source commit/tree, Linux platform/architecture, Node source identity and run ID.
@@ -447,9 +482,10 @@ distinct-source destination collisions as unresolved assembly-order evidence,
 rather than selecting an overwrite. It also records the actual attribution text
 readback, Node and standalone entry digests, and the native debug probe binary
 digest. Attribution texts, committed source blobs, isolated generated
-static/public assets and the exact Node executable are physically read back;
-the Node executable also passes the offline built-in runtime probe. The **full**
-SDK/dynamic/npm runtime, standalone output and native binary artifacts remain
+static/public assets, the exact Node executable and complete admitted standalone
+trace files are physically read back; the Node executable passes the offline
+built-in probe and the temporary partial Next server passes fixed loopback HTTP
+checks. The **full** SDK/dynamic/npm runtime and native binary artifacts remain
 **receipt-only**. The
 `independent-preassembly-gap-evidence` artifact therefore has
 `payloadVerified: false`, `installerVerified: false`, lists exact missing
@@ -460,10 +496,10 @@ fail the job.
 
 This is a consistency contract for development evidence from the same CI run, not
 an independently signed attestation, complete payload re-download or SBOM:
-original attribution documents, exact partial web asset bytes and the verified
-Node executable are present in the artifacts. Full runtime and standalone inventories remain verified
-receipts of the producer jobs, not final
-combined payload bytes. The candidate still has `licenseStatus: unverified` and
+original attribution documents, exact partial web asset bytes, the complete
+admitted standalone files and verified Node executable are present in the
+artifacts. Full SDK/dynamic/npm runtime and native inventories are still verified
+receipts of the producer jobs, not final combined app payload bytes. The candidate still has `licenseStatus: unverified` and
 `releaseStatus: blocked`, regardless of successful evidence. A final approved
 independent name/identifier, separate repository/feed and keys, complete
 platform-specific assembled payload/installer license audit, independent signed

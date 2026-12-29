@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createHash } from "node:crypto";
+import { mkdir,mkdtemp,readFile,rm,symlink,writeFile } from "node:fs/promises";
+import { dirname,join } from "node:path";
+import { tmpdir } from "node:os";
+import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets,verifyStandalonePayloadReadback,corroborateStandaloneRuntimeInputs } from "./independent-standalone-payload.mjs";
+import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
+import { runtimeProbe } from "./independent-standalone-probe.mjs";
+const hash=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
+const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
+const linux=process.platform==="linux"&&process.arch==="x64";
+async function fixture(t){
+  const dir=await mkdtemp(join(tmpdir(),"independent-standalone-small-fixture-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const root=join(dir,"build"),standalone=join(root,".next-desktop/standalone"),directory=join(dir,"payload"),assetsDirectory=join(dir,"assets"),destination=join(dir,"private-server");
+  const put=async(base,path,value)=>{const file=join(base,path);await mkdir(dirname(file),{recursive:true});await writeFile(file,value);};
+  const server=Buffer.from(`
+    const http=require("node:http"),fs=require("node:fs");
+    const server=http.createServer((req,res)=>{
+      if(req.url==="/api/desktop/identity"){res.writeHead(204,{"x-pi-desktop-instance":process.env.PI_DESKTOP_INSTANCE_ID});res.end();}
+      else if(req.url==="/api/updates?refresh=1"&&req.headers["x-pi-desktop-token"]===process.env.PI_DESKTOP_API_TOKEN){res.writeHead(403,{"content-type":"application/json"});res.end(JSON.stringify({error:"Independent development has no configured release feed"}));}
+      else if(req.url==="/_next/static/chunks/app.js"){res.end(fs.readFileSync(".next-desktop/static/chunks/app.js"));}
+      else if(req.url==="/provider-icons.svg"){res.end(fs.readFileSync("public/provider-icons.svg"));}
+      else{res.writeHead(404);res.end();}
+    });
+    server.listen(Number(process.env.PORT),"127.0.0.1");
+  `);
+  const data={
+    "server.js":server,
+    "package.json":Buffer.from('{"type":"commonjs"}'),
+    ".next-desktop/BUILD_ID":Buffer.from("fixture-build"),
+    ".next-desktop/server/app.js":Buffer.from("compiled-fixture-not-Next"),
+    "node_modules/dependency/package.json":Buffer.from('{"name":"dependency","version":"1.0.0"}'),
+    "node_modules/dependency/index.js":Buffer.from("module.exports={};")
+  };
+  for(const [path,bytes] of Object.entries(data))await put(standalone,path,bytes);
+  const publicBytes=Buffer.from("<svg>committed fixture icon</svg>"),staticBytes=Buffer.from("console.log('static fixture');");
+  await put(root,".next-desktop/BUILD_ID",data[".next-desktop/BUILD_ID"]);
+  await put(root,".next-desktop/static/chunks/app.js",staticBytes);
+  await put(root,".next-desktop/static/fixture-build/_buildManifest.js","self.__BUILD_MANIFEST={}");
+  await put(root,"public/provider-icons.svg",publicBytes);
+  const files=Object.keys(data).sort().map(path=>({path,origin:path==="server.js"?"next-generated-standalone-entry":path.startsWith(".next-desktop/")?"next-generated-build-copy":path.startsWith("node_modules/")?"locked-local-package-copy":"tracked-project-source-copy",sourcePath:path==="server.js"?null:path,...hash(data[path])}));
+  const trace={schemaVersion:1,source,candidateRun:run,scope:"verified-next-standalone-trace-not-final-payload",platform:"linux",architecture:"x64",files,bytes:files.reduce((sum,row)=>sum+row.bytes,0),packages:[{path:"node_modules/dependency",name:"dependency",version:"1.0.0"}],scan:{files:files.length,prohibited:0},releaseStatus:"blocked",licenseStatus:"unverified"};
+  const lock={packages:{"node_modules/dependency":{name:"dependency",version:"1.0.0"}}};
+  const publicProof={paths:["provider-icons.svg"],readCommitted:p=>{assert.equal(p,"public/provider-icons.svg");return publicBytes;}};
+  const readCommitted=p=>{assert.equal(p,"package.json");return data[p];};
+  const stage=async()=>{
+    // Producer captures before startup; fixture then declares its synthetic
+    // preflight for exercising only the independent byte-reader contract.
+    trace.standalonePayload=await stageStandalonePayload({standalone,destination:directory,trace,source,run});
+    trace.runtimePreflight={status:"verified",identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed"};
+    trace.webAssets=await stageIndependentWebAssets({root,destination:assetsDirectory,source,trace,run,publicProof});
+  };
+  const readback=extra=>prepareStandalonePayloadReadback({directory,destination,trace,source,run,lock,readCommitted,...extra});
+  const assets=()=>verifyIndependentWebAssets({directory:assetsDirectory,trace,source,run,publicProof});
+  return {dir,root,standalone,directory,assetsDirectory,destination,trace,lock,data,publicBytes,staticBytes,stage,readback,assets};
+}
+test("full small fixture actual files roundtrip and serve independently checked static/public bytes over real loopback", {skip:!linux}, async t=>{
+  const f=await fixture(t);await f.stage();
+  const actual=await f.readback();
+  assert.equal(actual.files,Object.keys(f.data).length);assert.equal(actual.bytes,f.trace.bytes);
+  assert.deepEqual(await readFile(join(f.destination,"server.js")),f.data["server.js"]);
+  const verifiedAssets=await f.assets();
+  const assetChecks=await overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets});
+  assert.deepEqual(await readFile(join(f.destination,".next-desktop/static/chunks/app.js")),f.staticBytes);
+  assert.deepEqual(await readFile(join(f.destination,"public/provider-icons.svg")),f.publicBytes);
+  const result=await runtimeProbe(f.destination,join(f.dir,"isolated"),{assetChecks});
+  assert.equal(result.identity,"verified-own-child");assert.equal(result.compiledIndependentUpdate,"denied-stable-feed");
+  assert.deepEqual(result.servedAssets,[{kind:"static",...hash(f.staticBytes)},{kind:"public",...hash(f.publicBytes)}]);
+  console.log(JSON.stringify({fixture:"small real HTTP process not Next build",actualFiles:actual.files,servedAssets:result.servedAssets}));
+});
+test("actual readback refuses receipt-only, missing/extra/tampered files, untrusted lock and wrong source", {skip:!linux},async t=>{
+  const f=await fixture(t);await f.stage();
+  const extra=join(f.directory,"standalone","extra.js");
+  await writeFile(extra,"extra");await assert.rejects(f.readback(),/file-set/);await rm(extra);
+  const path=join(f.directory,"standalone","server.js");
+  await writeFile(path,"changed");await assert.rejects(f.readback(),/digest-mismatch/);await rm(f.destination,{recursive:true,force:true});
+  await writeFile(path,f.data["server.js"]);
+  await assert.rejects(f.readback({lock:{packages:{}}}),/lock-identity/);
+  await assert.rejects(f.readback({source:{...source,treeSha:"c".repeat(40)}}),/trace-prerequisite/);
+  await assert.rejects(f.readback({readCommitted:()=>Buffer.from("changed")}),/committed-blob/);
+  await rm(f.destination,{recursive:true,force:true});
+  await rm(path);await assert.rejects(f.readback(),/file-set/);
+});
+test("downloaded symlink and static collision fail closed; arbitrary Node executable is not admitted", {skip:!linux},async t=>{
+  const f=await fixture(t);await f.stage();
+  const path=join(f.directory,"standalone","server.js");
+  await rm(path);await symlink(join(f.standalone,"server.js"),path);
+  await assert.rejects(f.readback(),/redirected/);
+  await rm(path);await writeFile(path,f.data["server.js"]);await f.readback();
+  await mkdir(join(f.destination,"public"),{recursive:true});
+  await writeFile(join(f.destination,"public/provider-icons.svg"),"conflicting actual bytes");
+  const verifiedAssets=await f.assets();
+  await assert.rejects(overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets}),/asset-collision/);
+  const rejected=await verifyStandalonePayloadReadback({directory:f.directory,assetsDirectory:f.assetsDirectory,trace:f.trace,source,run,lock:f.lock,verifiedAssets,verifiedNode:{actualNodeExecutableVerified:true,offlineBuiltinProbeVerified:true,trustedPinnedDistributionMatched:true,source,candidateRun:run},executable:process.execPath});
+  assert.equal(rejected.code,"standalone-payload-verified-node-required");
+});
+
+test("independent runtime producer original bytes corroborate shared lock sources before server execution",()=>{
+  const row={path:"node_modules/fixture/index.js",sourcePath:"node_modules/fixture/index.js",origin:"locked-local-package-copy",...hash(Buffer.from("same original"))};
+  const trace={files:[row]};
+  const runtime={scope:"verified-partial-runtime-input-staging-not-app-payload",source,candidateRun:run,reproductionStatus:"verified-two-source-stages",releaseStatus:"blocked",licenseStatus:"unverified",
+    files:[{sourcePath:row.sourcePath,original:hash(Buffer.from("same original")),staged:hash(Buffer.from("rewritten"))}]};
+  assert.equal(corroborateStandaloneRuntimeInputs(runtime,trace,source,run),1);
+  assert.throws(()=>corroborateStandaloneRuntimeInputs({...runtime,files:[{...runtime.files[0],original:hash(Buffer.from("different"))}]},trace,source,run),/original-mismatch/);
+  assert.throws(()=>corroborateStandaloneRuntimeInputs({...runtime,files:[]},trace,source,run),/shared-source-missing/);
+});

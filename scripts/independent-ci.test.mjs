@@ -182,6 +182,11 @@ test("standalone trace evidence uses one real build and publishes inventory plus
   assert.match(payload.path,/independent-web-asset-payload\/$/);
   assert.equal(payload["if-no-files-found"],"error");
   assert.equal(payload["retention-days"],7);
+  const standalone=job.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@"))[2].with;
+  assert.equal(standalone.name,"independent-next-standalone-payload");
+  assert.match(standalone.path,/independent-next-standalone-payload\/$/);
+  assert.equal(standalone["include-hidden-files"],true);
+  assert.equal(standalone["if-no-files-found"],"error");
 });
 
 
@@ -190,7 +195,7 @@ test("candidate readback binds only same-run independent artifacts with required
   const job = config.jobs["candidate-evidence-readback"];
   assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
   const manifest=job.steps.find(step=>step.uses?.startsWith("actions/upload-artifact@")).with;
@@ -206,6 +211,9 @@ test("stable Linux store gate exercises all real synthetic Node-to-Rust bridge t
   assert.equal(bridge.env.PI_INDEPENDENT_V2_SESSION_BRIDGE_TEST,"1");
   assert.match(bridge.run,/cargo build --manifest-path src-tauri\/crates\/team-store\/Cargo.toml --offline --locked --bin owned-team-v2-session-rehearsal/);
   assert.match(bridge.run,/sha256sum "\$binary"/);
+  assert.match(bridge.run,/install -m 0755 "\$binary" "\$stage\/owned-team-v2-session-rehearsal"/);
+  assert.match(bridge.run,/cmp "\$binary" "\$stage\/owned-team-v2-session-rehearsal"/);
+  assert.ok(bridge.run.includes('test "$(stat -c %h "$binary")" = 1'));
   assert.match(bridge.run,/node --test --test-reporter=tap lib\/team-contract\/native-v2-session-process.test.mjs/);
   for(const marker of ["# tests 5","# pass 5","# fail 0","# skipped 0"])assert.ok(bridge.run.includes(marker));
 });

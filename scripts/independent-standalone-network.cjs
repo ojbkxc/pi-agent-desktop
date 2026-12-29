@@ -7,6 +7,7 @@ const loopback = host => host === undefined || host === null || host === "localh
 net.Socket.prototype.connect = function (...args) {
   const first = Array.isArray(args[0]) ? args[0][0] : args[0];
   const options = typeof first === "object" && first !== null ? first : typeof first === "number" ? { host: typeof args[1] === "string" ? args[1] : undefined } : { path: first };
+  if (options.path && process.env.PI_INDEPENDENT_STRICT_LOOPBACK === "1") throw new Error("Standalone rehearsal refuses Unix socket connection");
   if (!options.path && !loopback(options.host)) throw new Error("Standalone rehearsal refuses non-loopback Node socket connection");
   return connect.apply(this, args);
 };

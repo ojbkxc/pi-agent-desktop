@@ -100,7 +100,7 @@ test("#58：DispatchPanel 已挂载并传快照票标题映射（建议只展示
   // 执行端点与请求体走 v5 契约字段；add 成员已改为按 chunk 批量提交。
   assert.match(panel, /\/assignments`,\s*\{/);
   assert.match(panel, /const members = chunk\.map\(name => \(\{/);
-  assert.match(panel, /body: JSON\.stringify\(\{ action: "add", members, identity: addIdentity \}/);
+  assert.match(panel, /body: JSON\.stringify\(\{ action: "add", members, identity: addIdentity, \.\.\.\(directStart \? \{newOnly:true\} : \{\}\) \}/);
   assert.match(source, /addIdentity=\{selectionCurrent \? memberModelIdentity : null\}/);
 });
 

@@ -128,11 +128,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/agent-event-wire.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "type"
-    },
-    {
       "path": "lib/agent-guide-extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"

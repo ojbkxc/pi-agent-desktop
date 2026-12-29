@@ -411,3 +411,14 @@ test("scope conflict requires exact echo; only correct identity and target can a
     assert.equal(assignmentConflictMatches(invalid,"demo","assign",body),false);
   assert.equal(exactAssignmentTarget([{...target,expectedSessionId:undefined}],"worker-one"),null);
 });
+
+test("direct member start requires exact scoped receipt; blocked preflight is known omitted, bad echo unresolved",()=>{
+  const identity={incarnationId:"inc",leadSessionId:"lead"};
+  const receipt={team:"demo",action:"add",identity,results:[{name:"new",status:"spawned",agentId:"a",sessionId:"s"}]};
+  assert.ok(parseAddMemberReceipts("demo",["new"],receipt,identity));
+  assert.equal(parseAddMemberReceipts("demo",["new"],{...receipt,identity:{...identity,incarnationId:"other"}},identity),null);
+  assert.equal(parseAddMemberReceipts("demo",["new"],{...receipt,identity:undefined},identity),null);
+  const blocked=parseAddMemberReceipts("demo",["new"],{...receipt,code:"team_runtime_blocked",results:[]},identity);
+  assert.deepEqual(blocked.missing,["new"]);assert.equal(blocked.knownOmitted,true);
+  assert.equal(parseAddMemberReceipts("demo",["new"],{...receipt,code:"team_runtime_blocked"},identity),null);
+});

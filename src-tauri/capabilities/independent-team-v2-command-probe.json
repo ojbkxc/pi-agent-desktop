@@ -6,5 +6,5 @@
   "remote": {
     "urls": ["http://127.0.0.1:30142/*"]
   },
-  "permissions": ["allow-command-independent-team-v2-probe", "allow-preflight-independent-team-v2-probe"]
+  "permissions": ["allow-command-independent-team-v2-probe", "allow-preflight-independent-team-v2-probe", "allow-command-independent-team-v2-session-probe", "allow-preflight-independent-team-v2-session-probe"]
 }

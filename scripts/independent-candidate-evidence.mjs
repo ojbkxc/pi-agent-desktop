@@ -11,6 +11,7 @@ import { candidateRun, sameCandidateRun } from "./independent-evidence-run.mjs";
 import { nativeInputEvidence, nativeSmokeChecks, nativeProbeFeatures } from "./independent-native-evidence.mjs";
 import { verifyIndependentWebAssets } from "./independent-web-assets.mjs";
 import { verifyIndependentNodeBinary } from "./independent-node-binary.mjs";
+import { verifyStandalonePayloadReadback } from "./independent-standalone-payload.mjs";
 import { createPreassemblyEvidence, createCommittedBlobReader } from "./independent-preassembly-evidence.mjs";
 export { candidateRun };
 
@@ -33,7 +34,7 @@ export function verifyCandidateReceipts({ source, run, attribution, runtime, tra
       if (!sameCandidateRun(receipt.candidateRun, run)) return invalid("candidate-run-mismatch");
     }
     if (native.platform !== "linux" || native.platform !== runtime.platform || native.architecture !== runtime.architecture
-      || native.identifier !== "com.ojbkxc.pi-agent-independent-dev" || native.v2Verified !== true || native.capabilityVerified !== true || native.packagedPayloadVerified !== false || native.signedVerified !== false
+      || native.identifier !== "com.ojbkxc.pi-agent-independent-dev" || native.v2Verified !== true || native.capabilityVerified !== true || native.sessionUiVerified !== true || native.packagedPayloadVerified !== false || native.signedVerified !== false
       || !sha.test(native.binarySha256) || JSON.stringify(native.buildFeatures) !== JSON.stringify(nativeProbeFeatures)
       || JSON.stringify(native.checks) !== JSON.stringify(nativeSmokeChecks) || JSON.stringify(native.evidenceInputs) !== JSON.stringify(nativeInputs)) return invalid("native-smoke-evidence-mismatch");
     if (runtime.reproductionStatus !== "verified-two-source-stages" || runtime.recipe !== "actual-desktop-runtime-inputs") return invalid("runtime-reproduction-not-verified");
@@ -94,7 +95,7 @@ export function verifyCandidateReceipts({ source, run, attribution, runtime, tra
     return { schemaVersion: 1, evidenceStatus: "verified-same-run-development-receipts", source, runId: run.runId,
       producerAttempts: expected.map(([receipt, scope]) => ({ scope, attempt: receipt.candidateRun.attempt })), platform: runtime.platform, architecture: runtime.architecture,
       runtimeFiles: runtime.files.length, runtimeBytes: runtime.bytes, traceFiles: trace.files.length, traceBytes: trace.bytes,
-      nativeV2Verified: true, nativeCapabilityVerified: true, nativeBinarySha256: native.binarySha256,
+      nativeV2Verified: true, nativeCapabilityVerified: true, nativeSessionUiVerified: true, nativeBinarySha256: native.binarySha256,
       nodeLicenseObserved: attribution.runtime?.node?.status === "local-runtime-license-observed" && attribution.runtime.node.notices?.length > 0,
       releaseStatus: "blocked", licenseStatus: "unverified", requiredBeforeRelease: ["owner-approved-identity-and-brand-rights", "assembled-platform-payload-and-installer-inspected", "complete-license-and-notice-audit", "separate-signed-update-feed-and-publication", "true-install-and-updater-acceptance"] };
   } catch { return invalid("malformed-candidate-receipt"); }
@@ -112,7 +113,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     if (process.argv.length !== 2 || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("same-run CI only");
     const root = resolve(process.env.RUNNER_TEMP, "independent-candidate-evidence");
-    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "assets|attribution|native|node|runtime|trace") throw new Error("invalid candidate readback layout");
+    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "assets|attribution|native|node|runtime|standalone|trace") throw new Error("invalid candidate readback layout");
     for (const [dir, name] of [["runtime", "independent-runtime-inputs.json"], ["trace", "independent-standalone-trace.json"], ["native", "independent-native-smoke-evidence.json"]]) {
       if (realpathSync(resolve(root, dir)) !== resolve(root, dir) || readdirSync(resolve(root, dir)).join("|") !== name) throw new Error("unexpected candidate receipt files");
     }
@@ -122,16 +123,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (verifiedAttribution.artifactStatus !== "verified-source-candidate" || verifiedAttribution.manifestSha256 !== a.sha256) result = invalid("attribution-byte-readback-failed");
     else {
       const inventory = createIndependentInventory();
-      result = verifyCandidateReceipts({ source: inventory.source, run: candidateRun(), attribution: a.value, runtime: r.value, trace: t.value, native: n.value, nativeInputs: nativeInputEvidence(inventory.inputs),
-        lock: JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")) });
+      const lock=JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8"));
+      result = verifyCandidateReceipts({ source: inventory.source, run: candidateRun(), attribution: a.value, runtime: r.value, trace: t.value, native: n.value, nativeInputs: nativeInputEvidence(inventory.inputs),lock });
       if (result.evidenceStatus === "verified-same-run-development-receipts") {
         result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256, native: n.sha256 };
         const assets = await verifyIndependentWebAssets({directory:resolve(root,"assets"),trace:t.value,source:inventory.source,run:candidateRun()});
         if (assets.status!=="verified-actual-static-public-byte-readback") result=invalid(assets.code);
-        const nodeBinary = result.evidenceStatus==="verified-same-run-development-receipts"?await verifyIndependentNodeBinary({directory:resolve(root,"node"),runtime:r.value,source:inventory.source,run:candidateRun()}):null;
+        let standalone;
+        const nodeBinary = result.evidenceStatus==="verified-same-run-development-receipts"?await verifyIndependentNodeBinary({directory:resolve(root,"node"),runtime:r.value,source:inventory.source,run:candidateRun(),
+          onVerifiedExecutable:async(executable,verifiedNode)=>{
+            standalone=await verifyStandalonePayloadReadback({directory:resolve(root,"standalone"),assetsDirectory:resolve(root,"assets"),trace:t.value,source:inventory.source,run:candidateRun(),lock,runtimeReceipt:r.value,verifiedAssets:assets,verifiedNode,executable});
+          }}):null;
         if(nodeBinary&&nodeBinary.status!=="verified-actual-node-binary-offline-execution")result=invalid(nodeBinary.code);
+        if(result.evidenceStatus==="verified-same-run-development-receipts"&&standalone?.status!=="verified-actual-standalone-bytes-loopback-runtime")result=invalid(standalone?.code||"standalone-payload-proof-missing");
         const preassembly = result.evidenceStatus==="verified-same-run-development-receipts"?createPreassemblyEvidence({candidate:result,run:candidateRun(),attribution:a.value,runtime:r.value,trace:t.value,native:n.value,verifiedAttribution,
-          receiptSha256:result.receiptSha256,verifiedAssets:assets,verifiedNodeBinary:nodeBinary,readCommitted:createCommittedBlobReader(inventory.source)}):{status:"invalid",code:result.code};
+          receiptSha256:result.receiptSha256,verifiedAssets:assets,verifiedNodeBinary:nodeBinary,verifiedStandalone:standalone,readCommitted:createCommittedBlobReader(inventory.source)}):{status:"invalid",code:result.code};
         if (preassembly.status !== "verified-preassembly-relationships-payload-unavailable") result = invalid(preassembly.code);
         else {
           const bytes=Buffer.from(`${JSON.stringify(preassembly,null,2)}\n`);

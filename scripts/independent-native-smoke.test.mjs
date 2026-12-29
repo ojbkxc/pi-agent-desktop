@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt, expectedV2Receipt, verifyCapabilityReceipt, expectedOptoutReceipt } from "./independent-native-smoke.mjs";
+import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt, expectedV2Receipt, expectedSessionReceipt, expectedSessionUiReceipt, expectedSessionUiOptout, buildSessionPanelBundle, verifyCapabilityReceipt, expectedOptoutReceipt } from "./independent-native-smoke.mjs";
 
 const token = "a".repeat(64);
 const instance = "b".repeat(64);
@@ -96,6 +96,15 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   assert.equal((await submit(expectedV2Receipt, token, "smoke-v2-result")).status, 204);
   assert.equal(state.v2Receipt, true);
   assert.equal((await submit(expectedV2Receipt, token, "smoke-v2-result")).status, 403);
+  assert.equal((await submit(validReceipt)).status,403,"cannot finish before actual reviewed session receipt");
+  const sessionCapability = {...capability,kind:"native-independent-v2-session-rehearsal-capability",sessionOptIn:true};
+  const reviewedSessionReceipt = {...expectedSessionReceipt,capability:{status:"verified",requestId:"session-cap",capability:sessionCapability}};
+  assert.equal((await submit({...reviewedSessionReceipt,result:{...reviewedSessionReceipt.result,serialized:reviewedSessionReceipt.result.serialized+" "}},token,"smoke-session-result")).status,400);
+  assert.equal((await submit(reviewedSessionReceipt,"wrong","smoke-session-result")).status,403);
+  assert.equal((await submit(reviewedSessionReceipt,token,"smoke-session-result")).status,204);
+  assert.equal(state.sessionReceipt,true);
+  assert.equal((await submit(reviewedSessionReceipt,token,"smoke-session-result")).status,403);
+
 
 
   assert.equal((await submit({ valid: { status: "valid" } })).status, 400);
@@ -194,13 +203,16 @@ test("V2 probe requires separate feature, capability, marker and full canonical 
   assert.ok(independent.app.security.capabilities.includes(capability.identifier));
   assert.deepEqual(capability.windows, ["main"]);
   assert.deepEqual(capability.remote.urls, ["http://127.0.0.1:30142/*"]);
-  assert.deepEqual(capability.permissions, ["allow-command-independent-team-v2-probe", "allow-preflight-independent-team-v2-probe"]);
+  assert.deepEqual(capability.permissions, ["allow-command-independent-team-v2-probe", "allow-preflight-independent-team-v2-probe", "allow-command-independent-team-v2-session-probe", "allow-preflight-independent-team-v2-session-probe"]);
   assert.match(await source("src-tauri/permissions/independent-team-v2-command-probe.toml"), /commands\.allow = \["command_independent_team_v2_probe"\]/);
   assert.match(await source("src-tauri/Cargo.toml"), /independent-v2-probe = \["independent-query-probe"\]/);
   const rust = await source("src-tauri/src/lib.rs");
   assert.match(rust,/run_independent_team_probe\(webview, serialized, IndependentProbeKind::CommandV2\)/);
   assert.match(rust,/cfg!\(feature = "independent-v2-probe"\)/);
   assert.match(rust,/PI_INDEPENDENT_V2_PROBE/);
+  assert.match(rust,/PI_INDEPENDENT_V2_SESSION_PROBE/);
+  assert.match(rust,/run_native_probe\(serialized.as_bytes\(\)\)/);
+  assert.match(rust,/fn preflight_independent_team_v2_session_probe/);
   assert.match(rust,/run_command_v2_probe\(serialized.as_bytes\(\)\)/);
   assert.equal((rust.match(/static IN_FLIGHT: AtomicBool/g)??[]).length,1);
   assert.doesNotMatch(await source("scripts/independent-dev.mjs"), /PI_INDEPENDENT_V2_PROBE/);
@@ -213,7 +225,7 @@ test("V2 probe requires separate feature, capability, marker and full canonical 
   const harness = await source("scripts/independent-native-smoke.mjs");
   assert.match(harness,/runtime\.PI_INDEPENDENT_V2_PROBE = "1"/);
   assert.match(harness,/fixture\.state\.v2Receipt, true/);
-  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, binarySha256})"));
+  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256})"));
 });
 
 
@@ -246,4 +258,43 @@ test("opt-out smoke fixture only accepts exact native capability and command den
   assert.equal(state.optoutReceipt, true);
   assert.equal(state.v2Receipt, false);
   assert.equal((await submit(expectedOptoutReceipt)).status, 403);
+});
+
+test("actual panel smoke receipt is a separate required gate, not inferred from raw native IPC", async t=>{
+  const sessionPanelBundle=Buffer.from("/* transport fixture only */");
+  const {base,state}=await start(t,{sessionPanelBundle});
+  const submit=(path,body)=>fetch(base+"/"+path,{method:"POST",headers:{"content-type":"application/json","x-pi-desktop-token":token},body:JSON.stringify(body)});
+  assert.equal((await fetch(base+"/smoke-session-panel.js")).status,503);
+  for(let i=0;i<3;i++)await fetch(base+"/api/desktop/identity");
+  await fetch(base);
+  assert.equal(await (await fetch(base+"/smoke-session-panel.js")).text(),sessionPanelBundle.toString());
+  assert.match(await (await fetch(base+"/smoke.js")).text(),/queryBeforeClick/);
+  assert.equal((await submit("smoke-session-ui-result",expectedSessionUiReceipt)).status,403);
+  assert.equal((await submit("smoke-capability-result",capabilityReceipt)).status,204);
+  assert.equal((await submit("smoke-command-result",expectedCommandReceipt)).status,204);
+  assert.equal((await submit("smoke-v2-result",expectedV2Receipt)).status,204);
+  const sessionCapability={...capability,kind:"native-independent-v2-session-rehearsal-capability",sessionOptIn:true};
+  assert.equal((await submit("smoke-session-result",{...expectedSessionReceipt,capability:{status:"verified",requestId:"session-cap",capability:sessionCapability}})).status,204);
+  assert.equal((await submit("smoke-result",validReceipt)).status,403,"raw actor receipt is not UI acceptance");
+  assert.equal((await submit("smoke-session-ui-result",{...expectedSessionUiReceipt,queryBeforeClick:1})).status,400);
+  assert.equal(state.sessionUiReceipt,false);
+  assert.equal((await submit("smoke-session-ui-result",expectedSessionUiReceipt)).status,204);
+  assert.equal((await submit("smoke-session-ui-result",expectedSessionUiReceipt)).status,403);
+  assert.equal((await submit("smoke-result",validReceipt)).status,204);
+});
+test("actual panel opt-out receipt requires no query or visible action",async t=>{
+  const {base,state}=await start(t,{optout:true,sessionPanelBundle:Buffer.from("/* transport fixture */")});
+  const submit=(path,body)=>fetch(base+"/"+path,{method:"POST",headers:{"content-type":"application/json","x-pi-desktop-token":token},body:JSON.stringify(body)});
+  for(let i=0;i<3;i++)await fetch(base+"/api/desktop/identity");
+  await fetch(base);
+  assert.equal((await submit("smoke-optout-result",expectedOptoutReceipt)).status,204);
+  assert.equal((await submit("smoke-session-ui-optout-result",{...expectedSessionUiOptout,buttonPresent:true})).status,400);
+  assert.equal((await submit("smoke-session-ui-optout-result",expectedSessionUiOptout)).status,204);
+  assert.ok(state.sessionUiOptoutReceipt);
+});
+test("native smoke bundles the actual independent React panel and production native client",async()=>{
+  const bytes=await buildSessionPanelBundle();
+  assert.ok(bytes.length>10000&&bytes.length<=8*1024*1024);
+  const text=Buffer.from(bytes).toString();
+  assert.ok(text.includes("v2-session-run-probe")&&text.includes("command_independent_team_v2_session_probe")&&text.includes("preflight_independent_team_v2_session_probe"));
 });

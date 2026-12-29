@@ -1,36 +1,8 @@
-import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentEventLike } from "./agent-event-contract";
+export { AGENT_EVENT_HEARTBEAT_MS } from "./agent-event-contract";
+export type { AgentEventLike, ClientAssistantMessageEvent, ClientMessageUpdateEvent } from "./agent-event-contract";
 import { slimToolExecutionResult, slimToolResultMessage } from "./tool-result-details";
 import { withoutContentSignatures, withoutMessageSignatures } from "./message-signatures";
-
-export interface AgentEventLike {
-  type: string;
-  [key: string]: unknown;
-}
-
-/**
- * How often an agent event stream sends `{ type: "heartbeat" }`. It is a data event, not an SSE
- * comment, so the browser's EventSource sees it: a stream silent for a few of these is dead
- * (a half-open connection, a proxy that dropped it), and `AgentEventConnection` reconnects.
- */
-export const AGENT_EVENT_HEARTBEAT_MS = 30_000;
-
-type JsonMessageUpdateEvent = Extract<
-  JsonAgentSessionEvent,
-  { type: "message_update" }
->;
-
-type JsonAssistantMessageEvent = JsonMessageUpdateEvent["assistantMessageEvent"];
-type JsonToolCallStartEvent = Extract<JsonAssistantMessageEvent, { type: "toolcall_start" }>;
-type JsonToolCallDeltaEvent = Extract<JsonAssistantMessageEvent, { type: "toolcall_delta" }>;
-
-export type ClientAssistantMessageEvent =
-  | Exclude<JsonAssistantMessageEvent, { type: "toolcall_start" | "toolcall_delta" }>
-  | (JsonToolCallStartEvent & { id?: string; toolName?: string })
-  | (JsonToolCallDeltaEvent & { id?: string; toolName?: string });
-
-export type ClientMessageUpdateEvent = Omit<JsonMessageUpdateEvent, "assistantMessageEvent"> & {
-  assistantMessageEvent: ClientAssistantMessageEvent;
-};
 
 const OMITTED_EVENT_TYPES = new Set([
   "turn_start",
@@ -149,7 +121,7 @@ export function isSystemMessageEvent(event: AgentEventLike): boolean {
 /** Apply pi-web's event filters plus Pi 0.84's message_update projection. */
 export function toClientAgentEvent(
   event: AgentEventLike,
-): AgentEventLike | ClientMessageUpdateEvent | null {
+): AgentEventLike | null {
   if (OMITTED_EVENT_TYPES.has(event.type)) return null;
   // Pi >= 0.86 appends the prompt and tool loadout to the transcript as system
   // messages, which the agent loop announces like any message. They carry the
@@ -185,7 +157,7 @@ export function toClientAgentEvent(
       return {
         type: "message_update",
         assistantMessageEvent,
-      } as ClientMessageUpdateEvent;
+      };
     }
 
     const metadata = toolCallMetadata(assistantMessageEvent as Record<string, unknown>);
@@ -194,7 +166,7 @@ export function toClientAgentEvent(
     return {
       type: "message_update",
       assistantMessageEvent: metadata ? { ...deltaEvent, ...metadata } : deltaEvent,
-    } as ClientMessageUpdateEvent;
+    };
   }
 
   if (
@@ -234,15 +206,14 @@ export function isEventIncludedInSnapshot(
  * Whether a later event repairs this one if it is dropped. A `*_delta` only
  * extends a block that its `*_end` replaces with the authoritative content, and
  * `tool_execution_update` carries the whole partial result, which the next update
- * or `tool_execution_end` supersedes. `*_start` / `*_end` are never dropped: the
+ * or `tool_execution_end` supersedes. Unknown future delta types are not
+ * assumed to have an authoritative repair frame. `*_start` / `*_end` are never dropped: the
  * client's stream reducer creates and finalizes blocks from them.
  */
 export function isDroppableEvent(event: AgentEventLike): boolean {
   if (event.type === "tool_execution_update") return true;
   if (event.type !== "message_update") return false;
   const update = event.assistantMessageEvent;
-  return typeof update === "object"
-    && update !== null
-    && typeof (update as { type?: unknown }).type === "string"
-    && (update as { type: string }).type.endsWith("_delta");
+  if (!isObject(update)) return false;
+  return update.type === "text_delta" || update.type === "thinking_delta" || update.type === "toolcall_delta";
 }

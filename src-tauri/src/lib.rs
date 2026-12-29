@@ -96,6 +96,54 @@ async fn command_independent_team_v2_probe(
     run_independent_team_probe(webview, serialized, IndependentProbeKind::CommandV2).await
 }
 
+/// Fixed reviewed-session lifecycle, shared with the standalone Rust CLI.
+#[tauri::command]
+async fn command_independent_team_v2_session_probe(
+    webview: tauri::WebviewWindow,
+    serialized: String,
+) -> serde_json::Value {
+    run_independent_team_probe(webview, serialized, IndependentProbeKind::SessionV2).await
+}
+
+#[tauri::command]
+fn preflight_independent_team_v2_session_probe(
+    webview: tauri::WebviewWindow,
+    request_id: String,
+) -> serde_json::Value {
+    if request_id.is_empty()
+        || request_id.len() > 64
+        || !request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return serde_json::json!({"status":"rejected","code":"invalid_request_id"});
+    }
+    #[cfg(all(target_os = "linux", feature = "independent-v2-probe"))]
+    {
+        if independent_probe_authorized(&webview, IndependentProbeKind::SessionV2) {
+            static IDS: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+            if let Some((instance_id, capability_id)) = IDS.get_or_init(|| {
+                let instance = generate_random_hex().ok()?;
+                let capability = generate_random_hex().ok()?;
+                (instance != capability).then_some((instance, capability))
+            }) {
+                return serde_json::json!({
+                    "status":"verified", "requestId":request_id,
+                    "capability": {
+                        "schemaVersion":1, "kind":"native-independent-v2-session-rehearsal-capability",
+                        "edition":"independent-dev", "root":"http://127.0.0.1:30142/",
+                        "feature":"independent-v2-probe", "queryFeature":true, "queryOptIn":true,
+                        "v2OptIn":true, "sessionOptIn":true, "isolatedRunner":true,
+                        "instanceId":instance_id, "capabilityId":capability_id
+                    }
+                });
+            }
+        }
+    }
+    let _ = webview;
+    serde_json::json!({"status":"unsupported","requestId":request_id})
+}
+
 /// Read-only host preflight for the synthetic V2 disclosure. This is not an
 /// execution authorization or a capability token. Each request rechecks the
 /// same independent host gates as the actual V2 rehearsal. Linux only: no
@@ -146,6 +194,7 @@ enum IndependentProbeKind {
     Query,
     Command,
     CommandV2,
+    SessionV2,
 }
 
 async fn run_independent_team_probe(
@@ -190,6 +239,9 @@ async fn run_independent_team_probe(
                 IndependentProbeKind::CommandV2 => serde_json::to_value(
                     team_store::native_probe::run_command_v2_probe(serialized.as_bytes()),
                 ),
+                IndependentProbeKind::SessionV2 => serde_json::to_value(
+                    team_store::native_v2_session::run_native_probe(serialized.as_bytes()),
+                ),
             }
             .unwrap_or_else(|_| serde_json::json!({"status":"rejected","code":"reply_lost"}))
         })
@@ -231,9 +283,14 @@ fn independent_probe_authorized(
         && env::var("PI_INDEPENDENT_QUERY_PROBE").as_deref() == Ok("1")
         && independent_probe_temp_root();
     authorized
-        && (!matches!(kind, IndependentProbeKind::CommandV2)
-            || (cfg!(feature = "independent-v2-probe")
-                && env::var("PI_INDEPENDENT_V2_PROBE").as_deref() == Ok("1")))
+        && (!matches!(
+            kind,
+            IndependentProbeKind::CommandV2 | IndependentProbeKind::SessionV2
+        ) || (cfg!(feature = "independent-v2-probe")
+            && env::var("PI_INDEPENDENT_V2_PROBE").as_deref() == Ok("1")))
+        && (!matches!(kind, IndependentProbeKind::SessionV2)
+            || (cfg!(target_os = "linux")
+                && env::var("PI_INDEPENDENT_V2_SESSION_PROBE").as_deref() == Ok("1")))
 }
 
 #[cfg(feature = "independent-query-probe")]
@@ -2073,7 +2130,9 @@ pub fn run() {
             query_independent_team_probe,
             command_independent_team_probe,
             command_independent_team_v2_probe,
-            preflight_independent_team_v2_probe
+            preflight_independent_team_v2_probe,
+            command_independent_team_v2_session_probe,
+            preflight_independent_team_v2_session_probe
         ])
         .setup(move |app| {
             desktop_log(

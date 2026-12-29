@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@/lib/team-contract/native-v2-capability";
 import { queryNativeV2Receipt, type NativeV2ProbeOptions, type NativeV2ProbeResult } from "@/lib/team-contract/native-v2-probe";
 import { SyntheticV2ProbePanelWithContext } from "./SyntheticV2ProbePanel";
+import { SyntheticV2SessionProbePanel } from "./SyntheticV2SessionProbePanel";
 
 type Preflight = (options: NativeV2CapabilityOptions) => Promise<VerifiedSyntheticV2ProbeCapability | null>;
 type Query = (options: NativeV2ProbeOptions) => Promise<NativeV2ProbeResult>;
@@ -21,10 +22,11 @@ type Query = (options: NativeV2ProbeOptions) => Promise<NativeV2ProbeResult>;
 /** Shared isolated test seam and real entry. At most one initial read-only
  * capability preflight per eligible mounted environment, never a rehearsal.
  * No positive response, no UI; no fallback, retry, path or real team data. */
-export function SyntheticV2DeveloperEntryWithContext({ getEnvironment, preflight, query }: {
+export function SyntheticV2DeveloperEntryWithContext({ getEnvironment, preflight, query, sessionPanel }: {
   getEnvironment: () => SyntheticV2ProbeEnvironment;
   preflight: Preflight;
   query: Query;
+  sessionPanel?: ReactNode;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -107,6 +109,7 @@ export function SyntheticV2DeveloperEntryWithContext({ getEnvironment, preflight
       <div className="synthetic-v2-developer-content">
         <SyntheticV2ProbePanelWithContext capability={capability} getEnvironment={getEnvironment}
           preflight={preflight} query={query} onCapabilityLost={revoke} />
+        {sessionPanel}
       </div>
     </dialog>}
   </>;
@@ -129,5 +132,5 @@ export function SyntheticV2DeveloperEntry() {
     };
   }, []);
   return <SyntheticV2DeveloperEntryWithContext getEnvironment={currentNativeV2Environment}
-    preflight={queryNativeV2ProbeCapability} query={queryNativeV2Receipt} />;
+    preflight={queryNativeV2ProbeCapability} query={queryNativeV2Receipt} sessionPanel={<SyntheticV2SessionProbePanel />} />;
 }

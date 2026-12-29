@@ -7,11 +7,13 @@ const cssSource = await readFile(new URL("../app/globals.css", import.meta.url),
 
 test("composer attachments open in the shared preview with a separate remove button", async () => {
   const inputSource = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(inputSource, /import \{ ImagePreview \} from "\.\/ImagePreview"/);
+  const shelfSource = await readFile(new URL("./ComposerAttachmentShelf.tsx", import.meta.url), "utf8");
+  assert.match(inputSource, /<ComposerAttachmentShelf[\s\S]*?images=\{attachedImages\}/);
+  assert.match(shelfSource, /import \{ ImagePreview \} from "\.\/ImagePreview"/);
   // Scope to one mapped attachment: the remove control must be a *sibling*
   // of the shared preview, not nested in its trigger (nested buttons break
   // pointer/keyboard activation). Permit independent JSX attributes.
-  const attachment = inputSource.match(/<div key=\{i\} className="composer-image-chip">([\s\S]*?)<\/div>/)?.[1];
+  const attachment = shelfSource.match(/<div key=\{i\} className="composer-image-chip">([\s\S]*?)<\/div>/)?.[1];
   assert.ok(attachment, "missing composer image attachment");
   const controls = attachment.match(/(<ImagePreview\b[^>]*>[\s\S]*?<\/ImagePreview>)\s*(<button\b[\s\S]*?<\/button>)/);
   assert.ok(controls, "preview and remove must be separate sibling controls");
@@ -23,7 +25,8 @@ test("composer attachments open in the shared preview with a separate remove but
   assert.match(controls[2], /type="button"/);
   assert.match(controls[2], /className="composer-image-remove"/);
   assert.match(controls[2], /aria-label=\{t\("chat\.removeAttachment", \{ name: t\("chat\.imageAttachmentNumber", \{ number: i \+ 1 \}\) \}\)\}/);
-  assert.match(controls[2], /onClick=\{\(event\) => \{\s*removeImage\(i\);\s*if \(event\.detail === 0\) textareaRef\.current\?\.focus\(\);\s*\}\}/);
+  assert.match(controls[2], /onClick=\{\(event\) => onRemoveImage\(i, event\.detail === 0\)\}/);
+  assert.match(inputSource, /onRemoveImage=\{\(index, keyboard\) => \{\s*removeImage\(index\);\s*if \(keyboard\) textareaRef\.current\?\.focus\(\);\s*\}\}/);
 
 });
 

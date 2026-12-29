@@ -1,4 +1,4 @@
-import type { AgentEventLike } from "./agent-event-wire";
+import { cursorAfterAgentEventV1, formatAgentResumePointV1, parseAgentEventFrameV1, type AgentEventCursorV1, type AgentEventLike } from "./agent-event-contract";
 import type { DebugEventConnectionSnapshot, DebugStreamCloseReason } from "./debug-types";
 
 export interface AgentEventSourceLike {
@@ -40,7 +40,7 @@ type Connection = {
   lastHeartbeatAt: number | null;
   events: number;
   /** The server's event log and the last numbered event this stream delivered. */
-  eventLog: { epoch: string; seq: number } | null;
+  eventLog: AgentEventCursorV1 | null;
 };
 
 type FailReason = NonNullable<DebugEventConnectionSnapshot["lastError"]>["reason"];
@@ -70,7 +70,7 @@ export class AgentEventConnection {
   private endedSessionId: string | null = null;
   // Set when a stream drops unexpectedly; the next open of that session asks the server to replay
   // what came after it instead of starting over. A deliberate close() forgets it.
-  private resumeFrom: { sessionId: string; epoch: string; seq: number } | null = null;
+  private resumeFrom: ({ sessionId: string } & AgentEventCursorV1) | null = null;
   // Bookkeeping for snapshot() only: nothing here decides what the connection does.
   private opens = 0;
   private retries = 0;
@@ -164,7 +164,7 @@ export class AgentEventConnection {
     this.resumeFrom = null;
     let source: AgentEventSourceLike;
     try {
-      source = this.options.createSource(sessionId, resumeFrom ? `${resumeFrom.epoch}:${resumeFrom.seq}` : undefined);
+      source = this.options.createSource(sessionId, resumeFrom ? formatAgentResumePointV1(resumeFrom) : undefined);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.lastError = { reason: "error", message, at: Date.now() };
@@ -217,12 +217,8 @@ export class AgentEventConnection {
     source.onmessage = (message) => {
       if (this.current !== connection) return;
       connection.lastSeenAt = Date.now();
-      let event: AgentEventLike;
-      try {
-        event = JSON.parse(message.data) as AgentEventLike;
-      } catch {
-        return;
-      }
+      const event = parseAgentEventFrameV1(message.data);
+      if (!event) return;
 
       if (event.type === "session_ended" && event.sessionId === sessionId) {
         this.endedSessionId = sessionId;
@@ -234,13 +230,8 @@ export class AgentEventConnection {
         connection.lastHeartbeatAt = connection.lastSeenAt;
         return;
       }
-      if (typeof event.seq === "number" && connection.eventLog) {
-        connection.eventLog.seq = Math.max(connection.eventLog.seq, event.seq);
-      }
+      connection.eventLog = cursorAfterAgentEventV1(connection.eventLog, event);
       if (event.type === "connected") {
-        connection.eventLog = typeof event.epoch === "string" && typeof event.seq === "number"
-          ? { epoch: event.epoch, seq: event.seq }
-          : null;
         connection.connectedAt ??= connection.lastSeenAt;
         attempt.ready = true;
         attempt.succeed();

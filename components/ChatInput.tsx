@@ -2450,6 +2450,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const restoreAttachmentAsText = useCallback((file: ChatTextAttachment) => {
     const ta = textareaRef.current;
     if (!ta) return;
+    const focusBefore = document.activeElement;
     const start = ta.selectionStart;
     const nextValue = ta.value.slice(0, start) + file.text + ta.value.slice(ta.selectionEnd);
     valueRef.current = nextValue;
@@ -2459,7 +2460,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setPasteNotice(null);
     updateAtQuery(nextValue, start + file.text.length);
     requestAnimationFrame(() => {
-      ta.focus();
+      if (!ta.isConnected || textareaRef.current !== ta || valueRef.current !== nextValue) return;
+      // The attachment button is removed on commit. Restore the editor only
+      // while focus is still on that origin, the editor, or the document body.
+      // Do not steal a later user focus (e.g. the retry/stop buttons).
+      const active = document.activeElement;
+      if (active === focusBefore || active === ta || active === document.body) ta.focus();
       ta.setSelectionRange(start + file.text.length, start + file.text.length);
       handleInput();
     });
@@ -3123,7 +3129,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               lineHeight: 1.6,
               fontFamily: "inherit",
               minHeight: compact ? 96 : 24,
-              maxHeight: 200,
+              maxHeight: "var(--composer-editor-max-height, 200px)",
               overflow: "auto",
             }}
           />

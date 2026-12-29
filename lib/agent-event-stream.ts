@@ -5,6 +5,7 @@ import {
   toClientAgentEvent,
   type AgentEventLike,
 } from "./agent-event-wire";
+import type { ConnectedAgentEventV1 } from "./agent-event-contract";
 import type { AgentRunStateFields } from "./agent-run-state";
 import type { DebugEventStream } from "./debug-types";
 
@@ -344,7 +345,7 @@ export function createAgentEventStream(
               running: session.isRunning?.() ?? session.isStreaming,
               ...(session.runState ? { runState: session.runState() } : {}),
               ...eventLog,
-            });
+            } satisfies ConnectedAgentEventV1);
             info.connectedAt = Date.now();
             for (const { seq, event } of replay) sendClientEvent(withSeq(event, seq));
           } else {
@@ -364,7 +365,7 @@ export function createAgentEventStream(
               pendingExtensionUiIds: bufferedEvents
                 .filter(({ event }) => event.type === "extension_ui_request" && typeof event.id === "string")
                 .map(({ event }) => event.id as string),
-            });
+            } satisfies ConnectedAgentEventV1);
             info.connectedAt = Date.now();
           }
           for (const { event, seq } of bufferedEvents) forwardEvent(event, snapshot, seq);

@@ -11,6 +11,7 @@ const workspaceHeaderSource = await readFile(new URL("./ConversationWorkspaceHea
 const workspaceFrameSource = await readFile(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url), "utf8");
 const chatWindowSource = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 const chatInputSource = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+const composerSurfaceSource = await readFile(new URL("./ComposerSurface.tsx", import.meta.url), "utf8");
 const viewportHookSource = await readFile(new URL("../hooks/useViewportHeight.ts", import.meta.url), "utf8");
 const mcpConfigSource = await readFile(new URL("./McpConfig.tsx", import.meta.url), "utf8");
 const mcpSignInSource = await readFile(new URL("./McpSignIn.tsx", import.meta.url), "utf8");
@@ -81,7 +82,8 @@ test("collapses secondary composer chrome while the mobile keyboard is open", ()
   // means; a renamed class would otherwise leave the rule silently dead.
   // The fork's composer chrome carries its own class; native-theme.css adds
   // the keyboard rule for it next to upstream's .chat-input-controls one.
-  assert.match(chatInputSource, /className="chat-composer-controls"/);
+  assert.match(chatInputSource, /<ComposerControlsSurface narrow=\{isNarrow\}>/);
+  assert.match(composerSurfaceSource, /className="chat-composer-controls"/);
   assert.match(nativeThemeSource, /html\[data-keyboard-open\] \.chat-composer-controls \{\s*display: none !important;/);
   assert.match(chatInputSource, /className=\{compact \? undefined : "chat-input-shell"\}/);
   assert.match(chatWindowSource, /className=\{`chat-window chat-content [^`]*\$\{isEmptyNew \? " chat-window--empty"/);

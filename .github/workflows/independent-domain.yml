@@ -90,6 +90,16 @@ jobs:
           cargo build --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked --bin owned-team-v2-session-rehearsal
           binary="$CARGO_TARGET_DIR/debug/owned-team-v2-session-rehearsal"
           test -x "$binary"
+          # Cargo may hardlink its public debug executable to deps/. The
+          # bridge deliberately requires an independent regular inode; copy
+          # the exact compiled bytes rather than weakening that check.
+          stage="$(mktemp -d "$CARGO_TARGET_DIR/debug/.bridge-binary.XXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          install -m 0755 "$binary" "$stage/owned-team-v2-session-rehearsal"
+          cmp "$binary" "$stage/owned-team-v2-session-rehearsal"
+          test "$(stat -c %h "$stage/owned-team-v2-session-rehearsal")" = 1
+          mv -fT "$stage/owned-team-v2-session-rehearsal" "$binary"
+          test "$(stat -c %h "$binary")" = 1
           sha256sum "$binary" | cut -d' ' -f1 > "$binary.sha256"
           report="$RUNNER_TEMP/independent-native-session-bridge.tap"
           node --test --test-reporter=tap lib/team-contract/native-v2-session-process.test.mjs | tee "$report"

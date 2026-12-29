@@ -5,6 +5,7 @@ import ReactMarkdown from "react-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { ImagePreview } from "./ImagePreview";
 import { ThinkingIcon } from "./ThinkingIcon";
+import { ConversationMessageFooter, MessageCopyButton } from "./ConversationMessageFooter";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -465,12 +466,12 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
       {imageBlocks.map((img, i) => {
         const src = imageSource(img);
         return (
-          <ImagePreview key={i} src={src}>
+          <ImagePreview key={i} src={src} style={{ minWidth: 0, maxWidth: "100%" }}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={src}
               alt=""
-              style={{ maxWidth: 240, maxHeight: 240, borderRadius: "var(--radius-sm)", objectFit: "contain", display: "block", border: "var(--hairline) solid rgba(59,130,246,0.15)" }}
+              style={{ maxWidth: "min(100%, 240px)", maxHeight: 240, borderRadius: "var(--radius-sm)", objectFit: "contain", display: "block", border: "var(--hairline) solid rgba(59,130,246,0.15)" }}
             />
           </ImagePreview>
         );
@@ -493,7 +494,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
       className="message-user"
       style={{ marginBottom: 16, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
     >
-      <div style={{ display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "min(78%, 660px)" }}>
+      <div className="conversation-user-bubble-frame">
         <div
           className={`message-user-bubble${isEditing ? " is-editing" : ""}`}
           style={{
@@ -582,63 +583,30 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
       </div>
 
       {/* Bottom row: action buttons + timestamp */}
-      {(time || canFork || canEdit || true) && (
-        <div style={{
-          display: "flex", alignItems: "center", justifyContent: "flex-end",
-          gap: 6, marginTop: 3,
-        }}>
+      <ConversationMessageFooter role="user" timestamp={time} feedback={copied || failed || forking || canCancelEdit}>
           <div className="message-copy-actions">
-            <button
-              onClick={copyContent}
-               title={t("i18n.copyMessage")}
-              aria-live="polite"
-              style={{
-                display: "flex", alignItems: "center", gap: 4,
-                padding: "3px 8px", height: "var(--control-h-sm)",
-                background: "none", border: "none",
-                borderRadius: "var(--radius-sm)",
-                color: failed ? "var(--danger)" : copied ? "var(--accent)" : "var(--text-dim)",
-                cursor: "pointer",
-                fontSize: "var(--fs-micro)", fontWeight: "var(--fw-regular)",
-                whiteSpace: "nowrap",
-                transition: "color var(--dur-fast) var(--ease-native)",
-              }}
-              onMouseEnter={(e) => { if (!copied && !failed) e.currentTarget.style.color = "var(--accent)"; }}
-              onMouseLeave={(e) => { if (!copied && !failed) e.currentTarget.style.color = "var(--text-dim)"; }}
-            >
-              {copied ? (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              ) : (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              )}
-               {failed ? t("i18n.copyFailed") : copied ? t("i18n.copied") : t("i18n.copy")}
-            </button>
+            <MessageCopyButton onCopy={copyContent} copied={copied} failed={failed} />
           </div>
           {(canFork || canEdit || canCancelEdit) && (
             <div
               className="user-msg-actions"
-              style={{ opacity: forking || canCancelEdit ? 1 : undefined }}
+              data-feedback={forking || canCancelEdit ? "true" : undefined}
             >
               {canEdit && !canCancelEdit && (
                 <button
+                  type="button"
                   onClick={() => onEditContent!(editTarget, entryId!)}
                   disabled={editBlocked}
                   aria-disabled={editBlocked || undefined}
                   title={editTitle}
                   style={{
                     display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px", height: "var(--control-h-sm)",
+                    padding: "3px 8px",
                     background: "none", border: "none",
                     borderRadius: "var(--radius-sm)",
                     color: "var(--text-dim)",
                     cursor: editBlocked ? "not-allowed" : "pointer",
                     fontSize: "var(--fs-micro)", fontWeight: "var(--fw-regular)",
-                    whiteSpace: "nowrap",
                     transition: "color var(--dur-fast) var(--ease-native)",
                   }}
                   onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
@@ -659,13 +627,12 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
                   aria-label={t("i18n.cancel")}
                   style={{
                     display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px", height: "var(--control-h-sm)",
+                    padding: "3px 8px",
                     background: "none", border: "none",
                     borderRadius: "var(--radius-sm)",
                     color: "var(--accent)",
                     cursor: "pointer",
                     fontSize: "var(--fs-micro)", fontWeight: "var(--fw-medium)",
-                    whiteSpace: "nowrap",
                   }}
                 >
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
@@ -676,18 +643,18 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
               )}
               {canFork && (
                 <button
+                  type="button"
                   onClick={() => { onFork!(entryId!, editTarget); }}
                   disabled={forking}
                    title={forking ? t("i18n.creatingSession") : t("i18n.newSessionTitle")}
                   style={{
                     display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px", height: "var(--control-h-sm)",
+                    padding: "3px 8px",
                     background: "none", border: "none",
                     borderRadius: "var(--radius-sm)",
                     color: forking ? "var(--accent)" : "var(--text-dim)",
                     cursor: forking ? "not-allowed" : "pointer",
                     fontSize: "var(--fs-micro)", fontWeight: "var(--fw-regular)",
-                    whiteSpace: "nowrap",
                     transition: "color var(--dur-fast) var(--ease-native)",
                   }}
                   onMouseEnter={(e) => { if (!forking) e.currentTarget.style.color = "var(--accent)"; }}
@@ -704,9 +671,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
               )}
             </div>
           )}
-          {time && <span className="message-meta" style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)" }}>{time}</span>}
-        </div>
-      )}
+      </ConversationMessageFooter>
     </div>
   );
 }
@@ -924,7 +889,7 @@ function AssistantMessageView({
         }}
       >
         {message.provider && (
-          <span>{getModelDisplayName(message.provider, message.model, modelNames)}</span>
+          <span className="conversation-message-model-name">{getModelDisplayName(message.provider, message.model, modelNames)}</span>
         )}
         {isStreaming && (() => {
           const est = Math.round(estimatedTokens);
@@ -1065,46 +1030,11 @@ function AssistantMessageView({
         </div>
       )}
 
-      {(showCopy || (time && !isStreaming)) && <div className="message-assistant-footer" style={{
-        display: "flex", alignItems: "center", gap: 8, marginTop: 4,
-      }}>
-        {showCopy && (
-          <button
-            onClick={copyContent}
-             title={t("i18n.copyMessage")}
-            className="message-copy-action"
-            aria-live="polite"
-            style={{
-              display: "flex", alignItems: "center", gap: 4,
-              padding: "3px 8px", height: "var(--control-h-sm)",
-              background: "none", border: "none",
-              borderRadius: "var(--radius-sm)",
-              color: failed ? "var(--danger)" : copied ? "var(--accent)" : "var(--text-dim)",
-              cursor: "pointer",
-              fontSize: "var(--fs-micro)", fontWeight: "var(--fw-regular)",
-              whiteSpace: "nowrap",
-              transition: "opacity var(--dur-fast) var(--ease-native), color var(--dur-fast) var(--ease-native)",
-            }}
-            onMouseEnter={(e) => { if (!copied && !failed) e.currentTarget.style.color = "var(--accent)"; }}
-            onMouseLeave={(e) => { if (!copied && !failed) e.currentTarget.style.color = "var(--text-dim)"; }}
-          >
-            {copied ? (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            ) : (
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-            )}
-             {failed ? t("i18n.copyFailed") : copied ? t("i18n.copied") : t("i18n.copy")}
-          </button>
-        )}
-        {time && !isStreaming && (
-          <span className="message-meta" style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", marginLeft: "auto" }}>{time}</span>
-        )}
-      </div>}
+      {(showCopy || (time && !isStreaming)) && (
+        <ConversationMessageFooter role="assistant" timestamp={!isStreaming ? time : null} feedback={copied || failed}>
+          {showCopy && <MessageCopyButton className="message-copy-action" onCopy={copyContent} copied={copied} failed={failed} />}
+        </ConversationMessageFooter>
+      )}
     </div>
   );
 }

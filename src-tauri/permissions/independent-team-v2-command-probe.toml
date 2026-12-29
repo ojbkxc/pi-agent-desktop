@@ -7,3 +7,13 @@ commands.allow = ["command_independent_team_v2_probe"]
 identifier = "allow-preflight-independent-team-v2-probe"
 description = "Read-only Linux synthetic V2 rehearsal eligibility; no paths, secrets or execution grant."
 commands.allow = ["preflight_independent_team_v2_probe"]
+
+[[permission]]
+identifier = "allow-command-independent-team-v2-session-probe"
+description = "Run only the fixed synthetic reviewed actor session lifecycle with additional native opt-in."
+commands.allow = ["command_independent_team_v2_session_probe"]
+
+[[permission]]
+identifier = "allow-preflight-independent-team-v2-session-probe"
+description = "Read-only separate synthetic session rehearsal eligibility; no execution grant."
+commands.allow = ["preflight_independent_team_v2_session_probe"]
