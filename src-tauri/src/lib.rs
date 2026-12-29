@@ -19,6 +19,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
 mod logging;
 mod native_prefs;
+mod native_team_projection;
 mod shell;
 
 use logging::{
@@ -43,6 +44,27 @@ use shell::{
 };
 #[cfg(target_os = "linux")]
 use shell::{build_linux_tray, show_main_window};
+
+/// This command is read-only. The stable edition is unsupported even if a
+/// caller can somehow address the handler. Only the independent main WebView
+/// at its isolated development origin receives the matching IPC permission.
+#[tauri::command]
+fn validate_independent_team_projection(
+    webview: tauri::WebviewWindow,
+    serialized: String,
+) -> native_team_projection::NativeProjectionValidation {
+    let authorized = INDEPENDENT_DEV
+        && webview.app_handle().config().identifier == INDEPENDENT_DEV_IDENTIFIER
+        && webview.label() == WINDOW_LABEL
+        && webview.url().is_ok_and(|url| {
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port() == Some(30142)
+                && url.username().is_empty()
+                && url.password().is_none()
+        });
+    native_team_projection::validate_serialized_projection(authorized, &serialized)
+}
 
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
@@ -1798,7 +1820,8 @@ pub fn run() {
             app_ready,
             window_painted,
             set_ui_theme,
-            clear_app_cache
+            clear_app_cache,
+            validate_independent_team_projection
         ])
         .setup(move |app| {
             desktop_log(

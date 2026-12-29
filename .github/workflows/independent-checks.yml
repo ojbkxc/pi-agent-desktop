@@ -1,0 +1,114 @@
+name: Independent development checks
+
+on:
+  push:
+    branches: [independent-dev]
+  pull_request:
+    branches: [independent-dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: independent-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run lint
+      - run: npm test
+
+  e2e:
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Both build and start use the independent Next output directory. The
+      # existing E2E harness supplies temporary agent/home directories and
+      # a faux model; no customer data or API token is involved.
+      PI_AGENT_INDEPENDENT_DEV: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+      PI_WEB_TELEMETRY: "0"
+      PI_WEB_DISABLE_TUNNEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:e2e
+        env:
+          E2E_SERVER_MODE: start
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: independent-e2e-failure
+          path: test-results/e2e/
+          retention-days: 7
+
+  native-dev:
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev
+      - name: Check native independent development config
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the actual Tauri dev overlay, not stable defaults or generated
+          # stand-ins. This only typechecks; it never launches or packages the app.
+          export TAURI_CONFIG="$(node -p 'JSON.stringify(require("./src-tauri/tauri.independent.dev.conf.json"))')"
+          export PI_AGENT_INDEPENDENT_DEV=1
+          export PI_INDEPENDENT_DATA_ROOT="$RUNNER_TEMP/.pi-agent-independent-development"
+          export PI_AGENT_HOME="$PI_INDEPENDENT_DATA_ROOT/home"
+          export PI_CODING_AGENT_DIR="$PI_AGENT_HOME/.pi/agent"
+          export PI_TEAM_DIR="$PI_CODING_AGENT_DIR/teams"
+          export CARGO_TARGET_DIR="$PI_INDEPENDENT_DATA_ROOT/cargo-target"
+          mkdir -p "$PI_TEAM_DIR"
+          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBLIC_KEY PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY
+          cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --locked
+      - name: Verify independent packaging remains refused
+        shell: bash
+        run: |
+          set -euo pipefail
+          if output="$(node scripts/independent-dev.mjs package 2>&1)"; then
+            echo "::error::Independent packaging unexpectedly allowed"
+            exit 1
+          fi
+          grep -F "Independent packaging is blocked" <<<"$output"

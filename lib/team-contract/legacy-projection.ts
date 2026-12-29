@@ -1,4 +1,4 @@
-import type { AcceptedRecordLike, LifecycleEntryLike, PlanLike, RuntimeTicketLike, TeamFileLike } from "../agent-teams-swimlane";
+import type { AcceptedRecordLike, LifecycleEntryLike, PlanLike, RuntimeTicketLike, TeamFileMemberLike } from "../agent-teams-swimlane";
 import { decodeTeamExecutionSnapshot, TeamExecutionContractError, type DeliveryState, type TeamExecutionSnapshotV1, type WorkerProjectionV1 } from "./worker-projection";
 
 /** A structural subset of a validated desktop dispatch sidecar record.
@@ -15,7 +15,7 @@ export interface LegacyDispatchEvidence {
  * adapter does no IO and does not use best-effort records for any authorization. */
 export interface LegacyTeamEvidence {
   teamId: string;
-  team: Pick<TeamFileLike, "members" | "leadAgentId">;
+  team: { leadAgentId: string; members: readonly Pick<TeamFileMemberLike, "agentId" | "name">[] };
   plan?: PlanLike | null;
   tickets?: readonly RuntimeTicketLike[];
   lifecycle?: Readonly<Record<string, LifecycleEntryLike>>;

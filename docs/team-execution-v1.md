@@ -79,8 +79,28 @@ legacy workbench displays a historical member-level acceptance.
 
 The adapter is pure and has no file/network access; its inputs must be supplied
 by an authorized reader. Corruption must not be caught by such a reader and
-silently converted to valid empty data. This slice does not attach the adapter
-to live UI or introduce a production reader.
+silently converted to valid empty data. The second slice exposes the projection with a read-only server endpoint.
+
+### GET /api/teams/:team/execution
+
+Use the exact team directory slug (or original name, which must match config);
+the returned teamId is always the canonical slug. The route checks the same
+trusted-source gate as existing team operations. It reads only that team's
+config, plan and ticket/dispatch metadata; it never reads session, mailbox,
+model credential or acceptance files. A legacy plan's incarnation must
+match the team generation hash. Legacy data with no plan has a null
+incarnation.
+
+HTTP 200 returns the v1 projection directly; 403 means untrusted source,
+404 is missing/unmatched identity, and 503 (execution_snapshot_unavailable)
+means corrupt/inconsistent/oversized evidence or a concurrent read failure.
+All responses are no-store. The caller should request on disclosure/manual
+refresh rather than background-polling this read model. The reader bounds
+individual files (4 MiB), aggregate read size (16 MiB), and the ticket
+directory entry count (2048); it refuses linked metadata and rechecks
+file/directory fingerprints without taking write locks. This is not a
+transactional snapshot and cannot authorize mutation or free a scheduler
+slot. No attempt/result is reconstructed from old files.
 
 ## Design references
 

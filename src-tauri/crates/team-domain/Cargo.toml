@@ -7,4 +7,10 @@ description = "Pure orchestration domain; no active runtime or persistence"
 license = "MIT"
 publish = false
 
+[features]
+default = []
+wire = ["dep:serde", "dep:serde_json"]
+
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }

@@ -23,6 +23,7 @@ import { AgentTeamsRuntimeControls } from "@/components/AgentTeams/AgentTeamsRun
 import { FallbackSettings } from "@/components/AgentTeams/FallbackSettings";
 import { QuotaSettings } from "@/components/AgentTeams/QuotaSettings";
 import { TeamApprovalModeSettings } from "@/components/AgentTeams/TeamApprovalModeSettings";
+import { TeamExecutionEvidence } from "@/components/AgentTeams/TeamExecutionEvidence";
 import { AgentTeamsNeedsYou } from "@/components/AgentTeams/AgentTeamsNeedsYou";
 import { AgentTeamsMemberInspector } from "@/components/AgentTeams/AgentTeamsMemberInspector";
 import { AgentTeamTaskDetail } from "@/components/AgentTeams/AgentTeamTaskDetail";
@@ -583,6 +584,11 @@ export function AgentTeamsView({
               onSelectMember={openMemberInspector}
               onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)}
               onActionDone={refreshAfterAction}
+            />
+            <TeamExecutionEvidence
+              key={`execution:${teamIdentity ?? ""}:${canControlTeam}`}
+              snapshot={snapshot}
+              enabled={canControlTeam}
             />
             {/* 团队运行时控件（cc-haha AgentTeamsRuntimeControls 移植）：暂停/恢复。
                 回放（非实时）时 readOnly 不渲染——运行时操作只作用于实时 incarnation。 */}

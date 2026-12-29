@@ -97,6 +97,29 @@ export interface ToolStepSummary {
   lastCall: ToolCallContent | null;
 }
 
+export interface ToolReceiptEvidence {
+  failed: number;
+  unconfirmed: number;
+}
+
+/**
+ * A receipt-less call is not evidence of success or cancellation. A branch,
+ * partial history page or interrupted turn can all omit a result.
+ */
+export function summarizeToolReceipts(
+  calls: readonly Pick<ToolCallContent, "toolCallId">[],
+  results: ReadonlyMap<string, ToolResultMessage> | undefined,
+): ToolReceiptEvidence {
+  let failed = 0;
+  let unconfirmed = 0;
+  for (const call of calls) {
+    const result = typeof call.toolCallId === "string" && call.toolCallId.trim() ? results?.get(call.toolCallId) : undefined;
+    if (!result || result.toolCallId !== call.toolCallId) unconfirmed += 1;
+    else if (result.isError === true) failed += 1;
+  }
+  return { failed, unconfirmed };
+}
+
 /** What a folded run says about itself, from its steps and the turn's tool results. */
 export function summarizeToolSteps(messages: readonly AgentMessage[], toolResults: ReadonlyMap<string, ToolResultMessage> | undefined): ToolStepSummary {
   const counts = new Map<string, number>();
@@ -112,8 +135,8 @@ export function summarizeToolSteps(messages: readonly AgentMessage[], toolResult
       calls += 1;
       lastCall = call;
       counts.set(call.toolName, (counts.get(call.toolName) ?? 0) + 1);
-      const result = toolResults?.get(call.toolCallId);
-      if (!result) { pending += 1; continue; }
+      const result = typeof call.toolCallId === "string" && call.toolCallId.trim() ? toolResults?.get(call.toolCallId) : undefined;
+      if (!result || result.toolCallId !== call.toolCallId) { pending += 1; continue; }
       if (result.isError) failed += 1;
       if (result.timestamp && assistant.timestamp && result.timestamp > assistant.timestamp) {
         seconds += (result.timestamp - assistant.timestamp) / 1000;

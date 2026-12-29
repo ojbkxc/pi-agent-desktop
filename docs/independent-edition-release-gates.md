@@ -39,3 +39,24 @@ restricted to main; their version and updater feed are unchanged.
 The first slice tests configuration/env routing, package refusal and stable
 workflow guards; it does not assert native desktop coexistence or packaging has
 been exercised.
+
+## Continuous checks on independent-dev
+
+The branch-specific `independent-checks.yml` runs locked npm installation,
+TypeScript, ESLint, the full unit test suite, and Chromium E2E using the
+independent Next output. The E2E harness uses temporary data and faux model
+fixtures. A separate Linux native check installs Tauri's system dependencies,
+reads the actual independent development overlay and runs
+`cargo check --no-default-features --locked` with isolated runtime/target paths;
+it also executes the explicit package-refusal gate. This checks compilation,
+not app launch or side-by-side installation.
+
+The `independent-domain.yml` matrix checks current stable Rust and MSRV 1.85.0,
+formatting, dependency fetch from the locked graph, and both default and
+`wire` feature tests offline. Both workflows handle pushes to and PRs targeting
+`independent-dev`. Manual execution is guarded to that branch (GitHub may
+require the workflow to exist on its default branch before showing a manual
+dispatch). Neither has write permissions, signing secrets, an installer
+upload, or a release action. A failure must be resolved before progressing
+the relevant development gate; the separate independent packaging block
+remains in force even if all CI jobs are green.

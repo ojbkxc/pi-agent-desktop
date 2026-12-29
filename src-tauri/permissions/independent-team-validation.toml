@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-validate-independent-team-projection"
+description = "Validate a bounded, caller-supplied versioned projection with the Rust domain. No filesystem, networking, or team mutation."
+commands.allow = ["validate_independent_team_projection"]

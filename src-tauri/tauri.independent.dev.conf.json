@@ -8,7 +8,7 @@
   },
   "app": {
     "security": {
-      "capabilities": ["window-controls", "independent-desktop-dialog"]
+      "capabilities": ["window-controls", "independent-desktop-dialog", "independent-team-validation"]
     }
   },
   "bundle": {

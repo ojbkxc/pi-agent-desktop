@@ -5813,6 +5813,102 @@ html.dark {
   outline-offset: 1px;
 }
 
+/* Independent conversation: give activity its own compact, readable row.
+   The answer remains primary; failure and missing receipt labels never ellipsize. */
+.independent-conversation-activity .process-details-header {
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: start;
+  gap: 6px;
+}
+
+.independent-conversation-activity .independent-activity-trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px !important;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (min-width: 641px) {
+  .independent-conversation-activity .independent-activity-trigger.has-evidence {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 43%);
+  }
+}
+
+.independent-activity-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.independent-activity-chevron {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  transition: transform var(--dur-base) var(--ease-native);
+}
+
+.independent-activity-trigger[aria-expanded="true"] .independent-activity-chevron {
+  transform: rotate(90deg);
+}
+
+.independent-activity-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  min-width: 0;
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.independent-activity-failed,
+.independent-activity-unconfirmed {
+  padding: 2px 6px;
+  border: var(--hairline) solid currentColor;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.independent-activity-failed { color: var(--danger); }
+.independent-activity-unconfirmed,
+.tool-step-group-unconfirmed { color: var(--warning); }
+
+.independent-conversation-activity .independent-activity-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.independent-activity-content {
+  margin-top: 6px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .independent-conversation-activity .independent-activity-trigger {
+    grid-template-columns: auto minmax(0, 1fr);
+    min-height: 44px !important;
+  }
+  .independent-activity-evidence { grid-column: 2; }
+  .independent-conversation-activity .process-thinking-toggle { min-height: 44px; }
+  .chat-window .tool-step-group-trigger {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+  .chat-window .tool-step-group-meta {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    padding-inline-start: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .independent-activity-chevron { transition: none; }
+}
+
 /* A run of tool-only steps folded into one row (components/ToolStepGroup.tsx).
    Same size and radius as a tool card, in neutral colours, so it reads as
    "several of those" rather than one more call. */
@@ -17420,4 +17516,74 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .agent-teams-view .agent-teams-overview .agent-teams-board-stats {
     grid-template-columns: repeat(auto-fit, minmax(60px,1fr));
   }
+}
+
+/* Read-only execution evidence, scoped to the conversation-linked workbench. */
+.agent-teams-view .agent-teams-execution-evidence {
+  min-width: 0;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  padding: 10px 12px;
+}
+.agent-teams-view .agent-teams-execution-evidence > summary,
+.agent-teams-view .agent-teams-evidence-ids > summary {
+  color: var(--text-muted);
+  cursor: pointer;
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-small);
+}
+.agent-teams-view .agent-teams-execution-evidence summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.agent-teams-view .agent-teams-evidence-content,
+.agent-teams-view .agent-teams-evidence-list {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-small);
+}
+.agent-teams-view .agent-teams-evidence-note {
+  color: var(--text-muted);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agent-teams-view .agent-teams-evidence-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-teams-view .agent-teams-evidence-controls > span {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.agent-teams-view .agent-teams-evidence-row {
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  min-width: 0;
+}
+.agent-teams-view .agent-teams-evidence-row h4 {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-small);
+}
+.agent-teams-view .agent-teams-evidence-row dl {
+  margin: 0 0 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(116px,1fr));
+  gap: 6px 10px;
+}
+.agent-teams-view .agent-teams-evidence-row dl > div { min-width: 0; }
+.agent-teams-view .agent-teams-evidence-row dt { color: var(--text-muted); }
+.agent-teams-view .agent-teams-evidence-row dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.agent-teams-view .agent-teams-evidence-ids dl { margin-top: 8px; }
+@media (max-width:640px) {
+  .agent-teams-view .agent-teams-evidence-row dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }

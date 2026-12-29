@@ -13,15 +13,15 @@ import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantB
 import { buildComposerHistory } from "@/lib/composer-history";
 import { appendPromptHistory } from "@/lib/prompt-history-api";
 import { usePromptHistory } from "@/hooks/usePromptHistory";
-import { formatToolSummary, summarizeToolCalls, type ToolSummaryInput, type ToolSummarySegment } from "@/lib/tool-groups";
+import { summarizeToolCalls, type ToolSummaryInput } from "@/lib/tool-groups";
+import { ProcessDetailsGroup } from "./ProcessDetailsGroup";
 import { ConversationFind } from "./ConversationFind";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
-import { formatTurnDuration, getTurnDurationMs } from "@/lib/turn-duration";
+import { getTurnDurationMs } from "@/lib/turn-duration";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
 import { MessageView } from "./MessageView";
 import { ToolStepGroup } from "./ToolStepGroup";
-import { useProcessThinking } from "@/hooks/useProcessThinking";
-import { groupToolSteps, stepKind, summarizeToolSteps } from "@/lib/tool-step-groups";
+import { groupToolSteps, stepKind, summarizeToolSteps, summarizeToolReceipts } from "@/lib/tool-step-groups";
 import { useReportDesktopReady } from "./desktop";
 import { MarkdownBody } from "./MarkdownBody";
 import { ChatInput, getUserMessageDraftImages, getUserMessageText, type ChatInputHandle } from "./ChatInput";
@@ -254,82 +254,6 @@ export function getTurnWrittenFiles(finalAssistant: AssistantMessage, turnMessag
   return files;
 }
 
-/** Shows or hides the thinking rows of every turn's working steps (`useProcessThinking`). */
-function ProcessThinkingToggle({ t }: { t: (key: string, params?: Record<string, string | number>) => string }) {
-  const { show, setShow } = useProcessThinking();
-  return (
-    <button
-      type="button"
-      className="process-thinking-toggle"
-      aria-pressed={show}
-      title={t("chat.processThinkingHint")}
-      onClick={() => setShow(!show)}
-    >
-      {show ? t("chat.hideProcessThinking") : t("chat.showProcessThinking")}
-    </button>
-  );
-}
-
-function ProcessDetailsGroup({ messageCount, toolCallCount, toolSegments, durationMs, defaultExpanded = false, reveal = false, children, t }: { messageCount: number; toolCallCount: number; toolSegments?: readonly ToolSummarySegment[]; durationMs?: number; defaultExpanded?: boolean; reveal?: boolean; children: ReactNode; t: (key: string, params?: Record<string, string | number>) => string }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  useLayoutEffect(() => {
-    if (reveal) setExpanded(true);
-  }, [reveal]);
-  // cc-haha's summary is a verb phrase ("读取 2 个文件、运行 1 条命令"), not a
-  // message/tool count. Fall back to the counts when nothing has a verb.
-  const toolSummary = formatToolSummary(toolSegments ?? [], t);
-  const parts = toolSummary
-    ? [toolSummary]
-    : [t("chat.processDetails"), `${messageCount} ${t(messageCount === 1 ? "chat.message" : "chat.messages")}`];
-  if (!toolSummary && toolCallCount > 0) parts.push(`${toolCallCount} ${t(toolCallCount === 1 ? "chat.toolCall" : "chat.toolCalls")}`);
-  if (durationMs !== undefined) parts.push(t("chat.turnDuration", { time: formatTurnDuration(durationMs) }));
-  // The visible title is the verb summary alone (cc-haha's shape); the accessible
-  // name keeps the group's identity first so screen readers — and the e2e suite —
-  // can still find "Process details" now that the counters no longer lead it.
-  const triggerLabel = toolSummary ? `${t("chat.processDetails")} · ${parts.join(" · ")}` : parts.join(" · ");
-
-  return (
-    <div className="process-details" style={{ marginBottom: 14 }}>
-      <div className="process-details-header">
-      <button
-        className="process-details-trigger"
-        type="button"
-        aria-expanded={expanded || reveal}
-        aria-label={triggerLabel}
-        onClick={() => setExpanded((v) => !v)}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          width: "auto",
-          minHeight: 24,
-          padding: "2px 0",
-          border: "none",
-          background: "transparent",
-          color: "var(--text-muted)",
-          cursor: "pointer",
-          fontSize: "var(--fs-caption)",
-          textAlign: "left",
-        }}
-        title={expanded ? t("chat.collapseProcess") : t("chat.expandProcess")}
-      >
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform var(--dur-base) var(--ease-native)" }}>
-          <polyline points="4 2.5 7.5 6 4 9.5" />
-        </svg>
-        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {parts.join(" · ")}
-        </span>
-      </button>
-      {(expanded || reveal) && <ProcessThinkingToggle t={t} />}
-      </div>
-      {(expanded || reveal) && (
-        <div style={{ marginTop: 8 }}>
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
 
 export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionRenamed, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, workspaceUnavailable, onRecheckWorkspace, chatInputRef, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsChange, onSessionStatsPanelOpen, teamStrip, onOpenSettings, onOpenModelsConfig, onContextUsageChange, onOpenFile, onOpenSession, panel = false, onSideSession, onSelectProject, projectOptions, onProjectChange, onProjectFilesImported, quoteSelectionEnabled = true, conversationNavigatorEnabled = true, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio }: Props) {
   const { t } = useI18n();
@@ -1853,7 +1777,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
 
                 const processItems: Array<{ idx: number; message: AgentMessage; node: () => ReactNode }> = [];
                 let processToolCount = 0;
-                const processToolCalls: ToolSummaryInput[] = [];
+                const processToolCalls: Array<ToolSummaryInput & { toolCallId: string }> = [];
                 let processRefIdx: number | undefined;
                 let revealProcess = false;
 
@@ -1871,7 +1795,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   processRefIdx ??= visibleRefIndexByMessage.get(processIdx);
                   processToolCount += countToolCallBlocks(blocks);
                   for (const block of blocks) {
-                    if (block.type === "toolCall") processToolCalls.push({ toolName: block.toolName, input: block.input });
+                    if (block.type === "toolCall") processToolCalls.push({ toolName: block.toolName, input: block.input, toolCallId: block.toolCallId });
                   }
                   revealProcess ||= Boolean(pendingSearchScroll && entryIds[processIdx] === pendingSearchScroll.entryId && (!searchBlock || blocks.includes(searchBlock)));
                   processItems.push({ idx: processIdx, message, node: () => renderMessage(processIdx, {
@@ -1895,7 +1819,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                           would otherwise stay open once its answer shows up, e.g. when
                           switching between an answered and an unanswered leaf of the same
                           turn. Manual toggles survive every other re-render. */}
-                      <ProcessDetailsGroup key={finalAnswerMessage ? "answered" : "unanswered"} messageCount={processItems.length} toolCallCount={processToolCount} toolSegments={summarizeToolCalls(processToolCalls)} durationMs={turnDurationMs} defaultExpanded={!finalAnswerMessage} reveal={revealProcess} t={t}>
+                      <ProcessDetailsGroup key={finalAnswerMessage ? "answered" : "unanswered"} messageCount={processItems.length} toolCallCount={processToolCount} toolSegments={summarizeToolCalls(processToolCalls)} evidence={summarizeToolReceipts(processToolCalls, toolResultsMap)} durationMs={turnDurationMs} defaultExpanded={!finalAnswerMessage} reveal={revealProcess} t={t}>
                         {processViews}
                       </ProcessDetailsGroup>
                     </div>,

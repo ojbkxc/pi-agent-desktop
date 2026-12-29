@@ -2845,6 +2845,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "team-domain",
  "webview2-com",
  "window-vibrancy",
  "windows-core 0.62.2",
@@ -4386,6 +4387,14 @@ dependencies = [
  "thiserror 2.0.19",
  "windows 0.61.3",
  "windows-version",
+]
+
+[[package]]
+name = "team-domain"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

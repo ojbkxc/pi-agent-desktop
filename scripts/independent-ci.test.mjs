@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { load } from "js-yaml";
+
+const workflow = (name) => {
+  const text = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
+  return { text, config: load(text) };
+};
+const refGuard = "github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')";
+const commandList = (job) => job.steps.flatMap((step) => step.run ? [step.run] : []);
+
+test("independent workflows have read-only permissions and branch-scoped triggers, including manual runs", () => {
+  for (const name of ["independent-checks", "independent-domain"]) {
+    const { text, config } = workflow(name);
+    assert.deepEqual(config.on.push.branches, ["independent-dev"]);
+    assert.deepEqual(config.on.pull_request.branches, ["independent-dev"]);
+    assert.deepEqual(Object.keys(config.on).sort(), ["pull_request", "push", "workflow_dispatch"]);
+    assert.deepEqual(config.permissions, { contents: "read" });
+    assert.doesNotMatch(text, /secrets\.|(?:contents|actions|packages|id-token):\s*write|gh\s+release|tauri-action|\bgh\s+workflow\s+run/);
+    for (const job of Object.values(config.jobs)) {
+      assert.equal(job.if, refGuard);
+      assert.equal(job.permissions, undefined, "no elevated per-job permission");
+      const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+      assert.equal(checkout.with["persist-credentials"], false);
+    }
+  }
+});
+
+test("independent checks run full npm and browser E2E gates with the independent Next output", () => {
+  const { config } = workflow("independent-checks");
+  assert.deepEqual(commandList(config.jobs.checks), ["npm ci", "npx tsc --noEmit", "npm run lint", "npm test"]);
+  const e2e = config.jobs.e2e;
+  assert.equal(e2e.env.PI_AGENT_INDEPENDENT_DEV, "1");
+  assert.equal(e2e.env.PI_WEB_TELEMETRY, "0");
+  assert.equal(e2e.env.PI_WEB_DISABLE_TUNNEL, "1");
+  assert.ok(commandList(e2e).includes("npm run build"));
+  assert.ok(commandList(e2e).includes("npx playwright install --with-deps chromium"));
+  assert.equal(e2e.steps.find((step) => step.run === "npm run test:e2e").env.E2E_SERVER_MODE, "start");
+});
+
+test("Rust domain fetches the exact lockfile and tests default and wire on MSRV and stable", () => {
+  const { config } = workflow("independent-domain");
+  const domain = config.jobs.domain;
+  assert.deepEqual(domain.strategy.matrix.toolchain, ["1.85.0", "stable"]);
+  assert.equal(domain.steps.find((step) => step.uses?.startsWith("dtolnay/rust-toolchain@")).with.components, "rustfmt");
+  assert.deepEqual(commandList(domain), [
+    "cargo fmt --manifest-path src-tauri/crates/team-domain/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked",
+    "cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --offline --locked",
+    "cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --features wire --offline --locked",
+  ]);
+});
+
+test("native CI checks the real independent overlay and no-default-features without packaging", () => {
+  const { config } = workflow("independent-checks");
+  const native = config.jobs["native-dev"];
+  const commands = commandList(native).join("\n");
+  assert.match(commands, /JSON\.stringify\(require\("\.\/src-tauri\/tauri\.independent\.dev\.conf\.json"\)\)/);
+  assert.match(commands, /export PI_AGENT_INDEPENDENT_DEV=1/);
+  for (const key of ["PI_INDEPENDENT_DATA_ROOT", "PI_AGENT_HOME", "PI_CODING_AGENT_DIR", "PI_TEAM_DIR", "CARGO_TARGET_DIR"]) {
+    assert.match(commands, new RegExp(`export ${key}=`));
+  }
+  assert.match(commands, /cargo check --manifest-path src-tauri\/Cargo\.toml --no-default-features --locked/);
+  assert.match(commands, /unset TAURI_SIGNING_PRIVATE_KEY/);
+  assert.doesNotMatch(commands, /\bcargo build\b|\btauri build\b|npm run desktop:build/);
+  assert.match(commands, /Independent packaging is blocked/);
+});

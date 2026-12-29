@@ -50,7 +50,7 @@ export function ToolStepGroup({ summary, running = false, reveal = false, regist
         <span className="tool-step-group-preview">{preview}</span>
         <span className="tool-step-group-meta">
           {summary.failed > 0 && <span className="tool-step-group-failed">{t("chat.toolStepsFailed", { count: summary.failed })}</span>}
-          {running && summary.pending > 0 && <span className="tool-step-group-running">{t("chat.toolStepsRunning")}</span>}
+          {summary.pending > 0 && <span className={running ? "tool-step-group-running" : "tool-step-group-unconfirmed"}>{t(running ? "chat.activityAwaitingTools" : "chat.activityUnconfirmedTools", { count: summary.pending })}</span>}
           <span>{t("chat.toolStepCalls", { count: summary.calls })}</span>
           {summary.seconds !== null && <span>{formatStepSeconds(summary.seconds)}</span>}
         </span>

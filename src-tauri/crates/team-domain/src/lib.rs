@@ -545,3 +545,7 @@ impl Team {
         Ok(())
     }
 }
+
+/// Read-only JSON v1 contract. Not a mutation/command decoder.
+#[cfg(feature = "wire")]
+pub mod wire;
