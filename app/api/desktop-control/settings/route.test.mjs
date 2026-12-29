@@ -56,10 +56,18 @@ async function resetSettings(contents) {
 
 test("GET defaults to off / sensitive with no-store", async () => {
   await resetSettings();
-  const response = await GET();
+  const response = await GET(request({ method: "GET", contentType: null }));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await response.json(), { enabled: false, approvalMode: "sensitive" });
+
+  const untrusted = await GET(request({
+    method: "GET",
+    contentType: null,
+    headers: { Host: "evil.example", Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" },
+  }));
+  assert.equal(untrusted.status, 403);
+  assert.deepEqual(await untrusted.json(), { error: "Untrusted API request" });
 });
 
 test("PUT writes the desktopControl key, echoes the effective value, GET reads it back", async () => {
@@ -78,7 +86,7 @@ test("PUT writes the desktopControl key, echoes the effective value, GET reads i
   stored = JSON.parse(readFileSync(settingsPath, "utf8"));
   assert.deepEqual(stored.desktopControl, { enabled: true, approvalMode: "all" });
 
-  assert.deepEqual(await (await GET()).json(), { enabled: true, approvalMode: "all" });
+  assert.deepEqual(await (await GET(request({ method: "GET", contentType: null }))).json(), { enabled: true, approvalMode: "all" });
 
   response = await PUT(putRequest({ enabled: false, approvalMode: "sensitive" }));
   assert.deepEqual(await response.json(), { enabled: false, approvalMode: "sensitive" });
@@ -104,7 +112,7 @@ test("PUT refuses untrusted origins, relayed/remote requests, and non-JSON bodie
   assert.equal(response.status, 415);
   assert.deepEqual(await response.json(), { error: "Content-Type must be application/json" });
 
-  assert.deepEqual(await (await GET()).json(), { enabled: false, approvalMode: "sensitive" });
+  assert.deepEqual(await (await GET(request({ method: "GET", contentType: null }))).json(), { enabled: false, approvalMode: "sensitive" });
 });
 
 test("PUT rejects malformed JSON, non-object bodies and invalid fields with 400", async () => {
@@ -136,7 +144,7 @@ test("PUT rejects malformed JSON, non-object bodies and invalid fields with 400"
   await refuses({ approvalMode: null }, /approvalMode must be one of/);
   await refuses({ enabled: true, unknown: 1 }, /may only contain enabled and approvalMode/);
 
-  assert.deepEqual(await (await GET()).json(), { enabled: false, approvalMode: "sensitive" });
+  assert.deepEqual(await (await GET(request({ method: "GET", contentType: null }))).json(), { enabled: false, approvalMode: "sensitive" });
 });
 
 test("PUT refuses an oversized body with 413", async () => {
@@ -149,7 +157,7 @@ test("PUT refuses an oversized body with 413", async () => {
 test("a corrupt settings file reads as the defaults and a PUT answers JSON 500, not a crash", async () => {
   await resetSettings("{not json");
 
-  let response = await GET();
+  let response = await GET(request({ method: "GET", contentType: null }));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { enabled: false, approvalMode: "sensitive" });
 
@@ -160,6 +168,6 @@ test("a corrupt settings file reads as the defaults and a PUT answers JSON 500, 
   assert.ok(payload.error.length > 0);
 
   // The server still answers after the failed write.
-  assert.equal((await GET()).status, 200);
+  assert.equal((await GET(request({ method: "GET", contentType: null }))).status, 200);
   await resetSettings();
 });

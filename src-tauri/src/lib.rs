@@ -338,10 +338,17 @@ fn is_launchable_path(path: &Path) -> bool {
     by_extension
 }
 
+fn is_launchable_path_or_target(path: &Path) -> bool {
+    is_launchable_path(path)
+        || fs::canonicalize(path)
+            .map(|real| is_launchable_path(&real))
+            .unwrap_or(false)
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let path = Path::new(&path);
-    if is_launchable_path(path) {
+    if is_launchable_path_or_target(path) {
         return Err(format!(
             "Not opening a program with the default app: {}. Reveal it in the file manager instead.",
             path.display()
@@ -1178,6 +1185,19 @@ mod launch_guard_tests {
         std::fs::write(&document, "%PDF-1.4\n").unwrap();
         std::fs::set_permissions(&document, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(!is_launchable_path(&document));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_to_launchable_target_is_blocked() {
+        let dir = std::env::temp_dir().join(format!("pi-launch-symlink-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("evil.desktop");
+        std::fs::write(&target, "[Desktop Entry]\n").unwrap();
+        let link = dir.join("harmless.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::is_launchable_path_or_target(&link));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -105,6 +105,14 @@ export interface DesktopApprovalContextLike {
   ui?: ConfirmUi;
 }
 
+export interface DesktopControlLock {
+  busy: boolean;
+}
+
+const DEFAULT_DESKTOP_LOCK: DesktopControlLock = { busy: false };
+
+export const MAX_RETARGET_ATTEMPTS = 5;
+
 export interface DesktopControlExtensionOptions {
   /** Re-read on every tool execution; defaults to `readDesktopControlSettings`. */
   readSettings?: () => DesktopControlSettings;
@@ -116,6 +124,8 @@ export interface DesktopControlExtensionOptions {
   platform?: string;
   /** Approval timeout in ms; tests shorten it. */
   confirmTimeoutMs?: number;
+  /** Shared concurrency lock across sessions; defaults to the process-wide lock. */
+  lock?: DesktopControlLock;
   /** Timing overrides forwarded to `bindTarget`/`ready` (tests). */
   bindOptions?: Pick<BindTargetOptions, "patience" | "interval" | "now" | "delay">;
   /** Overrides forwarded to `createRunner` (tests). */
@@ -273,6 +283,8 @@ async function approveWithUi(
         signal: controller.signal,
       }),
     );
+    // Guard against late rejections after a timeout or abort wins the race.
+    void confirmPromise.catch(() => {});
   } catch {
     signal?.removeEventListener("abort", onAbort);
     return { approved: false, reason: DESKTOP_APPROVAL_FAILED_MESSAGE };
@@ -415,9 +427,9 @@ export function createDesktopControlExtension(
     (() => createPlatformInputDriver(options.platform ? { platform: options.platform as NodeJS.Platform } : {}));
   const platform = options.platform ?? process.platform;
   const confirmTimeoutMs = options.confirmTimeoutMs ?? DESKTOP_CONFIRM_TIMEOUT_MS;
+  const lock = options.lock ?? DEFAULT_DESKTOP_LOCK;
 
   return (pi: ExtensionAPI) => {
-    let busy = false;
     let screenInstance: ScreenDriver | undefined;
     let driverInstance: InputDriver | undefined;
     let runnerInstance: Runner | undefined;
@@ -464,8 +476,8 @@ export function createDesktopControlExtension(
       const settings = readEffectiveSettings();
       if (!settings.enabled) return toolError(DESKTOP_DISABLED_MESSAGE);
       if (signal?.aborted) return toolError(DESKTOP_CANCELLED_MESSAGE);
-      if (busy) return toolError(DESKTOP_PENDING_MESSAGE);
-      busy = true;
+      if (lock.busy) return toolError(DESKTOP_PENDING_MESSAGE);
+      lock.busy = true;
       try {
         const region = validateRegionParam(params.region);
         const screen = getScreen();
@@ -507,7 +519,7 @@ export function createDesktopControlExtension(
         if (isAbortLike(error, signal)) return toolError(DESKTOP_CANCELLED_MESSAGE);
         return toolError(errorMessage(error));
       } finally {
-        busy = false;
+        lock.busy = false;
       }
     }
 
@@ -516,16 +528,19 @@ export function createDesktopControlExtension(
       ctx: ExtensionContext,
       signal: AbortSignal | undefined,
     ): Promise<ToolTextResult> {
-      const settings = readEffectiveSettings();
-      if (!settings.enabled) return toolError(DESKTOP_DISABLED_MESSAGE);
+      const initialSettings = readEffectiveSettings();
+      if (!initialSettings.enabled) return toolError(DESKTOP_DISABLED_MESSAGE);
       if (signal?.aborted) return toolError(DESKTOP_CANCELLED_MESSAGE);
-      if (busy) return toolError(DESKTOP_PENDING_MESSAGE);
-      busy = true;
+      if (lock.busy) return toolError(DESKTOP_PENDING_MESSAGE);
+      lock.busy = true;
       try {
         // Whole-batch validation before any target capture/prompt/input.
         let rest = supported([rawStep]);
+        let retargetAttempts = 0;
         for (;;) {
           if (signal?.aborted) return toolError(DESKTOP_CANCELLED_MESSAGE);
+          const settings = readEffectiveSettings();
+          if (!settings.enabled) return toolError(DESKTOP_DISABLED_MESSAGE);
           const screen = getScreen();
           const review = rest.some((step) => stepNeedsApproval(step, settings.approvalMode, platform));
           const target = await bindTarget(rest, screen, {
@@ -539,8 +554,15 @@ export function createDesktopControlExtension(
             if (!approval.approved) return toolError(approval.reason);
           }
           if (signal?.aborted) return toolError(DESKTOP_CANCELLED_MESSAGE);
+          const latest = readEffectiveSettings();
+          if (!latest.enabled) return toolError(DESKTOP_DISABLED_MESSAGE);
+          if (!review && latest.approvalMode === "all") {
+            continue;
+          }
           try {
-            await target.ready(options.bindOptions);
+            // Only wait for focus/occlusion restoration after an approval prompt
+            // actually took focus; unreviewed safe keys never left the target.
+            if (review) await target.ready(options.bindOptions);
             // The input driver is only created once the action is approved.
             await getRunner().act(target.steps, {
               signal,
@@ -553,6 +575,10 @@ export function createDesktopControlExtension(
             if (retarget && !signal?.aborted) {
               const index = target.steps.indexOf(retarget);
               if (index >= 0) {
+                retargetAttempts += 1;
+                if (retargetAttempts > MAX_RETARGET_ATTEMPTS) {
+                  return toolError("Paused · The target kept changing. Stop and check the screen before trying again.");
+                }
                 // Re-bind and re-approve only the remaining steps; never replay completed clicks.
                 rest = target.steps.slice(index);
                 continue;
@@ -565,7 +591,7 @@ export function createDesktopControlExtension(
         if (isAbortLike(error, signal)) return toolError(DESKTOP_CANCELLED_MESSAGE);
         return toolError(errorMessage(error));
       } finally {
-        busy = false;
+        lock.busy = false;
       }
     }
 

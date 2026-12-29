@@ -45,11 +45,27 @@ fn dir_size(path: &Path) -> u64 {
 /// webview still has open on Windows) are skipped rather than reported: the
 /// next launch clears what is left, and a partial clear is still a clear.
 fn remove_counting(path: &Path) -> u64 {
-    let size = dir_size(path);
-    if fs::remove_dir_all(path).is_ok() {
-        size
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_dir() {
+        let size = dir_size(path);
+        if fs::remove_dir_all(path).is_ok() {
+            size
+        } else {
+            size.saturating_sub(dir_size(path))
+        }
     } else {
-        size.saturating_sub(dir_size(path))
+        let size = if meta.file_type().is_file() {
+            meta.len()
+        } else {
+            0
+        };
+        if fs::remove_file(path).is_ok() {
+            size
+        } else {
+            0
+        }
     }
 }
 
@@ -180,7 +196,11 @@ fn write_ui_prefs(app: &AppHandle, prefs: &serde_json::Value) -> Result<(), Stri
     // target on Windows too, via MOVEFILE_REPLACE_EXISTING.)
     let tmp = path.with_extension(format!("json.{}.tmp", random_suffix()));
     fs::write(&tmp, raw).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, &path).map_err(|error| error.to_string())
+    if let Err(error) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 /// The build's version (from Cargo.toml), known at compile time.
@@ -212,7 +232,10 @@ pub fn write_last_version(app: &AppHandle) {
         }
         let raw = serde_json::json!({ "version": APP_VERSION });
         if let Ok(body) = serde_json::to_string_pretty(&raw) {
-            let _ = fs::write(path, body);
+            let tmp = path.with_extension(format!("json.{}.tmp", random_suffix()));
+            if fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 }
@@ -420,4 +443,32 @@ pub fn same_origin(candidate: &Url, app_url: &Url) -> bool {
     candidate.scheme() == app_url.scheme()
         && candidate.host_str() == app_url.host_str()
         && candidate.port_or_known_default() == app_url.port_or_known_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remove_counting;
+    use std::fs;
+
+    #[test]
+    fn remove_counting_handles_files_directories_and_missing_paths() {
+        let root = std::env::temp_dir().join(format!("pi-native-prefs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let file = root.join("cache.bin");
+        fs::write(&file, vec![0_u8; 17]).unwrap();
+        assert_eq!(remove_counting(&file), 17);
+        assert!(!file.exists());
+
+        let nested = root.join("dir");
+        fs::create_dir_all(nested.join("sub")).unwrap();
+        fs::write(nested.join("a.bin"), vec![1_u8; 10]).unwrap();
+        fs::write(nested.join("sub/b.bin"), vec![2_u8; 25]).unwrap();
+        assert_eq!(remove_counting(&nested), 35);
+        assert!(!nested.exists());
+
+        assert_eq!(remove_counting(&root.join("missing")), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

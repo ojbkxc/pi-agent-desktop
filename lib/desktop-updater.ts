@@ -33,18 +33,32 @@ export function isTauriDesktop(): boolean {
  */
 async function updaterProxy(): Promise<string | undefined> {
   try {
-    const response = await fetch("/api/network-proxy", { cache: "no-store" });
+    const response = await fetch("/api/network-proxy", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(3_000),
+    });
     if (!response.ok) return undefined;
-    const data = await response.json() as { effective?: { url?: unknown } };
-    const url = data.effective?.url;
+    const data = await response.json() as {
+      activeProxy?: unknown;
+      effective?: { url?: unknown };
+    };
+    const url = typeof data.activeProxy === "string" && data.activeProxy
+      ? data.activeProxy
+      : data.effective?.url;
     return typeof url === "string" && url ? url : undefined;
   } catch {
     return undefined;
   }
 }
 
+export interface InstallDesktopReleaseOptions {
+  /** Timeout for the updater metadata check in ms (defaults to 30_000). */
+  checkTimeoutMs?: number;
+}
+
 export async function installLatestDesktopRelease(
   onProgress: (progress: DesktopUpgradeProgress) => void,
+  options: InstallDesktopReleaseOptions = {},
 ): Promise<DesktopUpgradeResult> {
   if (!isTauriDesktop()) {
     throw new Error("Automatic installation is only available in the packaged desktop app.");
@@ -56,7 +70,10 @@ export async function installLatestDesktopRelease(
     import("@tauri-apps/plugin-process"),
   ]);
   const proxy = await updaterProxy();
-  const update = await check({ timeout: 30_000, ...(proxy ? { proxy } : {}) });
+  const update = await check({
+    timeout: options.checkTimeoutMs ?? 30_000,
+    ...(proxy ? { proxy } : {}),
+  });
   if (!update) return { installed: false };
 
   const versionInfo = {

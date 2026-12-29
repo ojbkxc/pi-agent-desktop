@@ -132,8 +132,8 @@ function unpublishedRelease(project: AppUpdateProject): AppComponentReleaseInfo 
 }
 
 const HIGHLIGHT_SECTIONS = {
-  en: ["New", "Improved"],
-  zh: ["新增", "改进"],
+  en: ["New", "Improved", "What's Changed", "Changes"],
+  zh: ["新增", "改进", "更新内容"],
 } as const;
 const MAX_HIGHLIGHTS = 8;
 const MAX_HIGHLIGHT_LENGTH = 40;

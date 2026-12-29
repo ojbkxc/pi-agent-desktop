@@ -228,7 +228,7 @@ export function linuxInput(exec: Exec, env: NodeJS.ProcessEnv = process.env): In
         // Stop can land between key down and key up. Only release keys in this
         // shortcut, in reverse order, without the cancelled signal.
         if (signal?.aborted) {
-          await exec("xdotool", ["keyup", key, ...mods.reverse()]);
+          await exec("xdotool", ["keyup", key, ...[...mods].reverse()]).catch(() => {});
         }
         throw error;
       }

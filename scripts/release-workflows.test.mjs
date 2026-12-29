@@ -83,6 +83,17 @@ test("the lockfile is never left with an unrunnable git+ssh dependency", async (
   assert.match(componentUpdates, /node scripts\/normalize-lock-git-urls\.mjs/);
 });
 
+test("the lockfile does not pin third-party npmmirror tarball URLs", async () => {
+  // npm 12 defaults allow-remote=none and replace-registry-host=npmjs, so
+  // registry.npmmirror.com entries fail `npm ci` with EALLOWREMOTE.
+  const lock = await readText(join(root, "package-lock.json"), "utf8");
+  assert.doesNotMatch(
+    lock,
+    /https:\/\/registry\.npmmirror\.com\//,
+    "package-lock.json pins registry.npmmirror.com URLs; rewrite them to https://registry.npmjs.org/",
+  );
+});
+
 test("normalizeLockGitUrls rewrites only the git+ssh GitHub form", async () => {
   const { normalizeLockGitUrls } = await import("./normalize-lock-git-urls.mjs");
   const input = [

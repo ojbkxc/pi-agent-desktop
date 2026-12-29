@@ -168,6 +168,7 @@ jobs:
 
             - **新增核心桌面控制**（移植自 Opensky）：`desktop_screenshot` 屏幕截图，以及 `desktop_click` / `desktop_move` / `desktop_scroll` / `desktop_type` / `desktop_key` 鼠标键盘控制；默认关闭，在 设置 › 桌面控制 开启，敏感操作需用户确认。
             - **新增启动强制更新检查**：桌面端启动时检查签名更新，发现新版本会自动下载、安装并重启，检查失败时不影响正常启动。
+            - **v0.9.4 稳定性与安全优化**：修复桌面控制跨会话 Koffi 结构体重复注册、macOS 空事件防护、安全键免阻塞、跨会话并发锁、审批期间禁用复检与 `GET /api/desktop-control/settings` 来源校验；修复更新器代理字段读取（`activeProxy`）、缓存更新提示、发行说明高亮解析及 `StartupUpdateGate` StrictMode/窗口拖拽/首屏显示体验；加固技能市场路径校验、实际下载字节上限与跨 owner 安装锁；加固桌面端 `open_path` 软链接目标校验与偏好文件原子写入；移除 `package-lock.json` 中的 `npmmirror` 依赖地址。
             - 吸收上游 abcwyc/pi-agent-desktop 0.9.4（197 个提交）：pi SDK 1.5.2 → 1.10.0（codemode、命令传输、会话目录适配）。
             - 新增**底部终端 dock**：聊天区下方的终端面板，入口在顶栏与标签菜单。
             - 新增**遥测与隐私设置**（设置页新增分节，可随时关闭）。

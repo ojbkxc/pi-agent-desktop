@@ -96,7 +96,7 @@ export function DesktopControlSettings() {
           />
         </div>
 
-        <div className="settings-option">
+        <div className={`settings-option${settings.enabled ? "" : " is-disabled"}`}>
           <span className="settings-option-text">
             <span className="settings-option-title">{t("settings.desktopControlApproval")}</span>
             <span id={approvalHintId} className="settings-option-hint">{approvalHint}</span>
@@ -110,7 +110,7 @@ export function DesktopControlSettings() {
               approvalMode: isApprovalMode(next) ? next : DEFAULT_APPROVAL_MODE,
             })}
             options={approvalOptions}
-            disabled={saving}
+            disabled={saving || !settings.enabled}
           />
         </div>
 

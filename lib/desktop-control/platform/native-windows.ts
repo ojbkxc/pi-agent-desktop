@@ -8,7 +8,7 @@
 
 import type { MouseButton, Point, Rect } from "../actions";
 import { windowsTyping } from "../input-guard";
-import { type KoffiLike, loadKoffi } from "./ffi";
+import { defineStruct, type KoffiLike, loadKoffi } from "./ffi";
 
 export interface WindowsScreenNative {
   bounds(): Rect;
@@ -30,9 +30,11 @@ export interface WindowsInputNative {
 function handleString(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "bigint" || typeof value === "number" || typeof value === "string") {
-    return value ? String(value) : null;
+    if (!value || value === "0") return null;
+    return String(value);
   }
-  return String(value);
+  const str = String(value);
+  return !str || str === "0" ? null : str;
 }
 
 export function createUser32Screen(ffi: KoffiLike = loadKoffi()): WindowsScreenNative {
@@ -40,7 +42,7 @@ export function createUser32Screen(ffi: KoffiLike = loadKoffi()): WindowsScreenN
   const aware = lib.func("int SetProcessDpiAwarenessContext(intptr_t)");
   const metric = lib.func("int GetSystemMetrics(int)");
   // Declaring the struct registers it for GetCursorPos's out parameter.
-  ffi.struct("SkyCapturePOINT", { x: "int32_t", y: "int32_t" });
+  defineStruct(ffi, "SkyCapturePOINT", { x: "int32_t", y: "int32_t" });
   const where = lib.func("int GetCursorPos(_Out_ SkyCapturePOINT *)");
   const foreground = lib.func("uintptr_t GetForegroundWindow()");
   // If awareness was already fixed by a manifest the call fails harmlessly and

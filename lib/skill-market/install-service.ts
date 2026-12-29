@@ -114,10 +114,11 @@ export function isSafeRelativePath(filePath: string): boolean {
   if (!filePath || filePath.length > 512) return false;
   if (filePath.includes("\0")) return false;
   if (isAbsolute(filePath)) return false;
+  const segments = filePath.split(/[\\/]/);
+  if (segments.some((segment) => segment === "" || segment === "..")) return false;
   // 统一成平台分隔符后再判定，`a/../../b` 与 `a\\..\\..\\b` 都一样拒。
   const normalized = normalize(filePath.split("/").join(sep));
-  if (normalized === ".." || normalized.startsWith(`..${sep}`)) return false;
-  if (filePath.split(/[\\/]/).includes("..")) return false;
+  if (normalized === "." || normalized === ".." || normalized.startsWith(`..${sep}`)) return false;
   return true;
 }
 
@@ -191,8 +192,17 @@ async function performInstall(source: MarketSource, slug: string, owner: string 
   const tmpDir = join(tmpRoot, "skill");
   try {
     await mkdir(tmpDir, { recursive: true });
+    let actualTotalSize = 0;
     for (const file of files) {
       const downloaded = await provider.fetchFile(slug, file.path, owner ?? detail.owner);
+      const actualSize = Buffer.byteLength(downloaded.content, "utf-8");
+      if (actualSize > MARKET_LIMITS.maxFileSize) {
+        throw new MarketUpstreamError(source, "notInstallable", `文件 ${file.path} 实际大小 ${actualSize} 字节超过单文件上限`);
+      }
+      actualTotalSize += actualSize;
+      if (actualTotalSize > MARKET_LIMITS.maxTotalSize) {
+        throw new MarketUpstreamError(source, "notInstallable", `整包实际大小超过上限 ${MARKET_LIMITS.maxTotalSize}`);
+      }
       if (file.sha256) {
         const actual = sha256Hex(downloaded.content);
         if (actual !== file.sha256) {
@@ -245,7 +255,7 @@ async function performInstall(source: MarketSource, slug: string, owner: string 
   }
 }
 
-/** 安装一个市场技能。同一个 slug + owner 同时只允许一次安装。 */
+/** 安装一个市场技能。同一个目录（source + slug）同时只允许一次安装。 */
 export async function installMarketSkill(
   source: MarketSource,
   slug: string,
@@ -255,8 +265,7 @@ export async function installMarketSkill(
     throw new MarketUpstreamError(source, "notInstallable", `非法 slug：${slug}`);
   }
   const key = `${source}:${slug}:${owner ?? ""}`;
-  const running = inFlight().get(key);
-  if (running) {
+  if (inFlight().has(key) || pendingInstallsForDirectory(source, slug).length > 0) {
     throw new MarketUpstreamError(source, "installInProgress", `${slug} 正在安装中`);
   }
   // 同一目录上的卸载在途时直接拒绝：否则 tmp 目录会换进正在被删的目录。

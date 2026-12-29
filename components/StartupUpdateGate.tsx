@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { APP_RELEASES_URL, PRODUCT_NAME } from "@/lib/branding";
 import { isTauriDesktop, installLatestDesktopRelease } from "@/lib/desktop-updater";
-import { openExternal, quitAppNative } from "@/lib/desktop-native";
+import { openExternal, quitAppNative, reportDesktopReadyNative } from "@/lib/desktop-native";
 import { runStartupUpdateAttempt, type StartupUpdateState } from "@/lib/startup-update";
 import { useI18n } from "@/hooks/useI18n";
+
+const STARTUP_CHECK_TIMEOUT_MS = 10_000;
 
 /**
  * Startup gate (modeled after hint's UpdateGate).
@@ -13,9 +15,9 @@ import { useI18n } from "@/hooks/useI18n";
  * In a packaged Tauri desktop build the app checks for an update before the
  * main UI mounts. If an update exists, the gate blocks the UI while it
  * downloads, installs and relaunches. A failed *check* (network, updater
- * unavailable) silently lets the app start; once a target version was found,
- * a download/install failure stays blocking with retry, release-page and quit
- * exits so the user is never locked out without a way forward.
+ * unavailable) lets the app start; once a target version was found, a
+ * download/install failure stays blocking with retry, release-page and quit
+ * exits so the user always has a clear way forward.
  */
 export function StartupUpdateGate({ children }: { children: ReactNode }) {
   // On the server / browser / e2e (no Tauri runtime) this is true immediately
@@ -35,7 +37,9 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
     setOpenError("");
     setState({ phase: "checking" });
     runStartupUpdateAttempt({
-      install: installLatestDesktopRelease,
+      install: (onProgress) => installLatestDesktopRelease(onProgress, {
+        checkTimeoutMs: STARTUP_CHECK_TIMEOUT_MS,
+      }),
       isCurrent: () => mountedRef.current && attempt === attemptRef.current,
       onState: (next) => {
         if (mountedRef.current && attempt === attemptRef.current) setState(next);
@@ -53,14 +57,19 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
         mountedRef.current = false;
       };
     }
-    // StrictMode runs setup -> cleanup -> setup; the ref makes the automatic
-    // startup check run exactly once while Retry still calls run() directly.
+    // Reveal the hidden desktop shell right away so the user sees live
+    // checking progress instead of waiting on the page-load fallback.
+    void reportDesktopReadyNative("startup-update-gate");
+    // Reset autoStartedRef and bump attemptRef on cleanup so React StrictMode's
+    // unmount + remount cycle discards the first attempt and starts a live one.
     if (!autoStartedRef.current) {
       autoStartedRef.current = true;
       run();
     }
     return () => {
       mountedRef.current = false;
+      autoStartedRef.current = false;
+      attemptRef.current += 1;
     };
   }, [ready, run]);
 
@@ -97,6 +106,7 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
   const currentVersion = progress?.currentVersion;
   const notes = typeof progress?.notes === "string" ? progress.notes.trim() : "";
   const downloading = state.phase === "updating" && progress?.phase === "downloading";
+  const installing = state.phase === "updating" && progress?.phase === "installing";
   const percent = downloading && progress?.totalBytes
     ? Math.min(100, Math.round(((progress.downloadedBytes ?? 0) / progress.totalBytes) * 100))
     : null;
@@ -113,54 +123,34 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 10000,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: 24,
-        background: "var(--bg)",
-        color: "var(--text)",
-      }}
     >
-      <div
-        className="startup-update-card"
-        style={{
-          width: "min(520px, 100%)",
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-          padding: "24px 24px 20px",
-          border: "var(--hairline) solid var(--border)",
-          borderRadius: "var(--radius-lg)",
-          background: "var(--bg-panel)",
-          boxShadow: "var(--shadow-dialog)",
-        }}
-      >
+      <div className="startup-update-drag-region" data-tauri-drag-region aria-hidden="true" />
+      <div className="startup-update-card">
         <div
-          className="startup-update-brand"
+          className={`startup-update-brand${state.phase === "error" ? " is-error" : ""}`}
           aria-hidden="true"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: 44,
-            height: 44,
-            borderRadius: "var(--radius-md)",
-            background: "var(--bg)",
-            color: "var(--accent)",
-          }}
         >
-          ↑
+          {state.phase === "checking" ? (
+            <span className="startup-update-spinner" />
+          ) : state.phase === "error" ? (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+          ) : (
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 19V5" />
+              <path d="m6 11 6-6 6 6" />
+            </svg>
+          )}
         </div>
-        <h1 style={{ margin: 0, fontSize: "var(--fs-title)", fontWeight: "var(--fw-bold)" }}>{title}</h1>
+        <h1 className="startup-update-title">{title}</h1>
         {targetVersion && (
-          <p className="startup-update-version" style={{ margin: 0, fontSize: "var(--fs-body)" }}>
+          <p className="startup-update-version">
             {t("startupUpdate.version", { version: targetVersion })}
             {currentVersion ? (
-              <span style={{ color: "var(--text-muted)" }}>
+              <span className="startup-update-current">
                 {" "}{t("startupUpdate.currentVersion", { current: currentVersion })}
               </span>
             ) : null}
@@ -169,59 +159,40 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
         {notes ? (
           <details className="startup-update-notes">
             <summary>{t("startupUpdate.notes")}</summary>
-            <div
-              className="startup-update-notes-body"
-              style={{
-                maxHeight: 180,
-                overflowY: "auto",
-                marginTop: 8,
-                whiteSpace: "pre-wrap",
-                color: "var(--text-muted)",
-                fontSize: "var(--fs-caption)",
-              }}
-            >
-              {notes}
-            </div>
+            <div className="startup-update-notes-body">{notes}</div>
           </details>
         ) : null}
         <p
-          className="startup-update-message"
+          className={`startup-update-message${state.phase === "error" ? " is-error" : ""}`}
           role={state.phase === "error" ? "alert" : undefined}
-          style={{ margin: 0, color: state.phase === "error" ? "var(--danger)" : "var(--text-muted)" }}
         >
           {state.phase === "checking"
             ? t("startupUpdate.checkingDetail")
             : state.phase === "error"
               ? state.message
-              : progress?.phase === "installing"
+              : installing
                 ? t("startupUpdate.installing")
                 : percent !== null
                   ? t("startupUpdate.downloadingPercent", { percent })
                   : t("startupUpdate.downloading")}
         </p>
-        {downloading && (
+        {(downloading || installing) && (
           <div
             className="startup-update-progress"
             role="progressbar"
-            aria-label={t("startupUpdate.downloading")}
+            aria-label={installing ? t("startupUpdate.installing") : t("startupUpdate.downloading")}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}
-            style={{ height: 6, overflow: "hidden", borderRadius: 999, background: "var(--bg)" }}
+            aria-valuenow={installing ? 100 : (percent ?? undefined)}
           >
             <span
-              style={{
-                display: "block",
-                width: percent === null ? "35%" : `${percent}%`,
-                height: "100%",
-                background: "var(--accent)",
-                transition: "width 150ms ease-out",
-              }}
+              className={`startup-update-progress-bar${!installing && percent === null ? " is-indeterminate" : ""}`}
+              style={installing ? { width: "100%" } : percent !== null ? { width: `${percent}%` } : undefined}
             />
           </div>
         )}
-        {state.phase === "updating" && progress?.phase === "installing" && (
-          <div className="startup-update-actions" style={{ display: "flex", justifyContent: "flex-end" }}>
+        {installing && (
+          <div className="startup-update-actions">
             <button
               className="native-button native-button-secondary"
               type="button"
@@ -232,7 +203,7 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
           </div>
         )}
         {state.phase === "error" && (
-          <div className="startup-update-actions" style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}>
+          <div className="startup-update-actions">
             <button className="native-button native-button-primary" type="button" onClick={run}>
               {t("common.retry")}
             </button>
@@ -254,19 +225,13 @@ export function StartupUpdateGate({ children }: { children: ReactNode }) {
           </div>
         )}
         {state.phase === "error" && (
-          <p style={{ margin: 0, color: "var(--text-dim)", fontSize: "var(--fs-caption)", lineHeight: 1.45 }}>
-            {t("startupUpdate.errorHint")}
-          </p>
+          <p className="startup-update-hint">{t("startupUpdate.errorHint")}</p>
         )}
         {openError && (
-          <p role="alert" style={{ margin: 0, color: "var(--danger)", fontSize: "var(--fs-caption)" }}>
-            {openError}
-          </p>
+          <p role="alert" className="startup-update-open-error">{openError}</p>
         )}
         {state.phase === "checking" && (
-          <p style={{ margin: 0, color: "var(--text-dim)", fontSize: "var(--fs-caption)" }}>
-            {t("startupUpdate.checkingHint")}
-          </p>
+          <p className="startup-update-hint">{t("startupUpdate.checkingHint")}</p>
         )}
       </div>
     </div>

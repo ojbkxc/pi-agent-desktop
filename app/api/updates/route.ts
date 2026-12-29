@@ -166,7 +166,6 @@ async function performUpdateCheck(forceRefresh = false): Promise<AppUpdatesRespo
     project,
     release: await getLatestAppRelease(project, { githubToken }),
   })));
-  const updates: AppUpdateInfo[] = [];
   const errors: NonNullable<AppUpdatesResponse["errors"]> = [];
   let stateChanged = false;
 
@@ -177,16 +176,6 @@ async function performUpdateCheck(forceRefresh = false): Promise<AppUpdatesRespo
       state.lastCheckedAt[project.id] = now;
       state.releases[project.id] = result.value.release;
       stateChanged = true;
-      const release = result.value.release;
-      if (release.updateAvailable && release.latestVersion && release.releaseUrl) {
-        updates.push({
-          project: release.project,
-          name: release.name,
-          currentVersion: release.currentVersion,
-          latestVersion: release.latestVersion,
-          releaseUrl: release.releaseUrl,
-        });
-      }
     } else {
       errors.push({
         project: project.id,
@@ -200,12 +189,25 @@ async function performUpdateCheck(forceRefresh = false): Promise<AppUpdatesRespo
     ? now + APP_UPDATE_RETRY_INTERVAL_MS
     : getNextAppUpdateCheckAt(state.lastCheckedAt, now);
 
+  const components = APP_UPDATE_PROJECTS.map((project) => (
+    state.releases[project.id] ?? getUnknownAppReleaseInfo(project)
+  ));
+  const updates: AppUpdateInfo[] = components.flatMap((release) => (
+    release.updateAvailable && release.latestVersion && release.releaseUrl
+      ? [{
+        project: release.project,
+        name: release.name,
+        currentVersion: release.currentVersion,
+        latestVersion: release.latestVersion,
+        releaseUrl: release.releaseUrl,
+      }]
+      : []
+  ));
+
   return {
     checkedAt: new Date(now).toISOString(),
     nextCheckAt: new Date(nextCheck).toISOString(),
-    components: APP_UPDATE_PROJECTS.map((project) => (
-      state.releases[project.id] ?? getUnknownAppReleaseInfo(project)
-    )),
+    components,
     updates,
     ...(errors.length > 0 && { errors }),
   };

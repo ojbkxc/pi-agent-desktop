@@ -16973,5 +16973,139 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 /* The file panel toggle follows: the first of the two does the pushing. */
 .terminal-toggle ~ .main-file-toggle { margin-left: 0; }
-/* Startup update gate: the arrow glyph inside its 44px brand tile. */
-.startup-update-brand { font-size: 20px; }
+/* Startup update gate */
+.startup-update-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+}
+.startup-update-drag-region {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 40px;
+}
+.startup-update-card {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px 24px 20px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-dialog);
+}
+.startup-update-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--accent);
+  font-size: 20px;
+}
+.startup-update-brand.is-error {
+  color: var(--danger);
+}
+.startup-update-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: startup-update-spin 0.8s linear infinite;
+}
+.startup-update-title {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-bold);
+}
+.startup-update-version {
+  margin: 0;
+  font-size: var(--fs-body);
+}
+.startup-update-current {
+  color: var(--text-muted);
+}
+.startup-update-notes-body {
+  max-height: 180px;
+  overflow-y: auto;
+  margin-top: 8px;
+  white-space: pre-wrap;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+.startup-update-message {
+  margin: 0;
+  color: var(--text-muted);
+}
+.startup-update-message.is-error {
+  color: var(--danger);
+}
+.startup-update-progress {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg);
+}
+.startup-update-progress-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 150ms ease-out;
+}
+.startup-update-progress-bar.is-indeterminate {
+  width: 35%;
+  animation: startup-update-indeterminate 1.4s ease-in-out infinite;
+}
+.startup-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.startup-update-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+}
+.startup-update-open-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-caption);
+}
+@keyframes startup-update-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes startup-update-indeterminate {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(120%); }
+  100% { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .startup-update-spinner,
+  .startup-update-progress-bar.is-indeterminate {
+    animation: none;
+  }
+  .startup-update-progress-bar {
+    transition: none;
+  }
+}
+
+/* Desktop control settings: dim approval mode while master switch is off. */
+.desktop-control-settings-section .settings-option.is-disabled {
+  opacity: 0.65;
+}

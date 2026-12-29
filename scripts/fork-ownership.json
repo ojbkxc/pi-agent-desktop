@@ -66,6 +66,18 @@
       "disposition": "accepted",
       "reason": "Fork-maintained collaboration notes: the File Map rows and Hard rules this fork adds, plus the fork-specific topic docs. Textual conflicts surface in review; nothing here merges silently into behaviour."
     },
+    "README.md": {
+      "risk": "low",
+      "drift": 264,
+      "reason": "Fork-specific product docs, English and the language switcher's default entry point. Conflicts here are noisy but harmless — resolve by keeping the fork version.",
+      "disposition": "accepted"
+    },
+    "README.zh-CN.md": {
+      "risk": "low",
+      "drift": 264,
+      "reason": "Fork-specific product docs, Simplified Chinese translation of README.md. Same handling as README.md. Upstream's other translations (ja, ru) are deleted in this fork on purpose — if a sync resurrects them, delete them again rather than translating Pi Agent docs into a language nobody here maintains.",
+      "disposition": "accepted"
+    },
     "app/api/agent/[id]/events/route.ts": {
       "risk": "low",
       "drift": 8,
@@ -416,6 +428,13 @@
       "disposition": "accepted",
       "reason": "The fork edits this upstream-owned file (registered by the post-merge drift re-measure). Incoming upstream changes can merge cleanly while disagreeing with the fork edits; review them."
     },
+    "app/page.tsx": {
+      "risk": "low",
+      "drift": 5,
+      "structuralDrift": 5,
+      "disposition": "accepted",
+      "reason": "Wraps AppShell with the fork-owned StartupUpdateGate inside I18nProvider for mandatory desktop startup update checks."
+    },
     "bin/pi-web-options.js": {
       "risk": "medium",
       "drift": 69,
@@ -437,19 +456,19 @@
       "disposition": "accepted",
       "reason": "Backports upstream fixes #1584, #1609 ahead of the next merge; on merge prefer upstream's version and re-check the fork lines around it. Untracked line counts off the server thread."
     },
-    "components/AgentsConfig.tsx": {
-      "risk": "medium",
-      "drift": 102,
-      "structuralDrift": 72,
-      "disposition": "accepted",
-      "reason": "Unified composer, accessibility and design tokens in Settings › Agents. Inline values moved onto design tokens / classNames; upstream edits to the same lines conflict textually."
-    },
     "components/AgentSessionPanel.tsx": {
       "risk": "high",
       "drift": 697,
       "structuralDrift": 593,
       "disposition": "accepted",
       "reason": "Side chats in right-panel tabs (C1), subagent resume renaming, design tokens. Upstream's side-session panel changes must keep the fork tab host."
+    },
+    "components/AgentsConfig.tsx": {
+      "risk": "medium",
+      "drift": 102,
+      "structuralDrift": 72,
+      "disposition": "accepted",
+      "reason": "Unified composer, accessibility and design tokens in Settings › Agents. Inline values moved onto design tokens / classNames; upstream edits to the same lines conflict textually."
     },
     "components/AnsiText.tsx": {
       "risk": "low",
@@ -528,13 +547,6 @@
       "disposition": "accepted",
       "reason": "Hides extension widgets that render no lines, including whitespace- and ANSI-only ones."
     },
-    "components/file-tab-state.ts": {
-      "risk": "medium",
-      "drift": 73,
-      "structuralDrift": 73,
-      "disposition": "accepted",
-      "reason": "Backports upstream fixes #1821, #1862 ahead of the next merge; on merge prefer upstream's version and re-check the fork lines around it. Opens line links at their lines in file tabs."
-    },
     "components/FileExplorer.tsx": {
       "risk": "high",
       "drift": 467,
@@ -569,20 +581,6 @@
       "structuralDrift": 350,
       "disposition": "accepted",
       "reason": "Uses the fork's headless streaming adapter and coalesced preprocessing while preserving Pi's plugins and widget mapping. Incoming markdown changes must retain the static/safety fallbacks, immediate completion and stream replacement behavior."
-    },
-    "components/mcp-config-helpers.ts": {
-      "risk": "medium",
-      "drift": 30,
-      "structuralDrift": 30,
-      "disposition": "accepted",
-      "reason": "Fork kept its own copy through the logic-only segment H merge (v0.11-v0.15), so part of this drift is upstream changes not adopted yet; diff against upstream before resolving. State detail keys and Connection-row wording differ from v0.15."
-    },
-    "components/mcp-sign-in-helpers.ts": {
-      "risk": "low",
-      "drift": 4,
-      "structuralDrift": 4,
-      "disposition": "accepted",
-      "reason": "Fork kept its own copy through the logic-only segment H merge (v0.11-v0.15), so part of this drift is upstream changes not adopted yet; diff against upstream before resolving."
     },
     "components/McpAddServer.tsx": {
       "risk": "low",
@@ -619,12 +617,12 @@
       "structuralDrift": 1003,
       "disposition": "accepted"
     },
-    "components/models-config-helpers.ts": {
+    "components/ModelSelector.tsx": {
       "risk": "medium",
-      "drift": 166,
-      "structuralDrift": 166,
+      "drift": 210,
+      "structuralDrift": 160,
       "disposition": "accepted",
-      "reason": "Backports upstream fixes #1567, #131 ahead of the next merge; on merge prefer upstream's version and re-check the fork lines around it. Plus provider model reordering (M5)."
+      "reason": "Model picker names providers as people know them (M4), shared app-menu surface and tokens. Incoming picker changes need review for the app-menu rule."
     },
     "components/ModelsConfig.tsx": {
       "risk": "high",
@@ -632,13 +630,6 @@
       "structuralDrift": 588,
       "disposition": "accepted",
       "reason": "Re-diverged after the v0.9.1 sync: thinking-level probing and suggested maps, built-in provider pointers for custom endpoints, refused-level explanations, plus #1755 ports. No longer the cosmetic-only reference."
-    },
-    "components/ModelSelector.tsx": {
-      "risk": "medium",
-      "drift": 210,
-      "structuralDrift": 160,
-      "disposition": "accepted",
-      "reason": "Model picker names providers as people know them (M4), shared app-menu surface and tokens. Incoming picker changes need review for the app-menu rule."
     },
     "components/PluginsConfig.tsx": {
       "risk": "high",
@@ -738,13 +729,6 @@
       "structuralDrift": 143,
       "disposition": "accepted"
     },
-    "components/terminal-tab-state.ts": {
-      "risk": "low",
-      "drift": 25,
-      "structuralDrift": 25,
-      "disposition": "accepted",
-      "reason": "Terminal dock below the chat: tab state carries the dock position."
-    },
     "components/TerminalPanel.tsx": {
       "risk": "medium",
       "drift": 144,
@@ -758,6 +742,41 @@
       "structuralDrift": 85,
       "disposition": "accepted",
       "reason": "Fork changed-files list under a reply, Open With menu (macOS) and missing-file explanations, with design tokens."
+    },
+    "components/file-tab-state.ts": {
+      "risk": "medium",
+      "drift": 73,
+      "structuralDrift": 73,
+      "disposition": "accepted",
+      "reason": "Backports upstream fixes #1821, #1862 ahead of the next merge; on merge prefer upstream's version and re-check the fork lines around it. Opens line links at their lines in file tabs."
+    },
+    "components/mcp-config-helpers.ts": {
+      "risk": "medium",
+      "drift": 30,
+      "structuralDrift": 30,
+      "disposition": "accepted",
+      "reason": "Fork kept its own copy through the logic-only segment H merge (v0.11-v0.15), so part of this drift is upstream changes not adopted yet; diff against upstream before resolving. State detail keys and Connection-row wording differ from v0.15."
+    },
+    "components/mcp-sign-in-helpers.ts": {
+      "risk": "low",
+      "drift": 4,
+      "structuralDrift": 4,
+      "disposition": "accepted",
+      "reason": "Fork kept its own copy through the logic-only segment H merge (v0.11-v0.15), so part of this drift is upstream changes not adopted yet; diff against upstream before resolving."
+    },
+    "components/models-config-helpers.ts": {
+      "risk": "medium",
+      "drift": 166,
+      "structuralDrift": 166,
+      "disposition": "accepted",
+      "reason": "Backports upstream fixes #1567, #131 ahead of the next merge; on merge prefer upstream's version and re-check the fork lines around it. Plus provider model reordering (M5)."
+    },
+    "components/terminal-tab-state.ts": {
+      "risk": "low",
+      "drift": 25,
+      "structuralDrift": 25,
+      "disposition": "accepted",
+      "reason": "Terminal dock below the chat: tab state carries the dock position."
     },
     "compose.yaml": {
       "risk": "low",
@@ -1744,18 +1763,6 @@
       "disposition": "accepted",
       "reason": "Security boundary (riskModel.securityBoundary): high regardless of size — a one-line upstream change here that merges cleanly can widen what the server exposes. Fork gates: Tailscale Serve hostname, encrypted relay mark, frame-ancestors origin (#1827). Markers in components/fork-extractions.test.mjs pin the relay and remote-access wiring."
     },
-    "README.md": {
-      "risk": "low",
-      "drift": 264,
-      "reason": "Fork-specific product docs, English and the language switcher's default entry point. Conflicts here are noisy but harmless — resolve by keeping the fork version.",
-      "disposition": "accepted"
-    },
-    "README.zh-CN.md": {
-      "risk": "low",
-      "drift": 264,
-      "reason": "Fork-specific product docs, Simplified Chinese translation of README.md. Same handling as README.md. Upstream's other translations (ja, ru) are deleted in this fork on purpose — if a sync resurrects them, delete them again rather than translating Pi Agent docs into a language nobody here maintains.",
-      "disposition": "accepted"
-    },
     "tsconfig.json": {
       "risk": "low",
       "drift": 5,
@@ -1914,7 +1921,16 @@
     "app/api/market/",
     "components/TerminalDock.tsx",
     "components/TerminalHost.tsx",
-    "components/TerminalMenu.tsx"
+    "components/TerminalMenu.tsx",
+    "lib/desktop-control/",
+    "app/api/desktop-control/",
+    "components/DesktopControlSettings.tsx",
+    "components/DesktopControlSettings.test.mjs",
+    "components/StartupUpdateGate.tsx",
+    "components/StartupUpdateGate.test.mjs",
+    "lib/startup-update.ts",
+    "lib/startup-update.test.mjs",
+    "docs/agents/desktop-control.md"
   ],
   "dispositions": {
     "accepted": "Reviewed and kept. The drift is either the fork's own interaction design or a generic improvement with no desktop coupling, so it cannot be extracted into components/desktop/. Removing it would mean deleting a feature. These files stay permanent review points; that is the running cost of a UI fork, not a backlog item. Do not reopen without new information.",

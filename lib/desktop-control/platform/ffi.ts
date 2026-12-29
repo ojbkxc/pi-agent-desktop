@@ -16,6 +16,24 @@ export interface KoffiLike {
   struct(name: string, definition: Record<string, unknown>): unknown;
 }
 
+const structCache = new WeakMap<object, Map<string, unknown>>();
+
+export function defineStruct(
+  ffi: KoffiLike,
+  name: string,
+  definition: Record<string, unknown>,
+): unknown {
+  let byName = structCache.get(ffi);
+  if (!byName) {
+    byName = new Map();
+    structCache.set(ffi, byName);
+  }
+  if (byName.has(name)) return byName.get(name);
+  const defined = ffi.struct(name, definition);
+  byName.set(name, defined);
+  return defined;
+}
+
 export function loadKoffi(): KoffiLike {
   const require = createRequire(import.meta.url);
   return require("koffi") as KoffiLike;

@@ -7,7 +7,7 @@
 // CGEventCreateMouseEvent accepts, so capture and input stay aligned.
 
 import type { MouseButton, Point, Rect } from "../actions";
-import { type KoffiLike, loadKoffi } from "./ffi";
+import { defineStruct, type KoffiLike, loadKoffi } from "./ffi";
 
 const FRAMEWORK =
   "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices";
@@ -32,6 +32,8 @@ const CF_STRING_UTF8 = 0x08000100;
 const CF_NUMBER_SINT64 = 4;
 // kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
 const WINDOW_LIST_OPTIONS = (1 << 0) | (1 << 4);
+const NULL_EVENT_ERROR =
+  "macOS could not create an input event. Grant Accessibility permission in System Settings.";
 
 /**
  * Frontmost standard window (layer 0) in CoreGraphics' front-to-back order.
@@ -43,7 +45,7 @@ function createQuartzFocus(
   ffi: KoffiLike,
   lib: ReturnType<KoffiLike["load"]>,
 ): () => string | null {
-  ffi.struct("PiDesktopControlInt64", { value: "int64_t" });
+  defineStruct(ffi, "PiDesktopControlInt64", { value: "int64_t" });
   const windowList = lib.func("void *CGWindowListCopyWindowInfo(uint32_t, uint32_t)");
   const createString = lib.func("void *CFStringCreateWithCString(void *, const char *, uint32_t)");
   const dictGet = lib.func("void *CFDictionaryGetValue(void *, const void *)");
@@ -54,32 +56,31 @@ function createQuartzFocus(
   );
   const release = lib.func("void CFRelease(void *)");
 
-  function readInt(dict: unknown, keyName: string): number | null {
-    const key = createString(null, keyName, CF_STRING_UTF8);
-    if (!key) return null;
-    try {
-      const number = dictGet(dict, key);
-      if (!number) return null;
-      const out: { value?: number | bigint } = {};
-      if (!numberGet(number, CF_NUMBER_SINT64, out)) return null;
-      const value = Number(out.value);
-      return Number.isFinite(value) ? value : null;
-    } finally {
-      release(key);
-    }
+  function readInt(dict: unknown, key: unknown): number | null {
+    const number = dictGet(dict, key);
+    if (!number) return null;
+    const out: { value?: number | bigint } = {};
+    if (!numberGet(number, CF_NUMBER_SINT64, out)) return null;
+    const value = Number(out.value);
+    return Number.isFinite(value) ? value : null;
   }
 
   return (): string | null => {
     const list = windowList(WINDOW_LIST_OPTIONS, 0);
     if (!list) return null;
+    let layerKey: unknown = null;
+    let numberKey: unknown = null;
     try {
       const count = Number(arrayCount(list));
       if (!(count > 0)) return null;
+      layerKey = createString(null, "kCGWindowLayer", CF_STRING_UTF8);
+      numberKey = createString(null, "kCGWindowNumber", CF_STRING_UTF8);
+      if (!layerKey || !numberKey) return null;
       for (let i = 0; i < count; i++) {
         const dict = arrayGet(list, i);
         if (!dict) continue;
-        if (readInt(dict, "kCGWindowLayer") !== 0) continue;
-        const id = readInt(dict, "kCGWindowNumber");
+        if (readInt(dict, layerKey) !== 0) continue;
+        const id = readInt(dict, numberKey);
         if (id === null || id === 0) continue;
         return String(id);
       }
@@ -88,6 +89,8 @@ function createQuartzFocus(
       // Focus is an optional probe; unreadable means "cannot check".
       return null;
     } finally {
+      if (numberKey) release(numberKey);
+      if (layerKey) release(layerKey);
       release(list);
     }
   };
@@ -95,8 +98,8 @@ function createQuartzFocus(
 
 export function createQuartzScreen(ffi: KoffiLike = loadKoffi()): MacScreenNative {
   const lib = ffi.load(FRAMEWORK);
-  const point = ffi.struct("SkyCapturePoint", { x: "double", y: "double" });
-  const rect = ffi.struct("SkyCaptureRect", { origin: point, size: point });
+  const point = defineStruct(ffi, "SkyCapturePoint", { x: "double", y: "double" });
+  const rect = defineStruct(ffi, "SkyCaptureRect", { origin: point, size: point });
   const main = lib.func("uint32_t CGMainDisplayID()");
   const displayBounds = lib.func("CGDisplayBounds", rect, ["uint32_t"]);
   const create = lib.func("void *CGEventCreate(void *)");
@@ -124,7 +127,7 @@ export function createQuartzScreen(ffi: KoffiLike = loadKoffi()): MacScreenNativ
 
 export function createQuartzInput(ffi: KoffiLike = loadKoffi()): MacInputNative {
   const lib = ffi.load(FRAMEWORK);
-  const point = ffi.struct("SkyPoint", { x: "double", y: "double" });
+  const point = defineStruct(ffi, "SkyPoint", { x: "double", y: "double" });
   const mouse = lib.func("CGEventCreateMouseEvent", "void *", ["void *", "int", point, "int"]);
   const wheel = lib.func("void *CGEventCreateScrollWheelEvent(void *, int, uint32_t, ...)");
   const keyboard = lib.func("CGEventCreateKeyboardEvent(void *, uint16_t, bool)");
@@ -134,9 +137,17 @@ export function createQuartzInput(ffi: KoffiLike = loadKoffi()): MacInputNative 
   const post = lib.func("void CGEventPost(int, void *)");
   const release = lib.func("void CFRelease(void *)");
   const idle = lib.func("double CGEventSourceSecondsSinceLastEventType(int, uint32_t)");
+  const requireEvent = (event: unknown): unknown => {
+    if (!event) throw Error(NULL_EVENT_ERROR);
+    return event;
+  };
   const emit = (event: unknown): void => {
-    post(0, event);
-    release(event);
+    const safe = requireEvent(event);
+    try {
+      post(0, safe);
+    } finally {
+      release(safe);
+    }
   };
   // One UTF-16 chunk per keyboard event, as in Opensky's native.js.
   const chunkPattern = new RegExp(".{1,12}", "gsu");
@@ -148,7 +159,7 @@ export function createQuartzInput(ffi: KoffiLike = loadKoffi()): MacInputNative 
       const right = button === "right";
       for (let i = 1; i <= count; i++) {
         for (const type of right ? [3, 4] : [1, 2]) {
-          const event = mouse(null, type, p, right ? 1 : 0);
+          const event = requireEvent(mouse(null, type, p, right ? 1 : 0));
           field(event, 1, i);
           emit(event);
         }
@@ -156,14 +167,14 @@ export function createQuartzInput(ffi: KoffiLike = loadKoffi()): MacInputNative 
     },
     scroll: (dy) => emit(wheel(null, 0, 1, "int", -dy)),
     key(code, down, mask) {
-      const event = keyboard(null, code, down);
+      const event = requireEvent(keyboard(null, code, down));
       flags(event, mask);
       emit(event);
     },
     type(value) {
       for (const chunk of value.match(chunkPattern) || []) {
         for (const down of [true, false]) {
-          const event = keyboard(null, 0, down);
+          const event = requireEvent(keyboard(null, 0, down));
           flags(event, 0);
           unicode(event, chunk.length, Buffer.from(chunk, "utf16le"));
           emit(event);
