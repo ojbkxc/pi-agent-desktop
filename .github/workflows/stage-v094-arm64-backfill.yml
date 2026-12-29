@@ -1,0 +1,74 @@
+name: One-off v0.9.4 Apple Silicon staging
+
+on:
+  push:
+    branches: [release/v094-arm64-backfill-stage]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-agent-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.repository == 'ojbkxc/pi-agent-desktop' && github.ref == 'refs/heads/release/v094-arm64-backfill-stage'
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check exact source before any privileged build
+        run: bash scripts/stage-v094-arm64-backfill.sh source
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          architecture: arm64
+          cache: npm
+      - name: Require native Apple Silicon and SDK 26
+        run: bash scripts/stage-v094-arm64-backfill.sh host
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+      - name: Install exact dependencies and verify frozen component manifest
+        run: |
+          npm ci
+          npm run release:manifest
+          bash scripts/stage-v094-arm64-backfill.sh manifest
+      - name: Configure same stable updater public key
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/configure-updater-public-key.mjs
+      - name: Prepare exact packaged server with payload canary
+        env:
+          PAYLOAD_CANARY: "1"
+        run: npm run desktop:prepare
+      - name: Check native bundled Node
+        run: |
+          test "$(lipo -archs 'src-tauri/resources/Pi Agent Server.app/Contents/MacOS/node')" = arm64
+      - name: Stage signed native bundles without release API
+        env:
+          PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: "-"
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY"
+          test -n "$PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY"
+          npm exec --offline -- tauri build --target aarch64-apple-darwin --bundles app,dmg
+      - name: Verify signed payloads and write artifact-only receipt
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          brew install minisign
+          bash scripts/stage-v094-arm64-backfill.sh artifact
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: v094-arm64-staged-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/v094-arm64-staged/
+          if-no-files-found: error
+          retention-days: 7
