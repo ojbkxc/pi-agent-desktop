@@ -14,6 +14,7 @@ import { candidateRun } from "./independent-candidate-evidence.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 import { independentEnvironment, prepareIndependentStorage } from "./independent-dev.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
+import { stageIndependentWebAssets } from "./independent-web-assets.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const buildName = ".next-desktop";
@@ -29,7 +30,9 @@ const safeReasons = new Set(["non-admitted trace path", "redirected trace path",
   "standalone server exited before identity", "standalone identity mismatch", "compiled independent update guard did not refuse",
   "standalone identity probe timed out", "standalone probe child failed to exit", "local configuration exists in source checkout",
   "Next standalone build stopped for disk budget", "Next standalone build failed", "dedicated clean source checkout required", "insufficient isolated build disk space",
-  "standalone build requires physical node_modules inside tracing root"]);
+  "standalone build requires physical node_modules inside tracing root", "web asset scan rejected", "public source set mismatch",
+  "public blob bytes mismatch", "trace build identity mismatch", "essential web assets missing", "trace evidence prerequisite",
+  "asset total bound", "asset stage bytes mismatch", "redirected asset source", "asset size limit", "unsafe asset layout"]);
 const safeReason = error => safeReasons.has(error?.message) ? error.message : "unreadable-or-unavailable-rehearsal-input";
 const validPath = path => typeof path === "string" && path.split("/").every(x => x && x !== "." && x !== ".." && !/[\\/\p{Cc}]/u.test(x) && !forbidden.test(x));
 async function ordinary(root, rel, directory = false) {
@@ -235,6 +238,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       catch (error) { runtime = { status: "blocked", reason: safeReason(error) }; process.exitCode = 1; }
       evidence.runtimePreflight = runtime;
       evidence.candidateRun = candidateRun();
+      if (runtime.status === "verified" && process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) {
+        evidence.webAssets = await stageIndependentWebAssets({root,destination:join(process.env.RUNNER_TEMP,"independent-web-asset-payload"),source,trace:evidence,run:evidence.candidateRun});
+      }
       const receipt = `${JSON.stringify(evidence, null, 2)}\n`;
       if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(process.env.RUNNER_TEMP, "independent-standalone-trace.json"), receipt, { flag: "wx" });
       console.log(JSON.stringify({ scope: evidence.scope, source, files: evidence.files.length, bytes: evidence.bytes, packages: evidence.packages.length,

@@ -143,6 +143,7 @@ export interface AgentTeamsMemberInspectorProps {
   isLead: boolean;
   /** 返回成员列表（关闭检查器，回到通信流/导轨）。 */
   onBack: () => void;
+  backToTask?: boolean;
   /** 打开该成员的会话（无会话时按钮禁用）。 */
   onOpenSession?: (sessionId: string) => void;
   /**
@@ -170,6 +171,7 @@ export function AgentTeamsMemberInspector({
   member,
   isLead,
   onBack,
+  backToTask = false,
   onOpenSession,
   snapshots = EMPTY_SNAPSHOTS,
   selectedIndex = -1,
@@ -436,7 +438,7 @@ export function AgentTeamsMemberInspector({
           onClick={onBack}
           style={{ marginBottom: 10 }}
         >
-          ← {t("teams.inspector.back")}
+          ← {t(backToTask ? "teams.inspector.backToTask" : "teams.inspector.back")}
         </button>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className={`agent-teams-dot agent-teams-dot--${member.status}`} aria-hidden="true" />

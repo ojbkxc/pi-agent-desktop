@@ -127,7 +127,7 @@ interface Props {
    * 点击任务卡（可选）：上层用它打开任务详情抽屉。传了才把卡片变成可聚焦的按钮，
    * 未传时保持原样（指针/键盘语义不变，既有渲染断言不受影响）。
    */
-  onSelectTask?: (ticketId: string) => void;
+  onSelectTask?: (ticketId: string, opener: HTMLElement) => void;
   /**
    * 外部聚焦票（可选）：与画布内部的 hovered/键盘焦点合并，优先级
    * hovered ?? focused ?? 本 prop。命中依赖链的任务卡与连线高亮，链外变暗。
@@ -403,7 +403,7 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
                 data-concurrent-running={concurrent && concurrent.running > 1 ? concurrent.running : undefined}
                 role={onSelectTask ? "button" : undefined}
                 tabIndex={onSelectTask ? 0 : undefined}
-                onClick={onSelectTask ? () => onSelectTask(ticket.id) : undefined}
+                onClick={onSelectTask ? event => onSelectTask(ticket.id, event.currentTarget) : undefined}
                 onMouseEnter={() => setHoveredTicketId(ticket.id)}
                 onMouseLeave={() => setHoveredTicketId((current) => (current === ticket.id ? null : current))}
                 onFocus={() => setKeyboardFocusId(ticket.id)}
@@ -411,7 +411,7 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
                 onKeyDown={onSelectTask ? (event) => {
                   if (event.key !== "Enter" && event.key !== " ") return;
                   event.preventDefault();
-                  onSelectTask(ticket.id);
+                  onSelectTask(ticket.id, event.currentTarget);
                 } : undefined}
                 style={{ left: task.x, top: task.y + formationOffset, width: TASK_WIDTH, height: TASK_HEIGHT, cursor: onSelectTask ? "pointer" : undefined }}
               >

@@ -39,7 +39,11 @@ export type TeammateMessage = {
   read: boolean;
   color?: string;
   summary?: string;
+  /** Durable unresolved host wake admission. Never auto-drain/re-wake it. */
+  wakeAttemptId?: string;
 };
+
+const wakeHeld=(message:TeammateMessage)=>Object.hasOwn(message,"wakeAttemptId");
 
 export function createMailboxMessageId(): string {
   return `mailbox-${randomUUID()}`;
@@ -163,6 +167,12 @@ export async function readMailbox(agentName: string, teamName?: string): Promise
 export async function readUnreadMessages(agentName: string, teamName?: string): Promise<TeammateMessage[]> {
   const messages = await readInboxFile(getInboxPath(agentName, teamName));
   return messages.filter((message) => !message.read);
+}
+
+/** Keep unresolved host wake messages visible in readMailbox/readUnreadMessages
+ * but never present them to an automatic consumer as deliverable work. */
+export async function readDeliverableMessages(agentName:string,teamName?:string):Promise<TeammateMessage[]>{
+  return (await readUnreadMessages(agentName,teamName)).filter(message=>!wakeHeld(message));
 }
 
 export async function readMailboxHistory(agentName: string, teamName?: string): Promise<TeammateMessage[]> {
@@ -336,7 +346,7 @@ export async function claimMailboxMessages(
     await updateInbox(inboxPath, (messages) => {
       claimed = [];
       return messages.map((message) => {
-        if (message.read || !identities.has(getMailboxMessageIdentity(message))) {
+        if (message.read || wakeHeld(message) || !identities.has(getMailboxMessageIdentity(message))) {
           return message;
         }
         claimed.push(message);
@@ -349,6 +359,67 @@ export async function claimMailboxMessages(
     logDebug(`could not mark ${candidates.length} message(s) read for ${agentName}: ${error}`);
     return undefined;
   }
+}
+
+export interface MailboxWakeReservation {
+  attemptId:string;
+  messages:TeammateMessage[];
+}
+
+/** Persist admission BEFORE invoking the host. Serializing only this short
+ * inbox mutation (not the host await) prevents other drain/flush paths from
+ * consuming the same messages while a wake is unresolved, even after reload. */
+export async function reserveMailboxWake(
+  agentName:string,teamName:string,candidates:readonly TeammateMessage[],
+  guard:()=>Promise<void>,
+):Promise<MailboxWakeReservation>{
+  const identities=new Set(candidates.map(getMailboxMessageIdentity));
+  const attemptId=randomUUID();
+  let reserved:TeammateMessage[]=[];
+  if(!identities.size)return {attemptId,messages:reserved};
+  await updateInbox(getInboxPath(agentName,teamName),messages=>{
+    reserved=[];
+    const counts=new Map<string,number>();
+    for(const message of messages){
+      const id=getMailboxMessageIdentity(message);
+      counts.set(id,(counts.get(id)??0)+1);
+    }
+    return messages.map(message=>{
+      const id=getMailboxMessageIdentity(message);
+      if(message.read||wakeHeld(message)||!identities.has(id)||counts.get(id)!==1)return message;
+      const next={...message,wakeAttemptId:attemptId};
+      reserved.push(next);
+      return next;
+    });
+  },guard);
+  return {attemptId,messages:reserved};
+}
+
+/** A definite false wake may release exactly its own reservation. A true
+ * acknowledgement claims exactly the same batch. Throws/unknown effects
+ * never call this method; a lost settlement leaves the held evidence intact.
+ */
+export async function settleMailboxWake(
+  agentName:string,teamName:string,reservation:MailboxWakeReservation,accepted:boolean,
+  guard:()=>Promise<void>,
+):Promise<boolean>{
+  const ids=new Set(reservation.messages.map(getMailboxMessageIdentity));
+  if(!ids.size||ids.size!==reservation.messages.length)return false;
+  let settled=false;
+  await updateInbox(getInboxPath(agentName,teamName),messages=>{
+    const matching=messages.filter(message=>!message.read&&message.wakeAttemptId===reservation.attemptId&&
+      ids.has(getMailboxMessageIdentity(message)));
+    if(matching.length!==ids.size||new Set(matching.map(getMailboxMessageIdentity)).size!==ids.size)return messages;
+    settled=true;
+    const matched=new Set(matching);
+    return messages.map(message=>{
+      if(!matched.has(message))return message;
+      const next={...message,read:accepted};
+      delete next.wakeAttemptId;
+      return next;
+    });
+  },guard);
+  return settled;
 }
 
 export async function markMessagesAsReadByIdentity(

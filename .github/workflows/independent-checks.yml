@@ -257,6 +257,12 @@ jobs:
           name: independent-standalone-trace-evidence
           path: ${{ runner.temp }}/independent-standalone-trace.json
           retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-web-asset-payload
+          path: ${{ runner.temp }}/independent-web-asset-payload/
+          if-no-files-found: error
+          retention-days: 7
 
   candidate-evidence-readback:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
@@ -286,7 +292,11 @@ jobs:
         with:
           name: independent-native-smoke-evidence
           path: ${{ runner.temp }}/independent-candidate-evidence/native
-      - name: Verify same-run source, receipt provenance, attribution bytes and blocked release status
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-web-asset-payload
+          path: ${{ runner.temp }}/independent-candidate-evidence/assets
+      - name: Verify same-run source, receipt provenance, attribution and actual static-public bytes
         run: node scripts/independent-candidate-evidence.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

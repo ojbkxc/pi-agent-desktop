@@ -620,3 +620,30 @@ lease/SQLite evidence boundary using synthetic observations. No Win32
 operations, secure VFS, Windows admission/writer, or native V2 support is
 implemented by it. Continue actual Windows refusal/no-fallback until the
 Windows-native negative tests and independent SQLite containment gate pass.
+
+### V2 definite rollback versus uncertain transaction (R19)
+
+A logical domain/CAS/limit rejection can occur **after** earlier entries in
+an atomic batch were provisionally inserted. The V2 writer must explicitly
+finish the transaction and verify SQLite is back in autocommit mode before
+returning that exact rejection. Rust/rusqlite transaction Drop attempts a
+rollback but silently ignores failure; this alone is not evidence of
+rollback. Successful receipt requires an actual successful COMMIT and idle
+connection. A failed COMMIT, explicitly unconfirmed rollback, or connection
+still in a transaction yields `TransactionOutcomeUnknown` and discards the
+SQLite connection. The owned adapter invalidates its writer, and the actor
+reports Unknown for the attempted batch, closes admission, and reports
+NotAttempted for queued batches it did not start. A previously invalidated
+raw writer cannot read or apply another transaction. No automatic command
+resubmission; use fresh pinned replay and explicit checkpoint/lease resume.
+
+Fault injection uses a real SQLite authorization callback in unit tests
+only. The pre-fix reproducer denied SQL ROLLBACK after a valid first insert
+and later domain rejection: it returned a definite domain error while
+autocommit was false and the connection still held a provisional row.
+The regression exercises the same actual SQL fault plus COMMIT denial,
+then verifies the discarded connection cannot be reused and an independent
+temporary database replay finds the correct durable revision. A separate
+leased actor FIFO test observes Unknown, NotAttempted, closed admission,
+and explicit replay/resume with exact command-ID deduplication. No actual
+disk/power-loss claim or production/native Windows enablement follows.

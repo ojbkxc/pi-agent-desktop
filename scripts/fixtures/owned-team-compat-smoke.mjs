@@ -114,7 +114,10 @@ try {
     send:(to,body,summary)=>dispatchViaBus(teamName,teamName,to,body,summary),
   };
   const dispatched = await dispatchAssignment(deps,request);
-  assert.equal(dispatched.delivery.outcome,"woken");
+  // A false host acknowledgement definitively means no wake. Mailbox
+  // persistence remains a successful buffered delivery, not a woken one.
+  assert.equal(dispatched.delivery.outcome,"buffered");
+  assert.match(dispatched.delivery.error,/未确认唤醒/);
   await firstWake.promise;
   // The real bus did not claim the message: faux host returned false.
   assert.equal(calls.wake,1);
@@ -122,7 +125,7 @@ try {
   assert.equal(unreadBefore.length,1);
   assert.match(unreadBefore[0].text,/Process this fixture/);
   const persisted = JSON.parse(await readFile(join(engine.getTeamDir(teamName),"tickets",`${ticket.id}.dispatch.json`),"utf8"));
-  assert.equal(persisted.records[0].outcome,"woken");
+  assert.equal(persisted.records[0].outcome,"buffered");
   assert.equal(persisted.records[0].assignmentId,dispatched.assignment.id);
   assert.match(text(successful(await leadTool("team_result",{member:"alice"}))),/暂无运行记录/);
 

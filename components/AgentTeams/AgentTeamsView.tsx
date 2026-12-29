@@ -141,6 +141,7 @@ export function AgentTeamsView({
   // C7 成员检查器 / C8 任务详情抽屉 / C11 通信列表面板的选择态。
   const [storedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [storedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [taskMemberDrill, setTaskMemberDrill] = useState<{ scope: string | null; ticketId: string; memberId: string } | null>(null);
   const [taskOpener, setTaskOpener] = useState<{ scope: string | null; element: HTMLElement } | null>(null);
   // 通信流悬停行的「画布聚焦」通道：只点亮对应任务，不打开任务抽屉（与点击不同）。
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
@@ -204,6 +205,8 @@ export function AgentTeamsView({
   // Receipts from a prior team/replay cannot reset the active timeline.
   const teamIdentity = snapshot ? JSON.stringify([selected, snapshot.team.id, snapshot.team.incarnationId]) : null;
   const [selectionIdentity, setSelectionIdentity] = useState<string | null>(null);
+  const currentTeamIdentityRef = useRef(teamIdentity);
+  currentTeamIdentityRef.current = teamIdentity;
   // Do not render stale inspector IDs for even one frame when an incarnation
   // replaces the currently selected team's directory with the same IDs.
   const selectionCurrent = selectionIdentity === teamIdentity;
@@ -293,6 +296,7 @@ export function AgentTeamsView({
   useEffect(() => {
     setSelectedMemberId(null);
     setSelectedTicketId(null);
+    setTaskMemberDrill(null);
     setTaskOpener(null);
     setFocusedTicketId(null);
     setCommOpen(false);
@@ -387,6 +391,9 @@ export function AgentTeamsView({
     () => (snapshot && selectedMemberId ? snapshot.members.find((member) => member.id === selectedMemberId) ?? null : null),
     [snapshot, selectedMemberId],
   );
+  const currentTaskDrill = taskMemberDrill && taskMemberDrill.scope === teamIdentity && taskMemberDrill.ticketId === selectedTicketId
+    ? taskMemberDrill : null;
+  const taskDetailSuspended = Boolean(currentTaskDrill && selectedMember?.id === currentTaskDrill.memberId);
   const selectedMemberIsLead = Boolean(
     selectedMember && snapshot && snapshot.members[0]?.id === selectedMember.id,
   );
@@ -403,11 +410,23 @@ export function AgentTeamsView({
   // C7：点成员 → 打开检查器并展开右列。
   const openMemberInspector = useCallback((memberId: string, communicationOrigin?: { scope: string | null; opener: HTMLButtonElement }) => {
     communicationReturnRef.current = communicationOrigin ?? null;
+    setTaskMemberDrill(null);
     setTaskOpener(null);
     setSelectedTicketId(null);
     setSelectedMemberId(memberId);
     setCommOpen(true);
   }, []);
+
+  const inspectTaskOwner = (memberId: string) => {
+    if (!selectionCurrent || !snapshot || snapshot.team.id !== selected || !selectedTicketId
+      || snapshot.tickets.filter(ticket => ticket.id === selectedTicketId).length !== 1
+      || snapshot.members.filter(member => member.id === memberId).length !== 1) return;
+    communicationReturnRef.current = null;
+    setTaskMemberDrill({ scope: teamIdentity, ticketId: selectedTicketId, memberId });
+    // Keep the exact task, its original opener and the communication choice.
+    // The detail's own scroll/focus is suspended until the inspector closes.
+    setSelectedMemberId(memberId);
+  };
 
   const evidenceOpener = useRef<{ scope: string | null; element: HTMLElement; rail: boolean } | null>(null);
   const navigateEvidence = (kind: "member" | "task", id: string, readOnlyInspection = false, opener?: HTMLButtonElement) => {
@@ -418,6 +437,7 @@ export function AgentTeamsView({
     const active = opener?.isConnected ? opener : document.activeElement;
     evidenceOpener.current = active instanceof HTMLElement ? { scope: teamIdentity, element: active, rail: false } : null;
     communicationReturnRef.current = null;
+    setTaskMemberDrill(null);
     setTaskOpener(kind === "task" && active instanceof HTMLElement ? { scope: teamIdentity, element: active } : null);
     setCommOpen(false);
     setSelectedMemberId(kind === "member" ? id : null);
@@ -431,24 +451,29 @@ export function AgentTeamsView({
     if (event.key !== "Escape") return;
     if (selectedMemberId) { setSelectedMemberId(null); return; }
     if (commOpen) { setCommOpen(false); return; }
-    if (selectedTicketId) { setSelectedTicketId(null); }
+    if (selectedTicketId) { setSelectedTicketId(null); setTaskMemberDrill(null); }
   }, [selectedMemberId, commOpen, selectedTicketId]);
 
   // 面板焦点管理（T8）：打开时焦点进入面板容器，全部关闭后归还给打开前的元素。
   // 检查器/通信列共享右栏容器（检查器优先），任务详情抽屉独立（组件自带 tabIndex=-1）。
   const topPanelKey = selectedMember
     ? `member:${selectedMember.id}`
-    : commOpen
+    : currentTaskDrill
+      ? "ticket"
+      : commOpen
       ? "comm"
       : selectedTicketId
         ? "ticket"
         : null;
+  // If a task overlays an already-open inspector for the same person,
+  // hiding that task is still a new focus transition into the visible dock.
+  const focusPanelKey = taskDetailSuspended ? `${topPanelKey}:task` : topPanelKey;
   const panelFocusRef = useRef<{ key: string | null; origin: HTMLElement | null; scope: string | null; rail: boolean }>({
     key: null, origin: null, scope: null, rail: false,
   });
   useEffect(() => {
     const previous = panelFocusRef.current.key;
-    if (topPanelKey === previous && panelFocusRef.current.scope === teamIdentity) return;
+    if (focusPanelKey === previous && panelFocusRef.current.scope === teamIdentity) return;
     const doc = typeof document === "undefined" ? null : document;
     if (topPanelKey === null) {
       const origin = panelFocusRef.current.origin;
@@ -468,14 +493,17 @@ export function AgentTeamsView({
       const active = captured?.element ?? doc?.activeElement;
       evidenceOpener.current = null;
       panelFocusRef.current = {
-        key: topPanelKey,
+        key: focusPanelKey,
         origin: active instanceof HTMLElement ? active : null,
         scope: teamIdentity,
         rail: captured?.rail === true,
       };
     } else {
-      panelFocusRef.current = { ...panelFocusRef.current, key: topPanelKey };
+      panelFocusRef.current = { ...panelFocusRef.current, key: focusPanelKey };
     }
+    // The task portal owns its own focus including a retained owner drill
+    // return. Never schedule a competing dock focus for it.
+    if (topPanelKey === "ticket") return;
     // 面板在本轮渲染里刚挂载，等一帧再聚焦。
     if (typeof window === "undefined") return;
     const activeBeforeFrame = doc?.activeElement;
@@ -483,9 +511,7 @@ export function AgentTeamsView({
       ? communicationReturnRef.current : null;
     if (topPanelKey === "comm") communicationReturnRef.current = null;
     const frame = window.requestAnimationFrame(() => {
-      const target = topPanelKey === "ticket"
-        ? rootRef.current?.querySelector<HTMLElement>(".agent-teams-task-detail")
-        : rightDockRef.current;
+      const target = rightDockRef.current;
       const active = doc?.activeElement;
       // A fast keyboard/touch action may already have focused a control in
       // the new panel while this deferred frame was waiting. Do not steal it
@@ -502,7 +528,7 @@ export function AgentTeamsView({
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [topPanelKey, teamIdentity]);
+  }, [focusPanelKey, topPanelKey, teamIdentity]);
 
   // 通信列样式：桌面按视口收缩（min(380px, 40vw)，固定 380 会压瘪左栏）；
   // 窄屏整宽，位置/阴影交给 --overlay 的样式层。
@@ -781,7 +807,11 @@ export function AgentTeamsView({
                 requestedWidth={boardWidth}
                 focusedTicketId={focusedTicketId}
                 previousSnapshot={previousSnapshot}
-                onSelectTask={(ticketId) => { setTaskOpener(null); setSelectedTicketId(ticketId); }}
+                onSelectTask={(ticketId, opener) => {
+                  setTaskMemberDrill(null);
+                  setTaskOpener({ scope: teamIdentity, element: opener });
+                  setSelectedTicketId(ticketId);
+                }}
                 formation={(width) => (
                   <FormationBand
                     snapshot={snapshot}
@@ -996,6 +1026,7 @@ export function AgentTeamsView({
               member={selectedMember}
               isLead={selectedMemberIsLead}
               onBack={() => setSelectedMemberId(null)}
+              backToTask={taskDetailSuspended}
               onOpenSession={onOpenSession}
               // 跨帧耗时：历史快照 + 当前帧下标。回放时按当前帧截止，实时跟随时为末帧。
               snapshots={timeline.snapshots}
@@ -1048,6 +1079,7 @@ export function AgentTeamsView({
                   onFocusTask={setFocusedTicketId}
                   onOpenTask={(id, opener) => {
                     if (!selectedMember && selectionCurrent && snapshot.tickets.filter(ticket => ticket.id === id).length === 1) {
+                      setTaskMemberDrill(null);
                       setTaskOpener({ scope: teamIdentity, element: opener });
                       setSelectedTicketId(id);
                     }
@@ -1126,11 +1158,13 @@ export function AgentTeamsView({
         <AgentTeamTaskDetail
           snapshot={snapshot}
           ticketId={selectedTicketId}
-          onClose={() => { setTaskOpener(null); setSelectedTicketId(null); }}
+          onClose={() => { setTaskMemberDrill(null); setTaskOpener(null); setSelectedTicketId(null); }}
           returnFocusTo={taskOpener?.scope === teamIdentity ? taskOpener?.element : null}
-          onSelectMember={openMemberInspector}
+          allowReturnFocus={() => currentTeamIdentityRef.current === teamIdentity}
+          onSelectMember={inspectTaskOwner}
+          suspended={taskDetailSuspended}
           // 依赖/解锁票可点：抽屉直接切到那张票（同一抽屉，不叠开）。
-          onSelectTicket={setSelectedTicketId}
+          onSelectTicket={(id) => { setTaskMemberDrill(null); setSelectedTicketId(id); }}
           dockOpen={dockOpen}
         />
       )}

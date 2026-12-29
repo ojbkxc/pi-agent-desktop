@@ -348,18 +348,31 @@ will it request the update endpoint; the *compiled* independent marker must deny
 the compatible updater even without the independent runtime marker. No model or
 real provider request is made. Runtime failure is explicitly `blocked` and fails the
 gate rather than reporting a passed startup test. The independent CI uses a fresh
-checkout and uploads only the inventory/receipt JSON, never the traced executable
-payload. It is not a signed or installable app and it does not stage static/public
-assets, supplement dynamic runtime closures, bundle Node/npm or native linked
-libraries into the trace. Full independent app payload and installer remain gated.
+checkout and uploads the trace inventory receipt, never the traced executable
+payload. After a successful loopback preflight, that **same** Next build also
+stages actual `.next-desktop/static/` plus the complete committed `public/`
+tree in a new isolated artifact directory (not stable resources). No additional
+Next build runs. The manifest binds exact generated BUILD_ID bytes, source
+commit/tree, producer run/attempt, every file's SHA-256 and byte count, exact
+future destination, and clean payload scan. The public source set must match the
+committed ordinary Git blobs exactly; symlinks, untracked/hidden files, extra,
+missing or changed files fail. Transport uses `next-static/` (not hidden
+`.next-desktop/`), with a 10,000-file / 256 MiB total / 16 MiB-per-file limit
+and a seven-day artifact retention. Independent readback downloads and hashes
+the actual bytes, verifies the trace-bound manifest digest and BUILD_ID, and
+rechecks the public blobs and scanner. Essential nonempty build JS chunks and
+BUILD_ID assets are required; an empty directory or receipt alone cannot pass.
+This is a **partial web asset payload**, not a complete app: it does not
+integrate dynamic runtime closures, Node/npm, native libraries or installer.
 
 #### Same-run candidate evidence contract (independent development only)
 
 The `candidate-evidence-readback` gate is separate from compatible releases. It
 requires the successful attribution readback, runtime-input staging and actual
-standalone trace/loopback preflight jobs, downloads their three **same-run**
-independent CI artifacts in a fresh checkout (no cross-run IDs, repositories or
-feeds), and records an evidence receipt only if all three agree on the clean exact
+standalone trace/loopback preflight and Linux native smoke jobs, downloads their
+four receipts/attribution artifacts plus the actual static/public asset artifact
+from the **same run** in a fresh checkout (no cross-run IDs, repositories or
+feeds), and records an evidence receipt only if all agree on the clean exact
 source commit/tree, Linux platform/architecture, Node source identity and run ID.
 Producer attempt numbers are recorded and must not exceed the readback attempt;
 this permits retaining successful same-run evidence on a failed-job retry without
@@ -379,19 +392,21 @@ source against ordinary committed Git blob IDs from the exact tree. It records
 distinct-source destination collisions as unresolved assembly-order evidence,
 rather than selecting an overwrite. It also records the actual attribution text
 readback, Node and standalone entry digests, and the native debug probe binary
-digest. Only the attribution texts and committed source blobs are physically
-read back; runtime/standalone/native artifacts are **receipt-only**. The
+digest. The attribution texts, committed source blobs and isolated generated
+static/public assets are physically read back; the **full** runtime/standalone
+and native binary artifacts remain **receipt-only**. The
 `independent-preassembly-gap-evidence` artifact therefore has
 `payloadVerified: false`, `installerVerified: false`, lists exact missing
-static/public/dynamic/npm/native/launcher/scan/notice/brand/signing/installer
+integrated-assets/dynamic/npm/native/launcher/scan/notice/brand/signing/installer
 gates, and cannot be mistaken for an actual assembled development payload.
 Conflicting shared original bytes, missing receipt proofs or mixed source/run
 fail the job.
 
 This is a consistency contract for development evidence from the same CI run, not
-an independently signed attestation, complete payload re-download or SBOM: only
-original attribution document bytes are present in the artifacts. Runtime and
-standalone inventories are verified receipts of the producer jobs, not final
+an independently signed attestation, complete payload re-download or SBOM:
+original attribution documents and exact partial web asset bytes are present
+in the artifacts. Full runtime and standalone inventories remain verified
+receipts of the producer jobs, not final
 combined payload bytes. The candidate still has `licenseStatus: unverified` and
 `releaseStatus: blocked`, regardless of successful evidence. A final approved
 independent name/identifier, separate repository/feed and keys, complete

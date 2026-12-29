@@ -1,6 +1,6 @@
-/** Receipts-only preassembly consistency check. Only attribution bytes and
- * committed project source blobs can be independently read back here. The
- * actual Node/Next/native payload files were deliberately not uploaded. */
+/** Partial preassembly consistency check. Actual attribution and static/public
+ * assets plus committed source blobs are read back; full Node/Next/native
+ * runtime files remain deliberately receipt-only. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -46,7 +46,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -56,6 +56,11 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
     if(!isDeepStrictEqual(runtime.runtime,attribution.runtime))return invalid("runtime-distribution-evidence-mismatch");
     if(verifiedAttribution?.artifactStatus!=="verified-source-candidate"||verifiedAttribution.manifestSha256!==receiptSha256.attribution||!isDeepStrictEqual(verifiedAttribution.source,candidate.source)
       ||verifiedAttribution.textFiles!==attribution.files.length||verifiedAttribution.totalBytes!==attribution.files.reduce((n,f)=>n+f.bytes,0)||verifiedAttribution.textFiles<1)return invalid("attribution-byte-proof-missing");
+    if(verifiedAssets?.status!=="verified-actual-static-public-byte-readback"||verifiedAssets.partialAssetPayloadVerified!==true||verifiedAssets.payloadVerified!==false||verifiedAssets.releaseStatus!=="blocked"||verifiedAssets.licenseStatus!=="unverified"
+      ||!isDeepStrictEqual(verifiedAssets.source,candidate.source)||!isDeepStrictEqual(verifiedAssets.candidateRun,trace.candidateRun)||verifiedAssets.manifestSha256!==trace.webAssets?.manifestSha256
+      ||!sha.test(verifiedAssets.manifestSha256)||verifiedAssets.buildId!==trace.webAssets?.buildId
+      ||[verifiedAssets.static?.files,verifiedAssets.static?.bytes,verifiedAssets.public?.files,verifiedAssets.public?.bytes].some(n=>!Number.isSafeInteger(n)||n<1)
+      ||verifiedAssets.static.files+verifiedAssets.public.files!==trace.webAssets?.files||verifiedAssets.static.bytes+verifiedAssets.public.bytes!==trace.webAssets?.bytes)return invalid("actual-static-public-proof-missing");
     const runtimeBySource=new Map(), runtimeByDestination=new Map();
     for(const row of runtime.files){
       if(!safePath(row.path)||!safePath(row.sourcePath)||!ordinary(row.original)||!ordinary(row.staged))return invalid("invalid-runtime-plan-input");
@@ -96,13 +101,14 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         runtime:{transport:"receipt-only",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
         standalone:{transport:"receipt-only",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:false},
         native:{transport:"receipt-only",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:false},
+        staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
         attribution:{transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
       },
       relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},
         sameDistributionMetadata:true},
       requiredMissingPayload:[
         "actual-runtime-and-Node-binary-byte-readback","actual-standalone-output-byte-readback","actual-native-binary-without-probe-features-and-linked-library-audit",
-        "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","static-public-assets-and-builtin-optional-skills-integration",
+        "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],
       payloadVerified:false,installerVerified:false,signingVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};

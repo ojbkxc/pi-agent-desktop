@@ -182,7 +182,7 @@ test("T8 焦点通道：通信流 onFocusTask 只聚焦，不再打开任务抽�
   assert.match(source, /onFocusTask=\{setFocusedTicketId\}/);
   assert.doesNotMatch(source, /onFocusTask=\{\(taskId\) => setSelectedTicketId\(taskId\)\}/, "悬停不得打开任务抽屉");
   // 任务点击仍走抽屉：任务板点击不会复用旧通信按钮作为归还焦点。
-  assert.match(source, /onSelectTask=\{\(ticketId\) => \{ setTaskOpener\(null\); setSelectedTicketId\(ticketId\); \}\}/);
+  assert.match(source, /onSelectTask=\{\(ticketId, opener\) => \{[\s\S]*?setTaskMemberDrill\(null\);[\s\S]*?setTaskOpener\(\{ scope: teamIdentity, element: opener \}\);[\s\S]*?setSelectedTicketId\(ticketId\);/);
 });
 
 test("communication task drawer captures the exact connected trigger scoped to the current team", async () => {
@@ -212,7 +212,7 @@ test("T8 Esc：先关成员检查器 → 通信面板 → 任务抽屉；根节�
     "const handleEscapeKey",
     "if (selectedMemberId) { setSelectedMemberId(null); return; }",
     "if (commOpen) { setCommOpen(false); return; }",
-    "if (selectedTicketId) { setSelectedTicketId(null); }",
+    "if (selectedTicketId) { setSelectedTicketId(null); setTaskMemberDrill(null); }",
   );
 });
 
@@ -253,7 +253,7 @@ test("T8 接线：TaskBoardCanvas 收到 focusedTicketId 与 previousSnapshot", 
   // previousSnapshot 与当前帧同源（时间线的前一格），不是别的缓存。
   assert.match(source, /const previousSnapshot = timeline\.selectedIndex > 0\s*\n\s*\? timeline\.snapshots\[timeline\.selectedIndex - 1\]\s*\n\s*: undefined;/);
   // 任务点击仍打开抽屉（与悬停聚焦互不混淆）。
-  assert.match(source, /onSelectTask=\{\(ticketId\) => \{ setTaskOpener\(null\); setSelectedTicketId\(ticketId\); \}\}/);
+  assert.match(source, /onSelectTask=\{\(ticketId, opener\) => \{[\s\S]*?setTaskMemberDrill\(null\);[\s\S]*?setTaskOpener\(\{ scope: teamIdentity, element: opener \}\);[\s\S]*?setSelectedTicketId\(ticketId\);/);
 });
 
 test("T8 接线：运行时控件不接受通用聊天 abort，须有精确团队身份", async () => {
@@ -299,4 +299,19 @@ test("Replay and stale snapshots cover the attention/member commands without cha
   assert.match(source, /<AgentTeamsNeedsYou[\s\S]*?onActionDone=\{refreshAfterAction\}/);
   assert.match(source, /<AgentTeamsMemberInspector[\s\S]*?onActionDone=\{refreshAfterAction\}/);
   assert.match(source, /if \(teamIdentity && refreshScope\.current === teamIdentity\)/);
+});
+
+
+test("task owner drill retains the same scoped task, and portal owns its return focus", async () => {
+ const source = await read("./AgentTeamsView.tsx");
+ assert.match(source, /const inspectTaskOwner = [\s\S]*?snapshot\.team\.id !== selected[\s\S]*?setTaskMemberDrill\(\{ scope: teamIdentity, ticketId: selectedTicketId, memberId \}\);[\s\S]*?setSelectedMemberId\(memberId\);/);
+ assert.match(source, /onSelectMember=\{inspectTaskOwner\}/);
+ assert.match(source, /suspended=\{taskDetailSuspended\}/);
+ assert.match(source, /backToTask=\{taskDetailSuspended\}/);
+ assert.match(source, /if \(topPanelKey === "ticket"\) return;/);
+ const detail = await read("./AgentTeamTaskDetail.tsx");
+ assert.match(detail, /hidden=\{suspended\}[\s\S]*?inert=\{suspended\}/);
+ assert.match(detail, /prior\.element\.dataset\.taskOwnerId === prior\.memberId/);
+ assert.match(source, /allowReturnFocus=\{\(\) => currentTeamIdentityRef\.current === teamIdentity\}/);
+ assert.match(detail, /suspendedRef\.current \|\| allowReturnFocusRef\.current\?\.\(\) === false/);
 });

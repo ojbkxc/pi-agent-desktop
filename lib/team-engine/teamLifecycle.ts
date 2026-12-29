@@ -9,7 +9,7 @@
  * - 熔断器（Orca）：连续失败 >= 阈值（默认 3）触发 circuitBroken，拒绝自动复活，
  *   需人类显式 resetCircuit 后才可再次复活。
  */
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { getTeamDir } from "./teamHelpers";
@@ -305,7 +305,13 @@ export class TeamLifecycle {
   }
 
   async adopt(name: string, info: { sessionId?: string; sessionFile?: string; executionId?: string }): Promise<MemberLifecycleEntry> {
-    const entry = await this.#apply(name, undefined, (current) => ({
+    const entry = await this.#apply(name, undefined, (current) => {
+      if (current.scopedReviveIntent || current.scopedReviveIntentInvalid) {
+        // Reusing this roster slot for another session would erase unresolved
+        // capacity/evidence too. No replacement until explicit reconciliation.
+        throw new ScopedReviveError("revive_outcome_uncertain", "该成员存在未确认的复活，请人工核对原会话；重新登记或更换会话均不能清除旧回执。");
+      }
+      return {
       ...current,
       sessionId: info.sessionId ?? current.sessionId,
       sessionFile: info.sessionFile ?? current.sessionFile,
@@ -317,7 +323,8 @@ export class TeamLifecycle {
       lastError: undefined,
       consecutiveFailures: 0,
       circuitBroken: false,
-    }));
+      };
+    });
     this.#armIdleTimer(name, entry.generation);
     return entry;
   }
@@ -423,8 +430,8 @@ export class TeamLifecycle {
   ): Promise<MemberLifecycleEntry> {
     if (options.scope) return this.#ensureScopedRevive(name, options.resetCircuit === true, options.scope);
     await this.#ensureLoaded();
-    let current = this.#members.get(name);
-    if (!current) throw new Error(`成员 "${name}" 未登记到生命周期中。`);
+    const current = this.#members.get(name);
+    if (!current || this.#loadFailed || this.#disposed) throw new Error(`成员 "${name}" 未登记到生命周期中。`);
     await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:current.sessionId});
     if(this.#members.get(name)!==current)throw new Error("成员生命周期发生变化，请重新核对。");
     if (current.scopedReviveIntent || current.scopedReviveIntentInvalid) {
@@ -440,15 +447,23 @@ export class TeamLifecycle {
           `成员 "${name}" 已触发连续失败熔断（连续失败 ${current.consecutiveFailures ?? 0} 次）。请排查错误后显式重置熔断再复活。`,
         );
       }
-      current = await this.resetCircuitBreaker(name);
     }
     if (current.status === "running" || current.status === "idle") {
+      if (current.circuitBroken && options.resetCircuit) {
+        const reset = await this.#apply(name, current.generation, previous => ({
+          ...previous, consecutiveFailures:0, circuitBroken:false, lastError:undefined,
+        }), previous => previous===current);
+        if (reset.generation!==current.generation+1 || reset.sessionId!==current.sessionId)
+          throw new ScopedReviveError("team_scope_changed", "成员身份已变化，请刷新核对。");
+        this.#armIdleTimer(name,reset.generation);
+        return reset;
+      }
       this.#armIdleTimer(name, current.generation);
       return current;
     }
     const inflight = this.#revives.get(name);
     if (inflight) return inflight.promise;
-    const promise = this.#revive(name, current);
+    const promise = this.#revive(name, current, options.resetCircuit === true);
     this.#revives.set(name, { promise });
     try {
       return await promise;
@@ -503,54 +518,7 @@ export class TeamLifecycle {
     // Pin the actual in-flight operation before any awaited mutation. Legacy
     // ensureLive still coalesces real in-flight revivals; a scoped caller
     // never joins an unchecked operation or restarts an ambiguous one.
-    const promise = (async () => {
-      let admitted: MemberLifecycleEntry | undefined;
-      try {
-        const intent: ScopedReviveIntent = {
-          id: randomUUID(), sessionId: current.sessionId!, admittedGeneration: current.generation + 1,
-        };
-        const staged = await this.#apply(name, current.generation,
-          previous => ({ ...previous, scopedReviveIntent: intent }),
-          previous => previous === current, () => ensureScope(current));
-        if (staged.scopedReviveIntent?.id !== intent.id) throw conflict();
-        admitted = staged;
-        await ensureScope(staged);
-        await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:staged.sessionId});
-        await ensureScope(staged);
-        const handle = await this.#host.revive({
-          sessionId: scope.expectedSessionId, sessionFile: staged.sessionFile,
-          teamName: this.#teamName, agentName: name, name, description: `复活成员 ${name}`,
-        });
-        // A scoped resume must demonstrably address the original session.
-        // Missing/foreign IDs, ambiguous result and terminal projections are
-        // not successful revival receipts.
-        if (!handle || !handle.sessionId || handle.sessionId !== scope.expectedSessionId ||
-            handle.settlementUnconfirmed ||
-            (staged.executionId && handle.executionId && staged.executionId === handle.executionId) ||
-            (handle.teamName !== undefined && handle.teamName !== this.#teamName) ||
-            (handle.agentName !== undefined && handle.agentName !== name) ||
-            (staged.sessionFile && handle.sessionFile && staged.sessionFile !== handle.sessionFile) ||
-            !["queued", "running", "idle", "revived"].includes(handle.status)) throw uncertain();
-        const entry = await this.#apply(name, staged.generation, previous => ({
-          ...previous,
-          sessionId: handle.sessionId,
-          sessionFile: handle.sessionFile ?? previous.sessionFile,
-          ...this.#newExecution(previous, handle.executionId),
-          scopedReviveIntent: undefined,
-          scopedReviveIntentInvalid: undefined,
-          status: "idle", parkedAt: undefined, lastError: undefined,
-          ...(resetCircuit ? { consecutiveFailures: 0, circuitBroken: false } : {}),
-        }), previous => previous === staged && previous.scopedReviveIntent?.id === intent.id,
-        () => ensureScope(staged));
-        if (entry.generation !== staged.generation + 1 || entry.sessionId !== handle.sessionId ||
-            entry.scopedReviveIntent || entry.status !== "idle") throw uncertain();
-        this.#armIdleTimer(name, entry.generation);
-        return entry;
-      } catch (error) {
-        if (admitted) throw uncertain(); // durable intent: never silently clear/replay
-        throw error;
-      }
-    })();
+    const promise = this.#performAdmittedRevive(name,current,resetCircuit,ensureScope);
     this.#revives.set(name, { promise });
     try { return await promise; }
     finally {
@@ -558,42 +526,130 @@ export class TeamLifecycle {
     }
   }
 
-  async #revive(name: string, snapshot: MemberLifecycleEntry): Promise<MemberLifecycleEntry> {
-    if (!snapshot.sessionId) {
-      throw new Error(
-        `成员 "${name}" 处于 ${snapshot.status} 但没有可复活的会话（sessionId 缺失）；请在邮箱里留言，等它的会话恢复后自行 drain。`,
-      );
+  /** The legacy path has no client-supplied token, so pin the current
+   * directory/roster identity and exact durable member row at admission.
+   * A reusable name or an in-memory snapshot alone cannot authorize revive.
+   */
+  async #legacyReviveIdentity(name:string, entry:MemberLifecycleEntry):Promise<string> {
+    const directory=getTeamDir(this.#teamName);
+    const before=await lstat(directory);
+    if(!before.isDirectory()||before.isSymbolicLink())throw Error();
+    const config=JSON.parse(await readFile(join(directory,"config.json"),"utf8")) as Record<string,unknown>;
+    if(!config||config.name!==this.#teamName||typeof config.createdAt!=="number"||
+       !Number.isFinite(config.createdAt)||!Array.isArray(config.members)||
+       (config.leadSessionId!==undefined&&typeof config.leadSessionId!=="string"))throw Error();
+    const matches=config.members.filter(member=>member&&typeof member==="object"&&member.name===name);
+    if(matches.length>1)throw Error();
+    let memberIdentity:unknown;
+    if(matches.length===1){
+      const member=matches[0];
+      if(typeof member.agentId!=="string"||!member.agentId||
+         (member.sessionId!==undefined&&member.sessionId!==entry.sessionId))throw Error();
+      memberIdentity=["config",member.agentId,member.joinedAt??null];
+    }else{
+      // Plan-only members still have exact plan/member IDs. No best-effort
+      // fallback to a removed member merely because its lifecycle remains.
+      const plan=JSON.parse(await readFile(join(directory,"plan.json"),"utf8")) as Record<string,unknown>;
+      if(!plan||typeof plan.planId!=="string"||!plan.planId||typeof plan.incarnationId!=="string"||
+         !Array.isArray(plan.members)||plan.state!=="running")throw Error();
+      const launch=plan.launch as {memberIds?:Record<string,unknown>}|undefined;
+      if(!launch?.memberIds||launch.memberIds[name]!==entry.sessionId)throw Error();
+      const approved=plan.approvedSnapshot as {members?:unknown}|undefined;
+      if(approved?.members!==undefined&&!Array.isArray(approved.members))throw Error();
+      const ids=new Set<string>();
+      for(const rows of [plan.members,Array.isArray(approved?.members)?approved.members:[]]){
+        const candidates=rows.filter(member=>member&&typeof member==="object"&&member.name===name);
+        if(candidates.length>1)throw Error();
+        if(candidates.length===1){
+          const id=candidates[0].id;
+          if(typeof id!=="string"||!id)throw Error();
+          ids.add(id);
+        }
+      }
+      if(ids.size!==1)throw Error();
+      memberIdentity=["plan",plan.planId,plan.incarnationId,[...ids][0]];
     }
-    let handle: MemberRunHandle;
-    try {
-      await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:snapshot.sessionId});
-      if(this.#members.get(name)!==snapshot)throw new Error("成员生命周期发生变化，未发出复活。");
-      handle = await this.#host.revive({
-        sessionId: snapshot.sessionId,
-        teamName: this.#teamName,
-        agentName: name,
-        sessionFile: snapshot.sessionFile,
-        name,
-        description: `复活成员 ${name}`,
+    if(!Number.isSafeInteger(entry.generation)||entry.generation<1)throw Error();
+    const durable=JSON.parse(await readFile(lifecyclePath(this.#teamName),"utf8")) as LifecycleFile;
+    if((durable.version!==1&&durable.version!==undefined)||!durable.members||typeof durable.members!=="object"||
+        Array.isArray(durable.members))throw Error();
+    const row=durable.members[name];
+    if(!row||row.name!==name||row.sessionId!==entry.sessionId||row.sessionFile!==entry.sessionFile||
+      row.generation!==entry.generation||row.status!==entry.status||row.executionId!==entry.executionId||
+      row.scopedReviveIntentInvalid!==entry.scopedReviveIntentInvalid||
+      JSON.stringify(row.scopedReviveIntent??null)!==JSON.stringify(entry.scopedReviveIntent??null))throw Error();
+    const after=await lstat(directory);
+    if(!after.isDirectory()||after.isSymbolicLink()||after.dev!==before.dev||after.ino!==before.ino)throw Error();
+    return JSON.stringify([before.dev,before.ino,config.name,config.createdAt,config.leadSessionId??null,memberIdentity]);
+  }
+
+  async #revive(name: string, snapshot: MemberLifecycleEntry, resetCircuit:boolean): Promise<MemberLifecycleEntry> {
+    const conflict=()=>new ScopedReviveError("team_scope_changed", "团队或成员身份已变化，请刷新核对。");
+    if(!snapshot.sessionId)throw new ScopedReviveError("revive_unavailable", `成员 "${name}" 没有可复活会话。`);
+    if(!isLifecyclePersisted())throw new ScopedReviveError("revive_unavailable", "生命周期持久化未启用，无法安全复活。");
+    if(snapshot.status!=="parked"&&snapshot.status!=="aborted")throw conflict();
+    let identity:string;
+    try{identity=await this.#legacyReviveIdentity(name,snapshot);}catch{throw conflict();}
+    const ensureScope=async(entry:MemberLifecycleEntry)=>{
+      try{
+        if(this.#disposed||this.#loadFailed||this.#members.get(name)!==entry||
+          await this.#legacyReviveIdentity(name,entry)!==identity||
+          this.#members.get(name)!==entry||this.#disposed)throw Error();
+      }catch{throw conflict();}
+    };
+    await ensureScope(snapshot);
+    await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:snapshot.sessionId});
+    await ensureScope(snapshot);
+    return this.#performAdmittedRevive(name,snapshot,resetCircuit,ensureScope);
+  }
+
+  /** Every actual revival shares the write-ahead intent and exact receipt
+   * transition. A failed/foreign/unknown host response cannot return a
+   * replacement member or erase the pending marker to allow automatic retry.
+   */
+  async #performAdmittedRevive(
+    name:string,current:MemberLifecycleEntry,resetCircuit:boolean,ensureScope:(entry:MemberLifecycleEntry)=>Promise<void>,
+  ):Promise<MemberLifecycleEntry>{
+    const conflict=()=>new ScopedReviveError("team_scope_changed", "团队或成员身份已变化，请刷新核对。");
+    const uncertain=()=>new ScopedReviveError("revive_outcome_uncertain", "复活回执未确认，请人工核对，未自动重试。");
+    let admitted:MemberLifecycleEntry|undefined;
+    try{
+      if(!Number.isSafeInteger(current.generation+1)||current.generation<1)throw conflict();
+      const intent:ScopedReviveIntent={id:randomUUID(),sessionId:current.sessionId!,admittedGeneration:current.generation+1};
+      const staged=await this.#apply(name,current.generation,
+        previous=>({...previous,scopedReviveIntent:intent}),
+        previous=>previous===current,()=>ensureScope(current));
+      if(staged.scopedReviveIntent?.id!==intent.id)throw conflict();
+      admitted=staged;
+      await ensureScope(staged);
+      await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:staged.sessionId});
+      await ensureScope(staged);
+      const handle=await this.#host.revive({
+        sessionId:intent.sessionId,sessionFile:staged.sessionFile,teamName:this.#teamName,
+        agentName:name,name,description:`复活成员 ${name}`,
       });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await this.#apply(name, undefined, (current) => ({ ...current, lastError: message }));
-      throw new Error(`复活成员 "${name}" 失败：${message}`);
+      if(!handle||handle.sessionId!==intent.sessionId||handle.settlementUnconfirmed||
+        (handle.executionId!==undefined&&!validExecutionId(handle.executionId))||
+        (staged.executionId&&(!handle.executionId||staged.executionId===handle.executionId))||
+        (handle.teamName!==undefined&&handle.teamName!==this.#teamName)||
+        (handle.agentName!==undefined&&handle.agentName!==name)||
+        (staged.sessionFile&&handle.sessionFile&&staged.sessionFile!==handle.sessionFile)||
+        !["queued","running","idle","revived"].includes(handle.status))throw uncertain();
+      const entry=await this.#apply(name,staged.generation,previous=>({
+        ...previous,sessionId:handle.sessionId,sessionFile:handle.sessionFile??previous.sessionFile,
+        ...this.#newExecution(previous,handle.executionId),
+        scopedReviveIntent:undefined,scopedReviveIntentInvalid:undefined,
+        status:"idle",parkedAt:undefined,lastError:undefined,
+        ...(resetCircuit?{consecutiveFailures:0,circuitBroken:false}:{}),
+      }),previous=>previous===staged&&previous.scopedReviveIntent?.id===intent.id,()=>ensureScope(staged));
+      if(entry.generation!==staged.generation+1||entry.sessionId!==handle.sessionId||
+        entry.scopedReviveIntent||entry.status!=="idle")throw uncertain();
+      this.#armIdleTimer(name,entry.generation);
+      return entry;
+    }catch(error){
+      if(admitted)throw uncertain(); // durable admission: never clear/replay
+      throw error;
     }
-    const entry = await this.#apply(name, snapshot.generation, (current) => ({
-      ...current,
-      sessionId: handle.sessionId || current.sessionId,
-      sessionFile: handle.sessionFile ?? current.sessionFile,
-      ...this.#newExecution(current, handle.executionId),
-      scopedReviveIntent: undefined,
-      scopedReviveIntentInvalid: undefined,
-      status: "idle",
-      parkedAt: undefined,
-      lastError: undefined,
-    }));
-    this.#armIdleTimer(name, entry.generation);
-    return entry;
   }
 
   async onRunFinished(name: string, handle: MemberRunHandle, expectedGeneration?: number): Promise<MemberLifecycleEntry | undefined> {

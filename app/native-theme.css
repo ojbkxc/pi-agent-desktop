@@ -13127,6 +13127,13 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 
 .agent-teams-comm-panel[data-narrow="true"] { width: 100%; }
 
+/* Task-to-owner drill and close are primary controls in the narrow drawer. */
+.agent-teams-task-detail[data-narrow="true"] [data-task-owner-id],
+.agent-teams-task-detail[data-narrow="true"] > div:first-child > button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
 .agent-teams-communication-search {
   display: flex;
   gap: 6px;

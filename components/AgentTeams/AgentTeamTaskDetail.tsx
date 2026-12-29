@@ -81,6 +81,10 @@ export interface AgentTeamTaskDetailProps {
   dockOpen?: boolean;
   /** Exact trigger supplied by the originating UI; never a selector by task ID. */
   returnFocusTo?: HTMLElement | null;
+  /** Parent-owned scope guard for focus restoration after a team change. */
+  allowReturnFocus?: () => boolean;
+  /** Temporarily hide the exact mounted detail while inspecting its owner. */
+  suspended?: boolean;
 }
 
 /**
@@ -96,9 +100,13 @@ export function AgentTeamTaskDetailBody({
   onSelectTicket,
   dockOpen = false,
   returnFocusTo = null,
+  allowReturnFocus,
+  suspended = false,
 }: AgentTeamTaskDetailProps) {
   const { t } = useI18n();
   const asideRef = useRef<HTMLElement>(null);
+  const suspendedRef = useRef(suspended);
+  const ownerReturnRef = useRef<{ element: HTMLButtonElement; ticketId: string; memberId: string; scrollTop: number } | null>(null);
   // 窄屏形态由共享断点 hook 提供（SSR 首帧按宽屏渲染，portal 挂载后才出现）。
   const narrow = useIsMobile();
   // 非模态抽屉的焦点归还（a11y.md P2）：打开前谁有焦点（任务卡），关闭后若焦点
@@ -106,6 +114,8 @@ export function AgentTeamTaskDetailBody({
   // 用户中途把焦点移到别处就不抢。
   const openerRef = useRef<HTMLElement | null>(null);
   const explicitOpenerRef = useRef(returnFocusTo);
+  const allowReturnFocusRef = useRef(allowReturnFocus);
+  allowReturnFocusRef.current = allowReturnFocus;
   useLayoutEffect(() => {
     explicitOpenerRef.current = returnFocusTo;
     if (returnFocusTo) openerRef.current = returnFocusTo;
@@ -117,16 +127,37 @@ export function AgentTeamTaskDetailBody({
       ? null
       : document.activeElement as HTMLElement | null);
     const openedAside = asideRef.current;
-    openedAside?.focus({ preventScroll: true });
+    if (!suspendedRef.current) openedAside?.focus({ preventScroll: true });
     return () => {
       const opener = openerRef.current;
-      if (!opener || !opener.isConnected) return;
+      if (suspendedRef.current || allowReturnFocusRef.current?.() === false
+        || !opener || !opener.isConnected) return;
       const active = typeof document === "undefined" ? null : document.activeElement;
       const stillOurs = active === null || active === document.body
         || Boolean(openedAside?.contains(active));
       if (stillOurs) opener.focus({ preventScroll: true });
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const wasSuspended = suspendedRef.current;
+    suspendedRef.current = suspended;
+    if (!wasSuspended || suspended) return;
+    const panel = asideRef.current;
+    const prior = ownerReturnRef.current;
+    ownerReturnRef.current = null;
+    if (!panel) return;
+    const scroller = panel.querySelector("[data-task-detail-body]");
+    if (scroller && prior?.ticketId === ticketId) scroller.scrollTop = prior.scrollTop;
+    // A live update may replace the owner while reading their inspector.
+    // Only the precise surviving control for the same task/member may receive
+    // focus; otherwise fall back to the current detail, never a different owner.
+    if (prior?.ticketId === ticketId && prior.element.isConnected
+      && panel.contains(prior.element) && !prior.element.disabled
+      && prior.element.dataset.taskOwnerId === prior.memberId) {
+      prior.element.focus({ preventScroll: true });
+    } else panel.focus({ preventScroll: true });
+  }, [suspended, ticketId]);
 
   const ticket = useMemo(
     () => snapshot.tickets.find((candidate) => candidate.id === ticketId) ?? null,
@@ -212,10 +243,13 @@ export function AgentTeamTaskDetailBody({
       className="agent-teams-task-detail"
       data-testid="agent-teams-task-detail"
       data-task-id={ticketId}
+      data-narrow={narrow ? "true" : undefined}
       aria-label={t("teams.task.heading")}
+      hidden={suspended}
+      inert={suspended}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && !suspended) {
           event.preventDefault();
           event.stopPropagation();
           onClose();
@@ -235,7 +269,7 @@ export function AgentTeamTaskDetailBody({
         maxWidth: geometry.maxWidth,
         maxHeight: "calc(100dvh - 32px)",
         boxSizing: "border-box",
-        display: "flex",
+        display: suspended ? "none" : "flex",
         flexDirection: "column",
         zIndex: "var(--z-popover)",
         border: "var(--hairline) solid var(--border)",
@@ -300,11 +334,17 @@ export function AgentTeamTaskDetailBody({
                 {ownerResolution?.memberId ? (
                   <button
                     type="button"
-                    onClick={() => {
+                    data-task-owner-id={owner?.id}
+                    onClick={event => {
                       // Never navigate to a member absent from this snapshot.
-                      if (owner) onSelectMember?.(owner.id);
+                      if (!owner || suspended || !onSelectMember) return;
+                      ownerReturnRef.current = {
+                        element: event.currentTarget, ticketId, memberId: owner.id,
+                        scrollTop: asideRef.current?.querySelector("[data-task-detail-body]")?.scrollTop ?? 0,
+                      };
+                      onSelectMember?.(owner.id);
                     }}
-                    disabled={!onSelectMember || !owner}
+                    disabled={!onSelectMember || !owner || suspended}
                     title={!owner ? t("teams.task.missingMember") : undefined}
                     style={{
                       border: "none",

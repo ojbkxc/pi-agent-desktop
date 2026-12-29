@@ -31,6 +31,8 @@ const EVENTS_SCHEMA: &str = "CREATE TABLE v2_accepted_events (
 pub enum StoreErrorV2 {
     Io(std::io::Error),
     Sql(rusqlite::Error),
+    /// A commit/rollback boundary was not verified. Connection discarded.
+    TransactionOutcomeUnknown,
     Domain(DomainError),
     InvalidGenesis,
     IdentityMismatch,
@@ -56,6 +58,7 @@ impl fmt::Display for StoreErrorV2 {
         match self {
             Self::Io(_) => f.write_str("v2 store IO unavailable"),
             Self::Sql(_) => f.write_str("v2 SQLite unavailable"),
+            Self::TransactionOutcomeUnknown => f.write_str("v2 transaction outcome unknown"),
             Self::Domain(e) => write!(f, "v2 domain denied: {e:?}"),
             Self::InvalidGenesis => f.write_str("invalid v2 genesis"),
             Self::IdentityMismatch => f.write_str("v2 genesis identity mismatch"),
@@ -363,7 +366,8 @@ fn load_replay(
 
 /// Explicit independent store; no default path, migration, or external effects.
 pub struct TeamStoreV2 {
-    connection: Connection,
+    // A transaction whose outcome is unknown permanently closes this handle.
+    connection: Option<Connection>,
     genesis: Genesis,
     original: fs::Metadata,
 }
@@ -413,7 +417,7 @@ impl TeamStoreV2 {
         tx.commit()?;
         ensure_same(path, &original)?;
         Ok(Self {
-            connection,
+            connection: Some(connection),
             genesis,
             original,
         })
@@ -425,7 +429,7 @@ impl TeamStoreV2 {
         let connection = connect(path, true)?;
         ensure_same(path, &original)?;
         let mut store = Self {
-            connection,
+            connection: Some(connection),
             genesis,
             original,
         };
@@ -434,12 +438,87 @@ impl TeamStoreV2 {
         Ok(store)
     }
 
+    /// Run exactly one transaction, with explicit outcome resolution. Drop
+    /// silently ignores rollback errors; it is never positive receipt evidence.
+    fn checked_transaction<T>(
+        &mut self,
+        behavior: TransactionBehavior,
+        work: impl FnOnce(&Transaction<'_>, &Genesis) -> Result<T, StoreErrorV2>,
+    ) -> Result<T, StoreErrorV2> {
+        fn run<T>(
+            connection: &mut Connection,
+            genesis: &Genesis,
+            behavior: TransactionBehavior,
+            work: impl FnOnce(&Transaction<'_>, &Genesis) -> Result<T, StoreErrorV2>,
+        ) -> Result<T, StoreErrorV2> {
+            if !connection.is_autocommit() {
+                return Err(StoreErrorV2::TransactionOutcomeUnknown);
+            }
+            let result = match connection.transaction_with_behavior(behavior) {
+                Ok(tx) => {
+                    match work(&tx, genesis) {
+                        Ok(value) => tx
+                            .commit()
+                            .map(|_| value)
+                            .map_err(|_| StoreErrorV2::TransactionOutcomeUnknown),
+                        Err(error) => {
+                            // finish() explicitly reports rollback failure;
+                            // any subsequent best-effort Drop is not evidence.
+                            match tx.finish() {
+                                Ok(()) => Err(error),
+                                Err(_) => Err(StoreErrorV2::TransactionOutcomeUnknown),
+                            }
+                        }
+                    }
+                }
+                Err(error) => Err(StoreErrorV2::Sql(error)),
+            };
+            // A returned error is not trustworthy if a transaction remains
+            // open; only a successful COMMIT or verified rollback+idle state
+            // can support an exact receipt.
+            if !connection.is_autocommit() {
+                return Err(StoreErrorV2::TransactionOutcomeUnknown);
+            }
+            result
+        }
+        let result = run(
+            self.connection
+                .as_mut()
+                .ok_or(StoreErrorV2::TransactionOutcomeUnknown)?,
+            &self.genesis,
+            behavior,
+            work,
+        );
+        if matches!(result, Err(StoreErrorV2::TransactionOutcomeUnknown)) {
+            // No subsequent transaction on this connection, even if a Drop
+            // fallback happened to roll back. Explicit fresh replay/reopen only.
+            self.connection.take();
+        }
+        result
+    }
+
     /// A coherent committed snapshot, replaying bounded native V2 events.
     pub fn load(&mut self) -> Result<Team, StoreErrorV2> {
-        let tx = self.connection.transaction()?;
-        let (team, _, _) = load_within(&tx, &self.genesis)?;
-        tx.commit()?;
-        Ok(team)
+        self.checked_transaction(TransactionBehavior::Deferred, |tx, genesis| {
+            let (team, _, _) = load_within(tx, genesis)?;
+            Ok(team)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn deny_rollback_for_test(&mut self) {
+        // SAFETY: SQLite connection owns callback registration; no userdata,
+        // test-only callback never unwinds.
+        assert_eq!(
+            unsafe {
+                rusqlite::ffi::sqlite3_set_authorizer(
+                    self.connection.as_ref().unwrap().handle(),
+                    Some(transaction_fault_tests::deny_rollback),
+                    std::ptr::null_mut(),
+                )
+            },
+            rusqlite::ffi::SQLITE_OK
+        );
     }
 
     pub fn apply(&mut self, envelope: Envelope) -> Result<Outcome, StoreErrorV2> {
@@ -456,42 +535,49 @@ impl TeamStoreV2 {
         if envelopes.is_empty() || envelopes.len() > MAX_BATCH_COMMANDS {
             return Err(StoreErrorV2::InvalidBatchSize);
         }
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (mut team, mut bytes, mut chain_digest) = load_within(&tx, &self.genesis)?;
-        let old = team.revision();
-        let old_digest = chain_digest.clone();
-        let mut results = Vec::with_capacity(envelopes.len());
-        {
-            let mut insert = tx.prepare(
+        self.checked_transaction(TransactionBehavior::Immediate, |tx, genesis| {
+            apply_within(tx, genesis, envelopes)
+        })
+    }
+}
+
+fn apply_within(
+    tx: &Transaction<'_>,
+    genesis: &Genesis,
+    envelopes: Vec<Envelope>,
+) -> Result<Vec<Outcome>, StoreErrorV2> {
+    let (mut team, mut bytes, mut chain_digest) = load_within(tx, genesis)?;
+    let old = team.revision();
+    let old_digest = chain_digest.clone();
+    let mut results = Vec::with_capacity(envelopes.len());
+    {
+        let mut insert = tx.prepare(
                 "INSERT INTO v2_accepted_events(revision,command_id,payload,chain_sha256)VALUES(?1,?2,?3,?4)",
             )?;
-            for envelope in envelopes {
-                let outcome = team.apply(envelope).map_err(StoreErrorV2::Domain)?;
-                if let Outcome::Applied(event) = &outcome {
-                    let payload =
-                        serde_json::to_string(event).map_err(|_| StoreErrorV2::CorruptLog)?;
-                    if event.revision > MAX_EVENTS as u64 || payload.len() > MAX_EVENT_BYTES {
-                        return Err(StoreErrorV2::LimitExceeded);
-                    }
-                    bytes = bytes
-                        .checked_add(payload.len())
-                        .filter(|sum| *sum <= MAX_LOG_BYTES)
-                        .ok_or(StoreErrorV2::LimitExceeded)?;
-                    chain_digest = event_hash(&chain_digest, &payload);
-                    insert.execute(params![
-                        event.revision as i64,
-                        event.envelope.command_id,
-                        payload,
-                        chain_digest
-                    ])?;
+        for envelope in envelopes {
+            let outcome = team.apply(envelope).map_err(StoreErrorV2::Domain)?;
+            if let Outcome::Applied(event) = &outcome {
+                let payload = serde_json::to_string(event).map_err(|_| StoreErrorV2::CorruptLog)?;
+                if event.revision > MAX_EVENTS as u64 || payload.len() > MAX_EVENT_BYTES {
+                    return Err(StoreErrorV2::LimitExceeded);
                 }
-                results.push(outcome);
+                bytes = bytes
+                    .checked_add(payload.len())
+                    .filter(|sum| *sum <= MAX_LOG_BYTES)
+                    .ok_or(StoreErrorV2::LimitExceeded)?;
+                chain_digest = event_hash(&chain_digest, &payload);
+                insert.execute(params![
+                    event.revision as i64,
+                    event.envelope.command_id,
+                    payload,
+                    chain_digest
+                ])?;
             }
+            results.push(outcome);
         }
-        let new = team.revision();
-        if new != old
+    }
+    let new = team.revision();
+    if new != old
             && tx.execute(
                 "UPDATE v2_genesis SET revision=?1,head_sha256=?2 WHERE singleton=1 AND revision=?3 AND head_sha256=?4",
                 params![new as i64,chain_digest,old as i64,old_digest],
@@ -499,9 +585,7 @@ impl TeamStoreV2 {
         {
             return Err(StoreErrorV2::CorruptLog);
         }
-        tx.commit()?;
-        Ok(results)
-    }
+    Ok(results)
 }
 
 /// Read-only replay, never creates a store, changes schema/PRAGMAs on disk,
@@ -596,5 +680,156 @@ mod reserved_tests {
         let store = TeamStoreV2::create_reserved(&second, genesis.clone(), reserved).unwrap();
         drop(store);
         assert_eq!(inspect(&second, &genesis).unwrap().revision(), 0);
+    }
+}
+
+#[cfg(test)]
+mod transaction_fault_tests {
+    use super::*;
+    use rusqlite::ffi;
+    use std::{
+        ffi::{c_char, c_int, c_void, CStr},
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    /// Test-only real SQLite authorization fault at transaction boundaries.
+    /// No mocked storage result or production authorizer configuration.
+    pub(super) unsafe extern "C" fn deny_rollback(
+        _: *mut c_void,
+        action: c_int,
+        value: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+    ) -> c_int {
+        if action == ffi::SQLITE_TRANSACTION && !value.is_null() {
+            // SAFETY: SQLite supplies a NUL-terminated transaction operation
+            // string valid for this callback invocation.
+            if unsafe { CStr::from_ptr(value) }.to_bytes() == b"ROLLBACK" {
+                return ffi::SQLITE_DENY;
+            }
+        }
+        ffi::SQLITE_OK
+    }
+    unsafe extern "C" fn deny_commit(
+        _: *mut c_void,
+        action: c_int,
+        value: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+    ) -> c_int {
+        if action == ffi::SQLITE_TRANSACTION && !value.is_null() {
+            // SAFETY: valid SQLite callback operation string.
+            if unsafe { CStr::from_ptr(value) }.to_bytes() == b"COMMIT" {
+                return ffi::SQLITE_DENY;
+            }
+        }
+        ffi::SQLITE_OK
+    }
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "pi-v2-rollback-fault-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> (Genesis, Envelope, Envelope) {
+        let raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/synthetic-team-plan-v2.json"
+        ))
+        .unwrap();
+        let plan: Plan = serde_json::from_value(raw["plan"].clone()).unwrap();
+        let genesis = Genesis::new(plan.clone(), &plan_sha256(&plan).unwrap()).unwrap();
+        let first: Envelope = serde_json::from_value(raw["steps"][1]["envelope"].clone()).unwrap();
+        let mut invalid: Envelope =
+            serde_json::from_value(raw["steps"][0]["envelope"].clone()).unwrap();
+        invalid.expected_revision = 1;
+        (genesis, first, invalid)
+    }
+    #[test]
+    fn rollback_ack_must_be_confirmed() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("fault.sqlite3");
+        let (g, first, invalid) = fixture();
+        let mut store = TeamStoreV2::create(&path, g.clone()).unwrap();
+        store.deny_rollback_for_test();
+        let result = store.apply_batch(vec![first.clone(), invalid]);
+        assert!(matches!(
+            result,
+            Err(StoreErrorV2::TransactionOutcomeUnknown)
+        ));
+        assert!(
+            store.connection.is_none(),
+            "unknown transaction must close handle"
+        );
+        assert!(matches!(
+            store.load(),
+            Err(StoreErrorV2::TransactionOutcomeUnknown)
+        ));
+        assert!(matches!(
+            store.apply(first.clone()),
+            Err(StoreErrorV2::TransactionOutcomeUnknown)
+        ));
+        // Reconciliation from a new read-only connection proves no accepted
+        // event; only then explicitly reopen and retry exact command.
+        assert_eq!(inspect(&path, &g).unwrap().revision(), 0);
+        let mut reopened = TeamStoreV2::open(&path, g.clone()).unwrap();
+        assert!(matches!(
+            reopened.apply(first.clone()),
+            Ok(Outcome::Applied(_))
+        ));
+        assert_eq!(
+            reopened.apply(first).unwrap(),
+            Outcome::Duplicate { revision: 1 }
+        );
+        drop(reopened);
+        assert_eq!(inspect(&path, &g).unwrap().revision(), 1);
+    }
+    #[test]
+    fn commit_error_is_unknown_even_when_best_effort_rollback_succeeds() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("commit-fault.sqlite3");
+        let (g, first, _) = fixture();
+        let mut store = TeamStoreV2::create(&path, g.clone()).unwrap();
+        // SAFETY: test-only authorizer no userdata; live owned connection.
+        assert_eq!(
+            unsafe {
+                ffi::sqlite3_set_authorizer(
+                    store.connection.as_ref().unwrap().handle(),
+                    Some(deny_commit),
+                    std::ptr::null_mut(),
+                )
+            },
+            ffi::SQLITE_OK
+        );
+        assert!(matches!(
+            store.apply(first.clone()),
+            Err(StoreErrorV2::TransactionOutcomeUnknown)
+        ));
+        assert!(store.connection.is_none());
+        assert!(matches!(
+            store.apply(first.clone()),
+            Err(StoreErrorV2::TransactionOutcomeUnknown)
+        ));
+        assert_eq!(inspect(&path, &g).unwrap().revision(), 0);
+        let mut reopened = TeamStoreV2::open(&path, g.clone()).unwrap();
+        assert!(matches!(reopened.apply(first), Ok(Outcome::Applied(_))));
+        drop(reopened);
+        assert_eq!(inspect(&path, &g).unwrap().revision(), 1);
     }
 }

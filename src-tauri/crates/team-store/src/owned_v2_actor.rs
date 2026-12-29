@@ -421,4 +421,106 @@ mod tests {
             Err(ReceiptError::Unknown)
         ));
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_rollback_fault_closes_owner_and_backlog_never_attempted() {
+        use crate::baseline_v2_store::plan_sha256;
+        use crate::owned_storage::{OwnedProfile, PROFILE_BASENAME};
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        use team_domain::baseline_v2::Plan;
+        let scratch = std::env::temp_dir().join(format!(
+            "pi-v2-actor-rollback-fault-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&scratch).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(scratch.clone());
+        let root = fs::canonicalize(&scratch).unwrap().join(PROFILE_BASENAME);
+        fs::create_dir(&root).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/synthetic-team-plan-v2.json"
+        ))
+        .unwrap();
+        let plan: Plan = serde_json::from_value(raw["plan"].clone()).unwrap();
+        let genesis = Genesis::new(plan.clone(), &plan_sha256(&plan).unwrap()).unwrap();
+        let first: Envelope = serde_json::from_value(raw["steps"][1]["envelope"].clone()).unwrap();
+        let second: Envelope = serde_json::from_value(raw["steps"][2]["envelope"].clone()).unwrap();
+        let mut invalid: Envelope =
+            serde_json::from_value(raw["steps"][0]["envelope"].clone()).unwrap();
+        invalid.expected_revision = 1;
+        let profile = OwnedProfile::create(&root, "profile", true).unwrap();
+        let mut writer = OwnedV2Writer::create(&profile, genesis.clone(), true).unwrap();
+        writer.deny_rollback_for_test();
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let admission = Arc::new(Mutex::new(Some(sender)));
+        let client = WriterClient {
+            admission: Arc::clone(&admission),
+        };
+        // Both batches enter the actual owner FIFO before execution begins.
+        let failing = client.try_submit(vec![first.clone(), invalid]).unwrap();
+        let waiting = client.try_submit(vec![second]).unwrap();
+        assert_eq!(
+            run_owner(&mut writer, receiver, &admission),
+            Err(ShutdownError::WriterInvalidated)
+        );
+        assert!(matches!(failing.wait(), Err(ReceiptError::Unknown)));
+        assert!(matches!(waiting.wait(), Err(ReceiptError::NotAttempted)));
+        assert_eq!(
+            client.try_submit(vec![first.clone()]).unwrap_err().kind,
+            AdmissionKind::Closed
+        );
+        assert!(matches!(
+            writer.inspect(),
+            Err(AdapterError::WriterInvalidated)
+        ));
+        drop(writer);
+        let read = crate::owned_v2::OwnedV2Reader::open(&profile, genesis.clone(), true).unwrap();
+        let receipt = read.inspect_receipt().unwrap();
+        assert_eq!(receipt.revision, 0);
+        assert!(receipt.events.is_empty());
+        #[cfg(target_os = "linux")]
+        {
+            let resumed = Writer::resume(
+                OwnedProfile::open_for_resume(&root, "profile", true).unwrap(),
+                genesis.clone(),
+                receipt.revision,
+                receipt.head_sha256,
+                true,
+                1,
+            )
+            .unwrap();
+            assert!(matches!(
+                resumed
+                    .client()
+                    .try_submit(vec![first.clone()])
+                    .unwrap()
+                    .wait()
+                    .unwrap()[0],
+                Outcome::Applied(_)
+            ));
+            assert_eq!(
+                resumed
+                    .client()
+                    .try_submit(vec![first])
+                    .unwrap()
+                    .wait()
+                    .unwrap(),
+                vec![Outcome::Duplicate { revision: 1 }]
+            );
+            resumed.shutdown().unwrap();
+            assert_eq!(read.inspect().unwrap().revision(), 1);
+        }
+    }
 }

@@ -303,13 +303,23 @@ mod unix {
             }
             match result {
                 Ok(outcome) => Ok(outcome),
-                Err(StoreErrorV2::Sql(_) | StoreErrorV2::Io(_) | StoreErrorV2::InvalidPath) => {
+                Err(
+                    StoreErrorV2::Sql(_)
+                    | StoreErrorV2::Io(_)
+                    | StoreErrorV2::InvalidPath
+                    | StoreErrorV2::TransactionOutcomeUnknown,
+                ) => {
                     self.store.take();
                     Err(AdapterError::WriteOutcomeUnknown)
                 }
                 Err(error) => Err(error.into()),
             }
         }
+        #[cfg(all(test, target_os = "linux"))]
+        pub(crate) fn deny_rollback_for_test(&mut self) {
+            self.store.as_mut().unwrap().deny_rollback_for_test();
+        }
+
         /// Read-only snapshot of the same pinned journal. This does not treat
         /// a pending/admitted task as an executed worker or accepted result.
         pub fn inspect(&self) -> Result<Team, AdapterError> {

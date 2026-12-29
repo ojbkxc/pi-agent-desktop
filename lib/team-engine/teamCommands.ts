@@ -133,6 +133,10 @@ export function registerTeamCommands(compat: CompatApi, runtime: TeamRuntime): v
         ctx.notify?.("邮箱繁忙，请稍后再试。", "warning");
         return;
       }
+      if(claimed.length===0){
+        ctx.notify?.("邮箱未读消息可能已唤醒、回执待核对；未自动重复投递。","warning");
+        return;
+      }
       const formatted = formatTeammateMessages(claimed);
       const sent = compat.sendMessage
         ? (compat.sendMessage(

@@ -10,6 +10,9 @@
 import { lstat } from "node:fs/promises";
 import {
   readUnreadMessages,
+  readDeliverableMessages,
+  reserveMailboxWake,
+  settleMailboxWake,
   writeToMailbox,
   claimMailboxMessages,
   formatTeammateMessages,
@@ -287,7 +290,7 @@ export class TeamBus {
           if (this.#isHumanPriority(options)) {
             const flushed=await this.#flush(options.to,revivedResult.entry.sessionId);
             if(flushed==="buffered"){outcome="buffered";error="成员已恢复，但消息仍在邮箱等待投递。";}
-            if(flushed==="uncertain")error="成员已收到唤醒请求，邮箱回执待核对。";
+            if(flushed==="uncertain")throw Error("成员唤醒或邮箱回执待人工核对，未自动重发。");
           } else {
             this.#scheduleWake(options.to, revivedResult.entry.sessionId);
           }
@@ -301,7 +304,7 @@ export class TeamBus {
       if(this.#isHumanPriority(options)){
         const flushed=await this.#flush(options.to,entry.sessionId);
         if(flushed==="buffered"){outcome="buffered";error="消息已落盘，当前未确认唤醒。";}
-        if(flushed==="uncertain")error="已请求唤醒，邮箱回执待核对。";
+        if(flushed==="uncertain")throw Error("成员唤醒或邮箱回执待人工核对，未自动重发。");
       }else this.#scheduleWake(options.to,entry.sessionId);
     } else {
       outcome = "buffered";
@@ -389,14 +392,17 @@ export class TeamBus {
     await verify("effect");
     // Never flush other unread messages after an asynchronous same-name team
     // replacement. Deliver only our own persisted message to the checked ID.
-    const woke = await reserve(() => this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages([message]),teamName,agentName:options.to}));
+    const wakeReservation=await reserve(()=>reserveMailboxWake(options.to,teamName,[message],()=>verify("effect")));
+    if(wakeReservation.messages.length!==1)throw Error("Guarded message wake admission changed");
+    const woke = await reserve(() => this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages(wakeReservation.messages),teamName,agentName:options.to}));
+    if(woke!==true&&woke!==false)throw Error("Guarded host wake receipt unknown");
     await verify("receipt");
+    const settled=await settleMailboxWake(options.to,teamName,wakeReservation,woke,()=>verify("receipt"));
+    if(!settled)throw Error("Guarded message wake receipt could not be reconciled");
     if (!woke) {
       record();
       return {to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，宿主未确认唤醒。"};
     }
-    const claimed = await claimMailboxMessages(options.to,this.#ctx.teamName(),[message],()=>verify("receipt"));
-    if (claimed?.length !== 1) throw Error("Guarded message wake receipt could not be reconciled");
     await verify("receipt");
     record();
     return {to:options.to,messageId,outcome:revived ? "revived" : "woken"};
@@ -467,7 +473,7 @@ export class TeamBus {
   }
 
   async #drain(agentName: string, filter: BusWaitFilter): Promise<BusWaitMessage | null> {
-    const unread = await readUnreadMessages(agentName, this.#ctx.teamName());
+    const unread = await readDeliverableMessages(agentName, this.#ctx.teamName());
     if (unread.length === 0) return null;
     const matched = unread.filter((message) => busWaitAccepts(filter, { from: message.from }));
     if (matched.length === 0) return null;
@@ -550,24 +556,29 @@ export class TeamBus {
           now.dev===before.dev&&now.ino===before.ino&&
           (await teamExecutionDecision(team,"wake",{name:to,sessionId},dir)).allowed&&!this.#disposed;
       };
-      let accepted=false;
+      let intentRecorded=false;
       try{
         const prior=await previous;
         if(!await stillCurrent())return "buffered";
-        const unread=await readUnreadMessages(to,team);
-        if(!unread.length)return prior==="woken"?"woken":"buffered";
-        const text=formatTeammateMessages(unread);
-        if(!await stillCurrent())return "buffered";
-        accepted=await this.#ctx.host().wake({sessionId,text,teamName:team,agentName:to});
-        if(!accepted)return "buffered";
-        if(!await stillCurrent())return "uncertain";
-        const claimed=await claimMailboxMessages(to,team,unread,async()=>{
-          if(!await stillCurrent())throw Error("Team mailbox scope changed");
+        const unread=await readDeliverableMessages(to,team);
+        if(!unread.length)return prior==="woken"||prior==="uncertain"?prior:"buffered";
+        const guard=async()=>{if(!await stillCurrent())throw Error("Team mailbox scope changed");};
+        // Even an interrupted admission write may have persisted the marker.
+        // Treat uncertainty conservatively, never auto-drain a held message.
+        intentRecorded=true;
+        const reservation=await reserveMailboxWake(to,team,unread,guard);
+        if(!reservation.messages.length)return prior==="uncertain"?"uncertain":"buffered";
+        await guard();
+        const accepted=await this.#ctx.host().wake({
+          sessionId,text:formatTeammateMessages(reservation.messages),teamName:team,agentName:to,
         });
-        return claimed?.length===unread.length?"woken":"uncertain";
+        if(accepted!==true&&accepted!==false)throw Error("Host wake receipt unknown");
+        await guard();
+        const settled=await settleMailboxWake(to,team,reservation,accepted,guard);
+        return settled?(accepted?"woken":"buffered"):"uncertain";
       }catch(error){
         if(process.env.PI_TEAM_DEBUG)console.error(`[team-engine:bus] 合并派发给 ${to} 失败: ${error}`);
-        return accepted?"uncertain":"buffered";
+        return intentRecorded?"uncertain":"buffered";
       }
     };
     // Serialize the read→wake→claim window for this recipient only. Human
