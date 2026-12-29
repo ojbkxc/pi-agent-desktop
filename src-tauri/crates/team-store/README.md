@@ -333,3 +333,80 @@ token-bound command receipt (still ≤1024 bytes) before the existing query
 receipt, checks both against fixed expected results and verifies cleanup before
 accepting either. Native smoke CI remains the evidence for actual Tauri IPC;
 standalone Rust and JavaScript test harnesses do not substitute for it.
+
+## Separate synthetic V2 roster/DAG journal
+
+The standalone `baseline_v2_store` module is not a replacement for the V1
+writer/actor. It owns a distinct PIV2 SQLite schema and requires a new,
+explicit synthetic V2 plan with a separately pinned canonical SHA-256.
+It supports bounded transaction batches, revision/idempotency checks and
+read-only replay; every event is chained to the immutable plan digest.
+A successful synthetic receipt does not authorize a real task launch.
+See [the execution contract](../../../docs/team-execution-v1.md#owned-synthetic-v2-event-journal).
+Use `cargo test --locked --test baseline_v2_store` for the real SQLite
+synthetic fixture suite.
+
+## Explicit owned-profile storage admission (Unix prototype)
+
+The independent owned directory capability is separate from both the
+synthetic smoke fixtures and any legacy team data. Only a trusted independent
+application adapter can call `owned_storage::OwnedProfile` with its explicitly
+opted-in, already existing app-owned **physical** profile root and separately
+trusted profile ID. The final profile component must be
+`.pi-agent-independent-development`, owned by the effective user, and not
+group/world writable. No HOME discovery, legacy team search, arbitrary
+client-supplied path, automatic migration or desktop IPC is provided. This
+module currently fails closed on non-Unix platforms; no equivalent Windows
+descriptor-safe implementation is yet claimed.
+
+- `create(root, profile_id, opted_in)` exclusively creates a fresh private
+  `owned-teams-v1` namespace beneath that profile; no existing unmarked
+  directory is adopted. `open_read_only` requires an exact existing profile
+  marker and cannot create teams. `open_for_create` explicitly re-admits an
+  existing verified profile only for additional fresh-team creation.
+- `TeamIdentity {team_id, incarnation_id}` and profile ID each require
+  1–64 ASCII alphanumerics, hyphen or underscore. Team directory names use
+  reversible lowercase hex of the team ID, so case-distinct IDs do not
+  collapse and separators/reserved names cannot escape. A given team ID
+  never gets reused for another incarnation. `create_team` exclusively
+  creates its directory, writes an exact scoped v1 marker, and returns a
+  fresh-write-admitted capability. A collision never overwrites or repairs
+  anything. `open_team` verifies the exact marker and always returns a
+  read-only capability (even when its profile can create other teams).
+- Directory traversal starts at the root descriptor, rejects parent
+  components, and opens every directory using `openat(O_DIRECTORY|O_NOFOLLOW)`.
+  `mkdirat` and marker `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` are descriptor
+  relative, not client-controlled paths. Marker reads are bounded at 4 KiB,
+  check regular single-link same-user private files (no symlink, FIFO or
+  hardlink), parse strict versioned JSON, and pin file and directory
+  device/inode evidence. Every operation checks that the current physical
+  directory path resolves to the pinned descriptor and the marker still
+  matches scope. Creation syncs marker and relevant parent directories;
+  incomplete or malformed markers fail closed without deleting or reusing.
+- `OwnedTeam::checked_directory` revalidates scope and returns a path only
+  for a trusted journal adapter using a fixed filename and read-only open.
+  `checked_write_directory` is available only on a fresh creation capability;
+  an adapter must independently use exclusive database creation. This is a
+  directory ownership admission boundary, not a general storage sandbox:
+  a returned path must not be exposed to clients or used with arbitrary
+  filenames. Same-user malicious replacement/ABA after path handoff and
+  independent existing-writer reacquisition are not covered. Existing
+  teams deliberately cannot acquire a writer here.
+
+Tests use only runner-created temporary profiles with synthetic IDs. They
+exercise fresh creation and normal restart/read-only evidence, actual
+read-only SQLite fixture inspection, distinct case IDs, unchanged legacy
+sentinel and database/marker bytes, explicit opt-in, collisions including
+concurrent contenders, wrong scope/invalid IDs, incomplete markers,
+symlink hops and marker files, hardlinked markers, and ordinary path/marker
+replacement. No real profile, OS-wide writer lock, power-loss recovery,
+packaging, production migration or live model execution is claimed.
+
+The existing native command rehearsal uses this capability on Unix: its
+runner-owned temporary directory contains a new synthetic independent profile,
+fresh admitted team and fixed database path. It validates the directory
+capability before the fixture actor, then drops/reopens the profile read-only
+and verifies the same team directory and denial of a write capability before
+returning the unchanged command receipt. The old standalone synthetic-only
+probe on non-Unix is not evidence of profile admission. The actual native
+WebView smoke remains a CI gate, not a production user-home operation.

@@ -13,8 +13,8 @@
  * 与 cc-haha 的 pi 适配（口径差异，勿当 bug 修）：
  * - 成员停/复活用 pi-team lifecycle 的 `release(tombstone:false)` / `ensureLive`，
  *   不是 CLI worker 进程（pi 的成员是子 agent 会话）；
- * - **lead 会话不进 release**：lead 是用户自己的会话，「停 lead 生成」由客户端做
- *   （stopGeneration/abort，见 useAgentSession.handleAbort），服务端只停成员；
+ * - **lead 会话不进 release**：新版暂停在服务端校验完整团队身份后仅终止真实负责人当前生成；
+ *   不使用客户端当前聊天的 abort 回调，不创建或唤醒会话。旧请求仍仅停成员；
  * - sidecar 落在团队目录 `runtime-control.json`（与 config/plan 同族），身份
  *   {leadSessionId, incarnationId} 由客户端携带（workbench 快照），首次写盘建档，
  *   之后每次写盘 CAS 校验（身份不符 409，同 pi-team incarnation 语义）；
@@ -117,7 +117,10 @@ export interface RuntimeControlDeps {
   /** 真实 lead 会话 id（config → desktop-lead 标记 → 成员会话反推）；无证据返回 null。 */
   resolveLead: (teamDirName: string) => Promise<string | null>;
   /** 逐成员 release(tombstone:false)：返回操作后的回执（status/generation/sessionId）。 */
-  release: (rawTeamName: string, memberName: string) => Promise<{ name?: string; status: string; generation?: number; sessionId?: string }>;
+  release: (rawTeamName: string, memberName: string, expected?: {generation:number;sessionId?:string}) => Promise<{ name?: string; status: string; generation?: number; sessionId?: string }>;
+  /** Only scoped pause opts require this server-side live generation guard. */
+  assertPauseScope?: () => Promise<void>;
+  abortLead?: (sessionId: string, verify: () => Promise<void>) => Promise<"stopped" | "already-stopped" | "unknown">;
   /** 逐成员 ensureLive（pi-team 唯一 revive 编排）：返回复活后的会话。 */
   ensureLive: (rawTeamName: string, memberName: string) => Promise<{ sessionId?: string }>;
   /** Independent in-process session evidence, not the lifecycle ledger. */
@@ -128,7 +131,6 @@ export interface RuntimeControlDeps {
 /** lifecycle 条目的宽读形态（memberViewStatus 只认四态字符串，其余按 waiting）。 */
 function memberViewStatus(
   entry: { status?: unknown; lastError?: unknown } | undefined,
-  hasSession: boolean,
 ): RuntimeControlMemberStatus {
   if (!entry || typeof entry.status !== "string") return "waiting";
   switch (entry.status) {
@@ -214,7 +216,7 @@ export function buildView(
   for (const member of state.members) {
     const entry = lifecycle[member.name];
     const sessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (member.sessionId ?? "");
-    const status = memberViewStatus(entry, Boolean(sessionId));
+    const status = memberViewStatus(entry);
     const lastError = typeof entry?.lastError === "string" && entry.lastError ? entry.lastError : null;
     members.push({
       agentId: member.agentId,
@@ -300,13 +302,14 @@ export async function readTeamStateForRuntime(
 }
 
 /** sidecar 原子写：临时文件 + rename（Windows 瞬时错误有界退避），失败清临时。 */
-async function writeRecordWithRetry(teamDir: string, record: RuntimeControlRecord): Promise<void> {
+async function writeRecordWithRetry(teamDir: string, record: RuntimeControlRecord, beforeCommit?:()=>Promise<void>): Promise<void> {
   const target = join(teamDir, "runtime-control.json");
   const temp = join(teamDir, `runtime-control.json.${randomUUID()}.tmp`);
   try {
     await writeFile(temp, `${JSON.stringify(record, null, 2)}\n`, "utf8");
     for (let attempt = 0; ; attempt += 1) {
       try {
+        await beforeCommit?.();
         await rename(temp, target);
         return;
       } catch (error) {
@@ -362,6 +365,7 @@ export async function pauseTeamRuntime(
   dirFor: (name: string) => string,
   deps: RuntimeControlDeps,
   identity: RuntimeControlIdentity,
+  options: { abortLead?: boolean; expectedRevision?: number } = {},
 ): Promise<RuntimeControlView> {
   const teamDir = dirFor(teamDirName);
   if (!await deps.readTeamState(teamDirName)) throw new RuntimeControlError("团队不存在", 404);
@@ -378,35 +382,72 @@ export async function pauseTeamRuntime(
     if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
     await assertCurrentIdentity(teamDirName, state, deps, identity, record);
     if (record?.status === "paused") throw new RuntimeControlError("团队已暂停，无需再暂停", 409);
-
-    const lifecycle = await deps.readLifecycle(teamDirName);
-    // lead 成员（合并名册首位 = config members[0]，pi-team team_create 恒置 lead）不 release。
-    const leadName = state.members[0]?.name ?? "";
-    const memberErrors: Record<string, string> = {};
-    const names = new Set(state.members.map((member) => member.name));
-    const workers = [...state.members, ...Object.keys(lifecycle).filter((name) => !names.has(name))
-      .map((name): RosterMember => ({ name, agentId: name }))];
-    for (const member of workers) {
-      if (!member.name || member.name === leadName) continue;
-      const entry = lifecycle[member.name];
-      const sessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (member.sessionId ?? "");
-      if (sessionId === identity.leadSessionId) continue;
-      if (!sessionId) continue; // 从未派发：没有可停的会话
-      try {
-        const beforeGeneration = entry?.generation;
-        const receipt = await deps.release(state.rawName, member.name);
-        if (receipt.name !== member.name || receipt.status !== "parked"
-          || (receipt.sessionId && receipt.sessionId !== sessionId)
-          || (typeof beforeGeneration === "number" && !(typeof receipt.generation === "number" && receipt.generation > beforeGeneration))) {
-          throw new Error(`成员「${member.name}」停止回执身份或代数异常（status=${receipt.status}）`);
-        }
-        if (await deps.probeRunning(sessionId)) {
-          throw new Error(`成员「${member.name}」停止后仍在运行，无法确认暂停`);
-        }
-      } catch (error) {
-        memberErrors[sessionId || member.name] = error instanceof Error ? error.message : String(error);
-      }
+    if (options.expectedRevision !== undefined && options.expectedRevision !== (record?.revision ?? 1)) {
+      throw new RuntimeControlError("团队运行时版本已变化，请刷新后重新审阅",409);
     }
+    if (options.abortLead && (!deps.assertPauseScope || !deps.abortLead)) {
+      throw new RuntimeControlError("无法确认负责人的暂停能力，未发出操作",409);
+    }
+    const verify = async () => {
+      await deps.assertPauseScope?.();
+      const current = await deps.readTeamState(teamDirName);
+      if (!current || current.rawName !== state.rawName) throw new RuntimeControlError("团队已变化；先前操作结果待核对",409);
+      await assertCurrentIdentity(teamDirName,current,deps,identity,record);
+      const persisted=await readRecord(teamDir);
+      if (JSON.stringify(persisted)!==JSON.stringify(record)) throw new RuntimeControlError("运行时记录已变化，先前操作结果待核对",409);
+    };
+    await verify();
+    const lifecycle = await deps.readLifecycle(teamDirName);
+    const leadName = state.members[0]?.name ?? "";
+    const memberErrors: Record<string,string> = {};
+    let leadConfirmed = true;
+    if (options.abortLead) {
+      await verify();
+      try {
+        const result=await deps.abortLead!(identity.leadSessionId,verify);
+        if(result==="unknown"){leadConfirmed=false;memberErrors[identity.leadSessionId]="负责人暂停结果待确认，请在负责人会话核对。";}
+      } catch (error) {
+        leadConfirmed=false;
+        memberErrors[identity.leadSessionId]=error instanceof Error?error.message:String(error);
+      }
+      await verify();
+    }
+    const names = new Set(state.members.map(member=>member.name));
+    const workers = [...state.members,...Object.keys(lifecycle).filter(name=>!names.has(name)).map((name):RosterMember=>({name,agentId:name}))];
+    for (const member of workers) {
+      // Stop only the authorized team. If the lead cannot be confirmed paused,
+      // leave its workers alone rather than letting an active lead respawn them.
+      if (!leadConfirmed || !member.name || member.name === leadName) continue;
+      const entry=lifecycle[member.name];
+      const sessionId=(typeof entry?.sessionId==="string"?entry.sessionId:"")||(member.sessionId??"");
+      if(sessionId===identity.leadSessionId||!sessionId)continue;
+      await verify();
+      if(options.abortLead){
+        if(typeof entry?.generation!=="number" || entry.sessionId!==sessionId){
+          if(await deps.probeAlive(sessionId)) memberErrors[sessionId]="缺少成员生命周期身份，未发送停止";
+          continue;
+        }
+        const current=await deps.readTeamState(teamDirName);
+        const currentMember=current?.members.find(m=>m.agentId===member.agentId&&m.name===member.name);
+        const recent=(await deps.readLifecycle(teamDirName))[member.name];
+        if((names.has(member.name)&&!currentMember)||recent?.sessionId!==entry?.sessionId||recent?.generation!==entry?.generation||
+          (member.sessionId&&currentMember?.sessionId!==member.sessionId)) {
+          memberErrors[sessionId]="成员身份已变化；未发送停止";
+          continue;
+        }
+      }
+      try{
+        const beforeGeneration=entry?.generation;
+        const receipt=await deps.release(state.rawName,member.name,
+          options.abortLead&&typeof beforeGeneration==="number"?{generation:beforeGeneration,sessionId:typeof entry?.sessionId==="string"?entry.sessionId:undefined}:undefined);
+        if(receipt.name!==member.name||receipt.status!=="parked"||
+          (receipt.sessionId&&receipt.sessionId!==sessionId)||
+          (typeof beforeGeneration==="number"&&!(typeof receipt.generation==="number"&&receipt.generation>beforeGeneration)))throw new Error(`成员 ${member.name} 停止回执身份或代数异常`);
+        if(await deps.probeRunning(sessionId))throw new Error("成员停止后仍在运行，无法确认暂停");
+      }catch(error){memberErrors[sessionId||member.name]=error instanceof Error?error.message:String(error);}
+      await verify();
+    }
+    await verify();
 
     const now = Date.now();
     const next: RuntimeControlRecord = {
@@ -422,13 +463,13 @@ export async function pauseTeamRuntime(
       pausedAt: now,
       ...(Object.keys(memberErrors).length > 0
         ? {
-            error: "部分成员未确认停止，请再暂停一次以收敛",
+            error: "部分停止操作未确认，请先在负责人及成员会话核对状态。",
             memberErrors,
           }
         : { error: undefined, memberErrors: undefined }),
       ...(record?.resume ? { resume: record.resume } : {}),
     };
-    await writeRecordWithRetry(teamDir, next);
+    await writeRecordWithRetry(teamDir, next, verify);
     return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
   } finally {
     await release().catch(() => undefined);

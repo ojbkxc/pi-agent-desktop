@@ -318,3 +318,31 @@ possible missing Node distribution LICENSE. A verified input receipt is not a
 claim of complete distribution licensing or final installer reproducibility. A
 true clean independent build using approved identity, audited complete payload,
 platform-specific installer and verified signature/update feed remains gated.
+
+#### Actual Next standalone trace evidence
+
+`node scripts/independent-standalone-trace.mjs` requires a dedicated clean source
+checkout with no existing `.next-desktop` directory or ignored local config. It
+launches the actual Next webpack standalone build (`PI_WEB_DESKTOP_BUILD=1` plus
+independent edition marker) with an isolated temporary home, provider/signing
+credentials excluded, background scheduling/relay/tunnel/telemetry disabled, and a
+Node preload rejecting non-loopback socket connections (not an OS network sandbox).
+It refuses low disk space and monitors the build's own process group for the disk
+budget. It never runs `prepare-desktop.mjs` or Tauri and never writes the compatible
+resource directory. Only its own new output and temporary home are cleaned up.
+
+The trace checker compares every actual regular standalone file against an admitted
+source: a locked package name/version and identical original local bytes, tracked
+project source, identical Next build output, or the explicit generated standalone
+launcher. Unknown packages, untracked data, redirected paths, configuration and
+changed bytes fail closed; the existing packaged payload scanner is reused. It then
+launches the actual standalone entry from its output directory with isolated
+synthetic identity and API token. Only after matching the child's identity receipt
+will it request the update endpoint; the *compiled* independent marker must deny
+the compatible updater even without the independent runtime marker. No model or
+real provider request is made. Runtime failure is explicitly `blocked` and fails the
+gate rather than reporting a passed startup test. The independent CI uses a fresh
+checkout and uploads only the inventory/receipt JSON, never the traced executable
+payload. It is not a signed or installable app and it does not stage static/public
+assets, supplement dynamic runtime closures, bundle Node/npm or native linked
+libraries into the trace. Full independent app payload and installer remain gated.

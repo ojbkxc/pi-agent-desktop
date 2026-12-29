@@ -2100,6 +2100,15 @@ this.emit(this.promptDoneEvent());
         return null;
 
       case "abort": {
+        const preserveQueued = command.preserveQueued === true;
+        if (preserveQueued) {
+          // Team workbench is not the lead's composer. It must never recall
+          // private queued input into a different chat or silently discard it.
+          const queued = this.mergedQueuedMessages();
+          if (queued.steering.length || queued.followUp.length || this.composerQueue.snapshot().length || this.mcpPromptWait) {
+            throw new Error("负责人有待处理消息，请在负责人会话中停止并保留原草稿。");
+          }
+        }
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,
@@ -2126,7 +2135,7 @@ this.emit(this.promptDoneEvent());
         let cleared: { steering: string[]; followUp: string[] } = { steering: [], followUp: [] };
         let recalled: { steering: string[]; followUp: string[]; images?: unknown } = { steering: [], followUp: [] };
         try {
-          cleared = this.inner.clearQueue();
+          if (!preserveQueued) cleared = this.inner.clearQueue();
         } catch (error) {
           console.error(
             "[pi-web] clearQueue failed during Stop; continuing with the abort:",
@@ -2134,7 +2143,7 @@ this.emit(this.promptDoneEvent());
           );
         }
         try {
-          recalled = this.recallParkedPrompts();
+          if (!preserveQueued) recalled = this.recallParkedPrompts();
         } catch (error) {
           console.error(
             "[pi-web] recalling parked prompts failed during Stop:",

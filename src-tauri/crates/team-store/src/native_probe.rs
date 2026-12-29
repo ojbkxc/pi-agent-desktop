@@ -453,6 +453,80 @@ fn command_rehearsal(
     Ok(serialized)
 }
 
+// The native smoke command on Unix exercises the actual independent storage
+// admission capability within its own synthetic temporary profile. Neither
+// the request nor the application's private/legacy data can select this root.
+#[cfg(unix)]
+fn admitted_command_rehearsal(
+    directory: &OwnedDirectory,
+    request_id: &str,
+    commands: [Envelope; 2],
+) -> Result<String, ProbeError> {
+    use crate::owned_storage::{OwnedProfile, TeamIdentity, PROFILE_BASENAME};
+    let parent = fs::canonicalize(directory.0.as_ref().expect("owned directory"))
+        .map_err(|_| ProbeError::FixtureUnavailable)?;
+    let root = parent.join(PROFILE_BASENAME);
+    let mut builder = DirBuilder::new();
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&root)
+        .map_err(|_| ProbeError::FixtureUnavailable)?;
+    let profile = OwnedProfile::create(&root, "native-smoke-profile", true)
+        .map_err(|_| ProbeError::FixtureUnavailable)?;
+    let team = profile
+        .create_team(&TeamIdentity {
+            team_id: COMMAND_TEAM.into(),
+            incarnation_id: COMMAND_INCARNATION.into(),
+        })
+        .map_err(|_| ProbeError::FixtureUnavailable)?;
+    let path = team
+        .checked_write_directory()
+        .map_err(|_| ProbeError::FixtureUnavailable)?;
+    let result = command_rehearsal(path.join("synthetic.sqlite3"), request_id, commands)?;
+    if team
+        .checked_directory()
+        .map_err(|_| ProbeError::ReplyLost)?
+        != path
+    {
+        return Err(ProbeError::ReplyLost);
+    }
+    // Normal capability reopen proves the same directory and identity without
+    // reacquiring a writer; the previous actor was already shut down.
+    drop(team);
+    drop(profile);
+    let profile = OwnedProfile::open_read_only(&root, "native-smoke-profile", true)
+        .map_err(|_| ProbeError::ReplyLost)?;
+    let team = profile
+        .open_team(&TeamIdentity {
+            team_id: COMMAND_TEAM.into(),
+            incarnation_id: COMMAND_INCARNATION.into(),
+        })
+        .map_err(|_| ProbeError::ReplyLost)?;
+    if team
+        .checked_directory()
+        .map_err(|_| ProbeError::ReplyLost)?
+        != path
+        || team.checked_write_directory() != Err(crate::owned_storage::StorageError::ReadOnly)
+    {
+        return Err(ProbeError::ReplyLost);
+    }
+    Ok(result)
+}
+
+#[cfg(not(unix))]
+fn admitted_command_rehearsal(
+    directory: &OwnedDirectory,
+    request_id: &str,
+    commands: [Envelope; 2],
+) -> Result<String, ProbeError> {
+    // Keep the already-existing synthetic-only command probe behavior on
+    // other platforms. It does not exercise or claim owned-profile admission.
+    command_rehearsal(directory.database(), request_id, commands)
+}
+
 /// Run a fixed, bounded command rehearsal. Input must be precisely the two
 /// built-in synthetic envelopes, using existing v1 wire decoding. Every call
 /// creates a separate temporary store. Duplicate evidence is within that
@@ -467,7 +541,7 @@ pub fn run_command_probe(frame: &[u8]) -> ProbeReply {
         Ok(dir) => dir,
         Err(code) => return ProbeReply::Rejected { code },
     };
-    let result = command_rehearsal(directory.database(), &request_id, commands);
+    let result = admitted_command_rehearsal(&directory, &request_id, commands);
     if let Err(code) = directory.cleanup() {
         return ProbeReply::Rejected { code };
     }

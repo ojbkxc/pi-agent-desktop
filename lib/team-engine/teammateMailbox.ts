@@ -172,6 +172,7 @@ export async function readMailboxHistory(agentName: string, teamName?: string): 
 
 async function readInboxForUpdate(
   inboxPath: string,
+  guard?: () => Promise<void>,
 ): Promise<{ messages: TeammateMessage[]; content?: string }> {
   let content: string;
   try {
@@ -182,15 +183,17 @@ async function readInboxForUpdate(
   }
   const messages = parseInboxContent(content);
   if (messages) return { messages, content };
+  if (guard) throw Error("Guarded mailbox is unreadable");
   const preservedPath = `${inboxPath}.corrupt-${Date.now()}`;
   await copyFile(inboxPath, preservedPath);
   logDebug(`unparseable inbox preserved at ${preservedPath} before it is replaced`);
   return { messages: [] };
 }
 
-async function appendInboxHistory(historyPath: string, messages: TeammateMessage[]): Promise<void> {
+async function appendInboxHistory(historyPath: string, messages: TeammateMessage[], guard?: () => Promise<void>): Promise<void> {
   if (messages.length === 0) return;
   const lines = messages.map((message) => JSON.stringify({ ...message, read: true })).join("\n");
+  if (guard) await guard();
   const handle = await open(historyPath, "a+");
   try {
     const { size } = await handle.stat();
@@ -200,17 +203,20 @@ async function appendInboxHistory(historyPath: string, messages: TeammateMessage
       await handle.read(last, 0, 1, size - 1);
       if (last[0] !== 0x0a) separator = "\n";
     }
+    if (guard) await guard();
     await handle.write(`${separator}${lines}\n`);
   } finally {
     await handle.close();
   }
 }
 
-async function replaceInboxFile(inboxPath: string, content: string): Promise<void> {
+async function replaceInboxFile(inboxPath: string, content: string, guard?: () => Promise<void>): Promise<void> {
   const temporaryPath = `${inboxPath}.${process.pid}.${randomUUID()}.tmp`;
   try {
+    if (guard) await guard();
     await writeFile(temporaryPath, content, { encoding: "utf-8", flag: "wx" });
     for (let attempt = 0; ; attempt += 1) {
+      if (guard) await guard();
       try {
         await rename(temporaryPath, inboxPath);
         return;
@@ -233,6 +239,7 @@ async function replaceInboxFile(inboxPath: string, content: string): Promise<voi
 async function updateInbox(
   inboxPath: string,
   update: (messages: TeammateMessage[]) => TeammateMessage[],
+  guard?: () => Promise<void>,
 ): Promise<void> {
   const release = await lockfile.lock(inboxPath, {
     lockfilePath: `${inboxPath}.lock`,
@@ -240,15 +247,16 @@ async function updateInbox(
     ...LOCK_OPTIONS,
   });
   try {
-    const current = await readInboxForUpdate(inboxPath);
+    if (guard) await guard();
+    const current = await readInboxForUpdate(inboxPath, guard);
     const next = update(current.messages);
     await appendInboxHistory(
       getInboxHistoryPath(inboxPath),
-      next.filter((message) => message.read),
+      next.filter((message) => message.read), guard,
     );
     const content = JSON.stringify(next.filter((message) => !message.read));
     if (content !== current.content) {
-      await replaceInboxFile(inboxPath, content);
+      await replaceInboxFile(inboxPath, content, guard);
     }
   } finally {
     try {
@@ -263,11 +271,17 @@ export async function writeToMailbox(
   recipientName: string,
   message: Omit<TeammateMessage, "read">,
   teamName?: string,
-  options?: { recordAsRead?: boolean },
+  options?: { recordAsRead?: boolean; assertCurrent?: () => Promise<void> },
 ): Promise<boolean> {
   const inboxPath = getInboxPath(recipientName, teamName);
   try {
-    await ensureInboxDir(teamName);
+    if (options?.assertCurrent) {
+      await options.assertCurrent();
+      // No recursive recreation of a retired team while a guarded send waits.
+      const inboxDir = join(getTeamsDir(), sanitizePathComponent(teamName || "default"), "inboxes");
+      try { await mkdir(inboxDir); } catch (error) { if (getErrnoCode(error) !== "EEXIST") throw error; }
+      await options.assertCurrent();
+    } else await ensureInboxDir(teamName);
     try {
       await writeFile(inboxPath, "[]", { encoding: "utf-8", flag: "wx" });
     } catch (error) {
@@ -281,7 +295,7 @@ export async function writeToMailbox(
         ...LOCK_OPTIONS,
       });
       try {
-        await appendInboxHistory(getInboxHistoryPath(inboxPath), [{ ...newMessage, read: true }]);
+        await appendInboxHistory(getInboxHistoryPath(inboxPath), [{ ...newMessage, read: true }], options.assertCurrent);
       } finally {
         await release().catch(() => {});
       }
@@ -295,7 +309,7 @@ export async function writeToMailbox(
         return messages;
       }
       return [...messages, newMessage];
-    });
+    }, options?.assertCurrent);
     if (full) {
       logDebug(`inbox for ${recipientName} reached its unread limit (${getMaxUnread()}); message not delivered`);
       return false;
@@ -303,6 +317,7 @@ export async function writeToMailbox(
     return true;
   } catch (error) {
     logDebug(`Failed to write to inbox for ${recipientName}: ${error}`);
+    if (options?.assertCurrent) throw error; // ambiguous guarded IO is not a definite refusal
     return false;
   }
 }
@@ -311,6 +326,7 @@ export async function claimMailboxMessages(
   agentName: string,
   teamName: string | undefined,
   candidates: readonly TeammateMessage[],
+  guard?: () => Promise<void>,
 ): Promise<TeammateMessage[] | undefined> {
   if (candidates.length === 0) return [];
   const identities = new Set(candidates.map(getMailboxMessageIdentity));
@@ -326,7 +342,7 @@ export async function claimMailboxMessages(
         claimed.push(message);
         return { ...message, read: true };
       });
-    });
+    }, guard);
     return claimed;
   } catch (error) {
     if (getErrnoCode(error) === "ENOENT") return [];

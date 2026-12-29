@@ -34,6 +34,7 @@ export interface TeamRuntimeControlEntry {
   busy: boolean;
   operation: "resume" | null;
   pauseRequested: boolean;
+  pauseUnknownRevision?: number;
   error: string | null;
 }
 
@@ -47,9 +48,9 @@ export const EMPTY_TEAM_RUNTIME_CONTROL: TeamRuntimeControlEntry = {
 };
 
 export function teamRuntimeScope(
-  team: { name?: string; leadSessionId?: string | null; incarnationId?: string | null } | null | undefined,
+  team: { id?: string; name?: string; leadSessionId?: string | null; incarnationId?: string | null } | null | undefined,
 ): TeamRuntimeScope | null {
-  return team?.name && team.leadSessionId && team.incarnationId
+  return team?.name && team.leadSessionId && team.leadSessionId!=="unknown-session" && team.incarnationId && team.incarnationId!==team.id
     ? { teamName: team.name, leadSessionId: team.leadSessionId, incarnationId: team.incarnationId }
     : null;
 }
@@ -61,7 +62,7 @@ export function teamRuntimeControlKey(scope: TeamRuntimeScope): string {
 /** 暂停未确认的超时（cc-haha 同款 15s）。 */
 export const PAUSE_CONFIRM_TIMEOUT_MS = 15_000;
 
-export const PAUSE_UNCONFIRMED = "暂停请求未在预期时间内确认（团队成员可能仍在停止），请稍后重试。";
+export const PAUSE_UNCONFIRMED = "暂停请求未在预期时间内确认（团队成员可能仍在停止），请先核对最新服务端状态。";
 
 interface TeamRuntimeControlState {
   refresh: (scope: TeamRuntimeScope) => Promise<RuntimeControlView | null>;
@@ -176,7 +177,8 @@ function clearPause(key: string): void {
 /** 接受一次服务端视图：暂停确认 = status 非 running 且 revision 越过发起暂停时的值。 */
 function accept(scope: TeamRuntimeScope, view: RuntimeControlView | null): RuntimeControlView | null {
   const key = teamRuntimeControlKey(scope);
-  if (view && (view.teamName !== scope.teamName || view.incarnationId !== scope.incarnationId)) {
+  if (view && (view.teamName !== scope.teamName || view.incarnationId !== scope.incarnationId || view.leadSessionId !== scope.leadSessionId ||
+    view.schemaVersion !== 1 || !Number.isSafeInteger(view.revision) || view.revision<1)) {
     // 同名团队换代（或别的团队写进来了）：旧控件不可再操作。
     update(key, (entry) => ({ ...entry, view: null, loading: false, error: "团队身份已变化，请刷新" }));
     return null;
@@ -191,7 +193,8 @@ function accept(scope: TeamRuntimeScope, view: RuntimeControlView | null): Runti
     ...entry,
     view,
     loading: false,
-    error: null,
+    error: entry.pauseUnknownRevision !== undefined && (!view || view.revision<=entry.pauseUnknownRevision) ? PAUSE_UNCONFIRMED : null,
+    pauseUnknownRevision: view && entry.pauseUnknownRevision !== undefined && view.revision>entry.pauseUnknownRevision ? undefined : entry.pauseUnknownRevision,
     pauseRequested: pauseConfirmed ? false : entry.pauseRequested,
   }));
   return view;
@@ -243,6 +246,7 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
   },
   markPauseRequested(scope) {
     const key = teamRuntimeControlKey(scope);
+    if(getEntry(key).busy || getEntry(key).pauseUnknownRevision!==undefined)return;
     clearPause(key);
     const actionGeneration = (actionGenerations().get(key) ?? 0) + 1;
     actionGenerations().set(key, actionGeneration);
@@ -256,7 +260,7 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
       pauseTimers().delete(key);
       pauseRevisions().delete(key);
       update(key, (entry) => (entry.pauseRequested
-        ? { ...entry, pauseRequested: false, error: PAUSE_UNCONFIRMED }
+        ? { ...entry, pauseRequested: false, pauseUnknownRevision: entry.view?.revision ?? 0, error: PAUSE_UNCONFIRMED }
         : entry));
     }, PAUSE_CONFIRM_TIMEOUT_MS));
   },
@@ -264,13 +268,19 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
     const key = teamRuntimeControlKey(scope);
     const existing = pauses().get(key);
     if (existing) return existing;
+    const baseline=getEntry(key);
+    if(!baseline.view || baseline.pauseUnknownRevision!==undefined) return Promise.reject(new Error(PAUSE_UNCONFIRMED));
+    if(!baseline.pauseRequested) teamRuntimeControl.markPauseRequested(scope);
+    const expectedRevision=baseline.view.revision;
     const storeEpoch = storeGeneration();
-    const actionGeneration = (actionGenerations().get(key) ?? 0) + 1;
-    actionGenerations().set(key, actionGeneration);
+    const actionGeneration = actionGenerations().get(key) ?? 0;
     update(key, (entry) => ({ ...entry, busy: true, error: null }));
     const operation = Promise.resolve().then(async () => {
+      const aborter=new AbortController();
+      let timeout:ReturnType<typeof setTimeout>|undefined;
       try {
-        const response = await fetch(
+        const timebox=new Promise<never>((_,reject)=>{timeout=setTimeout(()=>{aborter.abort();reject(new Error(PAUSE_UNCONFIRMED));},PAUSE_CONFIRM_TIMEOUT_MS);});
+        const response = await Promise.race([fetch(
           `/api/teams/${encodeURIComponent(scope.teamName)}/runtime-control`,
           {
             method: "POST",
@@ -279,26 +289,31 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
               action: "pause",
               leadSessionId: scope.leadSessionId,
               incarnationId: scope.incarnationId,
+              abortLead:true,expectedRevision,
             }),
+            signal:aborter.signal,
           },
-        );
+        ),timebox]);
         if (storeEpoch !== storeGeneration() || actionGeneration !== (actionGenerations().get(key) ?? 0)) {
           return getEntry(key).view;
         }
-        const data = (await response.json().catch(() => ({}))) as { error?: string } & Partial<RuntimeControlView>;
+        const data = (await Promise.race([response.json().catch(() => ({})),timebox])) as { error?: string } & Partial<RuntimeControlView>;
         if (!response.ok) throw new Error(data.error ?? `暂停失败（HTTP ${response.status}）`);
         invalidate(key);
-        return accept(scope, data as RuntimeControlView);
+        const confirmed=accept(scope, data as RuntimeControlView);
+        if(!confirmed || confirmed.revision<=expectedRevision) throw new Error(PAUSE_UNCONFIRMED);
+        return confirmed;
       } catch (error) {
         if (storeEpoch === storeGeneration() && actionGeneration === (actionGenerations().get(key) ?? 0)) {
           // A failed pause must not stay "pausing" until the 15s timeout.
           clearPause(key);
           invalidate(key);
-          update(key, (entry) => ({ ...entry, loading: false, pauseRequested: false }));
+          update(key, (entry) => ({ ...entry, loading: false, pauseRequested: false, pauseUnknownRevision:expectedRevision, view: null }));
           fail(key, error);
         }
         throw error;
       } finally {
+        if(timeout!==undefined)clearTimeout(timeout);
         if (pauses().get(key) === operation) pauses().delete(key);
         if (storeEpoch === storeGeneration() && actionGeneration === (actionGenerations().get(key) ?? 0)) {
           update(key, (entry) => ({ ...entry, busy: false }));
@@ -318,6 +333,7 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
       !view
       || entry.busy
       || entry.pauseRequested
+      || entry.pauseUnknownRevision !== undefined
       || (view.status !== "paused" && view.status !== "partial")
       || view.teamName !== scope.teamName
       || view.incarnationId !== scope.incarnationId

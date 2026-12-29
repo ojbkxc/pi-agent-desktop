@@ -37,11 +37,13 @@ const RENAME_RETRY_MAX_ATTEMPTS = 23;
  * strip 未知字段，桌面只改既有字段、不引入新字段，浅写保留 pi-team 落盘的一切）。
  * 随机临时文件 + rename 原子替换，Windows 瞬时错误有界退避（与 config 写同口径）。
  */
-async function writeTicketShallow(path: string, ticket: Record<string, unknown>): Promise<void> {
+async function writeTicketShallow(path: string, ticket: Record<string, unknown>, guard?: () => Promise<void>): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`;
+  if (guard) await guard();
   await writeFile(temp, `${JSON.stringify(ticket, null, 2)}\n`, "utf8");
   try {
     for (let attempt = 0; ; attempt += 1) {
+      if (guard) await guard();
       try {
         await rename(temp, path);
         return;
@@ -69,6 +71,36 @@ export class AssignmentConflictError extends Error {
   }
 }
 
+export class AssignmentScopeConflict extends AssignmentConflictError {
+  readonly code = "team_scope_changed";
+  constructor() { super("团队或派活对象身份已变化，请刷新核对，未自动重发。"); this.name = "AssignmentScopeConflict"; }
+}
+
+export interface AssignmentScopeRecord {
+  incarnationId: string;
+  leadSessionId: string;
+  planId: string;
+  memberId: string;
+  expectedSessionId: string | null;
+  generation: number | null;
+  origin: "config" | "plan";
+  joinedAt: number;
+}
+function validScopeRecord(scope: unknown): scope is AssignmentScopeRecord {
+  if (!scope || typeof scope !== "object") return false;
+  const r=scope as Partial<AssignmentScopeRecord>;
+  return [r.incarnationId,r.leadSessionId,r.planId,r.memberId].every(v=>typeof v==="string"&&!!v) &&
+    (r.expectedSessionId===null || (typeof r.expectedSessionId==="string"&&!!r.expectedSessionId)) &&
+    (r.generation===null || (Number.isSafeInteger(r.generation)&&r.generation!>=0)) &&
+    (r.origin==="config"||r.origin==="plan") && Number.isFinite(r.joinedAt);
+}
+function sameScope(a: AssignmentScopeRecord|undefined,b: AssignmentScopeRecord|undefined, requireGeneration: boolean): boolean {
+  if (!a||!b)return a===b;
+  return a.incarnationId===b.incarnationId && a.leadSessionId===b.leadSessionId &&
+    a.planId===b.planId && a.memberId===b.memberId && a.expectedSessionId===b.expectedSessionId &&
+    a.origin===b.origin && a.joinedAt===b.joinedAt && (!requireGeneration || a.generation===b.generation);
+}
+
 /** 票/成员不存在的 404 语义。 */
 export class AssignmentNotFoundError extends Error {
   constructor(message: string) {
@@ -80,6 +112,7 @@ export class AssignmentNotFoundError extends Error {
 /** sidecar 的单条调度记录（按 clientRequestId 键控多记录）。 */
 interface DispatchRecord {
   clientRequestId: string;
+  scope?: AssignmentScopeRecord;
   action: "assign" | "reassign";
   ticketId: string;
   assignmentId: string;
@@ -158,23 +191,34 @@ async function readSidecar(path: string, ticketId: string): Promise<DispatchSide
           r.prepared.before === r.prepared.after || !Number.isFinite(r.prepared.assignedAt) ||
           !(r.action === "assign" ? r.prepared.replacedAt === null : Number.isFinite(r.prepared.replacedAt)))) ||
         (r.outcome !== "prepared" && r.prepared !== undefined) ||
-        (r.error !== undefined && typeof r.error !== "string")) throw invalid();
+        (r.error !== undefined && typeof r.error !== "string") ||
+        (r.scope !== undefined && !validScopeRecord(r.scope))) throw invalid();
     ids.add(r.clientRequestId);
   }
   if (data.records.filter((r) => r.outcome === "prepared").length > 1) throw invalid();
   return data;
 }
 
-const uncertain = () => new AssignmentConflictError(
-  "工单归属已登记，投递在途或结果未知；请核对接手成员的收件箱与工单状态，不会自动重发。",
-);
+export class AssignmentDeliveryUncertain extends AssignmentConflictError {
+  readonly code = "assignment_delivery_uncertain";
+  constructor() {
+    super("工单归属已登记，投递在途或结果未知；请核对接手成员的收件箱与工单状态，不会自动重发。");
+    this.name = "AssignmentDeliveryUncertain";
+  }
+}
+const uncertain = () => new AssignmentDeliveryUncertain();
 
-async function writeSidecar(path: string, sidecar: DispatchSidecar): Promise<void> {
+async function writeSidecar(path: string, sidecar: DispatchSidecar, guard?: () => Promise<void>): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(temp, `${JSON.stringify(sidecar, null, 2)}\n`, "utf8");
-  // sidecar 是桌面私有文件（pi-team 不读），rename 失败即如实抛错——不引入第二套重试口径。
-  const { rename } = await import("node:fs/promises");
-  await rename(temp, path);
+  try {
+    if (guard) await guard();
+    await writeFile(temp, `${JSON.stringify(sidecar, null, 2)}\n`, "utf8");
+    if (guard) await guard();
+    await rename(temp, path);
+  } finally {
+    const { unlink } = await import("node:fs/promises");
+    await unlink(temp).catch(() => undefined);
+  }
 }
 
 /**
@@ -187,14 +231,16 @@ async function writeSidecar(path: string, sidecar: DispatchSidecar): Promise<voi
  * 独立的 `.lock` 路径，不要求目标文件存在，直接锁即可；目标文件存在性交给锁内
  * readTicketFile 判定（返回 null ⇒ 404）。
  */
-export async function withTicketLock<T>(teamDir: string, ticketId: string, run: () => Promise<T>): Promise<T> {
+export async function withTicketLock<T>(teamDir: string, ticketId: string, run: () => Promise<T>, guard?: () => Promise<void>): Promise<T> {
   const { ticket, lock } = ticketPaths(teamDir, ticketId);
+  if (guard) await guard();
   const release = await lockfile.lock(ticket, {
     lockfilePath: lock,
     realpath: false,
     retries: { ...TICKET_LOCK_RETRIES },
   });
   try {
+    if (guard) await guard();
     return await run();
   } finally {
     await release().catch(() => undefined);
@@ -206,6 +252,9 @@ export interface DispatchAssignmentDeps {
   teamDir: string;
   /** 原始团队名（ticket.teamName 归属核对 + bus ctx）。 */
   rawTeamName: string;
+  /** Optional HTTP admission guard; bare legacy library callers remain compatible. */
+  scope?: AssignmentScopeRecord;
+  assertScope?(phase: "effect" | "receipt"): Promise<void>;
   /**
    * config 名册成员名。⚠️ 这只是 route 调用时刻的快照；队列/票锁可能让它过期。
    * 判定 toMember 是否在名册时**优先用 `roster()` 在票锁内重读**（lead 复核），
@@ -332,6 +381,7 @@ async function verifyDispatchEligibility(teamDir: string, ticket: Record<string,
 async function finishPrepared(
   paths: ReturnType<typeof ticketPaths>,
   ticket: Record<string, unknown>, sidecar: DispatchSidecar, record: DispatchRecord,
+  guard?: () => Promise<void>,
 ): Promise<TicketAssignmentView> {
   const prepared = record.prepared;
   if (!prepared || record.outcome !== "prepared") throw preparedConflict();
@@ -341,8 +391,9 @@ async function finishPrepared(
     if (ticketFingerprint(ticket) !== prepared.after) throw preparedConflict();
     // Reserve a monotonic list revision before exposing the new ticket; if a write fails
     // the unused revision is harmless, unlike exposing a new ticket under the old revision.
-    await bumpTicketsRevision(String(ticket.teamName));
-    await writeTicketShallow(paths.ticket, ticket);
+    if (guard) await guard();
+    await bumpTicketsRevision(String(ticket.teamName), guard);
+    await writeTicketShallow(paths.ticket, ticket, guard);
   } else if (current !== prepared.after) {
     throw preparedConflict();
   }
@@ -352,21 +403,21 @@ async function finishPrepared(
   // Until this marker is committed, bus delivery is impossible in this protocol.
   record.outcome = "pending-send";
   delete record.prepared;
-  await writeSidecar(paths.sidecar, sidecar);
+  await writeSidecar(paths.sidecar, sidecar, guard);
   return existing;
 }
 
 async function stagePrepared(
   paths: ReturnType<typeof ticketPaths>,
   ticket: Record<string, unknown>, sidecar: DispatchSidecar, record: DispatchRecord,
-  assignedAt: number, replacedAt: number | null,
+  assignedAt: number, replacedAt: number | null, guard?: () => Promise<void>,
 ): Promise<TicketAssignmentView> {
   const next = structuredClone(ticket);
   applyPrepared(next, record, assignedAt, replacedAt);
   record.prepared = { before: ticketFingerprint(ticket), after: ticketFingerprint(next), assignedAt, replacedAt };
   sidecar.records.push(record);
-  await writeSidecar(paths.sidecar, sidecar);
-  return finishPrepared(paths, ticket, sidecar, record);
+  await writeSidecar(paths.sidecar, sidecar, guard);
+  return finishPrepared(paths, ticket, sidecar, record, guard);
 }
 
 /** 票主题的安全读取（落盘缺 subject 时回退票 id）。 */
@@ -392,10 +443,15 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   const note = normalizeNote(input.note);
   const isReassign = input.action === "reassign";
 
+  const effectGuard = deps.assertScope ? () => deps.assertScope!("effect") : undefined;
+  const receiptGuard = deps.assertScope ? () => deps.assertScope!("receipt") : undefined;
+  if (effectGuard) await effectGuard();
   // 段一：票锁临界区。
   if (resolve(deps.teamDir) !== resolve(getTeamDir(deps.rawTeamName))) throw new AssignmentConflictError("工单目录与团队不一致");
-  const lock = <T>(run: () => Promise<T>): Promise<T> => withTicketsListLock(deps.rawTeamName, () => withTicketLock(deps.teamDir, input.ticketId, run));
+  const lock = <T>(run: () => Promise<T>, guard = effectGuard): Promise<T> =>
+    withTicketsListLock(deps.rawTeamName, () => withTicketLock(deps.teamDir, input.ticketId, run, guard), {guard});
   const staged = await lock(async () => {
+    if (effectGuard) await effectGuard();
     const paths = ticketPaths(deps.teamDir, input.ticketId);
     const ticket = await readTicketFile(paths.ticket);
     if (!ticket) throw new AssignmentNotFoundError(`工单 ${input.ticketId} 不存在`);
@@ -429,6 +485,10 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     const mine = sidecar.records.find((record) => record.clientRequestId === clientRequestId);
     if (sidecar.records.some((r) => r.outcome === "prepared" && r !== mine)) throw preparedConflict();
     if (mine) {
+      // A legacy replay cannot consume a scoped receipt (or vice versa).
+      // A delivered skip is read-only; an effect retry must additionally
+      // match the admitted member generation.
+      if (!sameScope(mine.scope, deps.scope, mine.outcome === "prepared" || mine.outcome === "failed")) throw new AssignmentScopeConflict();
       // 同 clientRequestId 重试：指纹精确全等（含规范化 note 与 expectedUpdatedAt）。
       const sameFingerprint =
         mine.action === input.action
@@ -444,7 +504,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       }
       if (mine.outcome === "prepared") {
         await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
-        const existing = await finishPrepared(paths, ticket, sidecar, mine);
+        const existing = await finishPrepared(paths, ticket, sidecar, mine, effectGuard);
         return {
           kind: "dispatch" as const, subject: ticketSubject(ticket),
           assignment: { id: existing.id, assignee: existing.assignee, status: existing.status, updatedAt: existing.updatedAt },
@@ -480,7 +540,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
       mine.outcome = "pending-send";
       delete mine.error;
-      await writeSidecar(paths.sidecar, sidecar);
+      await writeSidecar(paths.sidecar, sidecar, effectGuard);
       return {
         kind: "resend" as const,
         subject: ticketSubject(ticket),
@@ -521,10 +581,10 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       const assignmentId = `assign-${deps.uuid()}`;
       const now = deps.now();
       await stagePrepared(paths, ticket, sidecar, {
-        clientRequestId, action: "reassign", ticketId: input.ticketId,
+        clientRequestId, scope: deps.scope, action: "reassign", ticketId: input.ticketId,
         assignmentId, toMember, replacedAssignmentId: target.id, note,
         expectedUpdatedAt: input.expectedUpdatedAt ?? null, outcome: "prepared",
-      }, now, replacedAt);
+      }, now, replacedAt, effectGuard);
       return {
         kind: "dispatch" as const,
         subject: ticketSubject(ticket),
@@ -543,10 +603,10 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     const assignmentId = `assign-${deps.uuid()}`;
     const now = deps.now();
     await stagePrepared(paths, ticket, sidecar, {
-      clientRequestId, action: "assign", ticketId: input.ticketId,
+      clientRequestId, scope: deps.scope, action: "assign", ticketId: input.ticketId,
       assignmentId, toMember, replacedAssignmentId: "", note,
       expectedUpdatedAt: null, outcome: "prepared",
-    }, now, null);
+    }, now, null, effectGuard);
     return {
       kind: "dispatch" as const,
       subject: ticketSubject(ticket),
@@ -557,6 +617,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   const warnings: string[] = [];
 
   if (staged.kind === "skip") {
+    if (receiptGuard) await receiptGuard();
     return {
       ok: true,
       ticketId: input.ticketId,
@@ -571,6 +632,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   const body = `[工单 ${input.ticketId}]（Pi Web 人工调度）工单「${subject}」已${isReassign ? "改派" : "分配"}给你${note ? `：${note}` : ""}。请用 team_ticket 查看详情并开始执行。`;
   let delivery: { outcome: string; error?: string };
   try {
+    if (effectGuard) await effectGuard();
     delivery = await deps.send(toMember, body, subject);
   } catch {
     // A thrown send may have persisted the message. Keep the durable pending marker.
@@ -587,17 +649,22 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     warnings.push("邮件已落盘，等待成员恢复后读取；未确认即时执行。");
   }
 
-  // 段二：短票锁回写 outcome（只改 sidecar 对应记录，不触碰 assignment 业务字段）。
-  await lock(async () => {
-    const paths = ticketPaths(deps.teamDir, input.ticketId);
-    const sidecar = await readSidecar(paths.sidecar, input.ticketId);
-    const record = sidecar.records.find((item) => item.clientRequestId === clientRequestId);
-    if (!record || record.outcome !== "pending-send" || record.assignmentId !== staged.assignment.id ||
-        record.toMember !== toMember) throw uncertain();
-    record.outcome = outcome;
-    if (delivery.error) record.error = delivery.error;
-    await writeSidecar(paths.sidecar, sidecar);
-  });
+  // 段二：短票锁回写 outcome. Any scope loss after potential delivery
+  // leaves the pending receipt ambiguous; it cannot modify a replacement.
+  try {
+    if (receiptGuard) await receiptGuard();
+    await lock(async () => {
+      if (receiptGuard) await receiptGuard();
+      const paths = ticketPaths(deps.teamDir, input.ticketId);
+      const sidecar = await readSidecar(paths.sidecar, input.ticketId);
+      const record = sidecar.records.find((item) => item.clientRequestId === clientRequestId);
+      if (!record || record.outcome !== "pending-send" || record.assignmentId !== staged.assignment.id ||
+          record.toMember !== toMember || !sameScope(record.scope, deps.scope, true)) throw uncertain();
+      record.outcome = outcome;
+      if (delivery.error) record.error = delivery.error;
+      await writeSidecar(paths.sidecar, sidecar, receiptGuard);
+    }, receiptGuard);
+  } catch { throw uncertain(); }
 
   return {
     ok: true,
@@ -625,6 +692,8 @@ export async function dispatchViaBus(
   to: string,
   body: string,
   summary: string,
+  guard?: { assertCurrent(phase: "effect" | "receipt"): Promise<void>; strictTarget: boolean; expectedSessionId?: string | null;
+    expectedGeneration?: number | null; expectedStatus?: string | null },
 ): Promise<{ outcome: string; error?: string }> {
   const piTeam = await import("./team-engine");
   const bus = piTeam.getBus(rawTeamName, {
@@ -641,7 +710,14 @@ export async function dispatchViaBus(
     self: () => "human",
     members: () => piTeam.readMergedMemberNames(teamDirName),
   });
-  const receipt = await bus.send({ from: "human", to, body, summary });
+  const scopedGuard = guard && {
+    ...guard,
+    assertCurrent: async (phase: "effect" | "receipt") => {
+      await guard.assertCurrent(phase);
+      if (piTeam.peekBus(rawTeamName) !== bus) throw new AssignmentScopeConflict();
+    },
+  };
+  const receipt = await bus.send({ from: "human", to, body, summary, ...(scopedGuard ? { guard: scopedGuard } : {}) });
   if (receipt.to !== to || !receipt.messageId || receipt.targets !== undefined) throw uncertain();
   return { outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) };
 }

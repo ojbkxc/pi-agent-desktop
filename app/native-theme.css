@@ -17883,3 +17883,31 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
     overflow-wrap: anywhere;
   }
 }
+
+/* A scoped, inline member removal confirmation stays in the inspector's
+   scrollable content rather than covering its back button or task history. */
+.agent-teams-member-remove,
+.agent-teams-remove-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+.agent-teams-member-remove { flex-direction: column; }
+.agent-teams-member-remove p { margin: 0; color: var(--text-muted); }
+.agent-teams-member-remove p[role="alert"],
+.agent-teams-remove-receipt[role="alert"] { color: var(--warning); }
+.agent-teams-remove-button { color: var(--danger); border-color: var(--danger); white-space: normal; text-align: start; }
+.agent-teams-remove-confirm { min-width: 0; max-width: 100%; display: grid; gap: 8px; }
+.agent-teams-remove-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-teams-remove-receipt > span { flex: 1 1 160px; min-width: 0; }
+@media (max-width: 640px) {
+  .agent-teams-member-remove .agent-teams-timeline-button,
+  .agent-teams-remove-receipt .agent-teams-timeline-button { min-height: 44px; max-width: 100%; white-space: normal; }
+}

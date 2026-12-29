@@ -12,6 +12,8 @@ const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const {
   DispatchPanel,
   dispatchBody,
+  exactAssignmentTarget,
+  assignmentReceiptMatches,
   outcomeText,
   idleCandidateNames,
   suggestionRowKey,
@@ -215,7 +217,7 @@ test("面板静态渲染：标题/运行中禁改派说明恒在（team=null 也
 // 分支在 renderToStaticMarkup 下不可达，用源码结构断言钉住——后续重构移错分支即红。
 test("源码钉法：在途禁双击、仅 failed 有重试、conflict 只有刷新、skipped 无重试", () => {
   // 在途：执行按钮与重试按钮都受 inFlight 禁用。
-  assert.match(source, /disabled=\{inFlight \|\| !toMember\}/);
+  assert.match(source, /disabled=\{inFlight \|\| !toMember \|\| !candidates\.includes\(toMember\)\}/);
   assert.match(source, /disabled=\{inFlight\}\s*\n\s*onClick=\{\(\) => void execute\(suggestion, toMember, result\.clientRequestId\)\}/);
   // 在途闸（本轮修复：面板级单飞 → 逐行在途）：
   // 同一行在途时不再发（防重复派活），但不同行之间不再互相阻塞——
@@ -433,4 +435,26 @@ test("源码钉法：异步结果可播报可聚焦，确认区展开/收起不�
   assert.match(source, /setFocusRequest\(\{ key: rowKey, target: "result"/, "派发落地 → 焦点到结果");
   // 内联确认区的 Esc 不得冒泡到全局「Esc 停止运行中的 agent」。
   assert.match(source, /event\.stopPropagation\(\);\s*\n\s*event\.preventDefault\(\);\s*\n\s*setBatchConfirming\(false\)/);
+});
+
+test("scoped assignment accepts only unique roster identity and exact delivery receipt",()=>{
+  const target={name:"worker-one",memberId:"member-one",expectedSessionId:"session-one"};
+  assert.equal(exactAssignmentTarget([target],"worker-one"),target);
+  assert.equal(exactAssignmentTarget([target,{...target,memberId:"replacement"}],"worker-one"),null);
+  assert.equal(exactAssignmentTarget([target,{...target,name:"another"}],"worker-one"),null);
+  assert.equal(exactAssignmentTarget([],"worker-one"),null);
+  const identity={incarnationId:"inc-one",leadSessionId:"lead-one"};
+  const body={...dispatchBody(assignSuggestion,target.name,"request-one"),identity,target};
+  const receipt={ok:true,team:"team-one",action:"assign",clientRequestId:body.clientRequestId,ticketId:body.ticketId,identity,target,assignment:{id:"a1",assignee:target.name},delivery:{to:target.name,outcome:"buffered"}};
+  assert.equal(assignmentReceiptMatches(receipt,"team-one","assign",body),true);
+  for(const invalid of [{...receipt,team:"other"},{...receipt,identity:{...identity,leadSessionId:"other"}},{...receipt,target:{...target,expectedSessionId:null}},{...receipt,assignment:{id:"a1",assignee:"other"}},{...receipt,delivery:{to:"other",outcome:"woken"}},{...receipt,delivery:{to:target.name,outcome:"unknown"}}]){
+    assert.equal(assignmentReceiptMatches(invalid,"team-one","assign",body),false);
+  }
+  assert.equal(assignmentReceiptMatches({}, "team-one","assign",body),false);
+});
+
+test("unknown delivery remains non-retryable if suggestions change",()=>{
+  const key=suggestionRowKey(assignSuggestion);
+  const results={[key]:{phase:"uncertain",text:"unconfirmed"}};
+  assert.deepEqual(pruneRowResults(results,[]),results);
 });

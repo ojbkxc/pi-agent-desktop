@@ -218,8 +218,9 @@ function sanitizeId(value: string): string {
   return cleaned;
 }
 
-async function renameAtomic(temp: string, target: string): Promise<void> {
+async function renameAtomic(temp: string, target: string, guard?: () => Promise<void>): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
+    if (guard) await guard();
     try {
       await rename(temp, target);
       return;
@@ -235,11 +236,12 @@ async function renameAtomic(temp: string, target: string): Promise<void> {
   }
 }
 
-async function writeAtomicFile(target: string, content: string): Promise<void> {
+async function writeAtomicFile(target: string, content: string, guard?: () => Promise<void>): Promise<void> {
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
+    if (guard) await guard();
     await writeFile(temp, content, "utf8");
-    await renameAtomic(temp, target);
+    await renameAtomic(temp, target, guard);
   } finally {
     await unlink(temp).catch(() => {});
   }
@@ -269,9 +271,9 @@ export async function readTicketsRevision(teamName: string): Promise<number> {
 }
 
 /** Only call under withTicketsListLock; desktop dispatch reserves before ticket write. */
-export async function bumpTicketsRevision(teamName: string): Promise<number> {
+export async function bumpTicketsRevision(teamName: string, guard?: () => Promise<void>): Promise<number> {
   const next = (await readTicketsRevision(teamName)) + 1;
-  await writeAtomicFile(revisionPath(teamName), `${next}\n`);
+  await writeAtomicFile(revisionPath(teamName), `${next}\n`, guard);
   return next;
 }
 
@@ -306,14 +308,16 @@ async function assertTicketListWritable(teamName: string): Promise<void> {
 export async function withTicketsListLock<T>(
   teamName: string,
   run: () => Promise<T>,
-  options: { allowMissingTeam?: boolean } = {},
+  options: { allowMissingTeam?: boolean; guard?: () => Promise<void> } = {},
 ): Promise<T> {
   const dir = ticketsDir(teamName);
+  if (options.guard) await options.guard();
   if (!options.allowMissingTeam) {
     await assertTicketListWritable(teamName);
   }
-  await mkdir(dir, { recursive: true });
+  if (!options.guard) await mkdir(dir, { recursive: true });
   const target = listLockTarget(teamName);
+  if (options.guard) await options.guard();
   await writeFile(target, "{}", { encoding: "utf-8", flag: "wx" }).catch(() => {});
   const release = await lockfile.lock(target, {
     lockfilePath: join(dir, ".lock"),
@@ -321,6 +325,7 @@ export async function withTicketsListLock<T>(
     retries: { ...LOCK_RETRIES },
   });
   try {
+    if (options.guard) await options.guard();
     if (!options.allowMissingTeam) {
       await assertTicketListWritable(teamName);
     }

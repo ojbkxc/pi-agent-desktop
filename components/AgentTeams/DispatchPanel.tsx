@@ -302,6 +302,29 @@ export function createRequestGate(): RequestGate {
   };
 }
 
+export type AssignmentTarget = { name: string; memberId: string; expectedSessionId: string | null };
+type AssignmentIdentity = { incarnationId: string; leadSessionId: string };
+
+export function exactAssignmentTarget(targets: AssignmentTarget[] | undefined, name: string): AssignmentTarget | null {
+  const matches=(targets??[]).filter(target=>target.name===name && !!target.memberId);
+  if(matches.length!==1 || targets?.filter(target=>target.memberId===matches[0].memberId).length!==1)return null;
+  return matches[0];
+}
+
+export function assignmentReceiptMatches(payload: unknown, team: string, action: string, body: Record<string,unknown>): boolean {
+  if(!payload || typeof payload!=="object")return false;
+  const receipt=payload as Record<string,unknown>;
+  const identity=body.identity as AssignmentIdentity,target=body.target as AssignmentTarget;
+  const rIdentity=receipt.identity as AssignmentIdentity|undefined,rTarget=receipt.target as AssignmentTarget|undefined;
+  const assignment=receipt.assignment as {assignee?:string;id?:string}|undefined;
+  const delivery=receipt.delivery as {to?:string;outcome?:string;skipped?:string}|undefined;
+  return receipt.ok===true && receipt.team===team && receipt.action===action && receipt.clientRequestId===body.clientRequestId &&
+    receipt.ticketId===body.ticketId && rIdentity?.incarnationId===identity.incarnationId && rIdentity?.leadSessionId===identity.leadSessionId &&
+    rTarget?.name===target.name && rTarget?.memberId===target.memberId && rTarget?.expectedSessionId===target.expectedSessionId &&
+    assignment?.assignee===target.name && typeof assignment.id==="string" && !!assignment.id && delivery?.to===target.name &&
+    (delivery.skipped==="already-delivered" || ["buffered","woken","injected","revived","failed"].includes(delivery.outcome??""));
+}
+
 /** POST /assignments 请求体（v5 §一.2）：改派必带 assignmentId+expectedUpdatedAt；
  *  add-member 不走此端点（走 POST members），返回 null 表示不该发这个请求。 */
 export function dispatchBody(
@@ -354,6 +377,7 @@ export type RowResult =
   | { phase: "delivered"; text: string }
   | { phase: "skipped"; text: string }
   | { phase: "conflict"; text: string }
+  | { phase: "uncertain"; text: string }
   | { phase: "failed"; text: string; clientRequestId: string; body: Record<string, unknown> };
 
 /**
@@ -369,7 +393,7 @@ export function pruneRowResults(
   let changed = false;
   const next: Record<string, RowResult> = {};
   for (const [key, value] of Object.entries(prev)) {
-    if (live.has(key)) next[key] = value;
+    if (live.has(key) || value.phase==="uncertain") next[key] = value;
     else changed = true;
   }
   return changed ? next : prev;
@@ -389,10 +413,12 @@ export function DispatchPanel({
   snapshotStamp,
   ticketSubjects,
   addIdentity,
+  assignmentTargets,
 }: {
   team: string | null;
   /** null = workbench cannot prove identity; undefined = legacy standalone consumer. */
-  addIdentity?: { incarnationId: string; leadSessionId: string } | null;
+  addIdentity?: AssignmentIdentity | null;
+  assignmentTargets?: AssignmentTarget[];
   /** workbench 快照的 generatedAt：快照更新即随节奏重拉建议（无独立定时器）。 */
   snapshotStamp?: string | null;
   /** ticketId → subject（来自既有快照，纯展示用；缺票回退显示 ticketId）。 */
@@ -424,6 +450,9 @@ export function DispatchPanel({
   const aliveRef = useRef(true);
   const recommendationEpoch = useRef(0);
   const addScope = JSON.stringify([team, addIdentity?.incarnationId ?? null, addIdentity?.leadSessionId ?? null, addIdentity === null]);
+  const targetSignature=JSON.stringify(assignmentTargets??[]);
+  const targetsRef=useRef(targetSignature);
+  targetsRef.current=targetSignature;
   const addScopeRef = useRef(addScope);
   const addGeneration = useRef(0);
   if (addScopeRef.current !== addScope) {
@@ -474,6 +503,11 @@ export function DispatchPanel({
     setMembersPending(false);
     membersPendingRef.current = false;
   }, [team, addScope]);
+
+  useLayoutEffect(()=>{
+    setConfirming(null);
+    setBatchConfirming(false);
+  },[targetSignature]);
 
   const refresh = useCallback(async () => {
     if (!team) {
@@ -534,9 +568,21 @@ export function DispatchPanel({
     reuseRequestId?: string,
   ): Promise<void> => {
     const rowKey = suggestionRowKey(suggestion);
-    if (!team) return;
+    if (!team || addScopeRef.current!==addScope || targetsRef.current!==targetSignature) return;
     const body = dispatchBody(suggestion, toMember, reuseRequestId ?? newClientRequestId());
     if (!body) return;
+    const scoped=addIdentity!==undefined;
+    if(scoped){
+      const target=exactAssignmentTarget(assignmentTargets,toMember);
+      if(!addIdentity || !target)return;
+      body.identity=addIdentity;body.target=target;
+    }
+    const generation=addGeneration.current;
+    const current=()=>aliveRef.current && addScopeRef.current===addScope && addGeneration.current===generation;
+    const uncertain=()=>{
+      setConfirming(value=>value===rowKey?null:value);
+      setRowResults(prev=>({...prev,[rowKey]:{phase:"uncertain",text:t("teams.dispatch.assignmentUncertain")}}));
+    };
     // 逐行单飞闸：同一行在途时不再发（防重复派活；后端 sidecar 幂等只是兜底）。
     // 不同行互不阻塞——这是「多派成员、多并发」的落点（旧实现是面板级单飞）。
     if (pendingRowsRef.current.has(rowKey)) return;
@@ -549,12 +595,16 @@ export function DispatchPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (!aliveRef.current) return;
+      if (!current()) return;
       const payload = await response.json().catch(() => ({})) as {
         ok?: boolean;
+        code?: string;
         error?: string;
         delivery?: { to: string; outcome?: string; error?: string; skipped?: string };
       };
+      if (!current())return;
+      if(scoped && (payload.code==="assignment_delivery_uncertain" || (!response.ok && payload.code!=="team_scope_changed") ||
+        (response.ok && !assignmentReceiptMatches(payload,team,suggestion.kind,body)))){uncertain();return;}
       if (response.status === 409) {
         // 代际过期/running/多主：不自动重发——给「刷新」重取代际，由用户重新确认。
         // 同时收起确认区：留在展开态的「确认」按钮会以新的 clientRequestId 再 POST，
@@ -585,6 +635,7 @@ export function DispatchPanel({
       const outcome = delivery?.outcome ?? "failed";
       const text = outcomeText(outcome, delivery?.error, t);
       if (outcome === "failed") {
+        if(scoped){uncertain();return;}
         setRowResults((prev) => ({
           ...prev,
           [rowKey]: { phase: "failed", text, clientRequestId: requestId, body },
@@ -599,7 +650,8 @@ export function DispatchPanel({
     } catch (error) {
       // 网络层失败：票面变更（ended 不可逆）已发生后投递可能未达——按 failed 给
       // 同 clientRequestId 重试出口，重复投递风险由后端 sidecar 幂等兜底并明示。
-      if (!aliveRef.current) return;
+      if (!current()) return;
+      if(scoped){uncertain();return;}
       setRowResults((prev) => ({
         ...prev,
         [rowKey]: {
@@ -610,12 +662,12 @@ export function DispatchPanel({
         },
       }));
     } finally {
-      pendingRowsRef.current.delete(rowKey);
-      if (aliveRef.current) {
+      if (current()) {
+        pendingRowsRef.current.delete(rowKey);
         setPendingRows((prev) => prev.filter((key) => key !== rowKey));
       }
     }
-  }, [team, t]);
+  }, [team,t,addIdentity,addScope,targetSignature,assignmentTargets]);
 
   /** 用户点击触发的单条派发：结束后把焦点移到该行结果（键盘/读屏都跟得上）。 */
   const execute = useCallback(async (
@@ -642,9 +694,9 @@ export function DispatchPanel({
     if (!toMember || rowResults[rowKey] || pendingRows.includes(rowKey)) return [];
     // dispatchBody 为 null 的行（缺 assignmentId/expectedUpdatedAt 的改派）不能进批量池：
     // 否则按钮上写着 ×N，点下去有几行静默什么都不做。
-    if (!dispatchBody(suggestion, toMember, "probe")) return [];
+    if (!dispatchBody(suggestion, toMember, "probe") || (addIdentity!==undefined && (!addIdentity || !exactAssignmentTarget(assignmentTargets,toMember)))) return [];
     return [{ suggestion, rowKey, toMember }];
-  }), [suggestions, selectedTo, rowResults, pendingRows]);
+  }), [suggestions, selectedTo, rowResults, pendingRows,addIdentity,assignmentTargets]);
 
   /**
    * 批量派发：一次「全部派发」按钮展开的确认区就是第二段确认（硬边界不变：仍是
@@ -742,7 +794,7 @@ export function DispatchPanel({
     }
   }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t]);
 
-  const candidates = idleCandidateNames(workload);
+  const candidates = idleCandidateNames(workload).filter(name=>addIdentity===undefined || (!!addIdentity && !!exactAssignmentTarget(assignmentTargets,name)));
   const parsedNames = useMemo(() => parseMemberNames(addNames), [addNames]);
   const nameInvalid = parsedNames.invalid.length > 0;
   // 剩余可加名额（per-team 与全局取小）：只做展示与 data 标记，判定仍以后端为准。
@@ -914,7 +966,7 @@ export function DispatchPanel({
                           type="button"
                           ref={(node) => setRowNodes(rowKey, "confirm", node)}
                           className="agent-teams-dispatch-execute"
-                          disabled={inFlight || !toMember}
+                          disabled={inFlight || !toMember || !candidates.includes(toMember)}
                           onClick={() => void execute(suggestion, toMember)}
                         >
                           {inFlight ? t("teams.dispatch.inFlight") : t("teams.dispatch.confirm")}
@@ -1049,7 +1101,7 @@ export function DispatchPanel({
                         type="button"
                         ref={(node) => setRowNodes(rowKey, "execute", node)}
                         className="agent-teams-dispatch-execute"
-                        disabled={inFlight || (!isAddMember && !suggestion.toMember)}
+                        disabled={inFlight || (!isAddMember && (!suggestion.toMember || (addIdentity!==undefined && (!addIdentity || !exactAssignmentTarget(assignmentTargets,suggestion.toMember)))))}
                         onClick={() => {
                           const next = confirming === rowKey ? null : rowKey;
                           setConfirming(next);

@@ -48,3 +48,26 @@ test("revive acknowledgement requires exact team, action, incarnation, lead, and
   ])assert.equal(verify(value),false);
   assert.equal(verify(payload,false),false);
 });
+
+const { removableMember, verifiedRemoveReceipt } = await createJiti(import.meta.url,{tsconfigPaths:true}).import("./useTeamReviveActions.ts");
+test("removal is reviewed non-lead exact identity and settled status only",()=>{
+ const member={id:"m",name:"QA",sessionId:"s",status:"idle",circuitBroken:false};
+ const lead={id:"lead",name:"Lead",sessionId:"lead",status:"running",isLead:true};
+ const snapshot={members:[lead,member]};
+ assert.equal(removableMember(snapshot,member),member);
+ for(const status of ["running","queued","unknown"])assert.equal(removableMember({members:[lead,{...member,status}]},{...member,status}),null);
+ for(const expected of [{...member,sessionId:"old"},{...member,status:"failed"},{...member,name:"old"},{...member,circuitBroken:true},lead])assert.equal(removableMember(snapshot,expected),null);
+ assert.equal(removableMember({members:[member]},member),null);
+ assert.equal(removableMember({members:[lead,member,{...member,id:"duplicate"}]},member),null);
+});
+test("remove response requires exact action, incarnation and target; failures remain uncertain",()=>{
+ const identity={incarnationId:"i",leadSessionId:"l"},target={name:"QA",memberId:"m",expectedSessionId:null};
+ const result={...target,status:"removed"},payload={ok:true,team:"red",action:"remove",identity,results:[result]};
+ const verify=(data,ok=true)=>verifiedRemoveReceipt(ok,data,"red",identity,target);
+ assert.equal(verify(payload),true);
+ for(const data of [null,{...payload,action:"revive"},{...payload,team:"blue"},{...payload,ok:false},
+   {...payload,identity:{...identity,leadSessionId:"other"}},{...payload,results:[{...result,memberId:"other"}]},
+   {...payload,results:[{...result,expectedSessionId:undefined}]},{...payload,results:[{...result,status:"failed"}]},
+   {...payload,results:[{...result,status:"uncertain"}]},{...payload,results:[result,result]}]) assert.equal(verify(data),false);
+ assert.equal(verify(payload,false),false);
+});

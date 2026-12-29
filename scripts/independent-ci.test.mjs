@@ -148,3 +148,13 @@ test("runtime input gate uses public locked packages and publishes only inventor
   assert.equal(artifact.name, "independent-runtime-input-evidence");
   assert.match(artifact.path, /independent-runtime-inputs\.json$/);
 });
+
+
+test("standalone trace evidence uses a dedicated real build and only publishes an inventory receipt", () => {
+  const { config } = workflow("independent-checks");
+  const job = config.jobs["standalone-trace-evidence"];
+  assert.deepEqual(commandList(job), ["npm ci", "node scripts/independent-standalone-trace.mjs"]);
+  const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with;
+  assert.equal(artifact.name, "independent-standalone-trace-evidence");
+  assert.match(artifact.path, /independent-standalone-trace\.json$/);
+});

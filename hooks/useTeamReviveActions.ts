@@ -6,7 +6,14 @@ import type { TeamWorkbenchSnapshot, WorkbenchMember } from "@/lib/agent-teams-s
 export type ReviveReceipt = "pending" | "acknowledged" | "uncertain";
 export type ReviveIdentity = { incarnationId: string; leadSessionId: string };
 export type ReviveTarget = { name: string; memberId: string; expectedSessionId: string | null };
+export type RemoveReceipt = ReviveReceipt;
+export type RemoveReceiptEntry = { target: ReviveTarget; receipt: RemoveReceipt };
+type ExpectedMember = Pick<WorkbenchMember, "id" | "name" | "sessionId" | "status" | "circuitBroken">;
 export interface TeamReviveActions {
+  removeReceipts: RemoveReceiptEntry[];
+  removeReceiptFor(member: Pick<WorkbenchMember, "id" | "name">): RemoveReceipt | undefined;
+  removalKey(member: ExpectedMember): string | null;
+  remove(expected: ExpectedMember, confirmationKey: string): Promise<RemoveReceipt | null>;
   available: boolean;
   receiptFor(memberId: string): ReviveReceipt | undefined;
   busy: boolean;
@@ -60,6 +67,35 @@ export function verifiedReviveReceipt(ok: boolean, payload: unknown, teamName: s
     && verifiedIdentifier(result.sessionId));
 }
 
+/** A removal is destructive and must be bound to a reviewed non-lead member.
+ * Running and queued members must be stopped or settled before removal.
+ * Unknown/legacy identities and duplicate roster rows are
+ * not treated as safe to remove. */
+export function removableMember(snapshot: TeamWorkbenchSnapshot, expected: ExpectedMember): WorkbenchMember | null {
+  const matches = snapshot.members.filter(member => member.id === expected.id);
+  const member = matches.length === 1 ? matches[0] : null;
+  if (!member || member.isLead || snapshot.members[0]?.id === member.id
+    || snapshot.members.filter(item => item.name === member.name).length !== 1
+    || !reviveTargetOf(member)
+    || !["idle", "parked", "completed", "failed", "aborted"].includes(member.status)
+    || member.name !== expected.name || member.sessionId !== expected.sessionId || member.status !== expected.status
+    || Boolean(member.circuitBroken) !== Boolean(expected.circuitBroken)) return null;
+  return member;
+}
+
+export function verifiedRemoveReceipt(ok: boolean, payload: unknown, teamName: string, identity: ReviveIdentity, target: ReviveTarget): boolean {
+  if (!ok || !payload || typeof payload !== "object") return false;
+  const data = payload as { ok?: unknown; team?: unknown; action?: unknown; identity?: unknown; results?: unknown };
+  if (data.ok !== true || data.team !== teamName || data.action !== "remove"
+    || !data.identity || typeof data.identity !== "object"
+    || !Array.isArray(data.results) || data.results.length !== 1) return false;
+  const echoed = data.identity as Partial<ReviveIdentity>;
+  const result = data.results[0] as Partial<ReviveTarget> & { status?: unknown } | null;
+  return echoed.incarnationId === identity.incarnationId && echoed.leadSessionId === identity.leadSessionId
+    && Boolean(result && result.name === target.name && result.memberId === target.memberId
+      && result.expectedSessionId === target.expectedSessionId && result.status === "removed");
+}
+
 /**
  * One in-memory receipt ledger for the team's attention list and inspector.
  * A mutation is recorded before dispatch, even while React is flushing. It
@@ -84,6 +120,7 @@ export function useTeamReviveActions(
   const context = useRef({ snapshot, teamName, scope, identity, isLive });
   context.current = { snapshot, teamName, scope, identity, isLive };
   const ledger = useRef(new Map<string, Map<string, ReceiptEntry>>());
+  const removeLedger = useRef(new Map<string, Map<string, RemoveReceiptEntry>>());
   const [version, setVersion] = useState(0);
   const touch = () => setVersion(current => current + 1);
 
@@ -107,7 +144,21 @@ export function useTeamReviveActions(
   }, [snapshot, scope, isLive, version]);
 
   const receiptFor = (memberId: string) => isLive && scope ? ledger.current.get(scope)?.get(memberId)?.receipt : undefined;
-  const busy = Boolean(isLive && scope && [...(ledger.current.get(scope)?.values() ?? [])].some(entry => entry.receipt === "pending"));
+  const removalFor = (key: string, member: Pick<WorkbenchMember, "id" | "name">) =>
+    [...(removeLedger.current.get(key)?.values() ?? [])].find(entry => entry.target.memberId === member.id
+      || (entry.receipt !== "acknowledged" && entry.target.name === member.name))?.receipt;
+  const removeReceiptFor: TeamReviveActions["removeReceiptFor"] = member => isLive && scope ? removalFor(scope, member) : undefined;
+  const pendingIn = (key: string) => [...(ledger.current.get(key)?.values() ?? []),
+    ...(removeLedger.current.get(key)?.values() ?? [])].some(entry => entry.receipt === "pending");
+  const busy = Boolean(isLive && scope && pendingIn(scope));
+  const removeReceipts = isLive && scope ? [...(removeLedger.current.get(scope)?.values() ?? [])] : [];
+  const removalKey: TeamReviveActions["removalKey"] = expected => {
+    const live = context.current;
+    if (!live.isLive || !live.snapshot || !live.scope || live.scope !== scope) return null;
+    const member = removableMember(live.snapshot, expected);
+    if (!member || pendingIn(live.scope) || ledger.current.get(live.scope)?.has(member.id) || removalFor(live.scope, member)) return null;
+    return JSON.stringify([live.scope, reviveTargetOf(member), member.status, Boolean(member.circuitBroken)]);
+  };
 
   const revive: TeamReviveActions["revive"] = async (expected) => {
     const memberId = expected.id;
@@ -123,7 +174,7 @@ export function useTeamReviveActions(
     const target = reviveTargetOf(member);
     if (!target) return null;
     const entries = ledger.current.get(live.scope) ?? new Map<string, ReceiptEntry>();
-    if (entries.has(memberId) || [...entries.values()].some(entry => entry.receipt === "pending")) return null;
+    if (entries.has(memberId) || pendingIn(live.scope) || removalFor(live.scope, member)) return null;
     ledger.current.set(live.scope, entries);
     entries.set(memberId, { memberName: member.name, receipt: "pending" });
     touch();
@@ -154,5 +205,34 @@ export function useTeamReviveActions(
     return context.current.scope === live.scope && context.current.isLive ? receipt : null;
   };
 
-  return { available, receiptFor, busy, revive };
+  const remove: TeamReviveActions["remove"] = async (expected, confirmationKey) => {
+    const live = context.current;
+    if (!live.isLive || !live.scope || !live.identity || !live.teamName || !live.snapshot
+      || removalKey(expected) !== confirmationKey) return null;
+    const target = reviveTargetOf(expected);
+    if (!target) return null;
+    const entries = removeLedger.current.get(live.scope) ?? new Map<string, RemoveReceiptEntry>();
+    removeLedger.current.set(live.scope, entries);
+    entries.set(target.memberId, { target, receipt: "pending" });
+    touch();
+    let receipt: RemoveReceipt = "uncertain";
+    try {
+      const response = await fetch(`/api/teams/${encodeURIComponent(live.teamName)}/members`, {
+        method: "POST",
+        signal: AbortSignal.timeout(20_000),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "remove", names: [target.name], identity: live.identity, targets: [target] }),
+      });
+      const payload: unknown = await response.json().catch(() => null);
+      if (verifiedRemoveReceipt(response.ok, payload, live.teamName, live.identity, target)) receipt = "acknowledged";
+    } catch {
+      // Partial stop/roster updates are possible; absence of a response is not failure evidence.
+    } finally {
+      entries.set(target.memberId, { target, receipt });
+      if (context.current.scope === live.scope && context.current.isLive) touch();
+    }
+    return context.current.scope === live.scope && context.current.isLive ? receipt : null;
+  };
+
+  return { available, receiptFor, busy, revive, removeReceipts, removeReceiptFor, removalKey, remove };
 }

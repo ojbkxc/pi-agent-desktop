@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { reviveTargetOf, useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
@@ -186,11 +186,27 @@ export function AgentTeamsMemberInspector({
   const reviveFeedback = memberReceipt === "pending" ? t("teams.needsYou.revivePending")
     : memberReceipt === "acknowledged" ? t("teams.needsYou.reviveAcknowledged")
     : memberReceipt === "uncertain" ? t("teams.needsYou.reviveUnconfirmed") : null;
+  const removalReceipt = reviveActions.removeReceiptFor(member);
+  const removalKey = !isLead ? reviveActions.removalKey(member) : null;
+  const [removeConfirmation, setRemoveConfirmation] = useState<string | null>(null);
+  const removeOpener = useRef<HTMLButtonElement>(null);
+  const removeCancel = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const [directMode, setDirectMode] = useState<"followup" | "steer" | "interrupt">("followup");
   const [directText, setDirectText] = useState("");
   const [directSending, setDirectSending] = useState(false);
   const [directFeedback, setDirectFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const confirmRemove = Boolean(removeConfirmation && removeConfirmation === removalKey && !directSending);
+  useEffect(() => {
+    if (removeConfirmation && !confirmRemove) {
+      setRemoveConfirmation(null);
+      if (document.activeElement === document.body) removeOpener.current?.focus({ preventScroll: true });
+    }
+  }, [removeConfirmation, confirmRemove]);
+  useEffect(() => {
+    if (confirmRemove) removeCancel.current?.focus();
+  }, [confirmRemove]);
 
   // 角色本地化：无词条回退原文（与 AgentTeamsView 同款，绝不把 key 渲染到界面）。
   const roleLabel = useMemo(() => {
@@ -314,7 +330,7 @@ export function AgentTeamsMemberInspector({
   const reviveScopeUnavailable = canRevive && (!reviveActions.available || !reviveTargetOf(member));
 
   const handleRevive = async (opener: HTMLButtonElement) => {
-    if (!canRevive || reviveScopeUnavailable || !teamName || mutationPending.current || reviveActions.busy || memberReceipt) return;
+    if (!canRevive || reviveScopeUnavailable || !teamName || mutationPending.current || reviveActions.busy || memberReceipt || removalReceipt) return;
     mutationPending.current = true;
     try {
       const receipt = await reviveActions.revive(member);
@@ -326,9 +342,24 @@ export function AgentTeamsMemberInspector({
     }
   };
 
+  const handleRemove = async (opener: HTMLButtonElement) => {
+    if (!canControlLive || !confirmRemove || !removeConfirmation || directSending || mutationPending.current) return;
+    mutationPending.current = true;
+    // Put focus on a surviving control before the confirmation region disappears.
+    if (document.activeElement === opener) backRef.current?.focus({ preventScroll: true });
+    try {
+      const receipt = await reviveActions.remove(member, removeConfirmation);
+      if (!receipt) return;
+      setRemoveConfirmation(null);
+      onActionDone?.();
+    } finally {
+      mutationPending.current = false;
+    }
+  };
+
   const handleSendDirect = async () => {
     const text = directText.trim();
-    if (!canControlLive || !teamName || !text || mutationPending.current || reviveActions.busy) return;
+    if (!canControlLive || !teamName || !text || mutationPending.current || reviveActions.busy || removalReceipt || confirmRemove) return;
     mutationPending.current = true;
     setDirectSending(true);
     setDirectFeedback(null);
@@ -476,7 +507,7 @@ export function AgentTeamsMemberInspector({
                   type="button"
                   className="agent-teams-timeline-button agent-teams-timeline-button--primary"
                   data-testid="agent-teams-member-revive"
-                  aria-disabled={reviveScopeUnavailable || reviveActions.busy || Boolean(memberReceipt) || directSending}
+                  aria-disabled={reviveScopeUnavailable || reviveActions.busy || Boolean(memberReceipt) || Boolean(removalReceipt) || directSending}
                   title={reviveScopeUnavailable ? t("teams.needsYou.reviveScopeUnavailable") : undefined}
                   onClick={event => void handleRevive(event.currentTarget)}
                 >
@@ -505,6 +536,45 @@ export function AgentTeamsMemberInspector({
       </header>
 
       <div ref={reveal.scrollRootRef} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 14px" }}>
+        {canControlLive && !member.isLead && (
+          <section className="agent-teams-member-remove" aria-label={t("teams.inspector.removeMember")}>
+            <button type="button" ref={removeOpener}
+              className="agent-teams-timeline-button agent-teams-remove-button"
+              data-testid="agent-teams-member-remove"
+              aria-expanded={confirmRemove} aria-disabled={!removalKey || directSending || confirmRemove}
+              onClick={() => {
+                if (!removalKey || mutationPending.current || directSending || confirmRemove) return;
+                setRemoveConfirmation(removalKey);
+              }}>{t("teams.inspector.removeMember")}</button>
+            {confirmRemove && (
+              <div className="agent-teams-remove-confirm" data-testid="agent-teams-remove-confirm">
+                <p>{t("teams.inspector.removeConfirm", { name: member.name })}</p>
+                <div className="agent-teams-remove-actions">
+                  <button type="button" ref={removeCancel} className="agent-teams-timeline-button"
+                    onClick={() => { setRemoveConfirmation(null); removeOpener.current?.focus({ preventScroll: true }); }}>
+                    {t("i18n.cancel")}
+                  </button>
+                  <button type="button" className="agent-teams-timeline-button agent-teams-remove-button"
+                    data-testid="agent-teams-confirm-remove" onClick={event => void handleRemove(event.currentTarget)}>
+                    {t("teams.inspector.removeConfirmAction")}
+                  </button>
+                </div>
+              </div>
+            )}
+            {!removalKey && !removalReceipt && <p>{t("teams.inspector.removeUnavailable")}</p>}
+            {removalReceipt && <p role={removalReceipt === "uncertain" ? "alert" : "status"}>
+              {t(`teams.inspector.removeReceipt.${removalReceipt}`, { name: member.name })}
+            </p>}
+            {removalReceipt && removalReceipt !== "pending" && onActionDone && (
+              <button type="button" className="agent-teams-timeline-button" onClick={event => {
+                if (document.activeElement === event.currentTarget) backRef.current?.focus({ preventScroll: true });
+                onActionDone();
+              }}>
+                {t("teams.needsYou.checkStatus")}
+              </button>
+            )}
+          </section>
+        )}
         <section className="agent-teams-section" aria-label={t("teams.inspector.taskHistory")}>
           <h3 className="agent-teams-section-title">
             {t("teams.inspector.taskHistory")} · {t("teams.status.completed").toLowerCase()} {completedCount}/{ticketHistory.length}
@@ -695,7 +765,7 @@ export function AgentTeamsMemberInspector({
               type="button"
               className="agent-teams-timeline-button agent-teams-timeline-button--primary"
               data-testid="agent-teams-member-send"
-              disabled={directSending || reviveActions.busy || !directText.trim()}
+              disabled={directSending || reviveActions.busy || Boolean(removalReceipt) || confirmRemove || !directText.trim()}
               onClick={() => void handleSendDirect()}
             >
               {directSending ? t("teams.inspector.direct.sending") : t("teams.inspector.direct.send")}

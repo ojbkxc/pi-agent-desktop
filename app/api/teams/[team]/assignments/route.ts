@@ -4,11 +4,14 @@ import {
   dispatchAssignment,
   dispatchViaBus,
   AssignmentConflictError,
+  AssignmentScopeConflict,
+  AssignmentDeliveryUncertain,
   AssignmentNotFoundError,
   isValidTicketId,
   type DispatchAssignmentInput,
 } from "@/lib/agent-teams-assignments";
 import { readTeamConfigSnapshot, teamDirFor } from "@/lib/agent-teams-swimlane-store";
+import { createAssignmentScope, parseAssignmentScope } from "@/lib/agent-teams-assignment-scope";
 import { TeamTicketError } from "@/lib/team-engine/teamTickets";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -34,6 +37,8 @@ interface AssignmentsBody {
   toMember?: unknown;
   note?: unknown;
   expectedUpdatedAt?: unknown;
+  identity?: unknown;
+  target?: unknown;
 }
 
 function asString(value: unknown, max: number): string | null {
@@ -60,6 +65,9 @@ export async function POST(
     return NextResponse.json({ error: "请求体不是合法 JSON" }, { status: 400 });
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "请求体必须是 JSON 对象" }, { status: 400 });
+  }
   const clientRequestId = asString(body.clientRequestId, 128);
   const ticketId = asString(body.ticketId, 128);
   const toMember = asString(body.toMember, 64);
@@ -86,6 +94,13 @@ export async function POST(
     return NextResponse.json({ error: "改派必须带 expectedUpdatedAt（读取工单时的 assignment.updatedAt）" }, { status: 400 });
   }
 
+  const hasClientScope = body.identity !== undefined || body.target !== undefined;
+  const clientScope = hasClientScope ? parseAssignmentScope(body.identity, body.target, toMember) : null;
+  if (hasClientScope && !clientScope) {
+    return NextResponse.json({ error: "identity 与 target 必须包含团队身份、成员 name/memberId/expectedSessionId" }, { status: 400 });
+  }
+  const echo = clientScope ? { team:teamDirName, action:isReassign ? "reassign" : "assign",
+    clientRequestId,ticketId,identity:clientScope.identity,target:clientScope.target } : {};
   const config = await readTeamConfigSnapshot(teamDirName);
   if (!config) {
     return NextResponse.json({ error: "团队不存在" }, { status: 404 });
@@ -103,37 +118,44 @@ export async function POST(
     ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
   };
 
-  const deps = {
-    teamDir,
-    rawTeamName,
-    // route 时刻快照（回退用）；真实判定在票锁内经 roster() 重读（lead 复核）。
-    memberNames: config.members.map((member) => member.name),
-    roster: async () => {
-      // 团队消失/损坏 => 返回 null（核心侧如实失败，**不回退旧快照后照常派发**——
-      // lead 复核：过期名册派发会把活派给已删成员造成孤儿）。
-      const fresh = await readTeamConfigSnapshot(teamDirName);
-      return fresh
-        ? { names: fresh.members.map((member) => member.name) }
-        : null;
-    },
-    now: () => Date.now(),
-    uuid: () => randomUUID(),
-    send: (to: string, bodyText: string, summary: string) =>
-      dispatchViaBus(teamDirName, rawTeamName, to, bodyText, summary),
-  };
-
   try {
+    if (!clientScope && !config.members.some(member => member.name === toMember)) throw new AssignmentNotFoundError(`接手成员「${toMember}」不在团队名册中`);
+    const guard = await createAssignmentScope({teamDirName,teamDir,rawName:rawTeamName,toMember,...(clientScope?{client:clientScope}:{})});
+    const deps = {
+      teamDir,
+      scope: guard.record,
+      assertScope: guard.assertCurrent,
+      rawTeamName,
+      // route 时刻快照（回退用）；真实判定在票锁内经 roster() 重读（lead 复核）。
+      memberNames: config.members.map((member) => member.name),
+      roster: async () => {
+        // 团队消失/损坏 => 返回 null（核心侧如实失败，**不回退旧快照后照常派发**——
+        // lead 复核：过期名册派发会把活派给已删成员造成孤儿）。
+        if (clientScope) { await guard.assertCurrent("effect"); return {names:[toMember]}; }
+        const fresh = await readTeamConfigSnapshot(teamDirName);
+        return fresh
+          ? { names: fresh.members.map((member) => member.name) }
+          : null;
+      },
+      now: () => Date.now(),
+      uuid: () => randomUUID(),
+      send: (to: string, bodyText: string, summary: string) =>
+        dispatchViaBus(teamDirName, rawTeamName, to, bodyText, summary, guard),
+    };
     const result = await dispatchAssignment(deps, input);
-    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ ...echo, ...result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof AssignmentScopeConflict || error instanceof AssignmentDeliveryUncertain) {
+      return NextResponse.json({ ...echo, ok:false, error:error.message, code:error.code }, { status:409, headers:{"Cache-Control":"no-store"} });
+    }
     if (error instanceof TeamTicketError) {
-      return NextResponse.json({ error: error.message }, { status: error.status, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ ...echo, error: error.message }, { status: error.status, headers: { "Cache-Control": "no-store" } });
     }
     if (error instanceof AssignmentNotFoundError) {
-      return NextResponse.json({ error: error.message }, { status: 404, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ ...echo, error: error.message }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
     if (error instanceof AssignmentConflictError) {
-      return NextResponse.json({ error: error.message }, { status: 409, headers: { "Cache-Control": "no-store" } });
+      return NextResponse.json({ ...echo, error: error.message }, { status: 409, headers: { "Cache-Control": "no-store" } });
     }
     return NextResponse.json(
       { error: `分配失败：${error instanceof Error ? error.message : String(error)}` },

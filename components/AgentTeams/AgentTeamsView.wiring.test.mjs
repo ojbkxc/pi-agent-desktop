@@ -250,14 +250,15 @@ test("T8 接线：TaskBoardCanvas 收到 focusedTicketId 与 previousSnapshot", 
   assert.match(source, /onSelectTask=\{\(ticketId\) => \{ setTaskOpener\(null\); setSelectedTicketId\(ticketId\); \}\}/);
 });
 
-test("T8 接线：运行时控件拿到 onAbort=onAbortLead 与 onEditMembers（新 Props 可选）", async () => {
+test("T8 接线：运行时控件不接受通用聊天 abort，须有精确团队身份", async () => {
   const source = await read("./AgentTeamsView.tsx");
   assert.match(source, /onAbortLead\?: \(\) => void;/);
   assert.match(source, /onEditMembers\?: \(\) => void;/);
-  assert.match(source, /onAbortLead,\s*\n\s*onEditMembers,\s*\n\s*\}\: Props/);
-  assert.match(source, /<AgentTeamsRuntimeControls\b[\s\S]*?onAbort=\{onAbortLead\}[\s\S]*?onEditMembers=\{onEditMembers\}/);
+  assert.doesNotMatch(source, /onAbortLead,\s*\n/);
+  assert.doesNotMatch(source, /onAbort=\{onAbortLead\}/);
+  assert.match(source, /<AgentTeamsRuntimeControls\b[\s\S]*?onEditMembers=\{onEditMembers\}/);
   assert.match(source, /const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null/);
-  assert.match(source, /readOnly=\{!canControlTeam\}/);
+  assert.match(source, /readOnly=\{!canControlTeam \|\| !selectionCurrent \|\| !memberModelIdentity\}/);
 });
 
 test("T8 接线：CommunicationFeed 与编队带共用同一条飞线，并收到画布聚焦票", async () => {
@@ -281,7 +282,7 @@ test("回放钉住最新帧也只读：派发、换模型、生命周期与运�
   assert.match(source, /disabled=\{!canChangeMemberModels \|\| snapshot\.members\.length === 0\}/);
   assert.match(source, /className="agent-teams-member-model"\s*disabled=\{!canChangeMemberModels\}/);
   assert.match(source, /const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null/);
-  assert.match(source, /readOnly=\{!canControlTeam\}/);
+  assert.match(source, /readOnly=\{!canControlTeam \|\| !selectionCurrent \|\| !memberModelIdentity\}/);
 });
 
 

@@ -107,7 +107,7 @@ interface Props {
    */
   sessionCwd?: string | null;
   /**
-   * 暂停团队时停掉队长生成（透传给 AgentTeamsRuntimeControls.onAbort）。
+   * 旧版调用签名保留，暂停由服务端按团队身份执行。
    * 上层不提供时暂停按钮不渲染（runtime 控件保持只读语义）。
    */
   onAbortLead?: () => void;
@@ -127,7 +127,6 @@ export function AgentTeamsView({
   onRequestClose,
   onOpenSession,
   sessionCwd,
-  onAbortLead,
   onEditMembers,
 }: Props) {
   const { t, locale } = useI18n();
@@ -626,6 +625,14 @@ export function AgentTeamsView({
               onActionDone={refreshAfterAction}
               reviveActions={reviveActions}
             />
+            {reviveActions.removeReceipts.filter(entry => !selectedMember || entry.target.memberId !== selectedMember.id).map(entry => (
+              <div key={entry.target.memberId} className="agent-teams-remove-receipt" data-testid="agent-teams-remove-summary"
+                role={entry.receipt === "uncertain" ? "alert" : "status"}>
+                <span>{t(`teams.inspector.removeReceipt.${entry.receipt}`, { name: entry.target.name })}</span>
+                {entry.receipt !== "pending" && <button type="button" className="agent-teams-timeline-button"
+                  onClick={refreshAfterAction}>{t("teams.needsYou.checkStatus")}</button>}
+              </div>
+            ))}
             <TeamExecutionEvidence
               key={`execution:${teamIdentity ?? ""}:${canControlTeam}`}
               snapshot={snapshot}
@@ -639,8 +646,7 @@ export function AgentTeamsView({
               <div style={{ padding: "0 16px" }}>
                 <AgentTeamsRuntimeControls
                   team={snapshot.team}
-                  readOnly={!canControlTeam}
-                  onAbort={onAbortLead}
+                  readOnly={!canControlTeam || !selectionCurrent || !memberModelIdentity}
                   onEditMembers={onEditMembers}
                 />
               </div>
@@ -732,6 +738,7 @@ export function AgentTeamsView({
                   key={modelIdentityKey ?? teamIdentity}
                   team={selected}
                   addIdentity={selectionCurrent ? memberModelIdentity : null}
+                  assignmentTargets={selectionCurrent && snapshot ? snapshot.members.filter(member=>!member.isLead).map(member=>({name:member.name,memberId:member.id,expectedSessionId:member.sessionId})) : []}
                   snapshotStamp={snapshot?.generatedAt ?? null}
                   ticketSubjects={ticketSubjects}
                 />

@@ -122,10 +122,10 @@ test("partial：Retry 文案 + 错误列表（含 member error）", async () => 
   assert.match(html, /impl: host\.stop 爆了/, "成员错误带名字");
 });
 
-test("无 onAbort：暂停按钮不出现（缺省回调不出现按钮的既有口径）", async () => {
+test("无 onAbort：精确团队暂停仍可用", async () => {
   await loadView(VIEW());
   const html = render(React.createElement(AgentTeamsRuntimeControls, { team: TEAM }));
-  assert.doesNotMatch(html, /data-testid="runtime-pause"/);
+  assert.match(html, /data-testid="runtime-pause"/);
 });
 
 test("纯函数：memberStatusKey 与 statePresentation 的状态映射", () => {
@@ -172,15 +172,15 @@ test("编辑成员入口：缺省 onEditMembers 时不渲染按钮（保持既�
 });
 
 // 组件点击无法在无 DOM 环境断言，故组件与测试共用 runTeamPause 编排：
-// 只要它 mark + abort + 真正 pause，组件就必然发出服务端 pause。
-test("runTeamPause：进入请求态 → 停 lead → 真正 POST pause 三步都执行", async () => {
+// 只要它 mark + 真正 pause，组件就必然发出服务端 pause。
+test("runTeamPause：进入请求态 → 精确 POST pause，不触发其他聊天 abort", async () => {
   const calls = [];
   const control = {
     markPauseRequested: (scope) => calls.push(`mark:${scope.teamName}`),
     pause: async (scope) => { calls.push(`pause:${scope.teamName}`); return VIEW({ status: "paused", revision: 2 }); },
   };
   await runTeamPause(SCOPE, control, () => calls.push("abort"));
-  assert.deepEqual(calls, ["mark:demo", "abort", "pause:demo"]);
+  assert.deepEqual(calls, ["mark:demo", "pause:demo"]);
 
   // 服务端 pause 失败时编排要把错误抛回，供组件复位 busy。
   const failing = {

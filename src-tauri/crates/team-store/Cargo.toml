@@ -12,3 +12,8 @@ team-domain = { path = "../team-domain", features = ["wire"] }
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+
+sha2 = "=0.10.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

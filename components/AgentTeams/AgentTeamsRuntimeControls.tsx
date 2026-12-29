@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import type { TranslationParams } from "@/lib/i18n/types";
 import {
   teamRuntimeControl,
   teamRuntimeScope,
@@ -21,8 +20,7 @@ import type { WorkbenchTeam } from "@/lib/agent-teams-swimlane";
  *
  * 三个动作（cc-haha 同款）：
  * - **暂停**：markPauseRequested（客户端立即进入请求态）+ POST pause（服务端逐成员
- *   release，**不含 lead**）；同时停 lead 生成（onAbort，由调用方接 handleAbort——
- *   cc-haha 是 stopGeneration(leadSessionId)）。
+ *   release）；服务端验证团队身份后仅暂停真实 lead 当前生成，不调用当前聊天的 abort。
  * - **恢复**：POST resume（服务端逐成员 ensureLive 复活）。
  * - **状态徽标**：running / pausing(客户端请求态) / paused / resuming(客户端请求态)
  *   / partial(部分成员未确认)。
@@ -33,15 +31,13 @@ import type { WorkbenchTeam } from "@/lib/agent-teams-swimlane";
 interface Props {
   /** 工作台快照的团队头（name / leadSessionId / incarnationId / members）。 */
   team: WorkbenchTeam | null;
-  /** 停 lead 会话生成（暂停时与服务端 pause 同时发起；cc-haha stopGeneration 同位）。 */
+  /** 旧版调用签名保留，禁止调用通用聊天 abort。 */
   onAbort?: () => void;
   /** 只读（回放中 / 非实时）⇒ 不渲染。 */
   readOnly?: boolean;
   /** 打开成员编辑入口（工作台的「编辑成员」）；只在暂停态可点，running 时禁用并提示。 */
   onEditMembers?: () => void;
 }
-
-type TFn = (key: string, params?: TranslationParams) => string;
 
 /** 成员状态 → i18n 键（teams.runtime.member.*）。 */
 function memberStatusKey(status: RuntimeControlMemberView["status"]): string {
@@ -123,14 +119,12 @@ export async function runTeamPause(
     markPauseRequested: (scope: TeamRuntimeScope) => void;
     pause: (scope: TeamRuntimeScope) => Promise<RuntimeControlView | null>;
   },
-  onAbort?: () => void,
 ): Promise<void> {
   control.markPauseRequested(scope);
-  onAbort?.();
   await control.pause(scope);
 }
 
-export function AgentTeamsRuntimeControls({ team, onAbort, readOnly = false, onEditMembers }: Props) {
+export function AgentTeamsRuntimeControls({ team, readOnly = false, onEditMembers }: Props) {
   const { t } = useI18n();
   const scope: TeamRuntimeScope | null = useMemo(
     () => teamRuntimeScope({ name: team?.name, leadSessionId: team?.leadSessionId, incarnationId: team?.incarnationId }),
@@ -155,8 +149,8 @@ export function AgentTeamsRuntimeControls({ team, onAbort, readOnly = false, onE
   const handlePause = () => {
     if (!scope || aborting) return;
     setAborting(true);
-    // markPauseRequested + onAbort + 服务端 pause 由 runTeamPause 一次完成。
-    void runTeamPause(scope, teamRuntimeControl, onAbort)
+    // markPauseRequested + 服务端精确 pause 由 runTeamPause 一次完成。
+    void runTeamPause(scope, teamRuntimeControl)
       .catch(() => {})
       .finally(() => setAborting(false));
   };
@@ -172,14 +166,15 @@ export function AgentTeamsRuntimeControls({ team, onAbort, readOnly = false, onE
   }
 
   const state = statePresentation(view, pauseRequested, resuming);
-  const canPause = !pauseRequested && !resuming && view?.status !== "paused";
+  const canPause = !pauseRequested && !resuming && !entry?.busy && entry?.pauseUnknownRevision === undefined && view?.status !== "paused";
   const canResume = view !== null
     && (view.status === "paused" || view.status === "partial")
     && !entry?.busy
+    && entry?.pauseUnknownRevision === undefined
     && !pauseRequested;
   // 成员编辑只在**暂停态**开放：running 时改成员会与服务端 runtime-control/member 的
   // 409 门禁冲突，故禁用并给「暂停团队后才能编辑成员」提示（disabled = status !== "paused"）。
-  const canEditMembers = view?.status === "paused";
+  const canEditMembers = view?.status === "paused" && !entry?.busy && entry?.pauseUnknownRevision === undefined;
   const errors: string[] = [];
   if (entry?.error) errors.push(entry.error);
   if (view?.error) errors.push(view.error);
@@ -211,7 +206,7 @@ export function AgentTeamsRuntimeControls({ team, onAbort, readOnly = false, onE
         </span>
       ) : null}
       <span style={{ flex: 1 }} />
-      {canPause && onAbort ? (
+      {canPause ? (
         <button
           type="button"
           data-testid="runtime-pause"

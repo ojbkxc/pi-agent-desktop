@@ -247,3 +247,51 @@ test("pause：服务端失败留 error 并复位请求态（不卡在 pausing）
     globalThis.fetch = previous;
   }
 });
+
+test("unconfirmed pause blocks repeat and same revision refresh; a newer exact receipt unlocks", async () => {
+  let revision=1,posts=0;
+  const previous=globalThis.fetch;
+  globalThis.fetch=async(_input,init)=>{
+    if(init?.method==="POST"){
+      posts++;
+      const body=JSON.parse(init.body);
+      assert.equal(body.expectedRevision,1);
+      assert.equal(body.abortLead,true);
+      return new Response(JSON.stringify({error:"scope changed"}),{status:409});
+    }
+    return new Response(JSON.stringify(VIEW({revision})),{status:200});
+  };
+  try {
+    await teamRuntimeControl.refresh(SCOPE);
+    await assert.rejects(teamRuntimeControl.pause(SCOPE),/scope changed/);
+    assert.equal(entry().pauseUnknownRevision,1);
+    await teamRuntimeControl.refresh(SCOPE);
+    await assert.rejects(teamRuntimeControl.pause(SCOPE),/确认/);
+    assert.equal(posts,1);
+    revision=2;
+    await teamRuntimeControl.refresh(SCOPE);
+    assert.equal(entry().pauseUnknownRevision,undefined);
+  } finally {globalThis.fetch=previous;}
+});
+
+test("pause timeout includes a stuck response body, unlocks busy but not repeat", async(t)=>{
+  let posts=0;
+  const previous=globalThis.fetch;
+  globalThis.fetch=async(_input,init)=>{
+    if(init?.method==="POST"){posts++;return {ok:true,json:()=>new Promise(()=>{})};}
+    return new Response(JSON.stringify(VIEW()),{status:200});
+  };
+  try{
+    await teamRuntimeControl.refresh(SCOPE);
+    t.mock.timers.enable({apis:["setTimeout"]});
+    const pending=teamRuntimeControl.pause(SCOPE);
+    const rejected=assert.rejects(pending,/确认/);
+    await Promise.resolve();await Promise.resolve();await Promise.resolve();
+    t.mock.timers.tick(PAUSE_CONFIRM_TIMEOUT_MS);
+    await rejected;
+    assert.equal(entry().busy,false);
+    assert.equal(entry().pauseUnknownRevision,1);
+    await assert.rejects(teamRuntimeControl.pause(SCOPE),/确认/);
+    assert.equal(posts,1);
+  } finally {globalThis.fetch=previous;t.mock.timers.reset();}
+});

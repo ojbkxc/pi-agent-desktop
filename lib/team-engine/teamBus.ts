@@ -12,6 +12,8 @@ import {
   writeToMailbox,
   claimMailboxMessages,
   formatTeammateMessages,
+  createMailboxMessageId,
+  type TeammateMessage,
 } from "./teammateMailbox";
 import {
   getDispatchQuietWindowMs,
@@ -34,12 +36,21 @@ export interface DeliveryReceipt {
   targets?: Array<{ to: string; outcome: DeliveryOutcome; error?: string }>;
 }
 
+export interface BusSendGuard {
+  assertCurrent(phase: "effect" | "receipt"): Promise<void>;
+  strictTarget: boolean;
+  expectedSessionId?: string | null;
+  expectedGeneration?: number | null;
+  expectedStatus?: string | null;
+}
+
 export interface BusSendOptions {
   from: string;
   to: string;
   body: string;
   summary?: string;
   progress?: boolean;
+  guard?: BusSendGuard;
 }
 
 export interface BusWaitFilter {
@@ -59,7 +70,7 @@ export interface BusWaitMessage {
 export interface BusContext {
   host(): TeamHost;
   lifecycle(): {
-    get(name: string): Promise<{ sessionId?: string; status: MemberLifecycleStatus; circuitBroken?: boolean } | undefined>;
+    get(name: string): Promise<{ sessionId?: string; status: MemberLifecycleStatus; circuitBroken?: boolean; generation?: number } | undefined>;
     ensureLive(name: string, options?: { resetCircuit?: boolean }): Promise<MemberLifecycleEntry>;
     markIdle(name: string): Promise<unknown>;
   };
@@ -103,6 +114,7 @@ export class TeamBus {
   readonly #pending = new Map<string, PendingDispatch>();
   readonly #finishListeners = new Set<(handle: MemberRunHandle) => void>();
   #seq = 0;
+  #disposed = false;
 
   constructor(ctx: BusContext) {
     this.#ctx = ctx;
@@ -154,6 +166,7 @@ export class TeamBus {
   }
 
   async send(options: BusSendOptions): Promise<DeliveryReceipt> {
+    if (options.guard) return this.#sendGuarded(options, options.guard);
     if (options.to === "*") {
       const members = await this.#ctx.members();
       const targets: Array<{ to: string; outcome: DeliveryOutcome; error?: string }> = [];
@@ -287,6 +300,81 @@ export class TeamBus {
       if (isDirect) this.#record(this.#lastDirect, options.from, options.to, mark);
     }
     return { to: options.to, messageId, outcome, ...(error ? { error } : {}) };
+  }
+
+  /** Guarded manual assignment delivery. The same scoped message ID is
+   * persisted and claimed; no delayed flush over a reusable inbox path.
+   * Strict target mode does not inject into unscoped name-only waiters or
+   * revive parked/unknown workers as a side effect of task assignment. */
+  async #sendGuarded(options: BusSendOptions, guard: BusSendGuard): Promise<DeliveryReceipt> {
+    if (options.to === "*" || options.to === "@idle") throw Error("Guarded delivery requires a direct recipient");
+    const verify = async (phase: "effect" | "receipt") => {
+      if (this.#disposed) throw Error("Team bus was retired");
+      await guard.assertCurrent(phase);
+      if (this.#disposed) throw Error("Team bus was retired");
+    };
+    await verify("effect");
+    const messageId = createMailboxMessageId();
+    const mark = { ts: Date.now(), seq: ++this.#seq };
+    const record = () => {
+      if (options.progress) this.#record(this.#lastProgress, options.from, options.to, mark);
+      else {
+        this.#record(this.#lastSent, options.from, options.to, mark);
+        this.#record(this.#lastDirect, options.from, options.to, mark);
+      }
+    };
+    // Compatible legacy callers may still inject into a waiter, only after
+    // the team/name scope has been checked on this exact bus instance.
+    if (!guard.strictTarget) {
+      const waiter = this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress });
+      if (waiter) {
+        waiter.resolve({ id:messageId, from:options.from, body:options.body, summary:options.summary, ts:mark.ts });
+        record();
+        return { to:options.to, messageId, outcome:"injected" };
+      }
+    }
+    const message: TeammateMessage = {
+      id: messageId, from:options.from, text:options.body, summary:options.summary,
+      timestamp:new Date(mark.ts).toISOString(),read:false,
+    };
+    const persisted = await writeToMailbox(options.to,message,this.#ctx.teamName(),{assertCurrent:()=>verify("effect")});
+    if (!persisted) {
+      // Guarded writeToMailbox throws on unknown IO; false is only definite
+      // rejection from the inbox capacity gate.
+      return {to:options.to,messageId,outcome:"failed",error:"收件箱已满，消息未投递。"};
+    }
+    await verify("effect");
+    let entry = await this.#ctx.lifecycle().get(options.to);
+    let revived = false;
+    if (!guard.strictTarget && entry && (entry.status === "parked" || entry.status === "aborted")) {
+      await verify("effect");
+      const result = await this.#revive(options.to);
+      await verify("receipt");
+      entry = result.entry ?? undefined;
+      revived = !!entry;
+    }
+    const confirmedSession = entry?.sessionId;
+    if (!entry || !confirmedSession || !["idle","running"].includes(entry.status) ||
+        (guard.strictTarget && (confirmedSession !== guard.expectedSessionId ||
+          entry.generation !== guard.expectedGeneration || entry.status !== guard.expectedStatus))) {
+      await verify("receipt");
+      record();
+      return {to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，未确认当前成员可唤醒。"};
+    }
+    await verify("effect");
+    // Never flush other unread messages after an asynchronous same-name team
+    // replacement. Deliver only our own persisted message to the checked ID.
+    const woke = await this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages([message])});
+    await verify("receipt");
+    if (!woke) {
+      record();
+      return {to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，宿主未确认唤醒。"};
+    }
+    const claimed = await claimMailboxMessages(options.to,this.#ctx.teamName(),[message],()=>verify("receipt"));
+    if (claimed?.length !== 1) throw Error("Guarded message wake receipt could not be reconciled");
+    await verify("receipt");
+    record();
+    return {to:options.to,messageId,outcome:revived ? "revived" : "woken"};
   }
 
   async #revive(to: string): Promise<{ entry: MemberLifecycleEntry | null; error?: string }> {
@@ -450,6 +538,7 @@ export class TeamBus {
   }
 
   dispose(): void {
+    this.#disposed = true;
     for (const pending of this.#pending.values()) clearTimeout(pending.timer);
     this.#pending.clear();
     for (const waiters of this.#waiters.values()) {

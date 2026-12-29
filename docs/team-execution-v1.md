@@ -407,3 +407,47 @@ changes. Future integration needs authenticated principals, transactional
 V2 plan+event persistence, delivery/host reconciliation, and explicit user
 authorization; do not migrate legacy execution state into V2 based on this
 prototype.
+
+### Owned synthetic V2 event journal
+
+`team_store::baseline_v2_store` persists the distinct V2 aggregate in an
+explicit caller-owned, isolated SQLite database. It is **not a migration**.
+V2 uses its own SQLite application ID `PIV2`, user version 2, exact
+`v2_genesis` / `v2_accepted_events` schema; the V1 ID/schema/event bytes are
+unchanged. An application may not pass a legacy/V1 database here. Initial
+creation is exclusive (no overwrite), and opening or read-only inspection
+requires an externally pinned, independently validated full V2 genesis plan.
+
+Genesis retains the exact bounded compact serde JSON plan, including roster,
+roles, owner IDs, dependency edges and array order. SHA-256 of those exact
+bytes is the explicit external plan pin. A domain-separated event hash chain
+starts at that pin; every committed event stores its cumulative hash and the
+head digest is updated with the revision in the same write transaction.
+This detects isolated corruption including an otherwise valid changed
+event, but is **not a signature, authentication or an external anti-rollback
+anchor**. A party able to rewrite the entire database and its chain remains
+outside that guarantee. Domain replay still independently checks each
+command, including dependencies and exact independent acceptance.
+
+The store uses FULL synchronization, rollback journal DELETE mode, bounded
+reads and immediate write transactions. Each batch (1–64 commands) validates
+exact schema, expected genesis, replay and current revision before append;
+failed later commands roll back earlier inserts, and an exact duplicate
+returns the original revision without creating another event. Commit must
+finish before receipts return. The read-only inspector rejects missing,
+nonregular, changed, WAL, wrong-format, corrupt or unavailable stores instead
+of creating or repairing them. On Unix, hard-linked database files are also
+rejected. The trusted caller must own the isolated root; this path-based
+prototype is not hostile directory confinement. The remainder of the
+file-capability integration, live actor ownership, authenticated actors,
+worker delivery/host reconciliation and user migration approval are
+separate work and not claimed here.
+
+Snapshot loads replay at most 8,192 events, 64 KiB per event, 16 MiB event
+payload total, 2 MiB genesis, and a 128 MiB physical DB cap. No production
+performance guarantees are made. Tests use the pinned shared TS/Rust
+synthetic plan fixture only and temporary SQLite files: actual committed
+records/later reopens, dependency acceptance and rejection, transactional
+rollback, competing connection CAS, exact retry, V1 isolation, malformed
+schema/plan/log/chain, and rehashed-but-invalid events. No worker, model,
+legacy user directory, production database or desktop IPC is involved.

@@ -51,7 +51,7 @@ export function AgentTeamsNeedsYou({
     if (!canRevive(item) || !item.memberId || !reviveActions.available
       || reviveActions.receiptFor(item.memberId) || reviveActions.busy) return;
     const expected = snapshot.members.find(member => member.id === item.memberId);
-    if (!expected) return;
+    if (!expected || reviveActions.removeReceiptFor(expected)) return;
     const receipt = await reviveActions.revive(expected);
     if (!receipt) return;
     returnToInspect(opener);
@@ -97,6 +97,7 @@ export function AgentTeamsNeedsYou({
         {items.map((item) => {
           const receipt = item.memberId ? reviveActions.receiptFor(item.memberId) : undefined;
           const target = item.memberId ? snapshot.members.find(member => member.id === item.memberId) : undefined;
+          const removalReceipt = target ? reviveActions.removeReceiptFor(target) : undefined;
           const identityUnavailable = canRevive(item) && (!reviveActions.available || !target || !reviveTargetOf(target));
           const receiptMessage = receipt === "pending" ? t("teams.needsYou.revivePending")
             : receipt === "acknowledged" ? t("teams.needsYou.reviveAcknowledged")
@@ -133,7 +134,7 @@ export function AgentTeamsNeedsYou({
                   <button
                     type="button"
                     className="agent-teams-timeline-button agent-teams-timeline-button--primary"
-                    aria-disabled={identityUnavailable || reviveActions.busy || Boolean(receipt)}
+                    aria-disabled={identityUnavailable || reviveActions.busy || Boolean(receipt) || Boolean(removalReceipt)}
                     title={identityUnavailable ? t("teams.needsYou.reviveScopeUnavailable") : undefined}
                     onClick={event => void reviveMember(item, event.currentTarget)}
                   >
