@@ -30,8 +30,11 @@ export interface AdmissionFixtureHooks {
   afterJournalCommit?(): Promise<void>;
 }
 
-const MAX_BYTES = 2 * 1024 * 1024;
-const MAX_INTENTS = 4096;
+export const ADMISSION_MAX_BYTES = 2 * 1024 * 1024;
+export const ADMISSION_MAX_INTENTS = 4096;
+export const ADMISSION_MAX_UNRESOLVED = 64;
+const MAX_BYTES = ADMISSION_MAX_BYTES;
+const MAX_INTENTS = ADMISSION_MAX_INTENTS;
 const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
 const validText = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128 && !!value.trim();
@@ -44,9 +47,10 @@ function exact(value: Record<string, unknown>, keys: string[]) {
 }
 
 export interface AdmissionIdentity { teamId: string; incarnationId: string }
-export interface AdmissionToken extends AdmissionIdentity { epoch: number; operationId: string; reservationId: string }
+export interface AdmissionWorkerTarget { workerId: string; sessionId: string; generation: number }
+export interface AdmissionToken extends AdmissionIdentity { epoch: number; operationId: string; reservationId: string; workerTarget?:AdmissionWorkerTarget }
 type IntentStatus = "reserved" | "started" | "never-started" | "confirmed" | "uncertain";
-interface Intent { operationId: string; reservationId: string; epoch: number; status: IntentStatus; receiptId: string | null }
+interface Intent { operationId: string; reservationId: string; epoch: number; status: IntentStatus; receiptId: string | null; workerTarget?:AdmissionWorkerTarget }
 export interface AdmissionSnapshot extends AdmissionIdentity {
   schemaVersion: 1; epoch: number; revision: number; state: "open" | "closing" | "closed"; intents: Intent[];
 }
@@ -62,16 +66,25 @@ function validIdentity(identity: unknown): identity is AdmissionIdentity {
 function sameIdentity(value: AdmissionIdentity, expected: AdmissionIdentity) {
   return value.teamId === expected.teamId && value.incarnationId === expected.incarnationId;
 }
-function validSnapshot(value: unknown): value is AdmissionSnapshot {
+export function isAdmissionWorkerTarget(value:unknown):value is AdmissionWorkerTarget {
+  return object(value)&&exact(value,["workerId","sessionId","generation"])&&
+    validText(value.workerId)&&validText(value.sessionId)&&counter(value.generation);
+}
+export function sameAdmissionWorkerTarget(left:AdmissionWorkerTarget|undefined,right:AdmissionWorkerTarget|undefined):boolean{
+  return left===undefined||right===undefined?left===right:
+    left.workerId===right.workerId&&left.sessionId===right.sessionId&&left.generation===right.generation;
+}
+export function isAdmissionSnapshot(value: unknown): value is AdmissionSnapshot {
   if (!object(value) || !exact(value,["schemaVersion","teamId","incarnationId","epoch","revision","state","intents"]) ||
-      !validIdentity(value) || value.schemaVersion !== 1 || !counter(value.epoch) || !counter(value.revision) ||
-      !["open","closing","closed"].includes(String(value.state)) || !Array.isArray(value.intents) ||
+      !validIdentity(value) || value.schemaVersion !== 1 || !counter(value.epoch) || !counter(value.revision) || value.epoch>value.revision ||
+      typeof value.state!=="string" || !["open","closing","closed"].includes(value.state) || !Array.isArray(value.intents) ||
       value.intents.length > MAX_INTENTS) return false;
   const operations = new Set<string>(), reservations = new Set<string>();
   for (const i of value.intents) {
-    if (!object(i) || !exact(i,["operationId","reservationId","epoch","status","receiptId"]) ||
+    if (!object(i) || !exact(i,["operationId","reservationId","epoch","status","receiptId",...(Object.hasOwn(i,"workerTarget")?["workerTarget"]:[])]) ||
+        (Object.hasOwn(i,"workerTarget")&&!isAdmissionWorkerTarget(i.workerTarget)) ||
         !validText(i.operationId) || !validText(i.reservationId) || !counter(i.epoch) || i.epoch > value.epoch ||
-        !["reserved","started","never-started","confirmed","uncertain"].includes(String(i.status)) ||
+        typeof i.status!=="string" || !["reserved","started","never-started","confirmed","uncertain"].includes(i.status) ||
         (i.status === "confirmed" ? !validText(i.receiptId) : i.receiptId !== null) ||
         operations.has(i.operationId) || reservations.has(i.reservationId)) return false;
     if ((i.status === "reserved" && (value.state !== "open" || i.epoch !== value.epoch)) ||
@@ -82,8 +95,8 @@ function validSnapshot(value: unknown): value is AdmissionSnapshot {
   return true;
 }
 function validToken(token: unknown): token is AdmissionToken {
-  return object(token) && exact(token,["teamId","incarnationId","epoch","operationId","reservationId"]) &&
-    validIdentity(token) && counter(token.epoch) && validText(token.operationId) && validText(token.reservationId);
+  return object(token) && exact(token,["teamId","incarnationId","epoch","operationId","reservationId",...(Object.hasOwn(token,"workerTarget")?["workerTarget"]:[])]) &&
+    (!Object.hasOwn(token,"workerTarget")||isAdmissionWorkerTarget(token.workerTarget)) && validIdentity(token) && counter(token.epoch) && validText(token.operationId) && validText(token.reservationId);
 }
 
 async function fileInfo(path: string) {
@@ -154,11 +167,11 @@ async function readJournal(target:string):Promise<SnapshotRead|null>{
   let state:unknown,body:string;
   try{body=await readFile(target,"utf8");state=JSON.parse(body);}
   catch{fail("invalid","Unreadable admission journal.");}
-  if(!validSnapshot(state))fail("invalid","Corrupt or unsupported admission journal.");
+  if(!isAdmissionSnapshot(state)||JSON.stringify(state)!==body!)fail("invalid","Corrupt or unsupported admission journal.");
   return {state:state as AdmissionSnapshot,digest:digest(body!)};
 }
 async function writeJournal(dir:string,target:string,state:AdmissionSnapshot,guard:()=>Promise<void>){
-  if(!validSnapshot(state))fail("invalid","Invalid next admission state.");
+  if(!isAdmissionSnapshot(state))fail("invalid","Invalid next admission state.");
   const body=JSON.stringify(state);
   if(Buffer.byteLength(body)>MAX_BYTES)fail("blocked","Admission history limit reached.");
   const temp=target+"."+randomUUID()+".tmp";
@@ -259,7 +272,7 @@ function checkEpoch(state: AdmissionSnapshot, epoch: number) {
 }
 function intentFor(state: AdmissionSnapshot, token: AdmissionToken): Intent {
   if (!validToken(token) || !sameIdentity(state,token)) fail("blocked","Untrusted admission token.");
-  const i=state.intents.find(i=>i.operationId===token.operationId && i.reservationId===token.reservationId && i.epoch===token.epoch);
+  const i=state.intents.find(i=>i.operationId===token.operationId && i.reservationId===token.reservationId && i.epoch===token.epoch && sameAdmissionWorkerTarget(i.workerTarget,token.workerTarget));
   if (!i) fail("blocked","No exact matching admission intent.");
   return i!;
 }
@@ -380,17 +393,21 @@ export class DurableAdmissionPrototype {
       }
     }
   }
-  reserve(operationId: string, epoch: number): Promise<AdmissionToken> {
+  reserve(operationId: string, epoch: number, workerTarget?:AdmissionWorkerTarget): Promise<AdmissionToken> {
     if (!validText(operationId)) fail("invalid","Invalid operation ID.");
+    if(workerTarget!==undefined&&!isAdmissionWorkerTarget(workerTarget))fail("invalid","Invalid worker target.");
+    const target=workerTarget===undefined?{}:{workerTarget:{...workerTarget}};
     return this.run(async(state,commit)=>{
       checkEpoch(state,epoch);
       if (state.state!=="open") fail("blocked","Admission is closed.");
       if (state.intents.some(i=>i.operationId===operationId)) fail("duplicate","Operation already recorded; no reissue.");
       if (state.intents.length>=MAX_INTENTS) fail("blocked","Admission history limit reached.");
+      const {pending,uncertain}=counts(state);
+      if(pending+uncertain>=ADMISSION_MAX_UNRESOLVED)fail("blocked","Admission unresolved capacity reached.");
       const reservationId=randomUUID();
-      state.intents.push({operationId,reservationId,epoch,status:"reserved",receiptId:null});
+      state.intents.push({operationId,reservationId,epoch,status:"reserved",receiptId:null,...target});
       nextRevision(state); await commit(state);
-      return {...this.identity,epoch,operationId,reservationId};
+      return {...this.identity,epoch,operationId,reservationId,...target};
     });
   }
   /** Only a successful durable transition authorizes exactly one invocation
@@ -406,10 +423,13 @@ export class DurableAdmissionPrototype {
   /** A late receipt may settle exactly its own started intent even after
    * closing. Uncertainty is terminal here; manual reconciliation is separate. */
   finish(token: AdmissionToken, result: {status:"confirmed";receiptId:string}|{status:"uncertain"}): Promise<void> {
-    if (!object(result) || (result.status==="confirmed" ? !validText(result.receiptId) :
-        result.status!=="uncertain")) fail("invalid","Invalid receipt.");
+    if (!object(result) || (result.status==="confirmed" ? !exact(result,["status","receiptId"])||!validText(result.receiptId) :
+        result.status!=="uncertain"||!exact(result,["status"]))) fail("invalid","Invalid receipt.");
     return this.run(async(state,commit)=>{
       const i=intentFor(state,token);
+      // Exact duplicate settled receipt is read-only acknowledgement, not
+      // a new completion or revision. Different receipts remain conflicts.
+      if(i.status==="confirmed"&&result.status==="confirmed"&&i.receiptId===result.receiptId)return;
       if (i.status!=="started") fail("blocked","Intent is not awaiting a receipt.");
       i.status=result.status; i.receiptId=result.status==="confirmed"?result.receiptId:null;
       nextRevision(state); await commit(state);

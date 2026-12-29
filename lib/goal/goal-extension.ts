@@ -14,6 +14,7 @@
  * - 每次状态变化 `pi.appendEntry("pi-web:goal", state)` 落一条自定义条目。
  */
 import { Type } from "typebox";
+import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { classifyOutageError } from "../outage/classify";
 import { isSessionSuspended } from "../outage/store";
@@ -22,6 +23,7 @@ import {
   applyGoalEvent,
   goalGateExceeded,
   readGoalState,
+  sameGoalState,
   shouldContinueGoal,
   writeGoalState,
 } from "./goal-store";
@@ -299,7 +301,7 @@ export function createGoalExtension(deps: GoalExtensionDeps = {}): (pi: Extensio
           // 命令动词 pause/resume/clear → 事件 paused/resumed/cleared。
           const eventType: GoalEvent["type"] = head === "pause" ? "paused" : head === "resume" ? "resumed" : "cleared";
           const next = applyGoalEvent(current, { type: eventType } as GoalEvent, now());
-          if (next) commit(pi, next);
+          if (next) commit(pi, head==="resume"?{...next,generationId:randomUUID()}:next);
           notify(head === "pause" ? "Goal paused." : head === "resume" ? "Goal resumed with a fresh budget." : "Goal cleared.");
           return;
         }
@@ -330,7 +332,7 @@ export function createGoalExtension(deps: GoalExtensionDeps = {}): (pi: Extensio
           ? ({ type: "replaced", objective, cwd: ctx.cwd, ...plan } as const)
           : ({ type: "created", sessionId, objective, cwd: ctx.cwd, ...plan } as const);
         const next = applyGoalEvent(current, event, now());
-        if (next) commit(pi, next);
+        if (next) commit(pi, {...next,generationId:randomUUID()});
         const repeatLine = plan.intervalMs ? `，每 ${formatGoalInterval(plan.intervalMs)} 重复` : "";
         const conditionLine = plan.condition ? `，完成条件：${plan.condition}` : "";
         notify(`Goal set: ${objective}${repeatLine}${conditionLine}`);
@@ -394,26 +396,30 @@ export function createGoalExtension(deps: GoalExtensionDeps = {}): (pi: Extensio
       // 有完成条件 ⇒ 由独立模型判一次。**只在本题结束时判**：pending 里已有用户
       // 自己写的下一句时，那条消息会自己开新一轮，裁判结论很快就会过期。
       // 定时目标且未到点：这一轮同样不判（不花裁判钱），等下一次到点。
+      let expected=state;
       if (state.condition && !pending && due) {
         const verdict = await judgeOnce(judge, state, ctx, judgeContextChars, now());
-        const judged = applyGoalEvent(store.read(sessionId) ?? state, { type: "judged", verdict }, now());
-        if (judged) commit(pi, judged);
-        if (verdict.satisfied) {
-          const done = applyGoalEvent(store.read(sessionId) ?? judged ?? state, {
-            type: "completed",
-            summary: verdict.reason,
-          }, now());
-          if (done) commit(pi, done);
-          ctx.ui.notify(`Goal completed — verifier: ${verdict.reason}`, "info");
+        // The verdict belongs to the exact goal that requested it, not a
+        // replacement, cleared/paused goal, or newer scheduled continuation.
+        if(!sameGoalState(store.read(sessionId),state)||ctx.hasPendingMessages()||isSessionSuspended(sessionId))return;
+        const judged=applyGoalEvent(state,{type:"judged",verdict},now());
+        if(!judged)return;
+        commit(pi,judged);
+        expected=judged;
+        if(verdict.satisfied){
+          if(!sameGoalState(store.read(sessionId),expected))return;
+          const done=applyGoalEvent(expected,{type:"completed",summary:verdict.reason},now());
+          if(done)commit(pi,done);
+          ctx.ui.notify(`Goal completed — verifier: ${verdict.reason}`,"info");
           return;
         }
       }
 
-      if (shouldContinueGoal(store.read(sessionId) ?? state, now(), pending, limits)) {
-        const current = store.read(sessionId) ?? state;
-        const next = applyGoalEvent(current, { type: "message" }, now());
-        if (next) commit(pi, next);
-        pi.sendUserMessage(GOAL_CONTINUE_PROMPT, { deliverAs: "followUp" });
+      if(sameGoalState(store.read(sessionId),expected)&&!isSessionSuspended(sessionId)&&
+        shouldContinueGoal(expected,now(),ctx.hasPendingMessages(),limits)){
+        const next=applyGoalEvent(expected,{type:"message"},now());
+        if(next)commit(pi,next);
+        pi.sendUserMessage(GOAL_CONTINUE_PROMPT,{deliverAs:"followUp"});
       }
     });
   };

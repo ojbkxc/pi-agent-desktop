@@ -141,11 +141,14 @@ export async function defaultDeliver(sessionId:string,message:string,teamName?:s
 
 /** Ordinary Goal continuation has its own explicit entry; it cannot bypass
  * a team gate just because the original caller omitted teamName. */
-export async function deliverScheduledSessionPrompt(sessionId:string,message:string,deps?:ScheduledPromptDeps):Promise<DeliveryResult>{
+export async function deliverScheduledSessionPrompt(sessionId:string,message:string,deps?:ScheduledPromptDeps,current:()=>boolean=()=>true):Promise<DeliveryResult>{
   const scope=await resolveScheduledSessionScope(sessionId);
   return deliverVerifiedPrompt(sessionId,message,async()=>{
-    if(!await canContinueScheduledSession(sessionId,scope))throw new ScheduledExecutionBlocked();
-  },deps,effect=>withScheduledSessionEffect(sessionId,scope,effect));
+    if(!current()||!await canContinueScheduledSession(sessionId,scope)||!current())throw new ScheduledExecutionBlocked();
+  },deps,effect=>withScheduledSessionEffect(sessionId,scope,()=>{
+    if(!current())throw new ScheduledExecutionBlocked();
+    return effect();
+  }));
 }
 
 async function defaultNotify(event: NotifyEvent): Promise<void> {

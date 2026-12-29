@@ -96,9 +96,51 @@ corruption attacks, and actual power-loss durability remain unverified.
 The extra owner fsyncs also increase cost; the previous benchmark is not a
 measurement of this recovery-enabled version.
 
+## Worker admission observation (read-only)
+
+The synthetic admission journal optionally binds the original intent/token to
+an exact worker ID, session ID, and generation. Legacy unbound intents remain
+readable by the storage prototype, but cannot produce scoped worker evidence.
+An operation ID is still globally unique inside one incarnation: changing a
+worker/session/generation does not turn it into a different operation.
+
+worker-admission-view.ts maps a bounded canonical serialized journal and
+exact query (team/incarnation, currently observed epoch/revision, original
+intent epoch, operation/reservation ID and worker/session/generation) to a
+small discriminated result:
+
+| Durable observation | Classification | Only reported next action |
+| --- | --- | --- |
+| Reserved or fenced before begin | reconcile-only | inspect |
+| Current open epoch has durable begin | started | wait-or-reconcile |
+| Begin belongs to prior/closing epoch | unknown | reconcile |
+| Explicit uncertain receipt | unknown | reconcile |
+| Exact confirmed receipt | settled | read-receipt |
+| Malformed, stale, absent, unbound or different target | rejected | none |
+
+Started means **durable admission begin only**, not live worker, actual host
+invocation, task execution, or completion. Settled means a recorded transport
+receipt, not result acceptance. An exact duplicate confirmed receipt is
+acknowledged without a new write or revision; conflicting receipts are
+blocked. A closed/changed epoch, absent receipt or unknown result never
+authorizes automatic retry, dispatch, or reconstruction of a missing worker.
+
+The pure decoder accepts only bounded canonical JSON strings; rejects object
+getters, duplicate keys, extra fields, malformed and stale payloads; and
+returns no host handle, effect callback or dispatch token. It describes the
+snapshot it is given, not its cryptographic provenance: callers must supply
+a genuine reviewed snapshot from the actual prototype. A fabricated
+structurally valid snapshot is not independently authenticated by this view.
+
+Pressure is visible as reserved/started/uncertain counts and bounded history.
+The journal also rejects new reservations at 64 unresolved intents under its
+existing short transaction lock (including unbound requests), independently
+of the view. Settled receipts remain readable at capacity. This conservative
+fixture limit is not a benchmark-derived production concurrency setting.
+
 ## Repeatable offline checks
 
-    node --test lib/team-engine/prototypes/durable-admission.test.mjs
+    node --test lib/team-engine/prototypes/durable-admission.test.mjs lib/team-engine/prototypes/worker-admission-view.test.mjs
     node lib/team-engine/prototypes/durable-admission.bench.mjs
 
 Tests fork real local Node processes, use temporary directories, simulate

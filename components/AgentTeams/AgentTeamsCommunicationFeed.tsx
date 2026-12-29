@@ -169,7 +169,7 @@ function ParticipantFigure({
   nameTestId: string;
   avatarTestId: string;
   /** 解析到 roster 成员且该成员有 sessionId 时改为可点按钮。 */
-  onOpen?: () => void;
+  onOpen?: (event: { currentTarget: HTMLButtonElement }) => void;
   /** 按钮的 aria-label（形如 "Open {name}"）。 */
   openLabel?: string;
 }) {
@@ -210,6 +210,8 @@ interface Props {
   snapshot: TeamWorkbenchSnapshot;
   /** 整高布局：让 feed 占据自己的列而不是固定高度条。 */
   fill?: boolean;
+  /** A retained, hidden feed must not register as the active transcript. */
+  visible?: boolean;
   /** 悬停某行时点亮画布上对应任务（复用其 focus 通道）。 */
   onFocusTask?: (taskId: string | null) => void;
   /** Open only a verified current task in the existing detail drawer. */
@@ -218,7 +220,7 @@ interface Props {
    * 点击参与者名字打开其成员面板（仅在解析到 roster 成员且有 sessionId 时生效）。
    * 可选：不传时参与者名字保持纯文本，行为与原实现一致。
    */
-  onOpenMember?: (member: WorkbenchMember) => void;
+  onOpenMember?: (member: WorkbenchMember, opener?: HTMLButtonElement) => void;
   /**
    * 正在飞行的消息 id（编队带总线上一刻飞过的那条）。该行加 `data-active-message="true"`，
    * 由样式层点亮。可选：不传时任何行都不标记。
@@ -240,7 +242,7 @@ interface Props {
  * - 悬停行 → `onFocusTask(taskId)` 通知父级高亮画布对应任务（离开 → null）；
  * - 空态文案。
  */
-export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTask, onOpenTask, onOpenMember, activeMessageId = null, focusedTicketId = null }: Props) {
+export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = true, onFocusTask, onOpenTask, onOpenMember, activeMessageId = null, focusedTicketId = null }: Props) {
   const { t, locale } = useI18n();
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [taskFilter, setTaskFilter] = useState("");
@@ -339,6 +341,7 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
     rowText: (row) => feedRowFindText(row, t, locale),
     revealThrough: reveal.revealThrough,
     anchorRef: reveal.scrollRootRef,
+    enabled: visible,
   });
 
   return (
@@ -494,7 +497,7 @@ const FeedRow = memo(function FeedRow({
   snapshot: TeamWorkbenchSnapshot;
   onFocusTask?: (taskId: string | null) => void;
   onOpenTask?: (taskId: string, opener: HTMLButtonElement) => void;
-  onOpenMember?: (member: WorkbenchMember) => void;
+  onOpenMember?: (member: WorkbenchMember, opener?: HTMLButtonElement) => void;
   t: TranslationFn;
   /** 应用语言（不是 OS locale）：时间戳按它格式化（A-9）。 */
   locale: Locale;

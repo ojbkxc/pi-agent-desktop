@@ -11,19 +11,20 @@
  * `await import()` 才进内存，instrumentation 的启动路径保持轻。
  */
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { readLastUserMessageEntryId } from "./session-probe";
+import { readLastUserMessageEntryId, scanSessionTail } from "./session-probe";
 import { buildOutageProbe } from "./probe";
 import {
   startOutageSchedulerLoop,
   type OutageSchedulerDeps,
   type OutageSessionLike,
+  type OutageAttemptGuard,
 } from "./scheduler";
 import type { OutageRecord } from "./types";
 import { resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect,ScheduledExecutionBlocked,type ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
 function liveRegistry(){
   return (globalThis as unknown as {__piSessions?:Map<string,OutageSessionLike>}).__piSessions;
 }
-function scopedSession(sessionId:string,session:OutageSessionLike,scopePromise:Promise<ScheduledSessionScope>):OutageSessionLike{
+function scopedSession(sessionId:string,session:OutageSessionLike,scopePromise:Promise<ScheduledSessionScope>,guard?:OutageAttemptGuard):OutageSessionLike{
   const current=()=>liveRegistry()?.get(sessionId)===session;
   return {
     isAlive:()=>current()&&(session.isAlive?.()??true),
@@ -31,7 +32,11 @@ function scopedSession(sessionId:string,session:OutageSessionLike,scopePromise:P
     async send(command){
       // Never reclassify an old operation using a replacement team's identity.
       const scope=await scopePromise;
+      await guard?.verify();
       return withScheduledSessionEffect(sessionId,scope,()=>{
+        guard?.assertCurrent();
+        const file=(session as OutageSessionLike&{sessionFile?:string}).sessionFile;
+        if(file&&guard)guard.assertLastUser(scanSessionTail(file).lastUserMessageId);
         if(!current()||!session.isAlive?.()||session.isRunning?.())throw new ScheduledExecutionBlocked();
         return session.send(command);
       });
@@ -59,13 +64,13 @@ export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {
       const scope=await resolveScheduledSessionScope(sessionId);
       return {scope,allow:()=>canContinueScheduledSession(sessionId,scope)};
     },
-    getSession(sessionId,admission) {
+    getSession(sessionId,admission,guard) {
       // Lazy so instrumentation can start without loading the session stack.
       const session=liveRegistry()?.get(sessionId);
       if(!session?.isAlive?.())return undefined;
-      return scopedSession(sessionId,session,admission?Promise.resolve(admission.scope):resolveScheduledSessionScope(sessionId));
+      return scopedSession(sessionId,session,admission?Promise.resolve(admission.scope):resolveScheduledSessionScope(sessionId),guard);
     },
-    async openSession(record,admission) {
+    async openSession(record,admission,guard) {
       const scope=admission?.scope??await resolveScheduledSessionScope(record.sessionId);
       const [{ startRpcSession }, sessionReader] = await Promise.all([
         import("../rpc-manager"),
@@ -75,14 +80,17 @@ export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {
       if (!filePath) {
         throw new Error(`Session file not found for ${record.sessionId}`);
       }
+      await guard?.verify();
       const {session}=await withScheduledSessionEffect(record.sessionId,scope,()=>{
+        guard?.assertCurrent();
+        if(guard)guard.assertLastUser(scanSessionTail(filePath).lastUserMessageId);
         if(liveRegistry()?.get(record.sessionId)?.isAlive?.())throw new ScheduledExecutionBlocked();
         return startRpcSession(record.sessionId,filePath,record.cwd??undefined,{
           allowInitialModelFallback:true,skipToolApproval:true,
         });
       });
       if(liveRegistry()?.get(record.sessionId)!==session)throw new ScheduledExecutionBlocked();
-      return scopedSession(record.sessionId,session as unknown as OutageSessionLike,Promise.resolve(scope));
+      return scopedSession(record.sessionId,session as unknown as OutageSessionLike,Promise.resolve(scope),guard);
     },
     probe(record) {
       return buildOutageProbe(record);

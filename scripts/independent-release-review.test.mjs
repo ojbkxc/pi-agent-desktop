@@ -27,7 +27,7 @@ test("source publication review never treats source hashes or structurally ready
 });
 
 test("Windows receipt requires real platform and exactly one successful refusal; zero tests is not success", () => {
-  const input = { platform: "win32", exitCode: 0, stdout, inventory, run };
+  const input = { platform: "win32", architecture: "x64", exitCode: 0, stdout, inventory, run };
   // Normalize the fixture to the actual harness line endings.
   input.stdout = stdout.replace(/\r\r\n/g, "\r\n");
   const receipt = confirmedWindowsRefusal(input);
@@ -36,6 +36,7 @@ test("Windows receipt requires real platform and exactly one successful refusal;
   assert.equal(receipt.pathFallback, false);
   assert.equal(receipt.releaseStatus, "blocked");
   assert.throws(() => confirmedWindowsRefusal({ ...input, platform: "linux" }));
+  assert.throws(() => confirmedWindowsRefusal({ ...input, architecture: "arm64" }));
   assert.throws(() => confirmedWindowsRefusal({ ...input, exitCode: 1 }));
   assert.throws(() => confirmedWindowsRefusal({ ...input, stdout: "running 0 tests\ntest result: ok. 0 passed; 0 failed" }));
   assert.throws(() => confirmedWindowsRefusal({ ...input, stdout: input.stdout + "\nrunning 1 test\n" }));
@@ -50,6 +51,16 @@ test("independent Windows refusal CI tests locked store on actual Windows, publi
   const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
   assert.equal(artifact.with["if-no-files-found"], "error");
   assert.match(artifact.with.path, /independent-windows-v2-refusal\.json$/);
+  assert.match(artifact.with.name, /steps\.refusal\.outputs\.receipt_attempt/);
+  const readback=workflow.jobs["windows-v2-refusal-readback"];
+  assert.equal(readback.needs,"windows-v2-refusal");
+  assert.equal(readback["runs-on"],"ubuntu-latest");
+  const download=readback.steps.find(step=>step.uses?.startsWith("actions/download-artifact@"));
+  assert.match(download.with.name,/needs\.windows-v2-refusal\.outputs\.receipt_attempt/);
+  assert.equal(download.with["run-id"],undefined,"only this workflow's actual Windows artifact");
+  const verify=readback.steps.find(step=>step.run==="node scripts/independent-windows-refusal-readback.mjs");
+  assert.match(verify.env.WINDOWS_RECEIPT_SHA256,/needs\.windows-v2-refusal\.outputs\.receipt_sha256/);
+  assert.deepEqual(workflow.permissions,{contents:"read"});
 });
 
 test("source review preserves platform-local evidence bytes while parsing CRLF Cargo inputs", () => {

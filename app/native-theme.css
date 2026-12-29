@@ -13112,6 +13112,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 /* 窄屏右栏改成覆盖式抽屉：从底部全宽升起，左列工作台不再被挤压变窄。
    只有 data-layout="drawer"（点开成员/通信流）才覆盖；收起导轨仍是普通列。 */
 .agent-teams-right-dock--overlay {
+  --agent-teams-inspector-width: 100%;
   position: fixed;
   inset: auto 0 0 0;
   width: 100%;
@@ -13125,6 +13126,9 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 
 .agent-teams-comm-panel[data-narrow="true"] { width: 100%; }
+.agent-teams-right-dock--overlay .agent-teams-inspector > header > button {
+  min-height: 44px;
+}
 
 /* 通信流：当前在编队总线上飞过的消息行（与 FormationBand 同一条 activeMessageId）
    与画布聚焦票同票的行。行本身用 Tailwind 内联类，故用带祖先限定的属性选择器

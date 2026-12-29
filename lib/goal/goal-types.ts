@@ -10,6 +10,8 @@ export type GoalStatus = "active" | "paused" | "completed" | "cleared";
 
 export interface GoalState {
   sessionId: string;
+  /** Fresh identity on user create/replace/resume; old files remain readable. */
+  generationId?: string;
   /** 用户写下的目标（原样保存）。 */
   objective: string;
   status: GoalStatus;

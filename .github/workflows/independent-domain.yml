@@ -75,6 +75,9 @@ jobs:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     runs-on: windows-latest
     timeout-minutes: 15
+    outputs:
+      receipt_sha256: ${{ steps.refusal.outputs.receipt_sha256 }}
+      receipt_attempt: ${{ steps.refusal.outputs.receipt_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -87,10 +90,41 @@ jobs:
           toolchain: stable
       - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
       - name: Execute exact non-Unix V2 refusal without path fallback
+        id: refusal
         run: node scripts/independent-windows-v2-refusal.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: independent-windows-v2-refusal
+          name: independent-windows-v2-refusal-${{ steps.refusal.outputs.receipt_attempt }}
           path: ${{ runner.temp }}/independent-windows-v2-refusal.json
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-v2-refusal-readback:
+    # This is a different platform from the Linux native candidate proof.
+    # Download only the exact Windows producer's artifact in this domain run.
+    needs: windows-v2-refusal
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-windows-v2-refusal-${{ needs.windows-v2-refusal.outputs.receipt_attempt }}
+          path: ${{ runner.temp }}/independent-windows-refusal-readback
+      - name: Independently verify Windows receipt digest, source tree and exact inputs
+        env:
+          WINDOWS_RECEIPT_SHA256: ${{ needs.windows-v2-refusal.outputs.receipt_sha256 }}
+          WINDOWS_RECEIPT_ATTEMPT: ${{ needs.windows-v2-refusal.outputs.receipt_attempt }}
+        run: node scripts/independent-windows-refusal-readback.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-v2-refusal-verified-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-refusal-verified.json
           if-no-files-found: error
           retention-days: 14

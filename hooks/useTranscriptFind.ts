@@ -94,6 +94,7 @@ export function useTranscriptFind<Row>({
   rowText,
   revealThrough,
   anchorRef,
+  enabled = true,
 }: {
   rows: readonly Row[];
   rowKey: (row: Row) => string;
@@ -102,6 +103,7 @@ export function useTranscriptFind<Row>({
   revealThrough: (index: number) => void;
   /** 列表滚动容器内的任意元素；行定位从其作用域内查 FIND_ROW_ATTRIBUTE。 */
   anchorRef: RefObject<HTMLElement | null>;
+  enabled?: boolean;
 }) {
   const latestRef = useRef({ rows, rowKey, rowText, revealThrough });
   latestRef.current = { rows, rowKey, rowText, revealThrough };
@@ -109,6 +111,7 @@ export function useTranscriptFind<Row>({
   const [active, setActive] = useState<(TranscriptFindRowMatch & { query: string }) | null>(null);
 
   useEffect(() => {
+    if (!enabled) { setActive(null); return; }
     const show = (match: TranscriptFindRowMatch | undefined, query: string) => {
       if (!match) {
         setActive(null);
@@ -146,25 +149,25 @@ export function useTranscriptFind<Row>({
     return () => {
       unregister();
     };
-  }, [anchorRef]);
+  }, [anchorRef, enabled]);
 
   // 列表变化后重跑一次打开的查找（chat 转录同款行为）。
   const notifiedRowsRef = useRef(rows);
   useEffect(() => {
     if (notifiedRowsRef.current === rows) return;
     notifiedRowsRef.current = rows;
-    notifyTranscriptFindContentChanged();
-  }, [rows]);
+    if (enabled) notifyTranscriptFindContentChanged();
+  }, [rows, enabled]);
 
   // 在挂载目标行的那次提交之后定位并滚动。
   useIsomorphicLayoutEffect(() => {
-    if (!active) return;
+    if (!enabled || !active) return;
     const scope = anchorRef.current;
     if (!scope) return;
     const selector = `[${FIND_ROW_ATTRIBUTE}="${active.rowKey.replace(/["\\]/g, "\\$&")}"]`;
     const element = scope.querySelector<HTMLElement>(selector);
     element?.scrollIntoView?.({ block: "center" });
-  }, [active, anchorRef]);
+  }, [active, anchorRef, enabled]);
 
   return { activeMatch: active };
 }

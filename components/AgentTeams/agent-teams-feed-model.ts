@@ -78,10 +78,10 @@ export function isLeadIdentity(value: string, snapshot: TeamWorkbenchSnapshot): 
  */
 export function memberOpenHandler(
   member: WorkbenchMember | null | undefined,
-  onOpenMember?: (member: WorkbenchMember) => void,
-): (() => void) | undefined {
+  onOpenMember?: (member: WorkbenchMember, opener?: HTMLButtonElement) => void,
+): ((event?: { currentTarget: HTMLButtonElement }) => void) | undefined {
   if (!onOpenMember || !member || !member.sessionId) return undefined;
-  return () => onOpenMember(member);
+  return (event) => onOpenMember(member, event?.currentTarget);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

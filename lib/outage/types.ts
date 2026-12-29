@@ -138,6 +138,8 @@ export interface OutageGuard {
 }
 
 export interface OutageRecord {
+  /** Unique generation for new records; legacy records use full-snapshot custody. */
+  recordId?: string;
   version: typeof OUTAGE_RECORD_VERSION;
   sessionId: string;
   kind: OutageSuspendKind;
@@ -276,6 +278,7 @@ export function isOutageRecord(value: unknown): value is OutageRecord {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
   if (record.version !== OUTAGE_RECORD_VERSION) return false;
+  if (record.recordId !== undefined && (typeof record.recordId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(record.recordId))) return false;
   if (typeof record.sessionId !== "string" || !record.sessionId) return false;
   if (record.kind !== "outage" && record.kind !== "quota") return false;
   if (typeof record.status !== "string") return false;

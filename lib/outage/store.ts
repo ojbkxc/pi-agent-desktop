@@ -17,6 +17,7 @@
  *   调度器的 pid 归属判据（见 `classifyOutageRecord`）。
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "../atomic-file";
@@ -93,7 +94,7 @@ export function getOutageRecord(sessionId: string, agentDir: string = getAgentDi
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    return isStoredOutageRecord(parsed) ? parsed : undefined;
+    return isStoredOutageRecord(parsed) && parsed.sessionId === sessionId ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -161,6 +162,7 @@ export interface CreateOutageRecordInput {
 export function createOutageRecord(input: CreateOutageRecordInput, agentDir: string = getAgentDir()): OutageRecord {
   const record: OutageRecord = {
     version: OUTAGE_RECORD_VERSION,
+    recordId: randomUUID(),
     sessionId: input.sessionId,
     kind: input.kind,
     reason: capOutageText(input.reason, OUTAGE_REASON_MAX_CHARS),
@@ -199,6 +201,23 @@ export function updateOutageRecord(
   const current = getOutageRecord(sessionId, agentDir);
   if (!current) return undefined;
   const next = patch(current);
+  writeRecord(next, agentDir);
+  return next;
+}
+
+/** Exact snapshot check. New record IDs distinguish even identical same-ms replacements.
+ * This synchronous compare/write protects cooperative callers in this process;
+ * it is not a distributed file transaction or a cross-process lease. */
+export function sameOutageRecord(current: OutageRecord | undefined, expected: OutageRecord): boolean {
+  return !!current && current.sessionId === expected.sessionId && JSON.stringify(current) === JSON.stringify(expected);
+}
+
+export function compareAndUpdateOutageRecord(expected: OutageRecord, patch: (record: OutageRecord) => OutageRecord,
+  agentDir: string = getAgentDir()): OutageRecord | undefined {
+  const current = getOutageRecord(expected.sessionId, agentDir);
+  if (!sameOutageRecord(current, expected) || !current) return undefined;
+  const next = patch(current);
+  if(next.sessionId!==expected.sessionId||next.recordId!==expected.recordId)throw new Error("Outage identity changed");
   writeRecord(next, agentDir);
   return next;
 }

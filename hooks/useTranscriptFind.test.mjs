@@ -44,3 +44,10 @@ test("接线：导出注册表与内容变化通知，行定位走 data-find-row
   assert.match(source, /revealThrough\(match\.rowIndex\)/, "跳转命中先挂载到该行");
   assert.match(source, /scrollIntoView\?\.\(\{ block: "center" \}\)/);
 });
+
+test("a retained hidden transcript cannot register or trigger search/scroll", () => {
+  assert.match(source, /enabled = true/);
+  assert.match(source, /if \(!enabled\) \{ setActive\(null\); return; \}[\s\S]*?registerTranscriptFindController\(controller\)/);
+  assert.match(source, /if \(enabled\) notifyTranscriptFindContentChanged\(\);/);
+  assert.match(source, /if \(!enabled \|\| !active\) return;/);
+});

@@ -17,7 +17,7 @@
  * 复活会话（被驱逐 / 进程重启）由 `deliver` 的实现负责。
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { isGoalState, writeGoalState } from "./goal-store";
+import { isGoalState, compareAndWriteGoalState, readGoalState, sameGoalState } from "./goal-store";
 import { computeNextRunAt, goalRepeatDue, goalRepeatExhausted } from "./goal-interval";
 import type { GoalState } from "./goal-types";
 
@@ -28,10 +28,10 @@ export interface GoalRepeatSchedulerDeps {
   now(): number;
   /** 列出所有目标（默认读 goals 目录）。 */
   listGoals(): GoalState[];
-  /** 把这份（已算好新 `nextRunAt` 的）状态写回磁盘。 */
-  advance(state: GoalState): void;
+  /** Compare exact old snapshot before writing the next schedule. */
+  advance(expected: GoalState,state: GoalState): boolean;
   /** 到点投递。`busy` = 会话正在跑（本次空档作废，回滚 nextRunAt）；`failed` = 投不出去。 */
-  deliver(state: GoalState): Promise<"delivered" | "busy" | "failed">;
+  deliver(state: GoalState): Promise<"delivered" | "busy" | "failed" | "stale">;
   log(message: string): void;
 }
 
@@ -40,6 +40,7 @@ export type GoalRepeatOutcome =
   | "skipped-not-due"
   | "skipped-not-active"
   | "skipped-busy"
+  | "skipped-stale"
   | "exhausted"
   | "deliver-failed";
 
@@ -88,10 +89,10 @@ export async function runGoalRepeatTick(deps: GoalRepeatSchedulerDeps): Promise<
       nextRunAt: computeNextRunAt(goal.intervalMs, goal.startedAt, now),
       updatedAt: now,
     };
-    let outcome: "delivered" | "busy" | "failed";
+    let outcome: "delivered" | "busy" | "failed" | "stale";
     try {
-      deps.advance(advancedState);
-      outcome = await deps.deliver(goal);
+      if(!deps.advance(goal,advancedState)){actions.push({sessionId:goal.sessionId,outcome:"skipped-stale"});continue;}
+      outcome = await deps.deliver(advancedState);
     } catch (error) {
       actions.push({
         sessionId: goal.sessionId,
@@ -104,13 +105,16 @@ export async function runGoalRepeatTick(deps: GoalRepeatSchedulerDeps): Promise<
       // 会话自己在跑（用户刚发了消息）：这一档空档作废，把 nextRunAt 拨回原值，
       // 下一 tick 再看。不回滚的话这一轮就被静默吞掉了。
       try {
-        deps.advance({ ...advancedState, nextRunAt: goal.nextRunAt });
+        if(!deps.advance(advancedState,{...advancedState,nextRunAt:goal.nextRunAt})){
+          actions.push({sessionId:goal.sessionId,outcome:"skipped-stale"});continue;
+        }
       } catch {
-        // 回滚失败也不影响正确性：下一轮 agent_settled 会按新间隔重排。
+        // A failed rollback is not permission to recreate or replace the goal.
       }
       actions.push({ sessionId: goal.sessionId, outcome: "skipped-busy" });
       continue;
     }
+    if(outcome==="stale"){actions.push({sessionId:goal.sessionId,outcome:"skipped-stale"});continue;}
     actions.push({
       sessionId: goal.sessionId,
       outcome: outcome === "delivered" ? "delivered" : "deliver-failed",
@@ -189,19 +193,20 @@ export async function buildDefaultGoalRepeatDeps(): Promise<Omit<GoalRepeatSched
       }
       return goals;
     },
-    advance: (state) => {
-      // 新 nextRunAt 已由 tick 算好（与状态机共用 `computeNextRunAt`），这里只管落盘。
-      writeGoalState(state);
-    },
+    advance: (expected,state) => compareAndWriteGoalState(expected,state),
     deliver: async (state) => {
+      const current=()=>sameGoalState(readGoalState(state.sessionId),state);
+      if(!current())return "stale";
       const { getRpcSession } = await import("../rpc-manager");
+      if(!current())return "stale";
       // 正在跑：`defaultDeliver` 会以 ok:false 返回，但那与「投不出去」是两回事 ——
       // 这里先自己判，把「忙」如实报上去，让 tick 回滚 nextRunAt。
       const live = getRpcSession(state.sessionId);
       if (live?.isAlive() && live.isRunning()) return "busy";
       const { deliverScheduledSessionPrompt } = await import("../agent-teams-unattended-runtime");
-      const result = await deliverScheduledSessionPrompt(state.sessionId, GOAL_CONTINUE_PROMPT_FOR_REPEAT);
+      const result = await deliverScheduledSessionPrompt(state.sessionId, GOAL_CONTINUE_PROMPT_FOR_REPEAT,undefined,current);
       if (result.ok) return "delivered";
+      if(!current())return "stale";
       if (result.blocked) return "busy"; // paused/unknown team: preserve scheduled round without model call
       // defaultDeliver 的「正在运行」也走 ok:false；再判一次，避免把忙算成失败。
       const again = getRpcSession(state.sessionId);

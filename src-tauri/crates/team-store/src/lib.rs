@@ -377,3 +377,7 @@ pub mod baseline_v2_review;
 
 /// Explicit reviewed synthetic draft preparation and leased commit.
 pub mod owned_v2_reviewed_actor;
+
+// A synthetic executable design contract; never compiled into production.
+#[cfg(test)]
+mod windows_owned_contract;

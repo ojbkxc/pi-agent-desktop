@@ -449,7 +449,19 @@ Platform gates are separate from the verified Linux x64 candidate receipts:
   A zero-test Cargo invocation or failure cannot produce a positive receipt; the
   script requires exactly one actual successful test and a clean exact source
   anchor. It uploads JSON only with `nativeV2Supported: false`,
-  `desktopVerified: false`, `pathFallback: false`. A passing Windows Rust negative
+  `desktopVerified: false`, `pathFallback: false`. The separate Ubuntu
+  `windows-v2-refusal-readback` job downloads only this domain workflow's
+  actual producer-attempt artifact, checks its SHA-256 against the Windows job
+  output, verifies exact source commit/tree, Windows x64 scope, one executed and
+  passed test (zero failing/ignored/measured), and every fixed source input
+  against the clean checkout (exact bytes or deterministic Windows CRLF).
+  Rerun readback can use an earlier successful producer attempt only when
+  explicitly bound to that attempt's digest in the same domain run. The
+  verified JSON is a distinct **negative** development proof. To compare with
+  the separate Linux candidate-evidence workflow, match exact commit/tree and
+  verify the Windows producer/readback run metadata; the Linux run ID is not
+  expected to equal the domain run ID. It cannot upgrade Linux proof or stand
+  in for a Windows desktop/installer result. A passing Windows Rust negative
   test does not prove a Tauri desktop launch, Windows installer, or support for
   the independent V2 capability. A future Windows desktop must deny unsupported
   V2 without degraded safety; real secure non-Unix storage and platform tests

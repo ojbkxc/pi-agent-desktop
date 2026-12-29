@@ -719,3 +719,72 @@ conflicts, missing owner and name-only lead, mismatched signer despite
 identical payload bytes, changed source/review revisions, unverified report
 clones and no writes. This is only a sustainable preview contract for
 future independent review; it is not migration or live execution.
+
+### Exact synthetic migration review handoff
+
+`migration-review-handoff.ts` composes the independently verified inventory
+preview, V2 candidate ingress, signed reviewed-draft snapshot and supplied
+synthetic destination replay receipt. It does **not** inspect or create a
+destination, approve a plan, import data or dispatch a worker. The pure
+contract requires the original in-process verified staged report (not a
+serialized lookalike), independently supplied preview/source digest pins,
+exact source signer fingerprint and inventory review ID/revision.
+
+An additional exact schema 2 `synthetic-v2-migration-review-handoff`
+statement binds that source snapshot and preview, the entire candidate
+input/candidate/plan digest tuple, actual verified V2 plan review decision
+and reviewer-key digests and exact reviewed-snapshot digest, plus expected
+destination team/incarnation, receipt digest, plan digest, revision and
+head. The mapping review revision must equal the pinned inventory and
+plan review revision; it is not an execution revision. Its independent
+expected mapping-reviewer/request/evidence IDs, revision, statement SHA-256
+and Ed25519 public key are supplied separately, never read from the
+statement. Web Crypto verifies the signature over
+`pi-team-v2-migration-review-handoff\0` plus exact canonical statement bytes.
+
+The statement explicitly maps each original roster record by **origin,
+original ID and field pointer**, not name or the projected worker ID.
+A record may be preserved separately; an explicit reviewed multi-record
+link is allowed only when every exact original record is included once
+within one group and the new candidate matches. Candidate keys are
+unique synthetic namespace IDs. The existing exact legacy lead must be
+explicitly selected; a name-only lead is insufficient. A new reviewer
+role must be explicitly proposed (no inferred legacy reviewer).
+Each original task record appears exactly once; known plan owners must
+match their exact original plan-member mapping; ticket creators and
+missing owners require an explicit new worker assignment. Dependencies
+are rebuilt only in the original task namespace, never a by-name or
+cross-store lookup. The complete mapped ingress must byte-match the
+actual candidate and its independent pins. Unsupported history and
+oversized source inventories cannot be imported or reinterpreted through
+these mappings; no historical results/acceptance are generated.
+
+The supplied destination receipt must be independently pinned and
+verified against the complete candidate plan at revision 0, head equal
+to the plan digest, zero events/occupied slots and all tasks pending.
+This proves only the supplied synthetic bytes, not that a destination is
+still fresh, exists in production, is reserved, or was read by a native
+host. The actual baseline reviewed-plan signature/snapshot must separately
+verify. Missing, stale, contradictory, mis-scoped or edited source,
+identity mapping, candidate, review or destination evidence yields a
+blocked report with no candidate/handoff proof.
+
+A passing result is **reviewed-handoff-only** and eligible only as
+synthetic reviewed-draft evidence. Original source blockers remain
+visible, including identity conflicts (an explicit signed mapping is
+not real identity proof). Non-importable execution history, source
+quiescence, live destination reservation, real human identity and
+production authorization remain explicit blockers. Human authentication,
+production approval, import and execution flags are always false.
+The frozen handoff snapshot can be exactly re-derived and compared to
+an independently supplied handoff SHA-256 without granting authority.
+
+The fixed synthetic handoff fixture uses the prior verified signed
+staging preview, independent mapping/plan review signatures with discarded
+ephemeral private keys, and an explicitly supplied empty synthetic
+destination receipt. Tests cover byte equality, an independently signed
+link versus preservation of different same-display-name identities,
+foreign/stale source/signers/revisions, omitted/duplicate IDs,
+incorrect owner selection, tampered candidate/receipt/plan signatures and
+snapshot claims. No real user source/destination, approval writer, IPC,
+actor or production UI is reached.

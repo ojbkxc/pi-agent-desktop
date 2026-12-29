@@ -23,12 +23,13 @@
 import { advanceOutageBudget, isOutageDue } from "./backoff";
 import { chooseResumeMessage } from "./resume";
 import {
-  finishOutageRecord,
+  compareAndUpdateOutageRecord,
+  getOutageRecord,
+  sameOutageRecord,
   isOutageSuperseded,
   listOutageRecords,
   outageSettingsPath,
   readOutageSettings,
-  updateOutageRecord,
 } from "./store";
 import {
   classifyOutageRecord,
@@ -47,6 +48,15 @@ export interface OutageSessionLike {
 
 import type { ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
 export interface OutageResumeAdmission {scope:ScheduledSessionScope;allow():Promise<boolean>}
+type StaleOutageOutcome = "cancelled" | "superseded" | "skipped-stale" | "skipped-disabled" | "expired";
+export class OutageResumeBlocked extends Error {
+  constructor(readonly outcome:StaleOutageOutcome){super("Outage attempt no longer belongs to the current waiting record");this.name="OutageResumeBlocked";}
+}
+export interface OutageAttemptGuard {
+  assertCurrent():void;
+  verify():Promise<string|null>;
+  assertLastUser(id:string|null):void;
+}
 
 export interface OutageSchedulerDeps {
   now(): number;
@@ -54,9 +64,9 @@ export interface OutageSchedulerDeps {
    * 按会话 id 取活跃 wrapper。返回 undefined 表示会话不在内存里（被 idle 驱逐
    * 或进程重启过），由 `resume` 负责重开。
    */
-  getSession(sessionId: string,admission?:OutageResumeAdmission): OutageSessionLike | undefined;
+  getSession(sessionId: string,admission?:OutageResumeAdmission,guard?:OutageAttemptGuard): OutageSessionLike | undefined;
   /** 重新打开会话（重启接续 / wrapper 已驱逐）。返回可 send 的 wrapper。 */
-  openSession(record: OutageRecord,admission?:OutageResumeAdmission): Promise<OutageSessionLike>;
+  openSession(record: OutageRecord,admission?:OutageResumeAdmission,guard?:OutageAttemptGuard): Promise<OutageSessionLike>;
   prepareResume?(sessionId:string):Promise<OutageResumeAdmission>;
   /** Live scheduler may defer paused/ambiguous team sessions without spending attempts. */
   allowResume?(sessionId:string):Promise<boolean>;
@@ -74,16 +84,16 @@ export type OutageTickOutcome =
   | "skipped-not-due"
   | "skipped-busy"
   | "skipped-team-runtime"
+  | StaleOutageOutcome
   /**
    * scope="autofix" / "campaign" 的记录只是预算/退避账本：驱动者是各自的 sweep（它们还要跑
    * 验证命令并推进轮次），通用调度器绝不能自己去续跑那个会话，否则会双驱动。
    */
   | "skipped-autofix"
   | "skipped-campaign"
-  | "superseded"
-  | "expired"
   | "probe-unavailable"
   | "resumed"
+  | "resumed-record-changed"
   | "resume-error";
 
 export interface OutageTickAction {
@@ -112,7 +122,7 @@ export async function runOutageTick(deps: OutageSchedulerDeps): Promise<OutageTi
     } catch (error) {
       actions.push({
         sessionId: record.sessionId,
-        outcome: "resume-error",
+        outcome: error instanceof OutageResumeBlocked ? error.outcome : "resume-error",
         detail: error instanceof Error ? error.message : String(error),
       });
     }
@@ -143,71 +153,86 @@ async function handleRecord(
     return { sessionId, outcome: "skipped-owned" };
   }
 
-  // 双闸（次数/死线）：即使没到 nextAttemptAt，也要在 tick 里清掉过期的记录。
-  //
-  // **必须排在 `isOutageDue` 之前**：退避档会一路推到 30 分钟，而 deadline 可能更早到；
-  // 先判 due 的话，过期记录要等退避到点才转 expired，这段时间它会一直显示「等待中」。
-  if (isOutageExpired(record, now)) {
-    finishOutageRecord(sessionId, "expired", now, {}, deps.agentDir);
-    return { sessionId, outcome: "expired" };
-  }
-
-  if (!isOutageDue(record, now)) return { sessionId, outcome: "skipped-not-due" };
+  const update=(patch:(current:OutageRecord)=>OutageRecord)=>{
+    const result=compareAndUpdateOutageRecord(record,patch,deps.agentDir);
+    if(!result)throw new OutageResumeBlocked(getOutageRecord(sessionId,deps.agentDir)?"skipped-stale":"cancelled");
+    return result;
+  };
+  const finish=(status:"expired"|"superseded",extra:{lastError?:string}={})=>{
+    const at=deps.now();
+    return update(current=>({...current,status,updatedAt:at,finishedAt:at,...extra}));
+  };
+  const assertCurrent=()=>{
+    if(!readOutageSettings(outageSettingsPath(deps.agentDir)).enabled)throw new OutageResumeBlocked("skipped-disabled");
+    const current=getOutageRecord(sessionId,deps.agentDir);
+    if(!current)throw new OutageResumeBlocked("cancelled");
+    if(!sameOutageRecord(current,record)||current.status!=="waiting")throw new OutageResumeBlocked("skipped-stale");
+    if(isOutageExpired(current,deps.now())){finish("expired");throw new OutageResumeBlocked("expired");}
+  };
+  let observedUser:string|null|undefined;
+  const assertLastUser=(id:string|null)=>{
+    assertCurrent();
+    if(isOutageSuperseded(record,id)){finish("superseded");throw new OutageResumeBlocked("superseded");}
+    // If we had an exact original user identity, losing the read is not authorization.
+    if(record.guard.lastUserMessageId&&!id)throw new OutageResumeBlocked("skipped-stale");
+    // Legacy records without a persisted guard still pin what this attempt
+    // observed first. An unknown/read-lost identity never authorizes replay.
+    if(observedUser!==undefined&&observedUser!==id){
+      if(id){finish("superseded");throw new OutageResumeBlocked("superseded");}
+      throw new OutageResumeBlocked("skipped-stale");
+    }
+    observedUser=id;
+  };
+  const guard:OutageAttemptGuard={assertCurrent,assertLastUser,async verify(){
+    assertCurrent();
+    const last=await deps.lastUserMessageId(sessionId);
+    assertLastUser(last);
+    return last;
+  }};
+  assertCurrent();
+  // assertCurrent checks expiry even while waiting for the backoff slot.
+  if(!isOutageDue(record,now))return {sessionId,outcome:"skipped-not-due"};
   const admission=await deps.prepareResume?.(sessionId);
-  const permitted=async()=>admission?await admission.allow():!deps.allowResume||await deps.allowResume(sessionId);
+  const permitted=async()=>{
+    await guard.verify();
+    const allowed=admission?await admission.allow():!deps.allowResume||await deps.allowResume(sessionId);
+    guard.assertCurrent();
+    return allowed;
+  };
   if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
-
-  // 防抢跑：用户中途发了新消息 ⇒ 记录作废。
-  const lastUser = await deps.lastUserMessageId(sessionId);
-  if (isOutageSuperseded(record, lastUser)) {
-    finishOutageRecord(sessionId, "superseded", now, {}, deps.agentDir);
-    return { sessionId, outcome: "superseded" };
-  }
-
-  // 会话正在跑（用户自己刚发了消息且 preflight 已接受）：跳过，下一 tick 再看。
-  const live = deps.getSession(sessionId,admission);
-  if (live?.isRunning?.()) return { sessionId, outcome: "skipped-busy" };
-
-  // 两段式探测：前 3 次直接续跑；之后先探针。
-  const directRetry = record.budget.attempts < OUTAGE_DIRECT_RETRY_ATTEMPTS;
-  if (!directRetry) {
-    let available = false;
-    try {
-      available = await deps.probe(record);
-    } catch {
-      available = false;
+  let lastUser=await guard.verify();
+  const live=deps.getSession(sessionId,admission,guard);
+  if(live?.isRunning?.())return {sessionId,outcome:"skipped-busy"};
+  const failAttempt=(detail:string,outcome:"probe-unavailable"|"resume-error"):OutageTickAction=>{
+    guard.assertCurrent();
+    const advanced=advanceOutageBudget(record,now);
+    if(advanced.expired){finish("expired",{lastError:detail});return {sessionId,outcome:"expired",detail};}
+    update(()=>({...advanced.record,lastAttemptAt:now,lastError:detail}));
+    return {sessionId,outcome,...(outcome==="resume-error"?{detail}:{})};
+  };
+  if(record.budget.attempts>=OUTAGE_DIRECT_RETRY_ATTEMPTS){
+    let available=false;
+    try{guard.assertCurrent();available=await deps.probe(record);}catch(error){
+      if(error instanceof OutageResumeBlocked)throw error;
     }
     if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
-    if (!available) {
-      // 探针失败也算一次尝试（避免无限探针）；真到顶就 expired。
-      const advanced = advanceOutageBudget(record, now);
-      if (advanced.expired) {
-        finishOutageRecord(sessionId, "expired", now, { lastError: "Provider still unavailable" }, deps.agentDir);
-        return { sessionId, outcome: "expired" };
-      }
-      updateOutageRecord(sessionId, () => ({ ...advanced.record, lastAttemptAt: now, lastError: "Provider still unavailable" }), deps.agentDir);
-      return { sessionId, outcome: "probe-unavailable" };
-    }
+    if(!available)return failAttempt("Provider still unavailable","probe-unavailable");
   }
+  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
+  let session:OutageSessionLike;
+  try{
+    guard.assertCurrent();
+    session=live??await deps.openSession(record,admission,guard);
+  }catch(error){
+    if(error instanceof OutageResumeBlocked)throw error;
+    if(error instanceof Error&&error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
+    await guard.verify();
+    return failAttempt(error instanceof Error?error.message:String(error),"resume-error");
+  }
+  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
+  lastUser=await guard.verify();
+  if(session.isRunning?.())return {sessionId,outcome:"skipped-busy"};
 
-  // 续跑：优先复用活跃 wrapper；不在内存就按记录重开（重启接续）。
-  // openSession 抛错也按一次失败尝试记账（会话文件没了不是上游恢复的证据）。
-  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
-  let session: OutageSessionLike;
-  try {
-    session = live ?? (await deps.openSession(record,admission));
-  } catch (error) {
-    if(error instanceof Error && error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
-    const advanced = advanceOutageBudget(record, now);
-    const detail = error instanceof Error ? error.message : String(error);
-    if (advanced.expired) {
-      finishOutageRecord(sessionId, "expired", now, { lastError: detail }, deps.agentDir);
-      return { sessionId, outcome: "expired", detail };
-    }
-    updateOutageRecord(sessionId, () => ({ ...advanced.record, lastAttemptAt: now, lastError: detail }), deps.agentDir);
-    return { sessionId, outcome: "resume-error", detail };
-  }
-  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
   const message = chooseResumeMessage(record, {
     now,
     promptPersisted: record.resume.promptPersisted === true || Boolean(lastUser),
@@ -221,21 +246,17 @@ async function handleRecord(
     // `prompt` 在空闲时直接开跑；若会话此刻恰好在 streaming，SDK 要求显式
     // streamingBehavior，于是带上 "followUp" 排到本轮之后，两种状态都能续上。
     // 与同仓 composerQueue（lib/rpc-manager.ts:531）和 goal 的续跑同一口径。
+    guard.assertCurrent();
     await session.send({
       type: "prompt",
       message: message.text,
       streamingBehavior: "followUp",
     });
   } catch (error) {
-    if(error instanceof Error && error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
-    const advanced = advanceOutageBudget(record, now);
-    const detail = error instanceof Error ? error.message : String(error);
-    if (advanced.expired) {
-      finishOutageRecord(sessionId, "expired", now, { lastError: detail }, deps.agentDir);
-      return { sessionId, outcome: "expired", detail };
-    }
-    updateOutageRecord(sessionId, () => ({ ...advanced.record, lastAttemptAt: now, lastError: detail }), deps.agentDir);
-    return { sessionId, outcome: "resume-error", detail };
+    if(error instanceof OutageResumeBlocked)throw error;
+    if(error instanceof Error&&error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
+    await guard.verify();
+    return failAttempt(error instanceof Error?error.message:String(error),"resume-error");
   }
 
   // 续跑成功发出：attempts + 1、排下一次。**记录不删**——它还在 waiting，
@@ -243,11 +264,13 @@ async function handleRecord(
   // 但为了避免同一轮被再次续跑（followUp 只消费一次，send 成功即表示已提交），
   // 把 nextAttemptAt 推到下一个退避档；若这一轮真的再失败，hook 会把它拨回 now。
   const advanced = advanceOutageBudget(record, now);
-  if (advanced.expired) {
-    // 已到最后一次：发出去就不再排下一次，但仍保留 waiting 等这轮结果。
-    updateOutageRecord(sessionId, () => ({ ...advanced.record, lastAttemptAt: now }), deps.agentDir);
-  } else {
-    updateOutageRecord(sessionId, () => ({ ...advanced.record, lastAttemptAt: now, lastError: null }), deps.agentDir);
+  try {
+    // An already-dispatched prompt may settle after cancellation/new outage.
+    // Never overwrite that current record or claim the prompt was not sent.
+    update(() => ({ ...advanced.record, lastAttemptAt: now, ...(advanced.expired?{}:{lastError:null}) }));
+  } catch(error) {
+    if(error instanceof OutageResumeBlocked)return {sessionId,outcome:"resumed-record-changed"};
+    throw error;
   }
   return { sessionId, outcome: "resumed" };
 }

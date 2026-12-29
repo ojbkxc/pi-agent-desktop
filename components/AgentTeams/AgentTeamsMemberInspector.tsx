@@ -417,7 +417,8 @@ export function AgentTeamsMemberInspector({
       aria-label={t("teams.inspector.heading")}
       style={{
         // 固定 380 在窄视口把左栏压到 ~200px；40vw 上限让它随视口收缩。
-        width: "min(380px, 40vw)",
+        width: "var(--agent-teams-inspector-width, min(380px, 40vw))",
+        minWidth: 0,
         flex: "none",
         minHeight: 0,
         height: "100%",

@@ -52,13 +52,24 @@ export function readGoalState(sessionId: string, home?: string): GoalState | nul
   } catch {
     return null;
   }
-  return isGoalState(raw) ? raw : null;
+  return isGoalState(raw) && raw.sessionId===sessionId ? raw : null;
 }
 
 /** 原子写一个会话的目标（父目录不存在则创建）。 */
 export function writeGoalState(state: GoalState, home?: string): void {
   mkdirSync(goalsDir(home), { recursive: true });
   replaceFileAtomicSync(goalFilePath(state.sessionId, home), JSON.stringify(state, null, 2));
+}
+
+/** Exact cooperative custody of a scheduled goal; no await between read and
+ * conditional atomic-file write. External processes still need a shared lease. */
+export function sameGoalState(current:GoalState|null,expected:GoalState):boolean {
+  return !!current&&current.sessionId===expected.sessionId&&JSON.stringify(current)===JSON.stringify(expected);
+}
+export function compareAndWriteGoalState(expected:GoalState,next:GoalState,home?:string):boolean {
+  if(next.sessionId!==expected.sessionId||!sameGoalState(readGoalState(expected.sessionId,home),expected))return false;
+  writeGoalState(next,home);
+  return true;
 }
 
 // ───────────────────────────── 纯状态机 ─────────────────────────────
@@ -74,6 +85,7 @@ export function isGoalState(value: unknown): value is GoalState {
   return (
     typeof value.sessionId === "string"
     && value.sessionId.length > 0
+    && (value.generationId === undefined || (typeof value.generationId === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.generationId)))
     && typeof value.objective === "string"
     && (value.cwd === undefined || typeof value.cwd === "string")
     && typeof value.status === "string"

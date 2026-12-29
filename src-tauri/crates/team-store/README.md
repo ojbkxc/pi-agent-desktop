@@ -611,3 +611,12 @@ by explicit verified replay and clean lease reacquisition. This remains a
 Linux-local synthetic prototype, not durable human approval, hostile
 same-user defense, anti-rollback across different profiles, a production
 writer, worker execution, external dispatch, source custody, or IPC.
+
+### Windows owned storage design contract (still unsupported)
+
+See [Windows owned storage admission design](WINDOWS-OWNED-STORAGE-DESIGN.md).
+The test-only Rust contract covers a prospective local NTFS handle/ACL/
+lease/SQLite evidence boundary using synthetic observations. No Win32
+operations, secure VFS, Windows admission/writer, or native V2 support is
+implemented by it. Continue actual Windows refusal/no-fallback until the
+Windows-native negative tests and independent SQLite containment gate pass.

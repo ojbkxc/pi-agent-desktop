@@ -106,11 +106,13 @@ test("#58：DispatchPanel 已挂载并传快照票标题映射（建议只展示
 
 // 覆盖层/布局修复：右列固定 380 在窄视口把左栏压到 ~200px；用 min(380px, 40vw)
 // 让右列随视口收缩。真实几何由 task #6 浏览器实测覆盖，此处钉住两个挂点。
-test("右列宽度随视口收缩（min(380px, 40vw)），不再死钉 380", async () => {
+test("右列桌面宽度随视口收缩，移动抽屉内检查器填满全宽", async () => {
   const view = await read("./AgentTeamsView.tsx");
   const inspector = await read("./AgentTeamsMemberInspector.tsx");
   assert.match(view, /width: "min\(380px, 40vw\)"/, "通信列随视口收缩");
-  assert.match(inspector, /width: "min\(380px, 40vw\)"/, "成员检查器随视口收缩");
+  assert.match(inspector, /width: "var\(--agent-teams-inspector-width, min\(380px, 40vw\)\)"/, "检查器桌面保留收缩宽度并接受抽屉覆盖");
+  const css=await read("../../app/native-theme.css");
+  assert.match(css,/\.agent-teams-right-dock--overlay\s*\{[^}]*--agent-teams-inspector-width:\s*100%;/s,"移动抽屉必须全宽");
   assert.doesNotMatch(view, /^\s*width: 380,\s*$/m, "不得再死钉 380");
   assert.doesNotMatch(inspector, /^\s*width: 380,\s*$/m, "不得再死钉 380");
 });
@@ -144,9 +146,9 @@ test("#63：占用行如实展示接线（缺字段不编造、ended+闲置仅�
 test("通信流参与者可点开成员检查器：onOpenMember 接到 openMemberInspector", async () => {
   const source = await read("./AgentTeamsView.tsx");
   assert.match(source, /<AgentTeamsCommunicationFeed\b/);
-  assert.match(source, /onOpenMember=\{\(member\) => openMemberInspector\(member\.id\)\}/, "参与者回调要按成员 id 打开检查器");
+  assert.match(source, /onOpenMember=\{\(member, opener\) => \{[\s\S]*?openMemberInspector\(member\.id, opener \? \{ scope: teamIdentity, opener \} : undefined\)/, "参与者回调要按成员 id 和当前按钮打开检查器");
   // openMemberInspector 必须具备完整语义：清任务抽屉 + 选中成员 + 展开右列。
-  assert.match(source, /const openMemberInspector = useCallback\(\(memberId: string\) => \{[\s\S]*?setSelectedTicketId\(null\);[\s\S]*?setSelectedMemberId\(memberId\);[\s\S]*?setCommOpen\(true\);/);
+  assert.match(source, /const openMemberInspector = useCallback\(\(memberId: string, communicationOrigin\?: [^\n]*\) => \{[\s\S]*?setSelectedTicketId\(null\);[\s\S]*?setSelectedMemberId\(memberId\);[\s\S]*?setCommOpen\(true\);/);
 });
 
 // ── T8 独立部分：飞线生命周期 / 焦点通道 / 名册重试 / Esc 优先级 / 窄屏 ──────

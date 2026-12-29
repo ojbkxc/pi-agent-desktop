@@ -241,3 +241,10 @@ test("similar lifecycle rows with distinct recipients or reasons are not collaps
   ],[LEAD,W1,W2]));
   for (const id of ["life-1","life-2","life-3"]) assert.match(html,new RegExp(`data-testid="agent-teams-message-${id}"`));
 });
+
+test("memberOpenHandler forwards the exact originating button", () => {
+  const opener = {};
+  const calls = [];
+  memberOpenHandler(W1, (member, button) => calls.push([member, button]))({ currentTarget: opener });
+  assert.deepEqual(calls, [[W1, opener]]);
+});

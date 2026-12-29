@@ -153,6 +153,8 @@ export function AgentTeamsView({
   const rootRef = useRef<HTMLElement>(null);
   const rightDockRef = useRef<HTMLDivElement>(null);
   const commPanelRef = useRef<HTMLElement>(null);
+  const commRailRef = useRef<HTMLButtonElement>(null);
+  const communicationReturnRef = useRef<{ scope: string | null; opener: HTMLButtonElement } | null>(null);
   // 飞线队列：head 带 deadline，追加新消息只进 pending，不重置当前这条的计时器。
   const [flightHead, setFlightHead] = useState<{ id: string; expiresAt: number } | null>(null);
   const [flightPending, setFlightPending] = useState<string[]>([]);
@@ -294,6 +296,7 @@ export function AgentTeamsView({
     setTaskOpener(null);
     setFocusedTicketId(null);
     setCommOpen(false);
+    communicationReturnRef.current = null;
     setSelectionIdentity(teamIdentity);
   }, [teamIdentity]);
 
@@ -398,21 +401,23 @@ export function AgentTeamsView({
   const messageCount = snapshot?.messages.length ?? 0;
 
   // C7：点成员 → 打开检查器并展开右列。
-  const openMemberInspector = useCallback((memberId: string) => {
+  const openMemberInspector = useCallback((memberId: string, communicationOrigin?: { scope: string | null; opener: HTMLButtonElement }) => {
+    communicationReturnRef.current = communicationOrigin ?? null;
     setTaskOpener(null);
     setSelectedTicketId(null);
     setSelectedMemberId(memberId);
     setCommOpen(true);
   }, []);
 
-  const evidenceOpener = useRef<HTMLElement | null>(null);
+  const evidenceOpener = useRef<{ scope: string | null; element: HTMLElement; rail: boolean } | null>(null);
   const navigateEvidence = (kind: "member" | "task", id: string, readOnlyInspection = false, opener?: HTMLButtonElement) => {
     if ((!readOnlyInspection && !canControlTeam) || !selectionCurrent || !snapshot || snapshot.team.id !== selected) return;
     const matches = kind === "member" ? snapshot.members.filter(member => member.id === id)
       : snapshot.tickets.filter(ticket => ticket.id === id);
     if (matches.length !== 1) return;
     const active = opener?.isConnected ? opener : document.activeElement;
-    evidenceOpener.current = active instanceof HTMLElement ? active : null;
+    evidenceOpener.current = active instanceof HTMLElement ? { scope: teamIdentity, element: active, rail: false } : null;
+    communicationReturnRef.current = null;
     setTaskOpener(kind === "task" && active instanceof HTMLElement ? { scope: teamIdentity, element: active } : null);
     setCommOpen(false);
     setSelectedMemberId(kind === "member" ? id : null);
@@ -438,24 +443,35 @@ export function AgentTeamsView({
       : selectedTicketId
         ? "ticket"
         : null;
-  const panelFocusRef = useRef<{ key: string | null; origin: HTMLElement | null }>({ key: null, origin: null });
+  const panelFocusRef = useRef<{ key: string | null; origin: HTMLElement | null; scope: string | null; rail: boolean }>({
+    key: null, origin: null, scope: null, rail: false,
+  });
   useEffect(() => {
     const previous = panelFocusRef.current.key;
-    if (topPanelKey === previous) return;
+    if (topPanelKey === previous && panelFocusRef.current.scope === teamIdentity) return;
     const doc = typeof document === "undefined" ? null : document;
     if (topPanelKey === null) {
       const origin = panelFocusRef.current.origin;
-      panelFocusRef.current = { key: null, origin: null };
-      if (origin?.isConnected) origin.focus({ preventScroll: true });
+      const { scope, rail } = panelFocusRef.current;
+      const active = doc?.activeElement;
+      panelFocusRef.current = { key: null, origin: null, scope: teamIdentity, rail: false };
+      // The rail is replaced while its drawer is open. Restore its new DOM
+      // button only for this workspace identity, not a newly selected team.
+      if (active && active !== doc?.body && active !== rightDockRef.current && active !== origin) return;
+      if (scope === teamIdentity && origin?.isConnected) origin.focus({ preventScroll: true });
+      else if (scope === teamIdentity && rail) commRailRef.current?.focus({ preventScroll: true });
       else if (doc?.activeElement === doc?.body) rootRef.current?.focus({ preventScroll: true });
       return;
     }
-    if (previous === null || evidenceOpener.current) {
-      const active = evidenceOpener.current ?? doc?.activeElement;
+    if (previous === null || panelFocusRef.current.scope !== teamIdentity || evidenceOpener.current) {
+      const captured = evidenceOpener.current?.scope === teamIdentity ? evidenceOpener.current : null;
+      const active = captured?.element ?? doc?.activeElement;
       evidenceOpener.current = null;
       panelFocusRef.current = {
         key: topPanelKey,
         origin: active instanceof HTMLElement ? active : null,
+        scope: teamIdentity,
+        rail: captured?.rail === true,
       };
     } else {
       panelFocusRef.current = { ...panelFocusRef.current, key: topPanelKey };
@@ -463,6 +479,9 @@ export function AgentTeamsView({
     // 面板在本轮渲染里刚挂载，等一帧再聚焦。
     if (typeof window === "undefined") return;
     const activeBeforeFrame = doc?.activeElement;
+    const communicationReturn = topPanelKey === "comm" && previous?.startsWith("member:")
+      ? communicationReturnRef.current : null;
+    if (topPanelKey === "comm") communicationReturnRef.current = null;
     const frame = window.requestAnimationFrame(() => {
       const target = topPanelKey === "ticket"
         ? rootRef.current?.querySelector<HTMLElement>(".agent-teams-task-detail")
@@ -471,12 +490,19 @@ export function AgentTeamsView({
       // A fast keyboard/touch action may already have focused a control in
       // the new panel while this deferred frame was waiting. Do not steal it
       // (or another intentional focus change outside the panel).
-      if (!target || (active && target.contains(active))) return;
+      if (!target || (active instanceof HTMLElement && active !== target
+        && target.contains(active) && active.getClientRects().length)) return;
       if (active && active !== doc?.body && active !== activeBeforeFrame && active !== panelFocusRef.current.origin) return;
-      target.focus({ preventScroll: true });
+      if (communicationReturn?.scope === teamIdentity && communicationReturn.opener.isConnected
+        && commPanelRef.current?.contains(communicationReturn.opener)
+        && communicationReturn.opener.getClientRects().length) {
+        communicationReturn.opener.focus({ preventScroll: true });
+      } else {
+        target.focus({ preventScroll: true });
+      }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [topPanelKey]);
+  }, [topPanelKey, teamIdentity]);
 
   // 通信列样式：桌面按视口收缩（min(380px, 40vw)，固定 380 会压瘪左栏）；
   // 窄屏整宽，位置/阴影交给 --overlay 的样式层。
@@ -979,7 +1005,8 @@ export function AgentTeamsView({
               onActionDone={refreshAfterAction}
               reviveActions={reviveActions}
             />
-          ) : commOpen ? (
+          ) : null}
+          {commOpen && (
             <aside
               ref={commPanelRef}
               tabIndex={-1}
@@ -987,7 +1014,9 @@ export function AgentTeamsView({
               data-testid="agent-teams-communication-pane"
               aria-label={t("teams.communication.title")}
               data-narrow={isMobile ? "true" : undefined}
-              style={commPanelStyle}
+              hidden={Boolean(selectedMember)}
+              inert={Boolean(selectedMember)}
+              style={selectedMember ? { ...commPanelStyle, display: "none" } : commPanelStyle}
             >
               <div
                 style={{
@@ -1015,26 +1044,36 @@ export function AgentTeamsView({
                   key={`communication:${teamIdentity ?? ""}`}
                   snapshot={snapshot}
                   fill
+                  visible={!selectedMember}
                   onFocusTask={setFocusedTicketId}
                   onOpenTask={(id, opener) => {
-                    if (selectionCurrent && snapshot.tickets.filter(ticket => ticket.id === id).length === 1) {
+                    if (!selectedMember && selectionCurrent && snapshot.tickets.filter(ticket => ticket.id === id).length === 1) {
                       setTaskOpener({ scope: teamIdentity, element: opener });
                       setSelectedTicketId(id);
                     }
                   }}
-                  onOpenMember={(member) => openMemberInspector(member.id)}
+                  onOpenMember={(member, opener) => {
+                    if (!selectedMember && selectionCurrent && snapshot.members.filter(candidate => candidate.id === member.id).length === 1) {
+                      openMemberInspector(member.id, opener ? { scope: teamIdentity, opener } : undefined);
+                    }
+                  }}
                   activeMessageId={activeMessageId}
                   focusedTicketId={focusedTicketId}
                 />
               </div>
             </aside>
-          ) : (
+          )}
+          {!selectedMember && !commOpen && (
             <button
               type="button"
+              ref={commRailRef}
               className="agent-teams-comm-rail"
               data-testid="agent-teams-communication-rail"
               aria-label={t("teams.communication.open")}
-              onClick={() => setCommOpen(true)}
+              onClick={event => {
+                evidenceOpener.current = { scope: teamIdentity, element: event.currentTarget, rail: true };
+                setCommOpen(true);
+              }}
               style={{
                 width: 56,
                 flex: "none",
