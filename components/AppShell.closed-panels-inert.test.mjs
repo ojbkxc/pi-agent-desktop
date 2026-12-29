@@ -15,11 +15,21 @@ function openingTag(id) {
 // Closed, both side panels are only slid off-screen or squeezed to 0px. Without
 // inert their controls stay in the Tab order and the accessibility tree.
 test("the closed sidebar is inert", () => {
-  assert.match(openingTag("session-sidebar"), /inert=\{rightPanelFullWidth \|\| !sidebarOpen \|\| \(isMobile && !mobileSidebarReady\)\}/);
+  assert.match(openingTag("session-sidebar"), /inert=\{rightPanelOverlay \|\| !sidebarOpen \|\| \(isMobile && !mobileSidebarReady\)\}/);
 });
 
 test("the closed right panel is inert", () => {
   assert.match(openingTag("file-panel"), /inert=\{!rightPanelOpen\}/);
+});
+
+test("workspace overlays remove obscured conversation and sidebar controls from the focus tree", () => {
+  assert.match(shell, /rightPanelOverlay = rightPanelOpen && \(compactWorkspace \|\| rightPanelFullWidth\)/);
+  assert.match(shell, /className="app-main-column" inert=\{rightPanelOverlay\}/);
+  assert.match(openingTag("file-panel"), /role=\{rightPanelOverlay \? "dialog" : undefined\}/);
+  assert.match(openingTag("file-panel"), /aria-modal=\{rightPanelOverlay \|\| undefined\}/);
+  assert.match(shell, /useWorkspaceOverlayFocus\(handleRightPanelClose, rightPanelOverlay, rightPanelOpen, isMobile\)/);
+  assert.match(shell, /workspaceOverlayRef\.current = node/);
+  assert.match(shell, /className="file-workbench-icon-button right-panel-close-button"\s+data-autofocus/);
 });
 
 test("sidebar rows and icon buttons are finger-sized on a coarse pointer", () => {

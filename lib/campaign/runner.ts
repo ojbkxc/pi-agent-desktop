@@ -748,6 +748,8 @@ export interface SweepCampaignsOptions {
   now?: number;
   staleMs?: number;
   agentDir?: string;
+  /** Internal liveness dependency; defaults to the OS probe. */
+  isPidAlive?: (pid: number) => boolean;
 }
 
 /**
@@ -804,7 +806,7 @@ export async function sweepCampaigns(
         emitCampaignEvent({ type: "campaign_changed", campaignId: campaign.id, status: "queued" });
         continue;
       }
-      if (!isCampaignResumable(campaign, { now, staleMs: options.staleMs, isPidAlive })) continue;
+      if (!isCampaignResumable(campaign, { now, staleMs: options.staleMs, isPidAlive: options.isPidAlive ?? isPidAlive })) continue;
       // 释放旧 owner，排队等驱动（queued 是无主状态，任何 tick 都可接）。
       const requeued = updateCampaign(
         campaign.id,

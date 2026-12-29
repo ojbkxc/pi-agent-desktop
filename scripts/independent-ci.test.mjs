@@ -57,11 +57,25 @@ test("Rust store checks the exact lock and database fixtures on MSRV and stable"
   const store = config.jobs.store;
   assert.deepEqual(store.strategy.matrix.toolchain, ["1.85.0", "stable"]);
   assert.equal(store.steps.find((step) => step.uses?.startsWith("dtolnay/rust-toolchain@")).with.components, "rustfmt");
-  assert.deepEqual(commandList(store), [
+  assert.deepEqual(commandList(store).slice(0, 3), [
     "cargo fmt --manifest-path src-tauri/crates/team-store/Cargo.toml -- --check",
     "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
     "cargo test --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked",
   ]);
+  const rehearsal = commandList(store)[3];
+  assert.match(rehearsal, /--offline --locked --bin owned-team-rehearsal/);
+  assert.match(rehearsal, /--fixture > .*fixture\.json/);
+  assert.match(rehearsal, /--stdin < tests\/fixtures\/team-events-v1\.json/);
+  assert.match(rehearsal, /cmp .*fixture\.json.*stdin\.json/);
+  assert.match(rehearsal, /\.appliedEvents == 28.*\.finalRevision == 28/);
+  assert.match(rehearsal, /Invalid rehearsal input accepted/);
+  assert.match(rehearsal, /\.ok == false/);
+  for (const check of ["abandonedAcknowledgementReconciled", "duplicateIdempotent",
+    "lateAttemptRejected", "lateScopeRejected", "orderedReceiptsVerified",
+    "restartReplayMatches", "staleRevisionRejected", "temporaryStoreRemoved"]) {
+    assert.ok(rehearsal.includes(check));
+  }
+  assert.match(rehearsal, /\.projection\.workers.*length == 4/);
 });
 
 test("native CI checks the real independent overlay and no-default-features without packaging", () => {
@@ -93,4 +107,9 @@ test("native smoke runs real isolated Tauri development launch, not packaging or
   assert.match(harness, /fixture\.state\.badNavigation, false/);
   assert.match(harness, /assert\.rejects\(access\(lock\), \{ code: "ENOENT" \}/);
   assert.doesNotMatch(commands + harness, /WEBKIT_DISABLE_SANDBOX|\btauri build\b|TAURI_SIGNING_PRIVATE_KEY\s*=/);
+});
+
+test("clean source inventory is a read-only independent gate, never a release action", () => {
+  const { config } = workflow("independent-checks");
+  assert.deepEqual(commandList(config.jobs["source-inputs"]), ["node scripts/independent-release-inventory.mjs"]);
 });

@@ -207,3 +207,9 @@ test("Settings 的冒泡段 Esc 在模态打开时退让", () => {
 test("hook 对外导出 isModalOpen，供 Settings 等外层面板查询", () => {
   assert.match(hookSource, /export \{ isModalOpen \} from "@\/lib\/modal-focus"/);
 });
+
+test("workspace content can own Escape without propagating to the application abort shortcut", () => {
+  assert.match(hookSource, /contentOwnsEscape\?\.\(document\.activeElement as HTMLElement \| null\)[\s\S]*?event\.stopPropagation\(\);\s*return;/);
+  assert.match(hookSource, /selectTarget = optionsRef\.current\?\.returnFocusTarget/);
+  assert.match(hookSource, /selectTarget \? selectTarget\(previouslyFocused\) : previouslyFocused/);
+});

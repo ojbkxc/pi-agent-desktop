@@ -1,0 +1,225 @@
+/**
+ * Offline release-input inventory. This records reproducible source anchors and
+ * existing license evidence, not an SBOM of built artifacts or legal clearance.
+ * Only fixed repository inputs are read. No environment credential, user path,
+ * dependency installation, network, signing or release operation.
+ */
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+export const noticeFiles = [
+  "LICENSE",
+  "public/THIRD_PARTY_NOTICES.txt",
+  "public/licenses/noto-sans-mono-OFL.txt",
+  "lib/desktop-control/NOTICE.md",
+  "optional-skills/redteam/LICENSE",
+  "optional-skills/redteam/NOTICE.md",
+  "builtin-skills/testcase-playbook/LICENSE",
+];
+const cargoManifests = [
+  "src-tauri/Cargo.toml",
+  "src-tauri/crates/team-domain/Cargo.toml",
+  "src-tauri/crates/team-store/Cargo.toml",
+];
+const cargoLocks = cargoManifests.map((path) => path.replace("Cargo.toml", "Cargo.lock"));
+export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
+  "package.json", "package-lock.json", "next.config.ts",
+  "src-tauri/build.rs", "src-tauri/tauri.conf.json",
+  "src-tauri/tauri.independent.dev.conf.json", "src-tauri/pi-agent-desktop-package.json",
+  "src-tauri/resources/component-versions.json", "scripts/release-component-pins.json",
+  "scripts/prepare-desktop.mjs", "scripts/independent-dev.mjs",
+  "scripts/independent-release-preflight.mjs", "scripts/independent-release-inventory.mjs",
+  "lib/edition-mode.ts",
+  "tests/fixtures/team-events-v1.json",
+].sort();
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const safeIdentifier = (value) => typeof value === "string" && /^[A-Za-z0-9_@./+-]{1,300}$/.test(value);
+const safeVersion = (value) => typeof value === "string" && /^[0-9A-Za-z.+-]{1,100}$/.test(value);
+const integrityLengths = { sha1: 20, sha256: 32, sha384: 48, sha512: 64 };
+function hasIntegrity(value) {
+  if (typeof value !== "string" || !value) return false;
+  return value.split(/\s+/).every((part) => {
+    const match = /^(sha1|sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/.exec(part);
+    if (!match) return false;
+    const bytes = Buffer.from(match[2], "base64");
+    return bytes.length === integrityLengths[match[1]] && bytes.toString("base64") === match[2];
+  });
+}
+
+function readFixedFile(path) {
+  if (!inputFiles.includes(path)) throw new Error("Not an inventory input");
+  const candidate = resolve(root, path);
+  // No repository symlink may redirect a public-input read outside checkout.
+  const realRoot = realpathSync(root);
+  if (!lstatSync(candidate).isFile() || !realpathSync(candidate).startsWith(realRoot + sep)) {
+    throw new Error("Not an ordinary repository input");
+  }
+  return readFileSync(candidate);
+}
+
+function gitAnchor() {
+  const git = (args) => spawnSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+      GIT_OPTIONAL_LOCKS: "0",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+      GIT_TERMINAL_PROMPT: "0",
+      LC_ALL: "C",
+    },
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  const commit = git(["rev-parse", "--verify", "HEAD"]);
+  const tree = git(["rev-parse", "--verify", "HEAD^{tree}"]);
+  const status = git(["status", "--porcelain=v1", "--untracked-files=normal"]);
+  const hash = (value) => /^[a-f0-9]{40,64}$/.test(value?.trim()) ? value.trim() : null;
+  const commitSha = hash(commit.stdout), treeSha = hash(tree.stdout);
+  if (commit.status !== 0 || tree.status !== 0 || status.status !== 0 || !commitSha || !treeSha) {
+    return { status: "unavailable", commitSha: null, treeSha: null };
+  }
+  return { status: status.stdout.trim() ? "dirty" : "clean", commitSha, treeSha };
+}
+
+function npmInventory(lock) {
+  if (lock?.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== "object") throw new Error("Invalid npm lock");
+  const entries = Object.entries(lock.packages).filter(([path]) => path);
+  const missingLicense = [], unpinnedSources = [];
+  const summary = { lockedEntries: entries.length, possibleRuntimeEntries: 0, entriesWithLicenseMetadata: 0,
+    runtimeEntriesMissingLicenseMetadata: 0, registryIntegrityEntries: 0, pinnedGitEntries: 0, bundledEntries: 0 };
+  for (const [path, pkg] of entries) {
+    if (!safeIdentifier(path) || !pkg || typeof pkg !== "object" || !safeVersion(pkg.version)) throw new Error("Invalid npm identity");
+    if (!pkg.dev) summary.possibleRuntimeEntries++;
+    if (typeof pkg.license === "string" && pkg.license.trim()) summary.entriesWithLicenseMetadata++;
+    else {
+      missingLicense.push({ packagePath: path, version: pkg.version, devOnly: pkg.dev === true });
+      if (!pkg.dev) summary.runtimeEntriesMissingLicenseMetadata++;
+    }
+    // Never output a resolved URL; a lockfile could contain an accidental token.
+    if (hasIntegrity(pkg.integrity)) {
+      summary.registryIntegrityEntries++;
+    } else if (typeof pkg.resolved === "string" && /^git\+/.test(pkg.resolved) && /#[a-f0-9]{40}$/.test(pkg.resolved)) {
+      summary.pinnedGitEntries++;
+    } else if (pkg.inBundle === true && hasIntegrity(
+      lock.packages[path.slice(0, path.lastIndexOf("/node_modules/"))]?.integrity,
+    )) {
+      summary.bundledEntries++;
+    } else unpinnedSources.push({ packagePath: path, version: pkg.version, devOnly: pkg.dev === true });
+  }
+  return { ...summary, missingLicense, unpinnedSources };
+}
+
+function cargoInventory(text) {
+  const blocks = text.split(/^\[\[package\]\]\s*$/m).slice(1);
+  if (!blocks.length || !/^version = 4\s*$/m.test(text)) throw new Error("Invalid Cargo lock");
+  const summary = { lockedEntries: blocks.length, registryChecksums: 0, pinnedGitEntries: 0, localEntries: 0 };
+  const unpinnedSources = [];
+  for (const block of blocks) {
+    const field = (name) => new RegExp(`^${name} = "([^"\\r\\n]+)"$`, "m").exec(block)?.[1];
+    const name = field("name"), version = field("version"), source = field("source"), checksum = field("checksum");
+    if (!safeIdentifier(name) || !safeVersion(version)) throw new Error("Invalid Cargo identity");
+    if (!source) summary.localEntries++;
+    else if (source.startsWith("registry+") && /^[a-f0-9]{64}$/.test(checksum || "")) summary.registryChecksums++;
+    else if (source.startsWith("git+") && /#[a-f0-9]{40}$/.test(source)) summary.pinnedGitEntries++;
+    else unpinnedSources.push({ name, version });
+  }
+  // Cargo.lock does NOT declare license metadata. Never infer it from a
+  // checksum, crate name, workspace license declaration, or successful build.
+  return { ...summary, unpinnedSources, licenseMetadata: "not-in-lockfile" };
+}
+
+export function createIndependentInventory({ read = readFixedFile, source = gitAnchor() } = {}) {
+  const inputs = [], issues = [];
+  const content = new Map();
+  for (const path of inputFiles) {
+    try {
+      const bytes = read(path);
+      if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new Error("Empty input");
+      content.set(path, bytes);
+      inputs.push({ path, bytes: bytes.length, sha256: digest(bytes) });
+    } catch {
+      issues.push({ input: path, code: "missing-empty-or-unreadable" });
+    }
+  }
+  const text = (path) => content.get(path)?.toString("utf8");
+  const json = (path) => JSON.parse(text(path));
+  let npm = null;
+  try { npm = npmInventory(json("package-lock.json")); }
+  catch { issues.push({ input: "package-lock.json", code: "invalid-lock-structure" }); }
+  const cargo = [];
+  for (const path of cargoLocks) {
+    try { cargo.push({ path, ...cargoInventory(text(path)) }); }
+    catch { issues.push({ input: path, code: "invalid-lock-structure" }); }
+  }
+
+  let compatibilityBaseline = null;
+  try {
+    const manifest = json("src-tauri/resources/component-versions.json");
+    const pins = json("scripts/release-component-pins.json");
+    const web = json("package.json");
+    const desktop = json("src-tauri/pi-agent-desktop-package.json");
+    const lock = json("package-lock.json");
+    const components = manifest.components;
+    const version = (id) => components.find((component) => component.id === id)?.version;
+    if (manifest.schemaVersion !== 1 || !Array.isArray(components)
+      || manifest.appVersion !== desktop.version || version("pi-agent-desktop") !== desktop.version
+      || version("pi") !== pins.pi.version || version("pi-web") !== pins["pi-web"].version
+      || web.version !== pins["pi-web"].version || lock.packages[""].version !== web.version
+      || ![desktop.version, web.version, pins.pi.version].every(safeVersion)) throw new Error("Component mismatch");
+    compatibilityBaseline = { desktop: desktop.version, pi: pins.pi.version, piWeb: web.version };
+  } catch {
+    issues.push({ input: "component-versions", code: "invalid-or-mismatched-baseline" });
+  }
+
+  const declaredProjectLicenses = [
+    ...cargoManifests.map((path) => {
+      const declaration = /^license = "([^"\r\n]+)"$/m.exec(text(path) || "")?.[1] ?? null;
+      return { path, declaration: safeIdentifier(declaration) ? declaration : null };
+    }),
+  ];
+  try {
+    const declaration = json("package.json").license;
+    declaredProjectLicenses.push({ path: "package.json", declaration: safeIdentifier(declaration) ? declaration : null });
+  } catch { declaredProjectLicenses.push({ path: "package.json", declaration: null }); }
+
+  return {
+    schemaVersion: 1,
+    sourceStatus: issues.length ? "invalid" :
+      source.status === "clean" && !npm.unpinnedSources.length &&
+      cargo.every((entry) => !entry.unpinnedSources.length) ? "recorded" : "unverified",
+    source,
+    inputs,
+    issues,
+    compatibilityBaseline,
+    dependencyEvidence: { npm, cargo },
+    licenseStatus: "unverified",
+    declaredProjectLicenses,
+    noticeFiles: noticeFiles.map((path) => ({ path, present: content.has(path) })),
+    releaseStatus: "blocked",
+    requiredBeforeRelease: [
+      "complete-distribution-license-and-notice-audit-including-vendored-code-and-native-assets",
+      "platform-specific-built-payload-sbom-and-license-texts",
+      "reproducible-clean-builds-with-exact-toolchain-and-source-digests",
+      "owner-approved-independent-release-identity-and-version-manifest",
+      "full-platform-install-updater-and-signature-verification",
+    ],
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  if (process.argv.length !== 2) {
+    console.error("Source inventory takes no file paths or credential arguments");
+    process.exitCode = 1;
+  } else {
+    const report = createIndependentInventory();
+    console.log(JSON.stringify(report, null, 2));
+    // This is a clean source-input gate only. It never authorizes release.
+    process.exitCode = report.sourceStatus === "recorded" ? 0 : 1;
+  }
+}

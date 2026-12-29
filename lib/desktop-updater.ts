@@ -1,4 +1,4 @@
-import { isIndependentDevelopment } from "./branding";
+import { isIndependentDevelopment } from "./edition-mode";
 
 export type DesktopUpgradePhase = "checking" | "downloading" | "installing";
 

@@ -30,6 +30,18 @@ export async function checkFilePanel(page, filePath) {
   const hidePanelInStrip = page.locator('#file-panel [aria-label="Hide workspace"]');
   await showPanel.click();
   await panel.waitFor({ state: "visible" });
+  if (page.viewportSize().width < 960) {
+    // The overlay covers the chat: hidden controls cannot remain in the
+    // Tab order, and Escape closes the viewer rather than stopping the agent.
+    await page.getByRole("dialog", { name: "Workspace preview" }).waitFor();
+    assert.equal(await page.locator(".app-main-column").evaluate(el => el.inert), true);
+    await hidePanelInStrip.focus();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector("#file-panel")?.inert === true);
+    assert.equal(await page.locator(".app-main-column").evaluate(el => el.inert), false);
+    await showPanel.click();
+    await page.getByRole("dialog", { name: "Workspace preview" }).waitFor();
+  }
   // The panel opens as a preview surface; the file list starts hidden.
   const showFileList = panel.locator('.file-tree-toggle[aria-label="Show file list"]');
   if (await showFileList.isVisible()) await showFileList.click();
@@ -87,6 +99,8 @@ export async function checkFilePanel(page, filePath) {
       assert.equal(await panel.getByRole("button", { name: "Restore panel width", exact: true }).getAttribute("aria-pressed"), "true");
       assert.equal(Math.round(await width()), page.viewportSize().width);
       assert.equal(await sidebarInert(), true);
+      assert.equal(await panel.getAttribute("aria-modal"), "true");
+      assert.equal(await page.locator(".app-main-column").evaluate(el => el.inert), true);
       assert.equal(await frame.evaluate(() => window.previewInstance), instance);
       assert.equal(await frame.evaluate(() => scrollY), 120);
       assert.equal(await frame.locator("#notes").inputValue(), "Keep this note");
@@ -95,6 +109,8 @@ export async function checkFilePanel(page, filePath) {
       assert.equal(await width(), originalWidth);
       assert.deepEqual(await storedWidths(), originalStored);
       assert.equal(await sidebarInert(), originalSidebarInert);
+      assert.equal(await panel.getAttribute("aria-modal"), null);
+      assert.equal(await page.locator(".app-main-column").evaluate(el => el.inert), false);
     }
     await toggle.click();
     await hidePanelInStrip.click();

@@ -52,3 +52,20 @@ jobs:
       - run: cargo fmt --manifest-path src-tauri/crates/team-store/Cargo.toml -- --check
       - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
       - run: cargo test --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked
+      - name: Rehearse synthetic actor, durable store and replay via executable boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d "$RUNNER_TEMP/team-rehearsal.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          args=(--manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked --bin owned-team-rehearsal)
+          cargo run "${args[@]}" -- --fixture > "$tmp/fixture.json"
+          cargo run "${args[@]}" -- --stdin < tests/fixtures/team-events-v1.json > "$tmp/stdin.json"
+          cmp "$tmp/fixture.json" "$tmp/stdin.json"
+          jq -e '.schemaVersion == 1 and .ok == true and .source == "synthetic-fixture" and .appliedEvents == 28 and .finalRevision == 28 and (.checks | type == "object" and keys == ["abandonedAcknowledgementReconciled","duplicateIdempotent","lateAttemptRejected","lateScopeRejected","orderedReceiptsVerified","restartReplayMatches","staleRevisionRejected","temporaryStoreRemoved"] and all(.[]; . == true)) and (.projection.workers | type == "array" and length == 4)' "$tmp/fixture.json"
+          if printf '{}\n' | cargo run "${args[@]}" -- --stdin > "$tmp/rejected.json"; then
+            echo "::error::Invalid rehearsal input accepted"
+            exit 1
+          fi
+          jq -e '.schemaVersion == 1 and .ok == false and (.error.code | type == "string")' "$tmp/rejected.json"
+          cat "$tmp/fixture.json"

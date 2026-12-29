@@ -48,7 +48,8 @@ import { useFonts } from "@/hooks/useFonts";
 import { useI18n } from "@/hooks/useI18n";
 import { useActiveTeamStrip } from "@/hooks/useActiveTeamStrip";
 import { useTeamWorkbenchReturnFocus } from "@/hooks/useTeamWorkbenchReturnFocus";
-import { useIsMobile } from "@/hooks/useIsMobile";
+import { useIsMobile, useIsCompactWorkspace } from "@/hooks/useIsMobile";
+import { useWorkspaceOverlayFocus } from "@/hooks/useWorkspaceOverlayFocus";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { APP_PREF_KEYS, getPref, getPrefBool, getPrefJson, setPref } from "@/lib/app-prefs";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
@@ -366,6 +367,8 @@ export function AppShell() {
   useEffect(() => { if (settingsSection) trackUsage(`settings.${settingsSection}`); }, [settingsSection]);
   useEffect(() => { if (rightPanelOpen) trackUsage("panel.right"); }, [rightPanelOpen]);
   const rightPanelFullWidth = rightPanelOpen && rightPanelExpanded && !isMobile;
+  const compactWorkspace = useIsCompactWorkspace();
+  const rightPanelOverlay = rightPanelOpen && (compactWorkspace || rightPanelFullWidth);
   useEffect(() => {
     const preload = () => {
       // A failed speculative load must not make the on-demand loader's state
@@ -616,8 +619,11 @@ export function AppShell() {
   }, [hasAgentsFamily]);
 
   useEffect(() => {
-    if (rightPanelFullWidth) setActiveTopPanel(null);
-  }, [rightPanelFullWidth]);
+    if (rightPanelOverlay) {
+      setActiveTopPanel(null);
+      setTopMoreOpen(false);
+    }
+  }, [rightPanelOverlay]);
 
   const toggleTopPanel = useCallback((
     panel: "agents" | "branches" | "system" | "tools" | "session",
@@ -693,8 +699,15 @@ export function AppShell() {
     setTopMoreOpen(false);
     setRightPanelOpen(false);
     setRightPanelExpanded(false);
-    if (!isMobile) chatInputRef.current?.focus();
-  }, [isMobile]);
+    // An overlay returns focus after inert has been removed. A desktop split
+    // has no modal focus to restore and keeps the original composer shortcut.
+    if (!isMobile && !rightPanelOverlay) chatInputRef.current?.focus();
+  }, [isMobile, rightPanelOverlay]);
+  const workspaceOverlayRef = useWorkspaceOverlayFocus(handleRightPanelClose, rightPanelOverlay, rightPanelOpen, isMobile);
+  const setRightPanelRef = useCallback((node: HTMLDivElement | null) => {
+    rightPanelResizer.panelRef.current = node;
+    workspaceOverlayRef.current = node;
+  }, [rightPanelResizer.panelRef, workspaceOverlayRef]);
 
   const handleRightPanelExpandToggle = useCallback(() => {
     setActiveTopPanel(null);
@@ -1472,7 +1485,7 @@ export function AppShell() {
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
   useGlobalKeyboardShortcuts({
-    onNewSession: settingsSection || shortcutHelpOpen
+    onNewSession: settingsSection || shortcutHelpOpen || rightPanelOverlay
       ? undefined
       : (cwd: string) => {
         if (!isChatWorkspaceActive && blockArchivedNewSession(cwd)) return;
@@ -1488,8 +1501,8 @@ export function AppShell() {
     // Already open: leave it where it is.
     onOpenSettings: settingsSection ? undefined : openSettingsAtLastSection,
     onShortcutHelp: settingsSection ? undefined : toggleShortcutHelp,
-    onToggleSidebar: settingsSection || shortcutHelpOpen ? undefined : handleSidebarToggle,
-    onFocusComposer: settingsSection || shortcutHelpOpen ? undefined : () => chatInputRef.current?.focus(),
+    onToggleSidebar: settingsSection || shortcutHelpOpen || rightPanelOverlay ? undefined : handleSidebarToggle,
+    onFocusComposer: settingsSection || shortcutHelpOpen || rightPanelOverlay ? undefined : () => chatInputRef.current?.focus(),
   });
 
   // 快捷键帮助的 Esc / Tab 圈禁 / 焦点进出全部交给 useModalDismiss（见上方
@@ -2631,7 +2644,7 @@ export function AppShell() {
         className={`app-sidebar sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
         // 关闭的侧栏只是滑出画布（手机）或压到 0px（桌面）：不加 inert 时它的行仍在
         // Tab 序里并被读屏念出。手机在 mobile-pending 期间同样隐藏。
-        inert={rightPanelFullWidth || !sidebarOpen || (isMobile && !mobileSidebarReady)}
+        inert={rightPanelOverlay || !sidebarOpen || (isMobile && !mobileSidebarReady)}
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,
           background: "var(--bg-panel)",
@@ -2649,7 +2662,7 @@ export function AppShell() {
       {sidebarOpen && (
         <div
           {...sidebarResizer.separatorProps}
-          inert={rightPanelFullWidth}
+          inert={rightPanelOverlay}
           aria-controls="session-sidebar"
           className={`panel-resize-handle sidebar-resize-handle${sidebarResizer.isResizing ? " is-resizing" : ""}`}
           data-resize-handle="sidebar"
@@ -2659,7 +2672,7 @@ export function AppShell() {
 
       {/* Main column: everything right of the sidebar. The topbar starts at the
           center column so the sidebar runs the full window height. */}
-      <div className="app-main-column" style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
+      <div className="app-main-column" inert={rightPanelOverlay} style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
         {/* Top bar with sidebar toggle */}
         <div
           ref={topBarRef}
@@ -3583,6 +3596,7 @@ export function AppShell() {
           type="button"
           className={`right-panel-toggle-button${rightPanelOpen ? " is-open" : ""}`}
           onClick={handleRightPanelToggle}
+          inert={rightPanelOverlay}
           aria-controls="file-panel"
           aria-expanded={rightPanelOpen}
           title={rightPanelOpen ? translate("workspace.hidePanel") : translate("workspace.showPanel")}
@@ -3648,7 +3662,7 @@ export function AppShell() {
       {rightPanelOpen && (
         <div
           {...rightPanelResizer.separatorProps}
-          inert={rightPanelFullWidth}
+          inert={rightPanelOverlay}
           aria-controls="file-panel"
           className={`panel-resize-handle right-panel-resize-handle${rightPanelResizer.isResizing ? " is-resizing" : ""}`}
           data-resize-handle="right-panel"
@@ -3658,8 +3672,11 @@ export function AppShell() {
 
       {/* Right panel: local files, browser, or diff — width animated via CSS */}
       <div
-        ref={rightPanelResizer.panelRef}
+        ref={setRightPanelRef}
         id="file-panel"
+        role={rightPanelOverlay ? "dialog" : undefined}
+        aria-modal={rightPanelOverlay || undefined}
+        aria-label={rightPanelOverlay ? translate("workspace.panelDialog") : undefined}
         className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResizer.isResizing ? " right-panel-resizing" : ""}`}
         // 关闭时面板宽 0 或滑出画布：和侧栏一样移出 Tab 序与无障碍树。
         inert={!rightPanelOpen}
@@ -3768,6 +3785,7 @@ export function AppShell() {
           <button
             type="button"
             className="file-workbench-icon-button right-panel-close-button"
+            data-autofocus
             onClick={handleRightPanelClose}
             aria-controls="file-panel"
             aria-expanded={rightPanelOpen}

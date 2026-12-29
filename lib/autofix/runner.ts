@@ -620,6 +620,8 @@ export interface ResumeAutofixOptions {
   staleMs?: number;
   now?: number;
   agentDir?: string;
+  /** Internal liveness dependency; defaults to the OS probe. */
+  isPidAlive?: (pid: number) => boolean;
 }
 
 /**
@@ -662,7 +664,7 @@ export async function resumeAutofixTasks(
         emitAutofixEvent({ type: "task_changed", taskId: task.id, status: "queued" });
         continue;
       }
-      if (!isAutofixTaskResumable(task, { now, staleMs: options.staleMs, isPidAlive })) continue;
+      if (!isAutofixTaskResumable(task, { now, staleMs: options.staleMs, isPidAlive: options.isPidAlive ?? isPidAlive })) continue;
       // 释放旧 owner，排队等驱动（queued 是无主状态，任何 tick 都可接）。
       const requeued = touchAutofixTask(task.id, { status: "queued", pid: null }, options.agentDir);
       if (!requeued) continue;

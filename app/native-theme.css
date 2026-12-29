@@ -17778,3 +17778,14 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+/* The only visible escape from the full-screen mobile workspace should not
+   be a tiny icon target. The split desktop keeps its existing compact row. */
+@media (max-width: 640px), (pointer: coarse) {
+  .right-panel-tab-strip .right-panel-close-button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+}

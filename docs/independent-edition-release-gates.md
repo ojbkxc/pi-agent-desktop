@@ -154,3 +154,50 @@ tree. Mesa/WebKit may flush cache files after app exit, so recursive cleanup
 uses bounded retries; permission failures, unreleased live processes and other
 unrecoverable errors still fail the job. No general home/workspace cleanup is
 permitted.
+
+## Source-input and license evidence inventory
+
+The independent branch now has a read-only `source-inputs` CI job running:
+
+```sh
+node scripts/independent-release-inventory.mjs
+```
+
+This creates no files and emits a deterministic JSON inventory of the exact
+Git commit/tree, clean/dirty state, SHA-256 and byte counts for fixed repository
+inputs (dependency locks, build/config files, component baseline and retained
+license/notice files). Only a clean anchored checkout with complete, structurally
+valid inputs and addressed dependency sources can report `sourceStatus:
+"recorded"`. Dirty source, missing inputs, mismatched component versions,
+or unresolved source locators cannot establish that status.
+
+The inventory records npm lock entries, possible runtime entries, declared
+license metadata and missing entries, registry integrity fields, pinned Git
+references and bundled entries with addressed parent archives. It records the
+three Cargo locks' checksum/pin evidence, not Cargo license declarations: those
+are not in the locks. No source URLs, credentials, notice contents, or private
+files are emitted; the source hashes do not prove installed dependencies or
+binary reproducibility. The component versions describe the compatibility
+baseline only, not an approved independent release. The inventory always
+reports `licenseStatus: "unverified"` and `releaseStatus: "blocked"`.
+
+Before distributing a real independent package, preserve the original
+copyright/license/notice texts and review adapted code, fonts, vendored
+assets, optional skills and each shipped dependency for the actual target
+payload. Generate target-specific SBOM/license evidence and reproduce builds
+from the exact clean source, pinned toolchain/dependency graph and documented
+inputs; verify artifact hashes, provenance, signatures, and update manifests.
+The source inventory is a first checkpoint, not legal approval or proof that
+all obligations are satisfied.
+
+## Isolated actor executable rehearsal
+
+The independent Rust store CI matrix additionally runs the real
+`owned-team-rehearsal` executable offline and locked against its synthetic
+fixture and the exact versioned fixture through stdin. Both JSON reports must
+be byte-identical; all eight named checks, all 28 events/revisions and four
+worker projection records must agree. A malformed stdin fixture must exit
+nonzero and return a typed error, not a successful report. This exercises
+actor, temporary SQLite store, acknowledgement loss/restart/replay, duplicate
+idempotency, late/stale commands, and cleanup through the command boundary.
+No live session path or second writer is enabled by the rehearsal.

@@ -136,3 +136,49 @@ CAS, bounded admission, shutdown racing producers, draining, abandoned
 acknowledgements across restart, exact duplicates, initialization errors, and
 an injected SQLite head-update fault rolling back the entire batch. No power
 loss, process-kill durability, or production concurrency benchmark is claimed.
+
+## Executable owned-team rehearsal
+
+A real, isolated CLI is available for future native harnesses to launch as a
+subprocess. It is **not** an application mutation endpoint, production runtime
+or generalized store writer.
+
+    cargo run --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked --bin owned-team-rehearsal -- --fixture
+    cargo run --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked --bin owned-team-rehearsal -- --stdin < tests/fixtures/team-events-v1.json
+
+`--fixture` uses the compile-time shared synthetic 28-event fixture.
+`--stdin` is only another transport for that same fixture: UTF-8 JSON is
+limited to 64 KiB, strict event decoding preserves raw JSON keys for duplicate
+detection, and the decoded input must be semantically identical to the known
+fixture before any database is created. Different identities or commands,
+unknown fields, malformed or oversized input fail closed. No default execution
+mode, database path parameter, arbitrary user command, model/worker access,
+application directory, or native mutation IPC is provided.
+
+The runner creates a new exclusively named temporary directory (mode 0700 on
+Unix) and owned SQLite file. It exercises real command JSON encode/decode,
+bounded actor admission, abandoned receipt + drained shutdown + reopen +
+exact duplicate reconciliation, stale revision/old incarnation/late closed
+attempt rejection, ordered durable receipts for the full fixture, shutdown and
+independent authoritative replay/projection. It verifies the resulting
+aggregate against the fixture replay. Both modes have identical structured
+stdout (one JSON object, deterministic synthetic identities only):
+
+- Success exit 0: `schemaVersion: 1`, `ok: true`,
+  `source: "synthetic-fixture"`, `appliedEvents`, `finalRevision`,
+  boolean `checks` and the actual v1 `projection` from independently
+  reopened SQLite. Cleanup must succeed before success output.
+- Invalid usage/input exit 2, or execution/cleanup failure exit 1:
+  `{"schemaVersion":1,"ok":false,"error":{"code":"..."}}`. No input,
+  internal paths, SQLite error details, environment or stderr diagnostic
+  are deliberately emitted. Success projection contains only the fixed
+  synthetic fixture identities.
+
+A normally completed or failed execution explicitly removes only its
+runner-created temporary directory. An externally killed process or filesystem
+failure may leave an owned temporary directory behind; no automatic deletion
+of pre-existing directories, no live migration and no crash/power-loss
+guarantee are claimed. The abandonment test deliberately drains before
+restart; it does not simulate a process kill. Subprocess regression tests compare
+both fixture transports and exercise input rejection, size limits, fixed error
+codes, no path acceptance, and real cleanup.

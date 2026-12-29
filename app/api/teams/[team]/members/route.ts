@@ -11,6 +11,7 @@ import {
   resolveLeadNames,
   type MemberModelDelivery,
   type TeamMemberModelUpdate,
+  type TeamMemberModelIdentity,
 } from "@/lib/agent-teams-swimlane-store";
 import {
   addTeamMember,
@@ -39,6 +40,7 @@ interface MemberModelBody {
   memberIds?: unknown;
   provider?: unknown;
   modelId?: unknown;
+  identity?: unknown;
 }
 
 /** 单个 memberId 或 memberIds 数组 → 去重后的非空字符串数组；不合法返回 null。 */
@@ -90,6 +92,19 @@ export async function PATCH(
     return NextResponse.json({ error: "请求体不是合法 JSON" }, { status: 400 });
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "请求体必须是 JSON 对象" }, { status: 400 });
+  }
+  let identity: TeamMemberModelIdentity | undefined;
+  if (body.identity !== undefined) {
+    const raw = body.identity as Partial<TeamMemberModelIdentity> | null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)
+      || typeof raw.incarnationId !== "string" || !raw.incarnationId.trim()
+      || typeof raw.leadSessionId !== "string" || !raw.leadSessionId.trim()) {
+      return NextResponse.json({ error: "identity 必须包含 incarnationId 与 leadSessionId" }, { status: 400 });
+    }
+    identity = { incarnationId: raw.incarnationId, leadSessionId: raw.leadSessionId };
+  }
   const memberIds = normalizeMemberIds(body);
   if (!memberIds) {
     return NextResponse.json(
@@ -107,6 +122,7 @@ export async function PATCH(
   const outcome = await applyTeamMemberModelChanges({
     teamName: decodeURIComponent(team),
     updates,
+    ...(identity ? { identity } : {}),
     deliver: deliverSetModel,
   });
 
@@ -118,10 +134,12 @@ export async function PATCH(
     applied: outcome.results.filter((result) => result.status === "applied").length,
     saved: outcome.results.filter((result) => result.status === "saved").length,
     failed: outcome.results.filter((result) => result.status === "failed").length,
+    ...(identity ? { uncertain: outcome.results.filter((result) => result.status === "uncertain").length } : {}),
   };
   return NextResponse.json(
-    { results: outcome.results, summary },
-    { headers: { "Cache-Control": "no-store" } },
+    { results: outcome.results, summary,
+      ...(outcome.conflict ? { error: "团队或成员身份已变化，请刷新后核对结果", code: "team_scope_conflict" } : {}) },
+    { status: outcome.conflict ? 409 : 200, headers: { "Cache-Control": "no-store" } },
   );
 }
 

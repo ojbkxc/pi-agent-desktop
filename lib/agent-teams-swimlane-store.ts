@@ -16,7 +16,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { mkdir } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { rename as renamePromise, unlink as unlinkPromise } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import * as lockfile from "proper-lockfile";
 import { getPiWebSettingsPath, readStored, updatePiWebSettings } from "./artifact-settings";
@@ -34,6 +34,7 @@ import {
   type TeamWorkbenchSnapshot,
 } from "./agent-teams-swimlane";
 import { mergeRosterMembers, readPlanRosterMembers, RosterEvidenceError } from "./agent-teams-roster";
+import { readLifecycleSnapshot } from "./agent-teams-team-actions";
 
 /**
  * 团队数据根目录：与 pi-team constants.getTeamsDir 一致（PI_TEAM_DIR 覆盖）。
@@ -434,13 +435,20 @@ export interface TeamMemberModelResult {
   /** 成员名（取不到为 null）。 */
   name: string | null;
   /** applied=已生效；saved=已保存待复活；failed=失败。 */
-  status: "applied" | "saved" | "failed";
+  status: "applied" | "saved" | "failed" | "uncertain";
   /** status=failed 时的原因（成员不存在 / 模型不存在 / 命令失败）。 */
   reason?: string;
 }
 
+export interface TeamMemberModelIdentity {
+  incarnationId: string;
+  leadSessionId: string;
+}
+
 export interface ApplyTeamMemberModelsOptions {
   teamName: string;
+  /** New clients provide the actual workbench incarnation and trusted lead. */
+  identity?: TeamMemberModelIdentity;
   updates: readonly TeamMemberModelUpdate[];
   /**
    * 把 set_model 投递到指定会话。会话不可用返回 unavailable；命令失败（如模型不存在）
@@ -1094,7 +1102,8 @@ function findConfigMember(
  */
 export async function applyTeamMemberModelChanges(
   options: ApplyTeamMemberModelsOptions,
-): Promise<{ teamExists: boolean; results: TeamMemberModelResult[] }> {
+): Promise<{ teamExists: boolean; results: TeamMemberModelResult[]; conflict?: boolean }> {
+  if (options.identity) return applyScopedTeamMemberModelChanges(options, options.identity);
   const teamDir = teamDirFor(options.teamName);
   const [config, lifecycle, plan] = await Promise.all([
     readJson<Record<string, unknown>>(join(teamDir, "config.json")),
@@ -1189,4 +1198,256 @@ export async function applyTeamMemberModelChanges(
     }
   }
   return { teamExists: true, results };
+}
+
+const MODEL_SCOPE_CHANGED = "团队或成员身份已变化，请刷新后核对结果";
+
+class MemberModelScopeConflict extends Error {
+  constructor() { super(MODEL_SCOPE_CHANGED); }
+}
+
+type ScopedModelPlan = PlanLike & { sessionId?: unknown };
+interface ScopedModelState {
+  config: Record<string, unknown>;
+  plan: ScopedModelPlan;
+  planId: string;
+  lifecycle: Record<string, { sessionId?: string; generation?: number; status?: string }>;
+}
+
+async function requireScopedModelState(
+  teamName: string,
+  identity: TeamMemberModelIdentity,
+  expectedPlanId?: string,
+  lockedConfig?: Record<string, unknown>,
+): Promise<ScopedModelState> {
+  const teamDir = teamDirFor(teamName);
+  const config = lockedConfig ?? await readJson<Record<string, unknown>>(join(teamDir, "config.json"));
+  const plan = await readJson<ScopedModelPlan>(join(teamDir, "plan.json"));
+  if (!config || !Array.isArray(config.members) || typeof config.name !== "string"
+    || !config.name || sanitizeTeamName(config.name) !== sanitizeTeamName(teamName)
+    || typeof config.createdAt !== "number" || !Number.isFinite(config.createdAt)
+    || !plan || typeof plan.planId !== "string" || !plan.planId || !Array.isArray(plan.members)
+    || plan.incarnationId !== identity.incarnationId || plan.sessionId !== identity.leadSessionId
+    || identity.leadSessionId === UNKNOWN_LEAD_SESSION
+    || (expectedPlanId !== undefined && expectedPlanId !== plan.planId)) {
+    throw new MemberModelScopeConflict();
+  }
+  // The engine's teamPlanStore.incarnation() derives exactly this fingerprint.
+  // A stale plan.json in a recreated directory is NOT current identity evidence.
+  const storedLead = config.leadSessionId;
+  if (storedLead !== undefined && typeof storedLead !== "string") throw new MemberModelScopeConflict();
+  const incarnation = createHash("sha256").update(JSON.stringify([
+    config.name, storedLead ?? "", config.createdAt,
+  ])).digest("hex");
+  if (incarnation !== identity.incarnationId) throw new MemberModelScopeConflict();
+  let lifecycle: ScopedModelState["lifecycle"];
+  try {
+    // Missing lifecycle is valid for never-spawned workers; corrupt evidence is not.
+    lifecycle = await readLifecycleSnapshot(teamName, teamDirFor, { strict: true });
+  } catch {
+    throw new MemberModelScopeConflict();
+  }
+  // Use the SAME observed config and lifecycle rows (also when config is locked)
+  // rather than re-reading a second config and combining different generations.
+  const lead = await resolveLeadSessionId(
+    config as unknown as TeamFileLike,
+    lifecycle as Record<string, LifecycleEntryLike>,
+    await readDesktopLeadSession(teamDir),
+  );
+  if (lead !== identity.leadSessionId) throw new MemberModelScopeConflict();
+  return { config, plan, planId: plan.planId, lifecycle };
+}
+
+interface ScopedModelTarget {
+  origin: "config" | "plan";
+  name: string;
+  joinedAt: number;
+  cwd: string;
+  agentType?: string;
+  sessionId: string;
+  generation?: number;
+  status?: string;
+}
+
+function scopedModelTarget(state: ScopedModelState, id: string): ScopedModelTarget | null {
+  const members = state.config.members as unknown[];
+  const matching = members.filter((item) =>
+    item && typeof item === "object" && (item as { agentId?: unknown }).agentId === id,
+  );
+  const planMatches = state.plan.members?.filter((item) => item?.id === id) ?? [];
+  if (matching.length > 1 || planMatches.length > 1) throw new MemberModelScopeConflict();
+  const existing = matching[0] as Record<string, unknown> | undefined;
+  const planMember = existing ? undefined : planMatches[0];
+  if (!existing && !planMember) return null;
+  const name = existing
+    ? typeof existing.name === "string" ? existing.name : ""
+    : planMember?.name ?? "";
+  if (typeof name !== "string" || !name) throw new MemberModelScopeConflict();
+  const joinedAt = existing ? existing.joinedAt : state.plan.createdAt;
+  if (typeof joinedAt !== "number" || !Number.isFinite(joinedAt)) throw new MemberModelScopeConflict();
+  // Ambiguous names can otherwise select an unrelated lifecycle session.
+  if (members.filter((item) =>
+    item && typeof item === "object" && (item as { name?: unknown }).name === name,
+  ).length > (existing ? 1 : 0)) throw new MemberModelScopeConflict();
+  if (planMember && state.plan.members?.filter((item) => item?.name === name).length !== 1) {
+    throw new MemberModelScopeConflict();
+  }
+  const entry = state.lifecycle[name];
+  return {
+    origin: existing ? "config" : "plan",
+    name,
+    joinedAt,
+    cwd: typeof existing?.cwd === "string" ? existing.cwd : "",
+    ...(planMember?.agentType ? { agentType: planMember.agentType } : {}),
+    sessionId: entry?.sessionId || (typeof existing?.sessionId === "string" ? existing.sessionId : ""),
+    ...(entry?.generation === undefined ? {} : { generation: entry.generation }),
+    ...(entry?.status === undefined ? {} : { status: entry.status }),
+  };
+}
+
+function sameScopedTarget(a: ScopedModelTarget, b: ScopedModelTarget | null): boolean {
+  return !!b && a.origin === b.origin && a.name === b.name && a.joinedAt === b.joinedAt
+    && a.sessionId === b.sessionId && a.generation === b.generation && a.status === b.status;
+}
+
+async function applyScopedTeamMemberModelChanges(
+  options: ApplyTeamMemberModelsOptions,
+  identity: TeamMemberModelIdentity,
+): Promise<{ teamExists: boolean; results: TeamMemberModelResult[]; conflict?: boolean }> {
+  const teamDir = teamDirFor(options.teamName);
+  const results: TeamMemberModelResult[] = [];
+  const attempted = new Set<string>();
+  const writePossible = new Set<string>();
+  const intents: Array<{ update: TeamMemberModelUpdate; target: ScopedModelTarget }> = [];
+  const conflict = () => {
+    // A live send may already have changed a session; even successful
+    // ack does not establish persistence into the same team generation.
+    const completed = new Map(results.map((result) => [result.memberId, result]));
+    return {
+      teamExists: true, conflict: true,
+      results: options.updates.map((update): TeamMemberModelResult => ({
+        memberId: update.memberId,
+        name: completed.get(update.memberId)?.name ?? null,
+        status: attempted.has(update.memberId) || writePossible.has(update.memberId) ? "uncertain" : "failed",
+        reason: MODEL_SCOPE_CHANGED,
+      })),
+    };
+  };
+  try {
+    const initial = await requireScopedModelState(options.teamName, identity);
+    const targets = options.updates.map((update) => scopedModelTarget(initial, update.memberId));
+    for (const [index, update] of options.updates.entries()) {
+      const target = targets[index];
+      const current = await requireScopedModelState(options.teamName, identity, initial.planId);
+      const now = scopedModelTarget(current, update.memberId);
+      if (!target) {
+        if (now) throw new MemberModelScopeConflict();
+        results.push({ memberId: update.memberId, name: null, status: "failed", reason: "成员不存在" });
+        continue;
+      }
+      if (!sameScopedTarget(target, now)) throw new MemberModelScopeConflict();
+      let status: TeamMemberModelResult["status"] = "saved";
+      if (target.sessionId && target.status !== "parked") {
+        attempted.add(update.memberId);
+        try {
+          const delivery = await options.deliver(target.sessionId, { provider: update.provider, modelId: update.modelId });
+          status = delivery.kind === "applied" ? "applied" : "saved";
+          if (delivery.kind === "unavailable") attempted.delete(update.memberId);
+        } catch (error) {
+          // A transport exception does not establish that set_model did not run.
+          results.push({
+            memberId: update.memberId, name: target.name, status: "uncertain",
+            reason: error instanceof Error ? error.message : String(error),
+          });
+          const afterError = await requireScopedModelState(options.teamName, identity, initial.planId);
+          if (!sameScopedTarget(target, scopedModelTarget(afterError, update.memberId))) {
+            throw new MemberModelScopeConflict();
+          }
+          continue;
+        }
+        const afterDelivery = await requireScopedModelState(options.teamName, identity, initial.planId);
+        if (!sameScopedTarget(target, scopedModelTarget(afterDelivery, update.memberId))) {
+          throw new MemberModelScopeConflict();
+        }
+      }
+      intents.push({ update, target });
+      results.push({ memberId: update.memberId, name: target.name, status });
+    }
+
+    if (intents.length > 0) {
+      await mutateTeamConfigFile(teamDir, {
+        unreadableError: MODEL_SCOPE_CHANGED,
+        mutate: async (config) => {
+          const current = await requireScopedModelState(options.teamName, identity, initial.planId, config);
+          const members = config.members as unknown[];
+          // Validate ALL target evidence before changing any member fields.
+          for (const intent of intents) {
+            if (!sameScopedTarget(intent.target, scopedModelTarget(current, intent.update.memberId))) {
+              throw new MemberModelScopeConflict();
+            }
+          }
+          const latest = await requireScopedModelState(options.teamName, identity, initial.planId);
+          for (const intent of intents) {
+            if (!sameScopedTarget(intent.target, scopedModelTarget(latest, intent.update.memberId))) {
+              throw new MemberModelScopeConflict();
+            }
+          }
+          for (const { update, target } of intents) {
+            let member = findConfigMember(members, update.memberId);
+            if (!member) {
+              // Only a still-present, same-plan-only member can be materialized.
+              if (target.origin !== "plan") throw new MemberModelScopeConflict();
+              member = {
+                agentId: update.memberId, name: target.name,
+                ...(target.agentType ? { agentType: target.agentType } : {}),
+                joinedAt: target.joinedAt, cwd: target.cwd,
+              };
+              members.push(member);
+            }
+            member.model = update.modelId;
+            member.providerId = update.provider;
+          }
+          for (const { update } of intents) writePossible.add(update.memberId);
+          return { value: undefined, next: config };
+        },
+      });
+      // B5: require the *current* plan under its own lock before writing. Check
+      // after config persistence, too; two independent file locks do not form
+      // an atomic cross-file transaction. Never silently retry another plan.
+      for (const { update, target } of intents) {
+        const check = async () => {
+          const current = await requireScopedModelState(options.teamName, identity, initial.planId);
+          const now = scopedModelTarget(current, update.memberId);
+          // A plan-only member was materialized by this very operation.
+          if (!sameScopedTarget({ ...target, origin: "config" }, now)) {
+            throw new MemberModelScopeConflict();
+          }
+          return current;
+        };
+        const current = await check();
+        if (initial.plan.state === "running" && current.plan.state !== "running") {
+          throw new MemberModelScopeConflict();
+        }
+        if (current.plan.state === "running") {
+          const candidates = current.plan.members!.filter((member) => member.id === update.memberId || member.name === target.name);
+          // Config-only workers are not part of this plan, so no B5 write.
+          if (candidates.length === 0) continue;
+          if (candidates.length !== 1 || candidates[0].name !== target.name) throw new MemberModelScopeConflict();
+          const { setRunningMemberRuntime } = await import("./team-engine");
+          await setRunningMemberRuntime(options.teamName, initial.planId, candidates[0].id, {
+            providerId: update.provider, modelId: update.modelId,
+          }, undefined, {
+            incarnationId: identity.incarnationId, sessionId: identity.leadSessionId, memberName: target.name,
+            verify: async () => { await check(); },
+          });
+        }
+      }
+    }
+    // If even a failed delivery was followed by a scope change, return conflict.
+    await requireScopedModelState(options.teamName, identity, initial.planId);
+    return { teamExists: true, results };
+  } catch {
+    // Includes I/O failures: do not fabricate a committed save or delivery.
+    return conflict();
+  }
 }

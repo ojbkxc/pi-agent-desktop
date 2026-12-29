@@ -290,3 +290,40 @@ test("POST refuses to spawn when another team's capacity evidence is unreadable"
   assert.deepEqual(body.results, []);
   assert.equal(await readFile(configPath, "utf8"), before);
 });
+
+test("scoped PATCH malformed identity rejected 400, stale team scope 409 without model send", async (t) => {
+  const { configPath } = await setup(t);
+  const sent = fakeRegistry({ "s-impl": {} });
+  const update = { memberId: "m-impl", provider: "p", modelId: "m" };
+  assert.equal((await patch({ ...update, identity: null })).status, 400);
+  const response = await patch({ ...update, identity: { incarnationId: "demo", leadSessionId: "lead-session" } });
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.equal(body.code, "team_scope_conflict");
+  assert.equal(body.results[0].status, "failed");
+  assert.equal(body.summary.uncertain, 0);
+  assert.deepEqual(sent, []);
+  assert.equal(memberOf(await readConfig(configPath), "m-impl").model, "old-model");
+});
+
+test("scoped PATCH live send races same-name rebuild: 409 uncertain and replacement untouched", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const config = structuredClone(BASE_CONFIG);
+  const identity = {
+    incarnationId: createHash("sha256").update(JSON.stringify([config.name, config.leadSessionId, config.createdAt])).digest("hex"),
+    leadSessionId: config.leadSessionId,
+  };
+  const plan = { planId: "old-plan", incarnationId: identity.incarnationId, sessionId: identity.leadSessionId, state: "draft", createdAt: 1, members: [] };
+  const { configPath } = await setup(t, { config, plan });
+  const replacement = { ...config, createdAt: 2 };
+  globalThis.__piSessions = new Map([["s-impl", {
+    isAlive: () => true,
+    send: async () => { await writeFile(configPath, JSON.stringify(replacement)); },
+  }]]);
+  const response = await patch({ memberId: "m-impl", provider: "p", modelId: "new", identity });
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.equal(body.results[0].status, "uncertain");
+  assert.equal(body.summary.uncertain, 1);
+  assert.deepEqual(await readConfig(configPath), replacement);
+});

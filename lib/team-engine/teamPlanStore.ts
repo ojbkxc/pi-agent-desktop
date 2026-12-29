@@ -345,9 +345,15 @@ export async function setRunningMemberRuntime(
   memberIdOrName: string,
   runtime: TeamPlanRuntime,
   providerName?: string,
+  scope?: { incarnationId: string; sessionId: string; memberName: string; verify: () => Promise<void> },
 ): Promise<TeamPlanRecord> {
   return locked(teamName, async () => {
     const current = await readTeamPlan(teamName);
+    // Scoped model edits may never fall back to an archive or a replacement plan.
+    if (scope && (!current || current.planId !== planId || current.incarnationId !== scope.incarnationId
+      || current.sessionId !== scope.sessionId || await incarnation(teamName, scope.sessionId) !== scope.incarnationId)) {
+      throw new TeamPlanError("Plan identity changed; refresh before continuing");
+    }
     let plan = current?.planId === planId ? current : null;
     let path = planPath(teamName);
     if (!plan) {
@@ -363,8 +369,10 @@ export async function setRunningMemberRuntime(
       throw new TeamPlanError("Only a member of a running team can change its model");
     }
     const matches = (member: TeamPlanMember) =>
-      member.id === memberIdOrName || member.name === memberIdOrName;
-    if (!plan.approvedSnapshot.members.some(matches)) {
+      scope ? member.id === memberIdOrName && member.name === scope.memberName
+        : member.id === memberIdOrName || member.name === memberIdOrName;
+    if (!plan.approvedSnapshot.members.some(matches)
+      || (scope && (plan.members.filter(matches).length !== 1 || plan.approvedSnapshot.members.filter(matches).length !== 1))) {
       throw new TeamPlanError("Member not found in this team", 404);
     }
     const apply = (member: TeamPlanMember): TeamPlanMember =>
@@ -386,6 +394,9 @@ export async function setRunningMemberRuntime(
       revision: plan.revision + 1,
       updatedAt: Date.now(),
     };
+    // Verify trusted lead and the live roster under the plan lock immediately
+    // before the write. This does not claim an atomic cross-file transaction.
+    if (scope) await scope.verify();
     await writePlan(next, path);
     return next;
   });

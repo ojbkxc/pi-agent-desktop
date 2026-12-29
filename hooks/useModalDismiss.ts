@@ -34,10 +34,20 @@ import {
 export function useModalDismiss<T extends HTMLElement = HTMLDivElement>(
   onDismiss: () => void,
   enabled = true,
+  options?: {
+    /** Let focused content such as terminal/input consume Escape without
+     * dismissing or propagating it to the application's stop-run shortcut. */
+    contentOwnsEscape?: (target: HTMLElement | null) => boolean;
+    /** Override restoration for overlays that can become non-modal without
+     * closing, or must not summon a mobile software keyboard. */
+    returnFocusTarget?: (opener: HTMLElement | null) => HTMLElement | null;
+  },
 ) {
   const containerRef = useRef<T | null>(null);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
 
   // 打开前的焦点（opener）。**必须在渲染期捕获**：React 的 `autoFocus` 在 commit
   // 阶段（DOM 插入后）就移焦，早于任何 effect；等到 effect 里读 activeElement 时
@@ -87,6 +97,12 @@ export function useModalDismiss<T extends HTMLElement = HTMLDivElement>(
         if (isImeComposing(event)) return;
         // Radix 下拉自己处理 Esc：放行，否则会直接关掉整个模态。
         if (isInRadixOverlay(document.activeElement)) return;
+        if (optionsRef.current?.contentOwnsEscape?.(document.activeElement as HTMLElement | null)) {
+          // The target has already received the event; don't cancel its edit
+          // or terminal key, but never also abort the underlying conversation.
+          event.stopPropagation();
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         onDismissRef.current();
@@ -120,7 +136,9 @@ export function useModalDismiss<T extends HTMLElement = HTMLDivElement>(
       removeModal(id);
       // 只在焦点仍在模态内 / 已丢到 body 时归还，用户移到别处就不抢。
       if (shouldRestoreFocus(document, container)) {
-        previouslyFocused?.focus?.({ preventScroll: true });
+        const selectTarget = optionsRef.current?.returnFocusTarget;
+        const target = selectTarget ? selectTarget(previouslyFocused) : previouslyFocused;
+        target?.focus?.({ preventScroll: true });
       }
     };
   }, [enabled]);

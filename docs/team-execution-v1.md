@@ -195,3 +195,68 @@ prototype.
 
 Fixture: `tests/fixtures/legacy-migration-v1.json` (synthetic identity/task
 metadata; no live user data).
+
+### Signed staging file dry-run
+
+The next slice provides `assessStagedMigration(options)` in
+`lib/team-contract/staged-migration.ts` (server-only function, no live route or
+CLI side effects). It accepts an explicit, existing, canonical absolute
+`.../pi-team-migration-staging-v1` directory and a single safe bundle
+directory name. No home/default source, current team/session directory,
+database destination or importer is accepted. An authorized offline exporter
+must prepare this isolated staging area; this function never creates it.
+
+The staging v1 directory contains **exactly** these five files:
+
+- `manifest.json`: `{schemaVersion:1,kind:"legacy-migration-staging-bundle",source,files}`,
+  with exactly three file records `{name,byteLength,sha256}` for
+  `metadata.json`, `projection.json`, and `freeze.json`.
+- `manifest.sig`: 64 raw bytes, detached Ed25519 signature over the exact
+  manifest bytes.
+- `metadata.json`: the public metadata-only v1 planner shape (identity,
+  plan/task/ticket/dispatch metadata and explicit history counts; no prompts,
+  session paths, result bodies or credential fields).
+- `projection.json`: the existing strict v1 legacy worker projection.
+- `freeze.json`: `schemaVersion:1` plus the planner's
+  `offline-frozen-backup` verification declaration (source, evidenceId,
+  verifierId, completeMetadata, sourceQuiescent, noPendingDispatch).
+
+All JSON files must be UTF-8 compact JSON.stringify output exactly, without
+BOM/newline/whitespace outside the encoding. This deliberately simple staging
+format rejects duplicate/escape-equivalent keys and malformed Unicode instead
+of silently collapsing them. The `source` inside the manifest, freeze and
+metadata contains teamId, incarnationId, planRevision, ticketRevision,
+ticketGeneration, but **not** manifestSha256. The reader computes the digest
+of the signed manifest bytes and injects it into the existing planner capture;
+otherwise a manifest hash embedded in a file covered by that manifest would
+form a circular digest.
+
+The caller separately supplies the expected manifest SHA-256, expected source
+team/incarnation, and independently obtained trusted Ed25519 public key PEM
+and verifier ID. Never accept a key or trust pin merely because the bundle
+itself supplied it. The key is public; no private key/password is requested.
+The reader verifies the expected manifest hash, detached signature, exact
+payload inventory/length/hash, signer/source binding, and signed freeze
+declaration before invoking the actual pure migration planner. Missing or
+mismatched signatures, freeze evidence, digest, metadata, unknown leaves or
+source identity produce a blocked report with a stable reason code. Even
+valid signed bytes may be blocked by the planner (e.g. unresolved activity).
+
+Directory enumeration stops at the first unexpected entry. Only fixed names
+are opened, linked directories/files and multiply linked files are rejected,
+and each read is bounded (4 MiB metadata/projection, 64 KiB manifest/freeze,
+64-byte signature, under 9 MiB aggregate per pass). The reader checks the
+opened file handle identity, rechecks file/directory stamps and hashes at the
+end, and discards changed evidence. No lockfiles or source writes are made.
+This is not a filesystem transaction or proof against an adversary who
+controls the operating system; do not operate on a live/mutable source.
+
+The fixture test generates a new in-memory Ed25519 keypair over synthetic
+metadata, uses a temporary isolated directory, and verifies real file-level
+integrity, signature, path, size and concurrent-change checks. No actual owner
+archive, account or session is read. A valid report says
+`verified-against-supplied-key` and `signed-declaration`: it cannot by itself
+establish the external signer trust or the historical truth of quiescence,
+and `importAuthorized` remains false. Offline source re-verification, backup,
+destination selection and explicit user review/confirmation are still required
+before any future import.

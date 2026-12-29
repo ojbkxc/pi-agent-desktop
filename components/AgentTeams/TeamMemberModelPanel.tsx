@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useModelCatalog, type ModelCatalogEntry } from "@/hooks/useModelCatalog";
 import { ModelPicker } from "./ModelPicker";
@@ -10,7 +10,7 @@ export interface MemberModelResult {
   memberId: string;
   name: string | null;
   /** applied=已生效；saved=会话不在，已保存待复活；failed=失败。 */
-  status: "applied" | "saved" | "failed";
+  status: "applied" | "saved" | "failed" | "uncertain" | "not_sent";
   reason?: string;
 }
 
@@ -71,7 +71,7 @@ export async function runMemberModelChunks<T>(
   chunks: readonly T[],
   limit: number,
   worker: (chunk: T, index: number) => Promise<void>,
-  options: { gapMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+  options: { gapMs?: number; sleep?: (ms: number) => Promise<void>; shouldContinue?: () => boolean } = {},
 ): Promise<{ failures: { index: number; error: unknown }[] }> {
   const failures: { index: number; error: unknown }[] = [];
   if (chunks.length === 0) return { failures };
@@ -79,12 +79,17 @@ export async function runMemberModelChunks<T>(
   const gapMs = Math.max(0, options.gapMs ?? 0);
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   let cursor = 0;
+  const shouldContinue = options.shouldContinue ?? (() => true);
   const run = async () => {
     for (;;) {
+      if (!shouldContinue()) return;
       const index = cursor;
       cursor += 1;
       if (index >= chunks.length) return;
       if (gapMs > 0 && index > 0) await sleep(gapMs);
+      // Scope may have disappeared while the previous chunk was in flight or
+      // during throttling. Do not issue any more requests for that view.
+      if (!shouldContinue()) return;
       try {
         await worker(chunks[index], index);
       } catch (error) {
@@ -100,6 +105,8 @@ export interface GroupedModelResults {
   applied: string[];
   saved: string[];
   failed: { name: string; reason: string }[];
+  uncertain: string[];
+  notSent: string[];
 }
 
 /** 按回执状态分组；name 缺失回退 memberId。三态都保留，绝不合并成一句成功。 */
@@ -107,13 +114,44 @@ export function groupModelResults(results: MemberModelResult[]): GroupedModelRes
   const applied: string[] = [];
   const saved: string[] = [];
   const failed: { name: string; reason: string }[] = [];
+  const uncertain: string[] = [];
+  const notSent: string[] = [];
   for (const result of results) {
     const label = result.name ?? result.memberId;
     if (result.status === "applied") applied.push(label);
     else if (result.status === "saved") saved.push(label);
-    else failed.push({ name: label, reason: result.reason ?? "" });
+    else if (result.status === "failed") failed.push({ name: label, reason: result.reason ?? "" });
+    else if (result.status === "not_sent") notSent.push(label);
+    else uncertain.push(label);
   }
-  return { applied, saved, failed };
+  return { applied, saved, failed, uncertain, notSent };
+}
+
+/** Only exact, unique, recognized receipts from this request can be trusted.
+ * Transport failures, malformed/foreign/duplicate receipts or missing evidence
+ * do not establish whether the mutation reached the worker. Never auto-retry.
+ */
+export function normalizeMemberModelReceipts(
+  ids: readonly string[],
+  names: ReadonlyMap<string, string>,
+  payload: unknown,
+  responseOk: boolean,
+  scopeConflict = false,
+): MemberModelResult[] {
+  const uncertain = (id: string): MemberModelResult => ({ memberId: id, name: names.get(id) ?? null, status: "uncertain" });
+  if ((!responseOk && !scopeConflict) || !payload || typeof payload !== "object" || !("results" in payload) || !Array.isArray(payload.results)) return ids.map(uncertain);
+  const requested = new Set(ids);
+  const byId = new Map<string, MemberModelResult>();
+  // Any wrong identity, duplicate or illegal status makes the entire response
+  // ambiguous. A missing row alone affects only the missing member.
+  for (const row of payload.results) {
+    if (!row || typeof row !== "object" || typeof row.memberId !== "string"
+      || !requested.has(row.memberId) || byId.has(row.memberId)
+      || !(scopeConflict ? ["failed", "uncertain"] : ["applied", "saved", "failed", "uncertain"]).includes(row.status)
+      || (row.reason !== undefined && typeof row.reason !== "string")) return ids.map(uncertain);
+    byId.set(row.memberId, { memberId: row.memberId, name: names.get(row.memberId) ?? null, status: row.status, ...(typeof row.reason === "string" ? { reason: row.reason } : {}) });
+  }
+  return ids.map((id) => byId.get(id) ?? uncertain(id));
 }
 
 /** 逐成员回执渲染：applied / saved / failed 三态分开列出（failed 带 reason）。 */
@@ -139,6 +177,16 @@ export function MemberModelReceipts({ results }: { results: MemberModelResult[] 
           {t("teams.memberModel.saved")}: {grouped.saved.join("、")}
         </p>
       )}
+      {grouped.notSent.length > 0 && (
+        <p className="team-model-receipt" data-status="not_sent" style={{ overflowWrap: "anywhere" }}>
+          {t("teams.memberModel.notSent")}: {grouped.notSent.join("、")}
+        </p>
+      )}
+      {grouped.uncertain.length > 0 && (
+        <p className="team-model-receipt" data-status="uncertain" style={{ overflowWrap: "anywhere" }}>
+          {t("teams.memberModel.uncertain")}: {grouped.uncertain.join("、")}
+        </p>
+      )}
       {grouped.failed.length > 0 && (
         <ul className="team-model-receipt team-model-receipt--failed" data-status="failed">
           {grouped.failed.map((item) => (
@@ -155,7 +203,11 @@ export function MemberModelReceipts({ results }: { results: MemberModelResult[] 
   );
 }
 
+export interface MemberModelScopeIdentity { incarnationId: string; leadSessionId: string }
+
 export interface TeamMemberModelPanelProps {
+  /** Required by the new workbench; older API clients remain compatible. */
+  identity?: MemberModelScopeIdentity;
   /** 目录名（URL 用），不是 displayName。 */
   team: string;
   members: PanelMember[];
@@ -182,6 +234,7 @@ export interface TeamMemberModelPanelProps {
  */
 export function TeamMemberModelPanel({
   team,
+  identity,
   members,
   memberIds,
   mode,
@@ -195,7 +248,10 @@ export function TeamMemberModelPanel({
   const receiptsRef = useRef<HTMLDivElement>(null);
   const submittingRef = useRef(false);
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useLayoutEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
   const [ids, setIds] = useState<string[]>(memberIds);
   const [modelRef, setModelRef] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -220,6 +276,11 @@ export function TeamMemberModelPanel({
   };
 
   const submit = async () => {
+    if (!aliveRef.current) return;
+    if (!identity?.leadSessionId || identity.leadSessionId === "unknown-session" || !identity.incarnationId || identity.incarnationId === team) {
+      setFailure(t("teams.memberModel.scopeUnavailable"));
+      return;
+    }
     if (ids.length === 0) { setFailure(t("teams.memberModel.needMembers")); return; }
     const body = buildMemberModelBody(ids, model);
     if (!body) { setFailure(t("teams.memberModel.needModel")); return; }
@@ -235,48 +296,39 @@ export function TeamMemberModelPanel({
     let done = 0;
     let anyApplied = false;
     let hadResults = false;
+    let stopped = false;
+    const sentIds = new Set<string>();
     try {
       const { failures } = await runMemberModelChunks(
         chunks,
         MEMBER_MODEL_MAX_CONCURRENCY,
         async (chunk) => {
+          if (!aliveRef.current || stopped) return;
           try {
+            for (const id of chunk) sentIds.add(id);
             const response = await fetch(`/api/teams/${encodeURIComponent(team)}/members`, {
               method: "PATCH",
               headers: { "content-type": "application/json" },
-              // 契约不变：仍是 { memberIds, provider, modelId }，只是按块发。
-              body: JSON.stringify({ memberIds: chunk, provider, modelId }),
+              // Pin the exact generation and lead on every individual chunk.
+              body: JSON.stringify({ memberIds: chunk, provider, modelId, identity }),
             });
             const payload = await response.json().catch(() => null) as
-              | { results?: MemberModelResult[]; error?: string }
+              | { results?: MemberModelResult[]; error?: string; code?: string }
               | null;
             if (!aliveRef.current) return;
-            const list = Array.isArray(payload?.results) ? payload!.results! : [];
+            const scopeConflict = response.status === 409 && payload?.code === "team_scope_conflict";
+            if (scopeConflict) {
+              stopped = true;
+              setFailure(t("teams.memberModel.scopeChanged"));
+            }
+            const list = normalizeMemberModelReceipts(chunk, nameById, payload, response.ok, scopeConflict);
             if (list.length > 0) {
               hadResults = true;
-              if (list.some((result) => result.status !== "failed")) anyApplied = true;
+              if (list.some((result) => result.status === "applied" || result.status === "saved")) anyApplied = true;
               setResults((prev) => [...(prev ?? []), ...list]);
             }
-            // 服务端没回执的成员（404/400/协议异常、或部分被拒）也要如实落一条失败，
-            // 否则它们会从结果区「消失」——用户会以为全都改成功了。
-            const covered = new Set(list.map((result) => result.memberId));
-            const missing = chunk.filter((id) => !covered.has(id));
-            if (missing.length > 0) {
-              hadResults = true;
-              const reason = payload?.error ?? (response.ok ? "" : `HTTP ${response.status}`);
-              setResults((prev) => [...(prev ?? []), ...missing.map((id) => ({
-                memberId: id,
-                name: nameById.get(id) ?? null,
-                status: "failed" as const,
-                reason,
-              }))]);
-              if (reason) {
-                setFailure(t("teams.memberModel.requestFailed", { message: reason }));
-              } else {
-                setFailure(t("teams.memberModel.requestFailed", {
-                  message: t("teams.memberModel.failedUnknown"),
-                }));
-              }
+            if (!stopped && list.some((result) => result.status === "uncertain")) {
+              setFailure(t("teams.memberModel.uncertainHint"));
             }
           } catch (err) {
             if (!aliveRef.current) return;
@@ -285,18 +337,25 @@ export function TeamMemberModelPanel({
             setResults((prev) => [...(prev ?? []), ...chunk.map((id) => ({
               memberId: id,
               name: nameById.get(id) ?? null,
-              status: "failed" as const,
+              status: "uncertain" as const,
               reason: message,
             }))]);
-            setFailure(t("teams.memberModel.requestFailed", { message }));
+            if (!stopped) setFailure(t("teams.memberModel.uncertainHint"));
           } finally {
             done += chunk.length;
             if (aliveRef.current) setProgress({ done, total: body.memberIds.length });
           }
         },
-        { gapMs: MEMBER_MODEL_GAP_MS },
+        { gapMs: MEMBER_MODEL_GAP_MS, shouldContinue: () => aliveRef.current && !stopped },
       );
-      if (failures.length > 0 && aliveRef.current) {
+      if (stopped && aliveRef.current) {
+        const unsent = body.memberIds.filter(id => !sentIds.has(id));
+        if (unsent.length > 0) {
+          hadResults = true;
+          setResults(prev => [...(prev ?? []), ...unsent.map((id): MemberModelResult => ({ memberId: id, name: nameById.get(id) ?? null, status: "not_sent" }))]);
+        }
+      }
+      if (failures.length > 0 && aliveRef.current && !stopped) {
         // worker 已自吞业务异常；走到这里说明是编程错误，如实报，不假装整批成功。
         setFailure(t("teams.memberModel.requestFailed", {
           message: failures
@@ -402,7 +461,7 @@ export function TeamMemberModelPanel({
       </div>
 
       <div className="team-member-model-actions">
-        <button type="button" className="team-member-model-submit" disabled={busy} onClick={() => void submit()}>
+        <button type="button" className="team-member-model-submit" disabled={busy || !identity || identity.incarnationId === team || !identity.leadSessionId || identity.leadSessionId === "unknown-session"} onClick={() => void submit()}>
           {busy ? t("teams.memberModel.submitting") : t("teams.memberModel.confirm")}
         </button>
         <button type="button" className="team-member-model-cancel" disabled={busy} onClick={onClose}>

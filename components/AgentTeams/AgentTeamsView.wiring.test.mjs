@@ -40,8 +40,10 @@ test("无人值守兜底设置面被挂上（含 manualNeeds 清除入口）", a
 // 团队时面板关闭（跨团队残留同理）。
 test("d5-2：换模型面板按 mode+成员集重挂载，切团队时关闭", async () => {
   const source = await read("./AgentTeamsView.tsx");
-  assert.match(source, /key=\{`\$\{modelPanel\.mode\}-\$\{modelPanel\.memberIds\.join\(","\)\}`\}/);
-  assert.match(source, /setModelPanel\(null\);\s*\n\s*\}, \[selected, canControlTeam, teamIdentity\]\);/, "selected 变化时关闭面板");
+  assert.match(source, /key=\{JSON\.stringify\(\[modelPanel\.scope, modelPanel\.mode, modelPanel\.memberIds\]\)\}/);
+  assert.match(source, /snapshot\.team\.incarnationId !== snapshot\.team\.id/);
+  assert.match(source, /identity=\{memberModelIdentity\}/);
+  assert.match(source, /setModelPanel\(null\);\s*\n\s*\}, \[selected, canControlTeam, modelIdentityKey\]\);/, "selected 变化时关闭面板");
 });
 
 // d5-3（v2 判真·高危）：生命周期组件无 key——A 团队开着回收确认框切到 B，确认会 POST
@@ -252,6 +254,7 @@ test("T8 接线：运行时控件拿到 onAbort=onAbortLead 与 onEditMembers（
   assert.match(source, /onEditMembers\?: \(\) => void;/);
   assert.match(source, /onAbortLead,\s*\n\s*onEditMembers,\s*\n\s*\}\: Props/);
   assert.match(source, /<AgentTeamsRuntimeControls\b[\s\S]*?onAbort=\{onAbortLead\}[\s\S]*?onEditMembers=\{onEditMembers\}/);
+  assert.match(source, /const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null/);
   assert.match(source, /readOnly=\{!canControlTeam\}/);
 });
 
@@ -272,9 +275,10 @@ test("回放钉住最新帧也只读：派发、换模型、生命周期与运�
   assert.match(source, /canControlTeam = Boolean\(selected && snapshot\?\.team\.id === selected\s*&& !timeline\.isReplaying && timeline\.isLive && !failed && !loading\)/);
   assert.match(source, /\{canControlTeam && selected && \(\s*<DispatchPanel/);
   assert.match(source, /\{canControlTeam && selected && \(\s*<section[^>]*teams\.lifecycle\.heading/);
-  assert.match(source, /\{canControlTeam && modelPanel && selected && \(\s*<TeamMemberModelPanel/);
-  assert.match(source, /disabled=\{!canControlTeam \|\| snapshot\.members\.length === 0\}/);
-  assert.match(source, /className="agent-teams-member-model"\s*disabled=\{!canControlTeam\}/);
+  assert.match(source, /\{canChangeMemberModels && memberModelIdentity && modelPanel\?\.scope === modelIdentityKey && modelPanel && selected && \(\s*<TeamMemberModelPanel/);
+  assert.match(source, /disabled=\{!canChangeMemberModels \|\| snapshot\.members\.length === 0\}/);
+  assert.match(source, /className="agent-teams-member-model"\s*disabled=\{!canChangeMemberModels\}/);
+  assert.match(source, /const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null/);
   assert.match(source, /readOnly=\{!canControlTeam\}/);
 });
 

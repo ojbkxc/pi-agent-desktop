@@ -137,7 +137,7 @@ export function AgentTeamsView({
   const [listLoading, setListLoading] = useState(!teamName);
   // 生命周期操作（停止/回收）成功后重拉团队名册的触发键（见 handleLifecycleDone）。
   const [teamsReloadKey, setTeamsReloadKey] = useState(0);
-  const [modelPanel, setModelPanel] = useState<{ mode: "single" | "batch"; memberIds: string[] } | null>(null);
+  const [modelPanel, setModelPanel] = useState<{ scope: string | null; mode: "single" | "batch"; memberIds: string[] } | null>(null);
   // C7 成员检查器 / C8 任务详情抽屉 / C11 通信列表面板的选择态。
   const [storedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [storedTicketId, setSelectedTicketId] = useState<string | null>(null);
@@ -205,6 +205,12 @@ export function AgentTeamsView({
   // Do not render stale inspector IDs for even one frame when an incarnation
   // replaces the currently selected team's directory with the same IDs.
   const selectionCurrent = selectionIdentity === teamIdentity;
+  // The legacy slug fallback is not a trustworthy incarnation.
+  const memberModelIdentity = snapshot && snapshot.team.incarnationId && snapshot.team.incarnationId !== snapshot.team.id
+    && snapshot.team.leadSessionId && snapshot.team.leadSessionId !== "unknown-session"
+    ? { incarnationId: snapshot.team.incarnationId, leadSessionId: snapshot.team.leadSessionId } : null;
+  const modelIdentityKey = memberModelIdentity ? JSON.stringify([teamIdentity, memberModelIdentity.leadSessionId]) : null;
+  const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null;
   const selectedMemberId = selectionCurrent ? storedMemberId : null;
   const selectedTicketId = selectionCurrent ? storedTicketId : null;
   const commOpen = selectionCurrent && storedCommOpen;
@@ -274,7 +280,7 @@ export function AgentTeamsView({
   // 渲染处的 key 兜底，这里只管跨团队残留）。
   useEffect(() => {
     setModelPanel(null);
-  }, [selected, canControlTeam, teamIdentity]);
+  }, [selected, canControlTeam, modelIdentityKey]);
 
   // 切换团队时清掉成员检查器/任务抽屉/画布聚焦的选择，避免带着上一团队的 id 指向新团队。
   useEffect(() => {
@@ -741,6 +747,7 @@ export function AgentTeamsView({
             <section className="agent-teams-section" aria-label={t("teams.membersHeading")}>
               <div className="agent-teams-section-head">
                 <h3 className="agent-teams-section-title">{t("teams.membersHeading")}</h3>
+                {canControlTeam && !memberModelIdentity && <span className="agent-teams-members-idle-hint">{t("teams.memberModel.scopeUnavailable")}</span>}
                 {/* #55（忙闲可见，已拍板：自动感知+提示，调度由用户一键确认）：空闲成员
                     名单与未认领派活的降级提示——纯读展示，无动作按钮。 */}
                 {idleNames.length > 0 && (
@@ -756,8 +763,9 @@ export function AgentTeamsView({
                 <button
                   type="button"
                   className="agent-teams-batch-model"
-                  disabled={!canControlTeam || snapshot.members.length === 0}
-                  onClick={() => setModelPanel({ mode: "batch", memberIds: snapshot.members.map((member) => member.id) })}
+                  disabled={!canChangeMemberModels || snapshot.members.length === 0}
+                  title={!memberModelIdentity ? t("teams.memberModel.scopeUnavailable") : undefined}
+                  onClick={() => setModelPanel({ scope: modelIdentityKey, mode: "batch", memberIds: snapshot.members.map((member) => member.id) })}
                 >
                   {t("teams.memberModel.batchOpen")}
                 </button>
@@ -779,18 +787,20 @@ export function AgentTeamsView({
                     <button
                       type="button"
                       className="agent-teams-member-model"
-                      disabled={!canControlTeam}
-                      onClick={() => setModelPanel({ mode: "single", memberIds: [member.id] })}
+                      disabled={!canChangeMemberModels}
+                      title={!memberModelIdentity ? t("teams.memberModel.scopeUnavailable") : undefined}
+                      onClick={() => setModelPanel({ scope: modelIdentityKey, mode: "single", memberIds: [member.id] })}
                     >
                       {t("teams.memberModel.change")}
                     </button>
                   </li>
                 ))}
               </ul>
-              {canControlTeam && modelPanel && selected && (
+              {canChangeMemberModels && memberModelIdentity && modelPanel?.scope === modelIdentityKey && modelPanel && selected && (
                 <TeamMemberModelPanel
-                  key={`${modelPanel.mode}-${modelPanel.memberIds.join(",")}`}
+                  key={JSON.stringify([modelPanel.scope, modelPanel.mode, modelPanel.memberIds])}
                   team={selected}
+                  identity={memberModelIdentity}
                   members={snapshot.members.map((member) => ({ id: member.id, name: member.name }))}
                   memberIds={modelPanel.memberIds}
                   mode={modelPanel.mode}

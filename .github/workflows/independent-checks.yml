@@ -139,3 +139,17 @@ jobs:
       - name: Launch independent native WebView against isolated local fixture
         shell: bash
         run: xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24" dbus-run-session -- node scripts/independent-native-smoke.mjs
+
+  source-inputs:
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - name: Inventory clean independent source inputs and license evidence
+        run: node scripts/independent-release-inventory.mjs
