@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { getLifecycle, resolveTeamHost } from "pi-team";
 import { enqueueTeamMutation, teamDirFor, teamsRootDir } from "@/lib/agent-teams-swimlane-store";
 import { readPlanRosterMembers } from "@/lib/agent-teams-roster";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -70,13 +69,15 @@ function dropTeamInstances(rawTeamName: string): TeamInstanceCleanup {
       // bus 的 dispose() 会清 pending 计时器与 waiter（团队已回收，安全）；即便它抛错也只记原因、仍删键。
       try {
         instance?.dispose?.();
-      } catch {
-        // 忽略：dispose 失败不阻止删键。
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        result.error = [result.error, `${slot}: ${detail}`].filter(Boolean).join("; ");
       }
       result[slot] = registry.has(rawTeamName);
       registry.delete(rawTeamName);
     } catch (error) {
-      result.error = error instanceof Error ? error.message : String(error);
+      const detail = error instanceof Error ? error.message : String(error);
+      result.error = [result.error, `${slot}: ${detail}`].filter(Boolean).join("; ");
     }
   }
   return result;
@@ -114,12 +115,17 @@ async function validateTeamDirForRemoval(teamDirName: string): Promise<string | 
 const deps: TeamActionDeps = {
   readTeamConfig: (teamDirName) => readTeamConfig(teamDirName, teamDirFor),
   readPlanMembers: (teamDirName) => readPlanRosterMembers(teamDirFor(teamDirName)),
-  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor),
+  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
   hasLifecycleInstance,
   async release(rawTeamName, memberName): Promise<LifecycleSnapshotEntry> {
-    // 实例已由上一步确认存在，getLifecycle 返回既有实例，不会新建。
-    // host 传 resolveTeamHost()：实例存在时该参数被忽略。
-    const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
+    // The instance may disappear after the initial read. Never use the
+    // upstream get-or-create operation for stop/reclaim: an empty new instance
+    // cannot prove the former worker stopped.
+    const registry = (globalThis as Record<string, unknown>)[LIFECYCLE_GLOBAL_KEY];
+    const lifecycle = registry instanceof Map ? registry.get(rawTeamName) as {
+      release?: (name: string, options: { tombstone: boolean }) => Promise<LifecycleSnapshotEntry>;
+    } | undefined : undefined;
+    if (!lifecycle?.release) throw new Error("团队生命周期实例已变化，无法确认停止");
     return await lifecycle.release(memberName, { tombstone: false });
   },
   removeTeamDir: (teamDirName) => removeTeamDirectory(teamDirName, teamDirFor),

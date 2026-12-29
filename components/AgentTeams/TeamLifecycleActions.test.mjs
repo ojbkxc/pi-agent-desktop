@@ -200,3 +200,17 @@ test("LifecycleOutcomeMessage：三档语气分别接到 status / alert，并带
   assert.match(error, /role="alert"/);
   assert.match(error, /aria-live="assertive"/);
 });
+
+test("contradictory or malformed member receipts never settle lifecycle UI", () => {
+  for (const action of ["stop", "reclaim"]) {
+    for (const results of [
+      [{ memberId: "a", name: "worker", status: "failed", reason: "unverified" }],
+      [{ memberId: "a", name: "worker", status: "unknown" }],
+      [null],
+      "invalid",
+    ]) {
+      const outcome = interpretLifecycleOutcome(action, { ok: true, removed: true, results });
+      assert.equal(isLifecycleSettled(outcome), false);
+    }
+  }
+});

@@ -359,3 +359,12 @@ test("reclaim：会话不存在（getRpcSession 未命中）→ 视为已停、s
   assert.equal(body.results[0].status, "stopped");
   assert.deepEqual(await readdir(root), [], "无会话即视为已停，可删");
 });
+test("corrupted lifecycle data returns conflict without reclaiming the team", async (t) => {
+  const { dir, lifecycle } = await setup(t);
+  await writeFile(join(dir, "lifecycle.json"), "{broken");
+  const res = await post({ action: "reclaim" });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).ok, false);
+  assert.equal(lifecycle.calls.length, 0);
+  assert.ok((await readdir(dir)).includes("config.json"));
+});

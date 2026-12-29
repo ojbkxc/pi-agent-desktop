@@ -35,6 +35,7 @@ export function parseLifecycleResults(payload: LifecycleResponse | null): Lifecy
   if (!payload || !Array.isArray(payload.results)) return [];
   return payload.results.filter((item): item is LifecycleMemberResult => (
     Boolean(item) && typeof item.memberId === "string"
+    && (item.status === "stopped" || item.status === "already-stopped" || item.status === "failed")
   ));
 }
 
@@ -55,7 +56,11 @@ export function interpretLifecycleOutcome(
     .map((result) => ({ name: result.name ?? result.memberId, reason: result.reason ?? "" }));
   const stopped = results.filter((result) => result.status === "stopped").length;
   const already = results.filter((result) => result.status === "already-stopped").length;
-  const ok = payload.ok === true;
+  // Even a success flag is insufficient when individual receipts contradict it
+  // or are malformed. Do not drop the selected team on an uncertain response.
+  const invalidResults = payload.results !== undefined
+    && (!Array.isArray(payload.results) || results.length !== payload.results.length);
+  const ok = payload.ok === true && !invalidResults && failed.length === 0;
 
   if (action === "reclaim") {
     if (ok && payload.removed === true) {
@@ -73,7 +78,7 @@ export function interpretLifecycleOutcome(
     return {
       tone: "error",
       messageKey: "teams.lifecycle.requestFailed",
-      params: { message: payload.reason ?? payload.error ?? "" },
+      params: { message: payload.reason ?? payload.error ?? failed[0]?.reason ?? "" },
       failed,
     };
   }
@@ -235,7 +240,10 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
   // 还没生效的 busy=false，从而发出两条生命周期请求（stop 与 reclaim 并发跑尤其危险）。
   const busyRef = useRef(false);
   const aliveRef = useRef(true);
-  useEffect(() => () => { aliveRef.current = false; }, []);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const run = async (action: LifecycleAction) => {
     if (busyRef.current) return;
@@ -263,7 +271,7 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
         }));
         return;
       }
-      const interpreted = interpretLifecycleOutcome(action, payload);
+      const interpreted = interpretLifecycleOutcome(action, response.ok ? payload : { ...payload, ok: false });
       setOutcome(interpreted);
       keepConfirm = action === "reclaim" && !isLifecycleSettled(interpreted);
       // 只有真的生效才通知父级（见 isLifecycleSettled 的注释）。
