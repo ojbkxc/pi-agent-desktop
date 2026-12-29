@@ -52,6 +52,7 @@ export interface AddMemberInput {
   agentType?: string;
   prompt?: string;
   model?: string;
+  isolation?: "worktree";
 }
 
 export type AddMemberStatus = "spawned" | "respawned" | "failed";
@@ -128,6 +129,7 @@ export function parseAddMembersBatch(raw: unknown): BatchParse<AddMemberInput[]>
         ? { prompt: record.prompt.slice(0, MAX_MEMBER_PROMPT_LENGTH) }
         : {}),
       ...(typeof record?.model === "string" && record.model ? { model: record.model } : {}),
+      ...(record?.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
     });
   }
   return { ok: true, value: inputs };
@@ -192,6 +194,7 @@ export interface MembersDeps {
     teamName: string;
     agentName: string;
     model?: string;
+    isolation?: "worktree";
     runInBackground: boolean;
   }): Promise<{ sessionId: string; sessionFile?: string }>;
   stopSession(sessionId: string): Promise<void>;
@@ -389,6 +392,7 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
           teamName: deps.rawTeamName,
           agentName: name,
           ...(input.model ? { model: input.model } : {}),
+          ...(input.isolation ? { isolation: input.isolation } : {}),
           runInBackground: true,
         });
         sessionId = started.sessionId;
@@ -422,6 +426,7 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       teamName: deps.rawTeamName,
       agentName: name,
       ...(input.model ? { model: input.model } : {}),
+      ...(input.isolation ? { isolation: input.isolation } : {}),
       runInBackground: true,
     });
     startedSessionId = started.sessionId;

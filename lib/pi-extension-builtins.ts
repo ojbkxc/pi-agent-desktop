@@ -20,7 +20,7 @@
 import type { ExtensionAPI, ExtensionContext, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPiTeamExtension } from "pi-team";
+import { createPiTeamExtension, type SessionInfoSnapshot } from "./team-engine";
 import lspExtension from "lsp-mcp";
 import { createSubagentTeamHost, createUnavailableTeamHost } from "./pi-team-host";
 import { createGoalExtension } from "./goal/goal-extension";
@@ -34,6 +34,7 @@ import { PI_EXTENSION_BUILTIN_NAMES } from "./pi-extension-names";
 import { isBuiltInSubagentsEnabled } from "./subagent-settings";
 import type { SubagentController } from "./subagent-runtime";
 import { sanitizeTeamName, teamDirFor, writeDesktopLeadSession } from "./agent-teams-swimlane-store";
+import { getTeamPlanApprovalMode } from "./agent-teams-settings";
 
 // pi-purge 的加载方式与另两个不同，这里必须用运行时加载而不是顶层 import：
 // 它不编译、不发 dist，入口是纯 TS 源码 `extensions/pi-purge.ts`，且 package.json
@@ -100,6 +101,12 @@ If team_create returns "未派发成员（spawn=false）", that is the expected 
 
 Give every member an explicit provider_id / model_id in the plan: the trustworthy one for planning and review, a cheaper one for search and bulk edits. Do not leave them to the lead's own model — the desktop records the leader runtime as unknown, and a member left on "unknown" cannot be spawned.`;
 
+export const TEAM_AUTO_LAUNCH_GUIDE = `This desktop is configured for automatic team launch (planApprovalMode = "auto").
+
+1. You may pass spawn=true to team_create or submit a plan and proceed directly with team_plan { operation: "approve" } and team_plan { operation: "launch" } without waiting for manual approval.
+2. Still give every member an explicit provider_id / model_id and use isolation: "worktree" for members that edit code concurrently in the same repository.
+3. For team_create, use an ASCII slug for team_name and put the human-readable name in description.`;
+
 /**
  * team_create 撞目录时的拦截文案。
  *
@@ -137,7 +144,7 @@ function lspBuiltin(): InlineExtension {
  *
  * 成员身份（`identity`）不再走进程 env 跨 await 的注入窗口（并发派发会串号，见
  * lib/subagent-runtime.ts 的旧窗口），而是作为参数流进本闭包，在工厂同步函数体内
- * 设置/还原 env：pi-team 的 createTeamRuntime 在构造期同步捕获
+ * 设置/还原 env：团队引擎的 createTeamRuntime 在构造期同步捕获
  * `process.env.PI_AGENT_NAME / PI_TEAM_NAME`，set → 捕获 → restore 之间没有任何
  * await，对其他并发派发是原子的。
  */
@@ -151,25 +158,31 @@ function teamBuiltin(
       controller && isBuiltInSubagentsEnabled()
         ? createSubagentTeamHost(controller, { getContext: () => sessionContext })
         : createUnavailableTeamHost();
+    const getSessionInfo = (): SessionInfoSnapshot | undefined => {
+      const ctx = sessionContext;
+      if (!ctx) return undefined;
+      const sessionId = ctx.sessionManager?.getSessionId?.();
+      const model = ctx.model as { provider?: string; id?: string } | undefined;
+      return {
+        ...(sessionId ? { sessionId } : {}),
+        ...(model?.provider ? { providerId: model.provider } : {}),
+        ...(model?.id ? { modelId: model.id } : {}),
+        ...(ctx.cwd ? { cwd: ctx.cwd } : {}),
+      };
+    };
     pi.on("session_start", (_event, ctx) => {
       sessionContext = ctx;
     });
-    // team_create 撞目录预检：中文/符号名会被 pi-team 压成同一串短横线（「前端队」「后端队」
-    // 的 slug 都是 "---"），pi-team 只会说「团队 "后端队" 已存在」，用户看不懂。这里提前拦下
-    // 并说清是目录名撞了、跟哪个既有团队撞。放在 team_create 自己的检查之前。
-    //
-    // 同一钩子还负责「默认走计划审批」：把 spawn 改写成 false，让成员不派发、计划先落到
-    // 计划卡上等用户确认（用户 2026-11-12 拍板）。工具参数是可变的（SDK types.d.ts:1000
-    // 「event.input is mutable … later handlers see earlier mutations」），pi-team 在
-    // execute 里读的正是这份 input。只在 lead 上生效：成员不建团队。
+    // team_create 撞目录预检 + 可配置的计划审批模式：
+    // 仅在 planApprovalMode === "review"（默认）时强制把 spawn 改写成 false。
     pi.on("tool_call", (event) => {
       if (event.toolName !== TEAM_CREATE_TOOL_NAME) return undefined;
       const input = event.input as { team_name?: unknown; spawn?: unknown } | undefined;
-      if (!identity?.agentName && input && input.spawn !== false) {
-        // 目标字段不存在时也要建出来：pi-team 用 `params.spawn !== false` 判派发。
+      if (!identity?.agentName && input && input.spawn !== false && getTeamPlanApprovalMode() === "review") {
+        // 目标字段不存在时也要建出来：teamTools 用 `params.spawn !== false` 判派发。
         input.spawn = false;
       }
-      // 与 pi-team 逐字一致：它用未 trim 的 params.team_name 落目录（sanitizeName 会把空格
+      // 与 teamTools 逐字一致：它用未 trim 的 params.team_name 落目录（sanitizeName 会把空格
       // 也压成 '-'），所以这里也不 trim，只拿 trim 结果判空。
       const rawName = typeof input?.team_name === "string" ? input.team_name : "";
       if (!rawName.trim()) return undefined;
@@ -183,19 +196,12 @@ function teamBuiltin(
     if (!identity?.agentName) {
       pi.on("before_agent_start", (event) => {
         event.systemPromptOptions.sections[TEAM_NAMING_SECTION] = TEAM_NAMING_GUIDE;
-        event.systemPromptOptions.sections[TEAM_PLAN_APPROVAL_SECTION] = TEAM_PLAN_APPROVAL_GUIDE;
+        event.systemPromptOptions.sections[TEAM_PLAN_APPROVAL_SECTION] =
+          getTeamPlanApprovalMode() === "auto" ? TEAM_AUTO_LAUNCH_GUIDE : TEAM_PLAN_APPROVAL_GUIDE;
         return undefined;
       });
       // team_create 成功后记下「这个团队的 lead 是当前会话」。
-      //
-      // 必需，不是优化：默认 spawn=false 时团队里还没有任何成员会话，磁盘上除了 pi-team
-      // 写的占位 'unknown-session' 没有第二份 lead 证据，而计划卡正是靠「lead 会话 → 反查
-      // 团队」出现的 —— 没有这条记录用户永远看不到计划、也就永远无法批准。
-      // 只写本仓库自己的 desktop-lead.json，绝不改 config.json 的 leadSessionId：
-      // pi-team 的 incarnation() 要求它等于 process.env.PI_SESSION_ID（= 占位值）。
-      // **失败的结果不记**：tool_call 钩子的目录预检与 pi-team 自己都可能失败（撞目录、
-      // 重名、磁盘错误），失败结果若也写标记，会把一个没建成功的团队（甚至别人建的团队）
-      // 记到本会话名下，此后该团队被误判属于本会话。
+      // 失败结果不记，避免把别人的或失败的团队归到当前会话。
       pi.on("tool_result", async (event, ctx) => {
         if (event.toolName !== TEAM_CREATE_TOOL_NAME) return undefined;
         if (event.isError) return undefined;
@@ -218,7 +224,7 @@ function teamBuiltin(
       if (identity?.teamName) process.env.PI_TEAM_NAME = identity.teamName;
     }
     try {
-      createPiTeamExtension(pi as unknown as Parameters<typeof createPiTeamExtension>[0], host);
+      createPiTeamExtension(pi as unknown as Parameters<typeof createPiTeamExtension>[0], host, { getSessionInfo });
     } finally {
       if (captureIdentity) {
         if (identity?.agentName) {

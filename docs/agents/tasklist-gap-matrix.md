@@ -3,6 +3,12 @@
 > 角色：T3（gap-optimizer）。基准：cc-haha `E:/cc-haha-main/cc-haha-main`（zip 快照，v0.7.9 开发周期中段）
 > vs pi-agent-desktop `D:/GitHub/pi-agent-desktop`（HEAD `01fec7c6`）。行号按本次实读核对。
 
+> **2026-12 更新（收编落地）**：随 `pi-team` 内建收编至 `lib/team-engine/`，下列关键缺口已在 `lib/team-engine/teamTickets.ts` 与 `teamTools.ts` 根治：
+> - **U1**：`schemaVersion: 1|2` 双向 `dependsOn`/`dependents` 依赖边 + 迭代 DFS 成环拒绝（`team_ticket` 新增 `depend` / `undepend`）。
+> - **U2**：原子 `claimTicket()`（检查 `task_not_found`/`already_ended`/`blocked`/`already_claimed`/`agent_busy`，支持本人幂等续领与 `mark_in_progress`）。
+> - **U3**：`tickets/.lock` 列表锁（严格按 列表→单票 加锁顺序）+ 单调自增 `tickets/.revision` + `expectedRevision` 409 乐观并发控制。
+> - **U4**：`tickets/.lifecycle.json` 墓碑与 `markTicketListDeleted()`，`assertTicketListWritable()` 对已删除列表抛 410，杜绝延迟写入幽灵重建空目录。
+
 ---
 
 ## 0. 前置声明：两份上游报告并未落盘（影响 T4）

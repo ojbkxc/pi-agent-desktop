@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { getLifecycle, resolveTeamHost } from "pi-team";
+import {
+  dropBus,
+  dropLifecycle,
+  getLifecycle,
+  hasLifecycle,
+  markTicketListDeleted,
+  resolveTeamHost,
+} from "@/lib/team-engine";
 import { enqueueTeamMutation, teamDirFor, teamsRootDir } from "@/lib/agent-teams-swimlane-store";
 import { readPlanRosterMembers } from "@/lib/agent-teams-roster";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -29,55 +36,28 @@ export const dynamic = "force-dynamic";
  * **原始团队名**——两者不同，混用会「停止成功但什么都没停」。
  */
 
-const LIFECYCLE_GLOBAL_KEY = "__piTeamLifecycles";
-const BUS_GLOBAL_KEY = "__piTeamBuses";
-
 /**
- * 本进程是否已有该团队的生命周期实例。
- *
- * 不能拿 getLifecycle 当探测：它**会创建**一个空实例（随后 release 静默失效，表现为
- * 「停止成功但什么都没停」）。这里直接看 pi-team 的进程级 registry。
+ * 本进程是否已有该团队的生命周期实例（只读探测，绝不副作用创建）。
  */
 function hasLifecycleInstance(rawTeamName: string): boolean {
-  const registry = (globalThis as Record<string, unknown>)[LIFECYCLE_GLOBAL_KEY];
-  return registry instanceof Map && registry.has(rawTeamName);
+  return hasLifecycle(rawTeamName);
 }
 
 /**
- * 宿主侧复刻 pi-team **未从根导出**的 `dropLifecycle` / `dropBus`。
- *
- * 两者实现都只有两行：`registry.get(name)?.dispose(); registry.delete(name)`。
- * 注册表本体是 globalThis 上的两个 Map——`__piTeamLifecycles` 与 `__piTeamBuses`
- * （见 pi-team 的 teamLifecycle.js / teamBus.js，常量 LIFECYCLE_GLOBAL_KEY / BUS_GLOBAL_KEY），
- * 键都是**原始团队名**。
- *
- * ⚠️ 这是复刻：一旦 pi-team 从根导出 dropLifecycle / dropBus，应改为直接调用官方实现。
- *
- * 回收（目录已删）后必须清，否则同名团队再建会**复用旧实例**（可能已 dispose、状态陈旧）。
- * best-effort：dispose 抛错也照样删键；一个注册表失败不影响另一个，也绝不影响「目录已删」。
+ * 调用内建引擎导出的 `dropLifecycle` / `dropBus` 清理进程级实例，
+ * 避免回收目录后同名团队再建时复用陈旧状态。
  */
 function dropTeamInstances(rawTeamName: string): TeamInstanceCleanup {
   const result: TeamInstanceCleanup = { lifecycle: false, bus: false };
-  const targets = [
-    [LIFECYCLE_GLOBAL_KEY, "lifecycle"],
-    [BUS_GLOBAL_KEY, "bus"],
-  ] as const;
-  for (const [globalKey, slot] of targets) {
-    try {
-      const registry = (globalThis as Record<string, unknown>)[globalKey];
-      if (!(registry instanceof Map)) continue;
-      const instance = registry.get(rawTeamName) as { dispose?: () => void } | undefined;
-      // bus 的 dispose() 会清 pending 计时器与 waiter（团队已回收，安全）；即便它抛错也只记原因、仍删键。
-      try {
-        instance?.dispose?.();
-      } catch {
-        // 忽略：dispose 失败不阻止删键。
-      }
-      result[slot] = registry.has(rawTeamName);
-      registry.delete(rawTeamName);
-    } catch (error) {
-      result.error = error instanceof Error ? error.message : String(error);
-    }
+  try {
+    result.lifecycle = dropLifecycle(rawTeamName);
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : String(error);
+  }
+  try {
+    result.bus = dropBus(rawTeamName);
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : String(error);
   }
   return result;
 }
@@ -122,7 +102,15 @@ const deps: TeamActionDeps = {
     const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
     return await lifecycle.release(memberName, { tombstone: false });
   },
-  removeTeamDir: (teamDirName) => removeTeamDirectory(teamDirName, teamDirFor),
+  async removeTeamDir(teamDirName) {
+    // 先写墓碑阻断并发工单延迟写入重建空目录（U4），再删除团队目录。
+    try {
+      await markTicketListDeleted(teamDirName);
+    } catch {
+      // tickets 目录可能尚不存在或已被删除，不阻断团队目录回收。
+    }
+    return await removeTeamDirectory(teamDirName, teamDirFor);
+  },
   validateTeamDirForRemoval,
   dropInstances: (rawTeamName) => Promise.resolve(dropTeamInstances(rawTeamName)),
   async probeRunning(sessionId: string): Promise<boolean> {

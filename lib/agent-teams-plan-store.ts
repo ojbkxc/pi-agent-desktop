@@ -68,6 +68,7 @@ function parseMembers(raw: unknown): PlanMemberView[] {
       ...(difficulty === "low" || difficulty === "medium" || difficulty === "high"
         ? { difficulty }
         : {}),
+      ...(item.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
     });
   }
   return members;

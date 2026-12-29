@@ -99,7 +99,6 @@ const nextConfig: NextConfig = {
     // @modelcontextprotocol/sdk 等；交给 Node 运行时解析，别让 webpack 打包。
     // pi-purge 不编译、发的是纯 TS 源码，Node ≥22.19 原生 type stripping 可直接执行。
     "lsp-mcp",
-    "pi-team",
     "pi-purge",
   ],
   // Next 16 blocks cross-origin access to dev resources by default. Allow the

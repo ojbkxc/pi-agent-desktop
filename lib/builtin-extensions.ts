@@ -551,7 +551,6 @@ export const MEMBER_TEAM_TOOL_NAMES = [
   "team_cancel",
   "team_list",
   "team_ticket",
-  "team_permission_update",
 ] as const;
 
 export interface SubagentBuiltinExtensionsOptions {

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { resolveTeamHost } from "pi-team";
+import { resolveTeamHost } from "@/lib/team-engine";
 import {
   dispatchAssignment,
   dispatchViaBus,

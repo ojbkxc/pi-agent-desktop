@@ -95,6 +95,8 @@ export interface LifecycleEntryLike {
   parkedAt?: number;
   updatedAt?: number;
   lastError?: string;
+  consecutiveFailures?: number;
+  circuitBroken?: boolean;
 }
 
 /** 邮箱消息（inboxes/*.json 与 *.history.jsonl）。 */
@@ -145,6 +147,7 @@ export interface RuntimeTicketLike {
   endedAt?: number;
   assignments: RuntimeAssignmentLike[];
   subscribers?: string[];
+  dependsOn?: string[];
 }
 
 /** acks/receipts.jsonl 的一条已读回执；reader 是成员名。 */
@@ -215,6 +218,8 @@ export interface WorkbenchMember {
   cwd: string;
   worktreePath: string | null;
   lastError: string | null;
+  consecutiveFailures?: number;
+  circuitBroken?: boolean;
   joinedAt: string;
 }
 
@@ -604,6 +609,8 @@ function buildRoster(
       cwd: member.cwd,
       worktreePath: member.worktreePath ?? null,
       lastError: member.lastError ?? entry?.lastError ?? null,
+      ...(typeof entry?.consecutiveFailures === "number" ? { consecutiveFailures: entry.consecutiveFailures } : {}),
+      ...(entry?.circuitBroken ? { circuitBroken: true } : {}),
       joinedAt: isoFromMillis(member.joinedAt),
     });
     seenNames.add(member.name);
@@ -636,6 +643,8 @@ function buildRoster(
       cwd: "",
       worktreePath: null,
       lastError: entry?.lastError ?? null,
+      ...(typeof entry?.consecutiveFailures === "number" ? { consecutiveFailures: entry.consecutiveFailures } : {}),
+      ...(entry?.circuitBroken ? { circuitBroken: true } : {}),
       joinedAt: isoFromMillis(plan?.createdAt),
     });
     seenNames.add(planMember.name);
@@ -800,6 +809,10 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
             ? { ...item, status: "ended" as const, outcome: item.outcome ?? "completed" }
             : item);
       }
+      if (Array.isArray(runtime.dependsOn) && runtime.dependsOn.length > 0) {
+        const mergedDeps = new Set([...existing.dependencies, ...runtime.dependsOn]);
+        existing.dependencies = [...mergedDeps];
+      }
       existing.status = runtime.status;
       existing.source = "merged";
       if (existing.ownerId === null) {
@@ -813,7 +826,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
       description: runtime.description ?? "",
       ownerId: assignments.find((item) => item.memberId)?.memberId ?? null,
       status: runtime.status,
-      dependencies: [],
+      dependencies: Array.isArray(runtime.dependsOn) ? [...new Set(runtime.dependsOn)] : [],
       assignments,
       source: "runtime",
       createdAt: isoFromMillis(runtime.createdAt),

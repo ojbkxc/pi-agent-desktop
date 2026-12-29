@@ -276,3 +276,40 @@ test("成员详情联动：unknown 运行时不能写回、空模型名有兜底
   // 成员数文案与只读分支同一个 key。
   assert.match(source, /t\("teams\.plan\.memberCount", \{ count: plan\.members\.length \}\)/);
 });
+
+test("isolation: worktree round-trips through draftFromPlan and diffPlanEdits", () => {
+  const basePlan = {
+    planId: "p-wt",
+    sessionId: "s-wt",
+    teamName: "wt-team",
+    incarnationId: "inc-wt",
+    state: "review_pending",
+    revision: 1,
+    leaderRuntime: { providerId: "openai", modelId: "gpt-5" },
+    members: [
+      { id: "m1", name: "a", agentType: "worker", prompt: "do a", runtime: { providerId: "openai", modelId: "gpt-5" } },
+      { id: "m2", name: "b", agentType: "worker", prompt: "do b", runtime: { providerId: "openai", modelId: "gpt-5" }, isolation: "worktree" },
+    ],
+    tasks: [],
+    updatedAt: 1,
+  };
+  const draft = draftFromPlan(basePlan);
+  assert.equal(draft.members.m1.isolation, undefined);
+  assert.equal(draft.members.m2.isolation, "worktree");
+  assert.deepEqual(diffPlanEdits(basePlan, draft), { members: [], tasks: [] });
+
+  const toggled = {
+    ...draft,
+    members: {
+      m1: { ...draft.members.m1, isolation: "worktree" },
+      m2: { ...draft.members.m2, isolation: undefined },
+    },
+  };
+  assert.deepEqual(diffPlanEdits(basePlan, toggled), {
+    members: [
+      { id: "m1", isolation: "worktree" },
+      { id: "m2", isolation: null },
+    ],
+    tasks: [],
+  });
+});

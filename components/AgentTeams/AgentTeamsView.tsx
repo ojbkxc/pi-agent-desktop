@@ -22,6 +22,8 @@ import { TeamLifecycleActions } from "@/components/AgentTeams/TeamLifecycleActio
 import { AgentTeamsRuntimeControls } from "@/components/AgentTeams/AgentTeamsRuntimeControls";
 import { FallbackSettings } from "@/components/AgentTeams/FallbackSettings";
 import { QuotaSettings } from "@/components/AgentTeams/QuotaSettings";
+import { TeamApprovalModeSettings } from "@/components/AgentTeams/TeamApprovalModeSettings";
+import { AgentTeamsNeedsYou } from "@/components/AgentTeams/AgentTeamsNeedsYou";
 import { AgentTeamsMemberInspector } from "@/components/AgentTeams/AgentTeamsMemberInspector";
 import { AgentTeamTaskDetail } from "@/components/AgentTeams/AgentTeamTaskDetail";
 import { AgentTeamsCommunicationFeed } from "@/components/AgentTeams/AgentTeamsCommunicationFeed";
@@ -673,6 +675,15 @@ export function AgentTeamsView({
             </div>
             <p className="scheduled-hint">{t("teams.progress", { done: progress.done, total: progress.total })}</p>
 
+            <AgentTeamsNeedsYou
+              snapshot={snapshot}
+              teamName={selected}
+              isLive={timeline.isLive}
+              onSelectMember={openMemberInspector}
+              onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)}
+              onActionDone={() => setRetryKey((key) => key + 1)}
+            />
+
             <section className="agent-teams-section" aria-label={t("teams.membersHeading")}>
               <div className="agent-teams-section-head">
                 <h3 className="agent-teams-section-title">{t("teams.membersHeading")}</h3>
@@ -800,32 +811,40 @@ export function AgentTeamsView({
                 )}
               />
             </section>
-
-            {selected && (
-              <section className="agent-teams-section" aria-label={t("teams.lifecycle.heading")}>
-                <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
-                <p className="scheduled-hint">{t("teams.lifecycle.memberCount", { count: currentMemberCount })}</p>
-                <TeamLifecycleActions
-                  key={selected}
-                  team={selected}
-                  displayName={currentDisplayName}
-                  memberCount={currentMemberCount}
-                  onDone={handleLifecycleDone}
-                />
-              </section>
-            )}
           </>
         )}
 
-        <section className="agent-teams-section" aria-label={t("teams.fallback.heading")}>
-          <h3 className="agent-teams-section-title">{t("teams.fallback.heading")}</h3>
-          <FallbackSettings />
-        </section>
+        <details className="agent-teams-admin-group">
+          <summary className="agent-teams-admin-summary">{t("teams.adminGroup.heading")}</summary>
+          {snapshot && selected && (
+            <section className="agent-teams-section" aria-label={t("teams.lifecycle.heading")}>
+              <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
+              <p className="scheduled-hint">{t("teams.lifecycle.memberCount", { count: currentMemberCount })}</p>
+              <TeamLifecycleActions
+                key={selected}
+                team={selected}
+                displayName={currentDisplayName}
+                memberCount={currentMemberCount}
+                onDone={handleLifecycleDone}
+              />
+            </section>
+          )}
 
-        <section className="agent-teams-section" aria-label={t("teams.quota.heading")}>
-          <h3 className="agent-teams-section-title">{t("teams.quota.heading")}</h3>
-          <QuotaSettings />
-        </section>
+          <section className="agent-teams-section" aria-label={t("teams.approval.heading")}>
+            <h3 className="agent-teams-section-title">{t("teams.approval.heading")}</h3>
+            <TeamApprovalModeSettings />
+          </section>
+
+          <section className="agent-teams-section" aria-label={t("teams.fallback.heading")}>
+            <h3 className="agent-teams-section-title">{t("teams.fallback.heading")}</h3>
+            <FallbackSettings />
+          </section>
+
+          <section className="agent-teams-section" aria-label={t("teams.quota.heading")}>
+            <h3 className="agent-teams-section-title">{t("teams.quota.heading")}</h3>
+            <QuotaSettings />
+          </section>
+        </details>
       </div>
 
       {/* 右列：成员检查器（C7）→ 通信流面板（C11，含注入槽位）→ 收起导轨（点击展开）。
@@ -850,6 +869,9 @@ export function AgentTeamsView({
               // 跨帧耗时：历史快照 + 当前帧下标。回放时按当前帧截止，实时跟随时为末帧。
               snapshots={timeline.snapshots}
               selectedIndex={timeline.selectedIndex}
+              teamName={selected}
+              isLive={timeline.isLive}
+              onActionDone={() => setRetryKey((key) => key + 1)}
             />
           ) : commOpen ? (
             <aside

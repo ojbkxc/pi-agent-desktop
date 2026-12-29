@@ -78,8 +78,16 @@ function parseMembers(raw: unknown): PlanMemberEdit[] | undefined {
       const effortLevel = asString(runtimeRecord.effortLevel) ?? undefined;
       runtime = { providerId, modelId, ...(effortLevel ? { effortLevel } : {}) };
     }
-    if (!agentType && !runtime) continue;
-    edits.push({ id, ...(agentType ? { agentType } : {}), ...(runtime ? { runtime } : {}) });
+    let isolation: PlanMemberEdit["isolation"];
+    if (record.isolation === "worktree") isolation = "worktree";
+    else if (record.isolation === null || record.isolation === "") isolation = null;
+    if (!agentType && !runtime && isolation === undefined) continue;
+    edits.push({
+      id,
+      ...(agentType ? { agentType } : {}),
+      ...(runtime ? { runtime } : {}),
+      ...(isolation !== undefined ? { isolation } : {}),
+    });
   }
   return edits;
 }

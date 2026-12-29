@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { getLifecycle, resolveTeamHost } from "pi-team";
+import { getLifecycle, hasLifecycle, resolveTeamHost } from "@/lib/team-engine";
 import {
   applyTeamMemberModelChanges,
   mutateTeamConfigFile,
@@ -148,6 +148,7 @@ interface PostMembersBody {
   action?: unknown;
   members?: unknown;
   names?: unknown;
+  resetCircuit?: unknown;
 }
 
 /** POST 的 deps 装配（真实宿主；members.ts 保持纯模块可测）。 */
@@ -182,10 +183,7 @@ function buildMembersDeps(teamDirName: string, teamDir: string, rawTeamName: str
         ensureLive: (name) => lifecycle.ensureLive(name),
       };
     },
-    hasLifecycleInstance: () => {
-      const registry = (globalThis as Record<string, unknown>).__piTeamLifecycles;
-      return registry instanceof Map && registry.has(rawTeamName);
-    },
+    hasLifecycleInstance: () => hasLifecycle(rawTeamName),
     start: async (request) => {
       const handle = await resolveTeamHost().start(request);
       return { sessionId: handle.sessionId, sessionFile: handle.sessionFile };
@@ -228,8 +226,8 @@ export async function POST(
   }
 
   const action = body?.action;
-  if (action !== "add" && action !== "remove") {
-    return NextResponse.json({ error: "action 必须是 add 或 remove" }, { status: 400 });
+  if (action !== "add" && action !== "remove" && action !== "revive") {
+    return NextResponse.json({ error: "action 必须是 add、remove 或 revive" }, { status: 400 });
   }
 
   const config = await readTeamConfigForPost(teamDirName);
@@ -277,6 +275,44 @@ export async function POST(
     return NextResponse.json(
       { team: teamDirName, action, ok, results, quota },
       { headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
+  if (action === "revive") {
+    const parsedNames = parseRemoveMemberNames(body.names);
+    if (!parsedNames.ok) {
+      return NextResponse.json({ error: parsedNames.error }, { status: 400 });
+    }
+    const resetCircuit = body.resetCircuit !== false;
+    const lifecycle = getLifecycle(config.rawName, resolveTeamHost());
+    const results: Array<{
+      name: string;
+      status: "revived" | "failed";
+      sessionId?: string;
+      circuitReset?: boolean;
+      reason?: string;
+    }> = [];
+    for (const name of parsedNames.value) {
+      try {
+        const entry = await lifecycle.ensureLive(name, { resetCircuit });
+        results.push({
+          name,
+          status: "revived",
+          ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+          ...(resetCircuit ? { circuitReset: true } : {}),
+        });
+      } catch (error) {
+        results.push({
+          name,
+          status: "failed",
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const ok = results.every((result) => result.status !== "failed");
+    return NextResponse.json(
+      { team: teamDirName, action, ok, results },
+      { status: ok ? 200 : 409, headers: { "Cache-Control": "no-store" } },
     );
   }
 

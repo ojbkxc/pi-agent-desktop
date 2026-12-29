@@ -38,6 +38,7 @@ export type PlanMemberView = {
   runtime: PlanRuntimeView;
   reason?: string;
   difficulty?: "low" | "medium" | "high";
+  isolation?: "worktree";
 };
 
 export type PlanTaskView = {

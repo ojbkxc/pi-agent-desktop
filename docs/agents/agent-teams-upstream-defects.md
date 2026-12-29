@@ -23,6 +23,27 @@ pi-team 版本 **0.2.0**（`node_modules/pi-team/package.json`）；pi-team 升�
 
 ---
 
+> **2026-12 更新（收编完成）**：`pi-team` 已收编为仓库内建模块 `lib/team-engine/`（外部 `pi-team` npm 依赖已移除），下列 **A1–A9** 与 **B1–B5** 均已完成根因修复。详见 `lib/team-engine/teamLifecycle.ts`、`teamBus.ts`、`teamTools.ts`、`teamPlanStore.ts`、`lib/builtin-extensions.ts`、`lib/agent-teams-swimlane-store.ts` 及配套单测。
+
+| 编号 | 状态 | 落点 |
+| --- | --- | --- |
+| A1 | ✅ 已根治 | `lib/team-engine/teamLifecycle.ts`：`hasLifecycle`/`peekLifecycle` 零副作用；`release` 返回 `stopError` 并支持 `strictStop` |
+| A2 | ✅ 已根治 | `lib/team-engine/teamTools.ts`：`countActiveWorkers` 按生命周期活跃态跨合并名册统计，支持 `0`=不限 |
+| A3 | ✅ 已根治 | `lib/team-engine/teamTools.ts`：`team_delete` 停止合并名册全部成员，失败阻断（`force` 覆盖），并清理实例与工单墓碑 |
+| A4 | ✅ 已根治 | `lib/team-engine/teamTools.ts`：`team_cancel` 仅调用一次 `release` |
+| A5 | ✅ 已根治 | `lib/team-engine/index.ts`：导出 `dropLifecycle` / `dropBus`，路由不再手写 `globalThis` |
+| A6 | ✅ 已根治 | `lib/team-engine/teamTools.ts` & `lib/subagents.ts`：新增 lead 专用 `team_stop` |
+| A7 | ✅ 已根治 | `lib/team-engine/teamTools.ts`：`team_create` 撞目录预检报 display name 并支持 `isolation: "worktree"` |
+| A8 | ✅ 已根治 | `lib/team-engine/teamTools.ts`：`team_plan approve` 幂等返回 `details.alreadyApplied` |
+| A9 | ✅ 已根治 | `lib/team-engine/teamBus.ts`：revive 后立即投递/唤醒触发消息 |
+| B1 | ✅ 已根治 | `lib/pi-extension-builtins.ts` & `teamPlanStore.ts`：通过 `getSessionInfo` 注入真实 `sessionId`/model |
+| B2 | ✅ 已根治 | `lib/team-engine/teamHelpers.ts` & `teamTools.ts`：`team_plan launch` 写回 config；工具统一用 `readMergedMemberNames` |
+| B3 | ✅ 已兼容 | `lib/team-engine/teamHelpers.ts`：统一按目录 slug 与 `getTeamDisplayName` 处理 |
+| B4 | ✅ 已根治 | `lib/builtin-extensions.ts`：从 `MEMBER_TEAM_TOOL_NAMES` 移除已废弃的 `team_permission_update` |
+| B5 | ✅ 已根治 | `lib/agent-teams-swimlane-store.ts`：`applyTeamMemberModelChanges` 同步调用 `setRunningMemberRuntime` |
+
+---
+
 ## 一、pi-team 包内缺陷（只能改 pi-team 仓库根治）
 
 ### A1. `getLifecycle()` 有副作用 + `release()` 吞掉 `host.stop` 异常 → 「停成功」的假象 ★最危险

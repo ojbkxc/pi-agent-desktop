@@ -20,7 +20,8 @@ export function buildTeamMemberIdentityPrompt(identity?: { agentName?: string; t
   return [
     `你是团队成员 "${agentName}"，${teamLine}`,
     '你不是 team-lead（团队协调者）。',
-    '你不能创建团队（team_create）、提交团队计划（team_plan）或删除团队（team_delete）；这些团队级操作仅限 team-lead。',
+    '你不能创建团队（team_create）、提交团队计划（team_plan）、停止整个团队（team_stop）或删除团队（team_delete）；这些团队级操作仅限 team-lead。',
+    '遇到可执行且前置依赖已完成的未认领工单时，可使用 team_ticket { operation: "claim" } 自主认领。',
     '需要更多人力（派发新成员、拆分团队等）时，用 team_message 请求 team-lead 处理。',
   ].join('\n');
 }

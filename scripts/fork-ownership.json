@@ -1930,7 +1930,14 @@
     "components/StartupUpdateGate.test.mjs",
     "lib/startup-update.ts",
     "lib/startup-update.test.mjs",
-    "docs/agents/desktop-control.md"
+    "docs/agents/desktop-control.md",
+    "lib/team-engine/",
+    "lib/agent-teams-settings.ts",
+    "lib/agent-teams-settings.test.mjs",
+    "lib/agent-teams-attention.ts",
+    "lib/agent-teams-attention.test.mjs",
+    "components/AgentTeams/AgentTeamsNeedsYou.tsx",
+    "components/AgentTeams/TeamApprovalModeSettings.tsx"
   ],
   "dispositions": {
     "accepted": "Reviewed and kept. The drift is either the fork's own interaction design or a generic improvement with no desktop coupling, so it cannot be extracted into components/desktop/. Removing it would mean deleting a feature. These files stay permanent review points; that is the running cost of a UI fork, not a backlog item. Do not reopen without new information.",

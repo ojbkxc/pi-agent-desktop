@@ -17109,3 +17109,156 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .desktop-control-settings-section .settings-option.is-disabled {
   opacity: 0.65;
 }
+
+/* Agent Teams command-center upgrades: Needs-You queue, badges, direct composer, admin group. */
+.agent-teams-needs-you {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border: var(--hairline) solid var(--border);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.agent-teams-needs-you-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.agent-teams-needs-you-title {
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  color: var(--danger);
+}
+.agent-teams-needs-you-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agent-teams-needs-you-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--fs-small);
+}
+.agent-teams-needs-you-item--medium {
+  border-left: 2px solid var(--accent);
+}
+.agent-teams-needs-you-item--high {
+  border-left: 2px solid var(--danger);
+}
+.agent-teams-needs-you-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-teams-needs-you-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-teams-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  line-height: 1.4;
+}
+.agent-teams-badge--worktree {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  border: var(--hairline) solid var(--border);
+}
+.agent-teams-badge--danger {
+  background: var(--bg-hover);
+  color: var(--danger);
+  border: var(--hairline) solid var(--danger);
+}
+.agent-teams-admin-group {
+  margin-top: 16px;
+  border-top: var(--hairline) solid var(--border);
+  padding-top: 8px;
+}
+.agent-teams-admin-summary {
+  cursor: pointer;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+  color: var(--text-muted);
+  padding: 6px 0;
+  user-select: none;
+}
+.agent-teams-admin-group[open] > .agent-teams-admin-summary {
+  margin-bottom: 8px;
+  color: var(--text);
+}
+.team-approval-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.team-approval-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-teams-direct-composer {
+  flex: none;
+  padding: 10px 14px;
+  border-top: var(--hairline) solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--bg-panel);
+}
+.agent-teams-direct-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agent-teams-direct-mode {
+  min-width: 120px;
+}
+.agent-teams-direct-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 48px;
+  padding: 6px 8px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+}
+.agent-teams-direct-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.agent-teams-direct-ok {
+  margin-right: auto;
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.agent-teams-direct-err {
+  margin-right: auto;
+  font-size: var(--fs-micro);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}

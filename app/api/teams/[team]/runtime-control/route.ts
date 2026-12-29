@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getLifecycle, resolveTeamHost } from "pi-team";
+import { getLifecycle, resolveTeamHost } from "@/lib/team-engine";
 import { enqueueTeamMutation, teamDirFor } from "@/lib/agent-teams-swimlane-store";
 import { readLifecycleSnapshot } from "@/lib/agent-teams-team-actions";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";

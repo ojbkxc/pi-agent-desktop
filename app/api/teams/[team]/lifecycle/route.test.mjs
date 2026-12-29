@@ -12,7 +12,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const route = await jiti.import("./route.ts");
 const { sanitizeTeamName } = await jiti.import("@/lib/agent-teams-swimlane-store.ts");
-const { getLifecycle } = await jiti.import("pi-team");
+const { getLifecycle } = await jiti.import("@/lib/team-engine/index.ts");
 
 /**
  * 路由层：HTTP 契约（200/400/404/409）+ 与 pi-team 进程级生命周期 registry 的真实接线。

@@ -1,0 +1,503 @@
+/**
+ * 团队邮箱总线（TeamBus）—— 进程级消息投递、合并唤醒与回执。
+ *
+ * 已修复：
+ * - A5: 导出 peekBus / hasBus / dropBus。
+ * - A9: parked / aborted 成员被 team_message 复活成功后，立即调度唤醒投递触发复活的那条消息
+ *       （人类优先立即 #flush，否则 #scheduleWake），消息不再滞留邮箱。
+ * - 支持群组寻址 `@idle`（向所有 idle/parked 且未熔断的非 lead 成员发送）。
+ */
+import {
+  readUnreadMessages,
+  writeToMailbox,
+  claimMailboxMessages,
+  formatTeammateMessages,
+} from "./teammateMailbox";
+import {
+  getDispatchQuietWindowMs,
+  getDispatchMaxWaitMs,
+  getMaxUnread,
+  isHumanPriorityEnabled,
+  HUMAN_SENDER_NAME,
+  TEAM_LEAD_NAME,
+} from "./constants";
+import type { MemberRunHandle, TeamHost } from "./teamHost";
+import type { MemberLifecycleEntry, MemberLifecycleStatus } from "./teamLifecycle";
+
+export type DeliveryOutcome = "injected" | "woken" | "revived" | "buffered" | "failed";
+
+export interface DeliveryReceipt {
+  to: string;
+  messageId: string;
+  outcome: DeliveryOutcome;
+  error?: string;
+  targets?: Array<{ to: string; outcome: DeliveryOutcome; error?: string }>;
+}
+
+export interface BusSendOptions {
+  from: string;
+  to: string;
+  body: string;
+  summary?: string;
+  progress?: boolean;
+}
+
+export interface BusWaitFilter {
+  from?: string;
+  directOnly?: boolean;
+  repliesFrom?: readonly string[];
+}
+
+export interface BusWaitMessage {
+  id: string;
+  from: string;
+  body: string;
+  summary?: string;
+  ts: number;
+}
+
+export interface BusContext {
+  host(): TeamHost;
+  lifecycle(): {
+    get(name: string): Promise<{ sessionId?: string; status: MemberLifecycleStatus; circuitBroken?: boolean } | undefined>;
+    ensureLive(name: string, options?: { resetCircuit?: boolean }): Promise<MemberLifecycleEntry>;
+    markIdle(name: string): Promise<unknown>;
+  };
+  teamName(): string | undefined;
+  self(): string;
+  members(): Promise<string[]>;
+}
+
+interface SendMark {
+  ts: number;
+  seq: number;
+}
+
+interface BusWaiter {
+  filter: BusWaitFilter;
+  resolve: (message: BusWaitMessage) => void;
+  cancel: () => void;
+}
+
+interface PendingDispatch {
+  firstAt: number;
+  timer: NodeJS.Timeout;
+}
+
+export function busWaitAccepts(
+  filter: BusWaitFilter,
+  message: { from: string; progress?: boolean; broadcast?: boolean },
+): boolean {
+  if (filter.from !== undefined && message.from !== filter.from) return false;
+  if (!filter.directOnly || (!message.broadcast && !message.progress)) return true;
+  return !message.progress && (filter.repliesFrom?.includes(message.from) ?? false);
+}
+
+export class TeamBus {
+  readonly #ctx: BusContext;
+  readonly #waiters = new Map<string, BusWaiter[]>();
+  readonly #lastSent = new Map<string, Map<string, SendMark>>();
+  readonly #lastDirect = new Map<string, Map<string, SendMark>>();
+  readonly #lastProgress = new Map<string, Map<string, SendMark>>();
+  readonly #lastJobReply = new Map<string, Map<string, SendMark>>();
+  readonly #pending = new Map<string, PendingDispatch>();
+  readonly #finishListeners = new Set<(handle: MemberRunHandle) => void>();
+  #seq = 0;
+
+  constructor(ctx: BusContext) {
+    this.#ctx = ctx;
+  }
+
+  onFinish(listener: (handle: MemberRunHandle) => void): () => void {
+    this.#finishListeners.add(listener);
+    return () => this.#finishListeners.delete(listener);
+  }
+
+  #record(table: Map<string, Map<string, SendMark>>, from: string, to: string, mark: SendMark): void {
+    let sent = table.get(from);
+    if (!sent) {
+      sent = new Map();
+      table.set(from, sent);
+    }
+    if ((sent.get(to)?.seq ?? 0) < mark.seq) sent.set(to, mark);
+  }
+
+  recordReply(from: string, to: string): void {
+    this.#record(this.#lastJobReply, from, to, { ts: Date.now(), seq: ++this.#seq });
+  }
+
+  unansweredSends(from: string, sinceSeq: number): Array<{ to: string; sentAt: number; promised: boolean }> {
+    const sends = this.#lastDirect.get(from);
+    if (!sends) return [];
+    const unanswered: Array<{ to: string; sentAt: number; promised: boolean }> = [];
+    for (const [to, sent] of sends) {
+      if (sent.seq < sinceSeq) continue;
+      const after = (table: Map<string, Map<string, SendMark>>) => (table.get(to)?.get(from)?.seq ?? 0) > sent.seq;
+      const promised = after(this.#lastProgress);
+      if (after(this.#lastSent) || (!promised && after(this.#lastJobReply))) continue;
+      unanswered.push({ to, sentAt: sent.ts, promised });
+    }
+    return unanswered;
+  }
+
+  cursor(): number {
+    return this.#seq;
+  }
+
+  #aggregateOutcome(targets: Array<{ to: string; outcome: DeliveryOutcome; error?: string }>): DeliveryOutcome {
+    if (targets.length === 0) return "failed";
+    if (targets.some((t) => t.outcome === "failed")) return "failed";
+    if (targets.every((t) => t.outcome === "buffered")) return "buffered";
+    if (targets.some((t) => t.outcome === "revived")) return "revived";
+    if (targets.some((t) => t.outcome === "injected")) return "injected";
+    return "woken";
+  }
+
+  async send(options: BusSendOptions): Promise<DeliveryReceipt> {
+    if (options.to === "*") {
+      const members = await this.#ctx.members();
+      const targets: Array<{ to: string; outcome: DeliveryOutcome; error?: string }> = [];
+      for (const member of members) {
+        if (member === options.from) continue;
+        const receipt = await this.send({ ...options, to: member });
+        targets.push({ to: member, outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) });
+      }
+      const outcome = this.#aggregateOutcome(targets);
+      return {
+        to: "*",
+        messageId: `broadcast-${++this.#seq}`,
+        outcome,
+        targets,
+        ...(outcome === "failed" ? { error: targets.find((t) => t.outcome === "failed")?.error } : {}),
+      };
+    }
+
+    if (options.to === "@idle") {
+      const members = await this.#ctx.members();
+      const targets: Array<{ to: string; outcome: DeliveryOutcome; error?: string }> = [];
+      for (const member of members) {
+        if (member === options.from || member === TEAM_LEAD_NAME) continue;
+        const entry = await this.#ctx.lifecycle().get(member);
+        if (!entry || entry.circuitBroken) continue;
+        if (entry.status !== "idle" && entry.status !== "parked") continue;
+        const receipt = await this.send({ ...options, to: member });
+        targets.push({ to: member, outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) });
+      }
+      if (targets.length === 0) {
+        return {
+          to: "@idle",
+          messageId: `group-idle-${++this.#seq}`,
+          outcome: "buffered",
+          targets: [],
+          error: "当前没有可投递的空闲成员。",
+        };
+      }
+      const outcome = this.#aggregateOutcome(targets);
+      return {
+        to: "@idle",
+        messageId: `group-idle-${++this.#seq}`,
+        outcome,
+        targets,
+        ...(outcome === "failed" ? { error: targets.find((t) => t.outcome === "failed")?.error } : {}),
+      };
+    }
+
+    const messageId = `bus-${++this.#seq}-${options.to}`;
+    const mark: SendMark = { ts: Date.now(), seq: this.#seq };
+    const isDirect = !options.progress && options.to !== "*";
+
+    // 1) 正在等待的收件人直接取走。
+    const waiter = this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress });
+    if (waiter) {
+      waiter.resolve({
+        id: messageId,
+        from: options.from,
+        body: options.body,
+        summary: options.summary,
+        ts: mark.ts,
+      });
+      if (options.progress) this.#record(this.#lastProgress, options.from, options.to, mark);
+      else {
+        this.#record(this.#lastSent, options.from, options.to, mark);
+        if (isDirect) this.#record(this.#lastDirect, options.from, options.to, mark);
+      }
+      return { to: options.to, messageId, outcome: "injected" };
+    }
+
+    // 2) 落盘。
+    const persisted = await writeToMailbox(
+      options.to,
+      {
+        from: options.from,
+        text: options.body,
+        summary: options.summary,
+        timestamp: new Date(mark.ts).toISOString(),
+      },
+      this.#ctx.teamName(),
+    );
+    if (!persisted) {
+      const unread = await readUnreadMessages(options.to, this.#ctx.teamName()).catch(() => []);
+      const limit = getMaxUnread();
+      const full = limit > 0 && unread.length >= limit;
+      return {
+        to: options.to,
+        messageId,
+        outcome: "failed",
+        error: full
+          ? `收件人 ${options.to} 的未读已达上限 ${limit} 条，消息被拒投（背压）。等它处理完未读再发。`
+          : `收件人 ${options.to} 的邮箱暂不可写（可能被锁住）。`,
+      };
+    }
+
+    // 3) 判定投递结果并调度唤醒。
+    const entry = await this.#ctx.lifecycle().get(options.to);
+    let outcome: DeliveryOutcome;
+    let error: string | undefined;
+    if (!entry) {
+      outcome = "buffered";
+      error = `成员 ${options.to} 尚未登记运行态；消息已落盘，待其会话恢复后 drain。`;
+    } else if (entry.status === "parked" || entry.status === "aborted") {
+      // A9 修复：复活成功后立即投递触发复活的那条消息，不再滞留邮箱。
+      const revivedResult = await this.#revive(options.to);
+      if (revivedResult.entry) {
+        outcome = "revived";
+        if (revivedResult.entry.sessionId) {
+          if (this.#isHumanPriority(options)) {
+            await this.#flush(options.to, revivedResult.entry.sessionId);
+          } else {
+            this.#scheduleWake(options.to, revivedResult.entry.sessionId);
+          }
+        }
+      } else {
+        outcome = "buffered";
+        error = `成员 ${options.to} 处于 ${entry.status} 且复活失败（${revivedResult.error ?? "未知原因"}）；消息已落盘。`;
+      }
+    } else if (entry.sessionId) {
+      outcome = "woken";
+      if (this.#isHumanPriority(options)) void this.#flush(options.to, entry.sessionId);
+      else this.#scheduleWake(options.to, entry.sessionId);
+    } else {
+      outcome = "buffered";
+      error = `成员 ${options.to} 无活跃会话 ID；消息已落盘，待其恢复后 drain。`;
+    }
+
+    if (options.progress) this.#record(this.#lastProgress, options.from, options.to, mark);
+    else {
+      this.#record(this.#lastSent, options.from, options.to, mark);
+      if (isDirect) this.#record(this.#lastDirect, options.from, options.to, mark);
+    }
+    return { to: options.to, messageId, outcome, ...(error ? { error } : {}) };
+  }
+
+  async #revive(to: string): Promise<{ entry: MemberLifecycleEntry | null; error?: string }> {
+    try {
+      const entry = await this.#ctx.lifecycle().ensureLive(to);
+      return { entry };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (process.env.PI_TEAM_DEBUG) console.error(`[team-engine:bus] 复活 ${to} 失败: ${msg}`);
+      return { entry: null, error: msg };
+    }
+  }
+
+  async wait(
+    agentName: string,
+    filter: BusWaitFilter,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    options: { drainPending?: boolean } = {},
+  ): Promise<BusWaitMessage | null> {
+    if (signal?.aborted) throw new Error("等待被中止。");
+
+    if (options.drainPending !== false) {
+      const pending = await this.#drain(agentName, filter);
+      if (pending) return pending;
+    }
+
+    return new Promise<BusWaitMessage | null>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      let onAbort: (() => void) | undefined;
+      const cleanup = () => {
+        this.#removeWaiter(agentName, waiter);
+        if (timer) clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      };
+      const waiter: BusWaiter = {
+        filter,
+        resolve: (message) => {
+          cleanup();
+          resolve(message);
+        },
+        cancel: cleanup,
+      };
+      if (signal) {
+        onAbort = () => {
+          cleanup();
+          reject(new Error("等待被中止。"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          cleanup();
+          resolve(null);
+        }, timeoutMs);
+        timer.unref?.();
+      }
+      let list = this.#waiters.get(agentName);
+      if (!list) {
+        list = [];
+        this.#waiters.set(agentName, list);
+      }
+      list.push(waiter);
+    });
+  }
+
+  async #drain(agentName: string, filter: BusWaitFilter): Promise<BusWaitMessage | null> {
+    const unread = await readUnreadMessages(agentName, this.#ctx.teamName());
+    if (unread.length === 0) return null;
+    const matched = unread.filter((message) => busWaitAccepts(filter, { from: message.from }));
+    if (matched.length === 0) return null;
+    const claimed = await claimMailboxMessages(agentName, this.#ctx.teamName(), matched);
+    if (!claimed || claimed.length === 0) return null;
+    const first = claimed[0]!;
+    return {
+      id: first.id ?? `drain-${first.timestamp}`,
+      from: first.from,
+      body: first.text,
+      summary: first.summary,
+      ts: Date.parse(first.timestamp) || Date.now(),
+    };
+  }
+
+  #takeMatchingWaiter(to: string, message: { from: string; progress?: boolean }): BusWaiter | undefined {
+    const waiters = this.#waiters.get(to);
+    if (!waiters) return undefined;
+    const index = waiters.findIndex((waiter) =>
+      busWaitAccepts(waiter.filter, { from: message.from, progress: message.progress }),
+    );
+    if (index === -1) return undefined;
+    const [waiter] = waiters.splice(index, 1);
+    if (waiters.length === 0) this.#waiters.delete(to);
+    return waiter;
+  }
+
+  deliverSyntheticReply(to: string, from: string, body: string, summary?: string): boolean {
+    const waiter = this.#takeMatchingWaiter(to, { from });
+    if (!waiter) return false;
+    waiter.resolve({ id: `finish-${from}-${++this.#seq}`, from, body, summary, ts: Date.now() });
+    return true;
+  }
+
+  #removeWaiter(agentName: string, waiter: BusWaiter): void {
+    const waiters = this.#waiters.get(agentName);
+    if (!waiters) return;
+    const index = waiters.indexOf(waiter);
+    if (index !== -1) waiters.splice(index, 1);
+    if (waiters.length === 0) this.#waiters.delete(agentName);
+  }
+
+  #isHumanPriority(options: BusSendOptions): boolean {
+    return isHumanPriorityEnabled() && options.from === HUMAN_SENDER_NAME && !options.progress;
+  }
+
+  #scheduleWake(to: string, sessionId: string): void {
+    const quiet = getDispatchQuietWindowMs();
+    const maxWait = getDispatchMaxWaitMs();
+    const existing = this.#pending.get(to);
+    if (existing) {
+      clearTimeout(existing.timer);
+      const elapsed = Date.now() - existing.firstAt;
+      const remainingMax = Math.max(0, maxWait - elapsed);
+      const delay = Math.min(quiet, remainingMax);
+      existing.timer = setTimeout(() => void this.#flush(to, sessionId), delay);
+      existing.timer.unref?.();
+      return;
+    }
+    const timer = setTimeout(() => void this.#flush(to, sessionId), quiet);
+    timer.unref?.();
+    this.#pending.set(to, { firstAt: Date.now(), timer });
+  }
+
+  async #flush(to: string, sessionId: string): Promise<void> {
+    const pending = this.#pending.get(to);
+    if (pending) clearTimeout(pending.timer);
+    this.#pending.delete(to);
+    try {
+      const unread = await readUnreadMessages(to, this.#ctx.teamName());
+      if (unread.length === 0) return;
+      const text = formatTeammateMessages(unread);
+      const ok = await this.#ctx.host().wake({ sessionId, text });
+      if (ok) {
+        await claimMailboxMessages(to, this.#ctx.teamName(), unread);
+      }
+    } catch (error) {
+      if (process.env.PI_TEAM_DEBUG) console.error(`[team-engine:bus] 合并派发给 ${to} 失败: ${error}`);
+    }
+  }
+
+  async notifyFinished(handle: MemberRunHandle, notify: string[]): Promise<void> {
+    for (const who of notify) {
+      if (who && who !== handle.sessionId) this.recordReply(handle.sessionId, who);
+    }
+    for (const listener of this.#finishListeners) {
+      try {
+        listener(handle);
+      } catch {
+        // 监听器异常不得打断
+      }
+    }
+  }
+
+  dispose(): void {
+    for (const pending of this.#pending.values()) clearTimeout(pending.timer);
+    this.#pending.clear();
+    for (const waiters of this.#waiters.values()) {
+      for (const waiter of waiters) waiter.cancel();
+    }
+    this.#waiters.clear();
+    this.#finishListeners.clear();
+  }
+}
+
+const BUS_GLOBAL_KEY = "__piTeamBuses";
+
+function busRegistry(): Map<string, TeamBus> {
+  const store = globalThis as Record<string, unknown>;
+  if (!(store[BUS_GLOBAL_KEY] instanceof Map)) {
+    store[BUS_GLOBAL_KEY] = new Map<string, TeamBus>();
+  }
+  return store[BUS_GLOBAL_KEY] as Map<string, TeamBus>;
+}
+
+export function hasBus(teamName: string): boolean {
+  const registry = (globalThis as Record<string, unknown>)[BUS_GLOBAL_KEY];
+  return registry instanceof Map && registry.has(teamName);
+}
+
+export function peekBus(teamName: string): TeamBus | undefined {
+  const registry = (globalThis as Record<string, unknown>)[BUS_GLOBAL_KEY];
+  if (!(registry instanceof Map)) return undefined;
+  return registry.get(teamName) as TeamBus | undefined;
+}
+
+export function getBus(teamName: string, ctx: BusContext): TeamBus {
+  const registry = busRegistry();
+  const existing = registry.get(teamName);
+  if (existing) return existing;
+  const created = new TeamBus(ctx);
+  registry.set(teamName, created);
+  return created;
+}
+
+export function dropBus(teamName: string): boolean {
+  const registry = busRegistry();
+  const existing = registry.get(teamName);
+  if (!existing) return false;
+  try {
+    existing.dispose();
+  } catch {
+    // dispose 失败不阻止删键
+  }
+  return registry.delete(teamName);
+}

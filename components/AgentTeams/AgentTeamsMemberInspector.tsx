@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
+import { AppSelect } from "@/components/AppSelect";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { getTicketUrgency, type TicketUrgency } from "@/lib/agent-teams-task-layout";
 import { deriveTicketHistory } from "@/lib/agent-teams-member-history";
@@ -150,12 +151,17 @@ export interface AgentTeamsMemberInspectorProps {
   snapshots?: TeamWorkbenchSnapshot[];
   /** 可选：当前查看的历史帧下标（与 snapshots 配对，默认 -1 表示无历史）。 */
   selectedIndex?: number;
+  /** 可选：所属团队目录名（提供且 isLive 时启用复活/熔断重置与直发消息/纠偏）。 */
+  teamName?: string | null;
+  /** 可选：是否处于实时模式（回放态禁用写操作）。 */
+  isLive?: boolean;
+  /** 可选：操作成功后通知上层刷新快照。 */
+  onActionDone?: () => void;
 }
 
 /**
  * 成员检查器（C7）：点成员 → 右侧面板显示成员详情 + 执行历史（名下票，按运行中/未开始/
- * 已完成分组）+ 消息 + 「打开其会话」。纯展示组件，数据全部来自当前快照，不发起任何请求；
- * 关闭由上层把 selectedMemberId 置空。
+ * 已完成分组）+ 消息 + 「打开其会话」。可选接收 teamName/isLive 启用一键复活与人类直发/纠偏。
  */
 export function AgentTeamsMemberInspector({
   snapshot,
@@ -165,8 +171,17 @@ export function AgentTeamsMemberInspector({
   onOpenSession,
   snapshots = EMPTY_SNAPSHOTS,
   selectedIndex = -1,
+  teamName = null,
+  isLive = false,
+  onActionDone,
 }: AgentTeamsMemberInspectorProps) {
   const { t, locale } = useI18n();
+  const [reviving, setReviving] = useState(false);
+  const [reviveFeedback, setReviveFeedback] = useState<string | null>(null);
+  const [directMode, setDirectMode] = useState<"followup" | "steer" | "interrupt">("followup");
+  const [directText, setDirectText] = useState("");
+  const [directSending, setDirectSending] = useState(false);
+  const [directFeedback, setDirectFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 角色本地化：无词条回退原文（与 AgentTeamsView 同款，绝不把 key 渲染到界面）。
   const roleLabel = useMemo(() => {
@@ -281,6 +296,75 @@ export function AgentTeamsMemberInspector({
         ? t("teams.inspector.status.errorHint")
         : undefined;
 
+  const canControlLive = Boolean(teamName && isLive && !isLead);
+  const canRevive = canControlLive && (member.circuitBroken || workState === "stopped" || workState === "error");
+
+  const handleRevive = async () => {
+    if (!teamName) return;
+    setReviving(true);
+    setReviveFeedback(null);
+    try {
+      const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/members`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "revive",
+          names: [member.name],
+          resetCircuit: Boolean(member.circuitBroken),
+        }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { ok?: boolean; error?: string; results?: Array<{ reason?: string }> }
+        | null;
+      if (!response.ok || payload?.ok === false) {
+        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? `HTTP ${response.status}`;
+        throw new Error(reason);
+      }
+      setReviveFeedback(t(member.circuitBroken ? "teams.inspector.resetDone" : "teams.inspector.reviveDone"));
+      onActionDone?.();
+    } catch (error) {
+      setReviveFeedback(error instanceof Error ? error.message : String(error));
+    } finally {
+      setReviving(false);
+    }
+  };
+
+  const handleSendDirect = async () => {
+    const text = directText.trim();
+    if (!teamName || !text) return;
+    setDirectSending(true);
+    setDirectFeedback(null);
+    try {
+      const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/message`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ to: member.name, text, mode: directMode }),
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { ok?: boolean; modeUsed?: string; outcome?: string; fallbackReason?: string; error?: string }
+        | null;
+      if (!response.ok || payload?.ok === false) {
+        throw new Error(payload?.error ?? `HTTP ${response.status}`);
+      }
+      setDirectText("");
+      const modeUsed = payload?.modeUsed ?? directMode;
+      const outcome = payload?.outcome ?? "sent";
+      const suffix = payload?.fallbackReason ? ` (${payload.fallbackReason})` : "";
+      setDirectFeedback({
+        ok: true,
+        text: `${t("teams.inspector.direct.sent", { mode: modeUsed, outcome })}${suffix}`,
+      });
+      onActionDone?.();
+    } catch (error) {
+      setDirectFeedback({
+        ok: false,
+        text: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setDirectSending(false);
+    }
+  };
+
   return (
     <aside
       className="agent-teams-inspector"
@@ -309,10 +393,20 @@ export function AgentTeamsMemberInspector({
         >
           ← {t("teams.inspector.back")}
         </button>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className={`agent-teams-dot agent-teams-dot--${member.status}`} aria-hidden="true" />
           <span style={{ fontWeight: "var(--fw-semibold)" }}>{member.name}</span>
           {isLead && <span className="agent-teams-member-role">{t("teams.leader")}</span>}
+          {member.worktreePath && (
+            <span className="agent-teams-badge agent-teams-badge--worktree" title={member.worktreePath}>
+              {t("teams.inspector.worktree")}
+            </span>
+          )}
+          {member.circuitBroken && (
+            <span className="agent-teams-badge agent-teams-badge--danger">
+              {t("teams.inspector.circuitBroken", { count: member.consecutiveFailures ?? 0 })}
+            </span>
+          )}
         </div>
         <dl
           style={{
@@ -346,11 +440,11 @@ export function AgentTeamsMemberInspector({
             </dd>
           </div>
         </dl>
-        {(member.lastError || recoveryHint) && (
+        {(member.lastError || recoveryHint || canRevive || reviveFeedback) && (
           <div
             data-testid="agent-teams-member-recovery"
             data-member-work-state={workState}
-            style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 4 }}
+            style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}
           >
             {member.lastError && (
               <p
@@ -366,6 +460,24 @@ export function AgentTeamsMemberInspector({
                 style={{ margin: 0, color: "var(--text-muted)", fontSize: "var(--fs-small)", overflowWrap: "anywhere" }}
               >
                 {recoveryHint}
+              </p>
+            )}
+            {canRevive && (
+              <div>
+                <button
+                  type="button"
+                  className="agent-teams-timeline-button agent-teams-timeline-button--primary"
+                  data-testid="agent-teams-member-revive"
+                  disabled={reviving}
+                  onClick={() => void handleRevive()}
+                >
+                  {member.circuitBroken ? t("teams.inspector.resetCircuit") : t("teams.inspector.revive")}
+                </button>
+              </div>
+            )}
+            {reviveFeedback && (
+              <p role="status" style={{ margin: 0, fontSize: "var(--fs-micro)", color: "var(--text-muted)" }}>
+                {reviveFeedback}
               </p>
             )}
           </div>
@@ -508,6 +620,69 @@ export function AgentTeamsMemberInspector({
           )}
         </section>
       </div>
+
+      {canControlLive && (
+        <section
+          className="agent-teams-direct-composer"
+          data-testid="agent-teams-member-composer"
+          aria-label={t("teams.inspector.direct.heading")}
+        >
+          <div className="agent-teams-direct-composer-head">
+            <span className="agent-teams-section-title" style={{ margin: 0 }}>
+              {t("teams.inspector.direct.heading")}
+            </span>
+            <div className="agent-teams-direct-mode">
+              <AppSelect
+                aria-label={t("teams.inspector.direct.modeLabel")}
+                value={directMode}
+                onValueChange={(value) => {
+                  if (value === "followup" || value === "steer" || value === "interrupt") {
+                    setDirectMode(value);
+                  }
+                }}
+                options={[
+                  { value: "followup", label: t("teams.inspector.direct.mode.followup") },
+                  { value: "steer", label: t("teams.inspector.direct.mode.steer") },
+                  { value: "interrupt", label: t("teams.inspector.direct.mode.interrupt") },
+                ]}
+              />
+            </div>
+          </div>
+          <textarea
+            className="agent-teams-direct-input"
+            rows={2}
+            value={directText}
+            placeholder={t("teams.inspector.direct.placeholder")}
+            disabled={directSending}
+            onChange={(event) => setDirectText(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                event.preventDefault();
+                void handleSendDirect();
+              }
+            }}
+          />
+          <div className="agent-teams-direct-actions">
+            {directFeedback && (
+              <span
+                role="status"
+                className={directFeedback.ok ? "agent-teams-direct-ok" : "agent-teams-direct-err"}
+              >
+                {directFeedback.text}
+              </span>
+            )}
+            <button
+              type="button"
+              className="agent-teams-timeline-button agent-teams-timeline-button--primary"
+              data-testid="agent-teams-member-send"
+              disabled={directSending || !directText.trim()}
+              onClick={() => void handleSendDirect()}
+            >
+              {directSending ? t("teams.inspector.direct.sending") : t("teams.inspector.direct.send")}
+            </button>
+          </div>
+        </section>
+      )}
 
       <footer style={{ flex: "none", padding: "12px 14px", borderTop: "var(--hairline) solid var(--border)" }}>
         <button

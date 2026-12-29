@@ -34,7 +34,7 @@ export const SUBAGENT_CONTROL_TOOL_NAMES = ["Agent", "get_subagent_result", "ste
  * Members keep the mailbox half (`team_message` / `team_ticket` / …); the set of those
  * is MEMBER_TEAM_TOOL_NAMES in lib/builtin-extensions.ts.
  */
-export const TEAM_LIFECYCLE_TOOL_NAMES = ["team_create", "team_plan", "team_delete"] as const;
+export const TEAM_LIFECYCLE_TOOL_NAMES = ["team_create", "team_plan", "team_stop", "team_delete"] as const;
 
 export type SubagentStatus = SubagentSessionStatus;
 export type SubagentCodemode = "inherit" | "on" | "off";

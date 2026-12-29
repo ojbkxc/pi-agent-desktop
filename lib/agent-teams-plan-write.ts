@@ -51,6 +51,8 @@ export interface PlanMemberEdit {
   agentType?: string;
   /** 只换模型时省略；给了就必须两个字段齐全。 */
   runtime?: { providerId: string; modelId: string; effortLevel?: string };
+  /** 隔离模式：`"worktree"` 开启，null/空串 关闭；省略不改。 */
+  isolation?: "worktree" | null;
 }
 
 export interface PlanTaskEdit {
@@ -161,6 +163,11 @@ export function applyEdits<T extends Record<string, unknown>>(plan: T, patch: Pl
         if (!edit.runtime.effortLevel) delete (member.runtime as Record<string, unknown>).effortLevel;
         // 用户亲自改的模型：与 cc-haha 的 runtimeSource 同口径，防止后续建议覆盖。
         member.runtimeSource = "human";
+      }
+      if (edit.isolation === "worktree") {
+        member.isolation = "worktree";
+      } else if (edit.isolation === null) {
+        delete member.isolation;
       }
     }
   }

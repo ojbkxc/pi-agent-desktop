@@ -528,11 +528,7 @@ export async function dispatchViaBus(
   body: string,
   summary: string,
 ): Promise<{ outcome: string; error?: string }> {
-  const piTeam = await import("pi-team");
-  const { teamDirFor } = await import("./agent-teams-swimlane-store");
-  const { readTeamConfig } = await import("./agent-teams-team-actions");
-  const roster = await readTeamConfig(teamDirName, teamDirFor);
-  const memberNames = roster?.members.map((member) => member.name) ?? [];
+  const piTeam = await import("./team-engine");
   const bus = piTeam.getBus(rawTeamName, {
     host: () => piTeam.resolveTeamHost(),
     lifecycle: () => {
@@ -545,7 +541,7 @@ export async function dispatchViaBus(
     },
     teamName: () => rawTeamName,
     self: () => "human",
-    members: () => Promise.resolve(memberNames),
+    members: () => piTeam.readMergedMemberNames(teamDirName),
   });
   const receipt = await bus.send({ from: "human", to, body, summary });
   return { outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) };

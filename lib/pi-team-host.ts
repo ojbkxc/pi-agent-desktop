@@ -14,7 +14,7 @@
  * 天然满足「成员完成唤醒等待者」。
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { MemberRunHandle, MemberRunStatus, TeamHost } from "pi-team";
+import type { MemberRunHandle, MemberRunStatus, TeamHost } from "./team-engine";
 import { isLeanMode } from "./lean-mode";
 import type { SubagentController } from "./subagent-runtime";
 import type { SubagentExecution, StartSubagentRequest } from "./subagent-extension";

@@ -99,7 +99,7 @@ async function readRuntimeTickets(teamDir: string): Promise<RuntimeTicketLike[]>
   }
   const collected: RuntimeTicketLike[] = [];
   for (const name of names) {
-    if (!name.endsWith(".json")) continue;
+    if (!name.endsWith(".json") || name.startsWith(".")) continue;
     const ticket = await readJson<RuntimeTicketLike>(join(dir, name));
     if (!ticket || typeof ticket.id !== "string" || typeof ticket.subject !== "string" || !Array.isArray(ticket.assignments)) continue;
     collected.push(ticket);
@@ -1142,6 +1142,29 @@ export async function applyTeamMemberModelChanges(
   // 合并意图、原子写回（Windows 瞬时错误重试）。
   if (intents.length > 0) {
     await persistMergedTeamConfig(teamDir, intents);
+    // B5 修复：若团队已有运行中的 plan.json，同步更新 plan.members 与 approvedSnapshot 的
+    // runtime（标记 runtimeSource: "human"），防止成员复活或重启后退回旧模型。
+    if (plan?.planId && plan.state === "running") {
+      const planId = plan.planId;
+      try {
+        const { setRunningMemberRuntime } = await import("./team-engine");
+        for (const intent of intents) {
+          await setRunningMemberRuntime(options.teamName, planId, intent.memberId, {
+            providerId: intent.provider,
+            modelId: intent.modelId,
+          }).catch(async () => {
+            if (intent.name && intent.name !== intent.memberId) {
+              await setRunningMemberRuntime(options.teamName, planId, intent.name, {
+                providerId: intent.provider,
+                modelId: intent.modelId,
+              }).catch(() => undefined);
+            }
+          });
+        }
+      } catch {
+        // 同步 plan 运行时属 best-effort，不推翻已落盘的 config.json 更新。
+      }
+    }
   }
   return { teamExists: true, results };
 }

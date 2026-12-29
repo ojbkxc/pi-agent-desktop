@@ -27,6 +27,7 @@ export interface PlanMemberEditDraft {
   id: string;
   agentType?: string;
   runtime?: { providerId: string; modelId: string; effortLevel?: string };
+  isolation?: "worktree" | null;
 }
 
 export interface PlanTaskEditDraft {
@@ -37,11 +38,12 @@ export interface PlanTaskEditDraft {
 /** 思考级别（与 pi SDK 的 `ThinkingLevel` 同集；空串 = 未设置）。 */
 export const PLAN_EFFORT_LEVELS = ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/** 编辑器里的成员草稿（`effortLevel` 空串 = 未设置）。 */
+/** 编辑器里的成员草稿（`effortLevel` 空串 = 未设置；缺省 `isolation` = 共享工作区）。 */
 export interface PlanMemberDraft {
   agentType: string;
   modelRef: string;
   effortLevel: string;
+  isolation?: "worktree";
 }
 export interface PlanDraft {
   members: Record<string, PlanMemberDraft>;
@@ -86,6 +88,7 @@ export function baselineMemberDraft(plan: TeamPlanView, id: string): PlanMemberD
     agentType: member.agentType,
     modelRef: planMemberModelRef(member.runtime),
     effortLevel: member.runtime.effortLevel ?? "",
+    ...(member.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
   };
 }
 
@@ -133,6 +136,12 @@ export function diffPlanEdits(plan: TeamPlanView, draft: PlanDraft, fallbackMode
         changed = true;
       }
     }
+    const editedIsolated = edited.isolation === "worktree";
+    const baseIsolated = member.isolation === "worktree";
+    if (editedIsolated !== baseIsolated) {
+      next.isolation = editedIsolated ? "worktree" : null;
+      changed = true;
+    }
     if (changed) members.push(next);
   }
   const tasks: PlanTaskEditDraft[] = [];
@@ -165,6 +174,7 @@ export function draftFromPlan(plan: TeamPlanView, fallbackModelRef = ""): PlanDr
       // unknown 占位 → 主模型；连主模型都没有才留空（那时「未设置」才是实情）。
       modelRef: planMemberModelRef(member.runtime) || fallback,
       effortLevel: member.runtime.effortLevel ?? "",
+      ...(member.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
     };
   }
   const tasks: Record<string, string> = {};
@@ -376,6 +386,7 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
           agentType: member.agentType,
           // 与 draftFromPlan 同口径：unknown 占位恢复成空串，而不是写回一个假模型。
           modelRef: planMemberModelRef(member.runtime),
+          isolation: member.isolation === "worktree" ? "worktree" : undefined,
         };
       }
       return { ...current, members };
@@ -476,7 +487,12 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
                 >
                   <span style={S.mono}>{String(index + 1).padStart(2, "0")}</span>
                   <span style={S.rowMeta}>
-                    <span style={S.name}>{member.name}</span>
+                    <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={S.name}>{member.name}</span>
+                      {current?.isolation === "worktree" && (
+                        <span className="agent-teams-badge agent-teams-badge--worktree">worktree</span>
+                      )}
+                    </span>
                     <span style={S.mono}>
                       {current?.modelRef || t("teams.plan.unspecified")}
                       {current?.effortLevel ? ` · ${current.effortLevel}` : ""}
@@ -599,6 +615,18 @@ export function PlanEditor({ plan, cwd = null, defaultModelRef = "", editable, s
                       {t("teams.plan.effortNeedsModel")}
                     </span>
                   ) : null}
+                </div>
+                <div style={S.field}>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--fs-caption)", color: "var(--text)", cursor: editable ? "pointer" : "default" }}>
+                    <input
+                      type="checkbox"
+                      checked={activeDraft?.isolation === "worktree"}
+                      disabled={!editable}
+                      onChange={(event) => setMember(activeMember.id, { isolation: event.target.checked ? "worktree" : undefined })}
+                    />
+                    {t("teams.plan.isolationWorktree")}
+                  </label>
+                  <span style={S.hint}>{t("teams.plan.isolationWorktreeHint")}</span>
                 </div>
               </div>
               <p style={S.hint}>{t("teams.plan.costHint")}</p>
