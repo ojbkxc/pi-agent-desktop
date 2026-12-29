@@ -358,3 +358,17 @@ test("scoped ADD uses actual config fingerprint, then respects unavailable quota
   assert.equal((await result.json()).code,"roster_snapshot_unavailable");
   assert.equal(await readFile(configPath,"utf8"),before);
 });
+
+test("scoped REMOVE rejects stale client scope before writes and removes exact plan-only never-spawned member",async t=>{
+ const {createHash}=await import("node:crypto");
+ const config=structuredClone(BASE_CONFIG);
+ const identity={incarnationId:createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId,config.createdAt])).digest("hex"),leadSessionId:config.leadSessionId};
+ const plan={planId:"p-remove",incarnationId:identity.incarnationId,sessionId:identity.leadSessionId,createdAt:1,state:"running",revision:1,members:[{id:"p-worker",name:"plan-only",runtime:{providerId:"p",modelId:"m"}}],tasks:[]};
+ const {configPath,dir}=await setup(t,{config,plan});
+ const before=await readFile(configPath,"utf8");
+ const post=scope=>route.POST(new Request("http://localhost/api/teams/demo/members",{method:"POST",headers:{"content-type":"application/json",Host:"localhost"},body:JSON.stringify({action:"remove",names:["plan-only"],identity:scope,targets:[{name:"plan-only",memberId:"p-worker",expectedSessionId:null}]})}),{params:Promise.resolve({team:"demo"})});
+ const stale=await post({...identity,incarnationId:"stale"});assert.equal(stale.status,409);assert.equal((await stale.json()).code,"team_scope_changed");assert.equal(await readFile(configPath,"utf8"),before);
+ const ok=await post(identity);const body=await ok.json();assert.equal(ok.status,200,JSON.stringify(body));assert.equal(body.results[0].status,"removed");assert.equal(body.results[0].memberId,"p-worker");assert.deepEqual(body.identity,identity);
+ assert.equal(await readFile(configPath,"utf8"),before);
+ const saved=JSON.parse(await readFile(join(dir,"plan.json"),"utf8"));assert.deepEqual(saved.members,[]);assert.equal(saved.revision,2);
+});

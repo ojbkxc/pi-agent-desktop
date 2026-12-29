@@ -74,6 +74,28 @@ async fn query_independent_team_probe(
     webview: tauri::WebviewWindow,
     serialized: String,
 ) -> serde_json::Value {
+    run_independent_team_probe(webview, serialized, IndependentProbeKind::Query).await
+}
+
+/// Fixed two-envelope synthetic actor rehearsal. Not a live command API.
+#[tauri::command]
+async fn command_independent_team_probe(
+    webview: tauri::WebviewWindow,
+    serialized: String,
+) -> serde_json::Value {
+    run_independent_team_probe(webview, serialized, IndependentProbeKind::Command).await
+}
+
+enum IndependentProbeKind {
+    Query,
+    Command,
+}
+
+async fn run_independent_team_probe(
+    webview: tauri::WebviewWindow,
+    serialized: String,
+    kind: IndependentProbeKind,
+) -> serde_json::Value {
     #[cfg(feature = "independent-query-probe")]
     {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -118,7 +140,14 @@ async fn query_independent_team_probe(
         let permit = Permit;
         return match tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
-            team_store::native_probe::run_query_probe(serialized.as_bytes())
+            match kind {
+                IndependentProbeKind::Query => {
+                    team_store::native_probe::run_query_probe(serialized.as_bytes())
+                }
+                IndependentProbeKind::Command => {
+                    team_store::native_probe::run_command_probe(serialized.as_bytes())
+                }
+            }
         })
         .await
         {
@@ -129,7 +158,7 @@ async fn query_independent_team_probe(
     }
     #[cfg(not(feature = "independent-query-probe"))]
     {
-        let _ = (webview, serialized);
+        let _ = (webview, serialized, kind);
         serde_json::json!({"status":"unsupported"})
     }
 }
@@ -1960,7 +1989,8 @@ pub fn run() {
             set_ui_theme,
             clear_app_cache,
             validate_independent_team_projection,
-            query_independent_team_probe
+            query_independent_team_probe,
+            command_independent_team_probe
         ])
         .setup(move |app| {
             desktop_log(

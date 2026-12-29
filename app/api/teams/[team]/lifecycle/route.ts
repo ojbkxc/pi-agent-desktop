@@ -21,7 +21,6 @@ import {
   TeamLifecycleScopeError,
   type TeamLifecycleProof,
   runTeamLifecycleAction,
-  type LifecycleSnapshotEntry,
   type TeamActionDeps,
   type TeamInstanceCleanup,
   type TeamLifecycleAction,
@@ -188,7 +187,8 @@ async function runBoundLifecycle(teamDirName: string, action: TeamLifecycleActio
       async release(name, memberName) {
         assertPhysical();
         if (name !== rawName || !boundLifecycle?.release) throw new TeamLifecycleScopeError();
-        return await boundLifecycle.release(memberName, { tombstone: false, strictStop: true });
+        return await boundLifecycle.release(memberName, { tombstone: false, strictStop: true,
+          stillCurrent: () => { try { assertPhysical(); return true; } catch { return false; } } });
       },
       async removeTeamDir(_, proof) {
         if (!proof) throw new TeamLifecycleScopeError();

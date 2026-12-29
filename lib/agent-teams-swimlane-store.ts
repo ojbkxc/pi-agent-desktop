@@ -1332,6 +1332,71 @@ function sameScopedTarget(a: ScopedModelTarget, b: ScopedModelTarget | null): bo
     && a.sessionId === b.sessionId && a.generation === b.generation && a.status === b.status;
 }
 
+/** Exact visible revival target; config wins over same-name plan rows. The
+ * scoped path never guesses an ID from a display name or a cached session. */
+export async function readScopedReviveTarget(options: {
+  teamName: string;
+  identity: TeamMemberModelIdentity;
+  expectedPlanId?: string;
+  expectedRawName: string;
+  target: { name: string; memberId: string };
+}): Promise<{
+  planId: string;
+  origin: "config" | "plan";
+  joinedAt: number;
+  sessionId: string | null;
+  generation: number | null;
+  status: string | null;
+  lifecyclePresent: boolean;
+}> {
+  const state = await requireScopedModelState(options.teamName, options.identity, options.expectedPlanId);
+  if (state.config.name !== options.expectedRawName) throw new MemberModelScopeConflict();
+  const member = scopedModelTarget(state, options.target.memberId);
+  if (!member || member.name !== options.target.name || member.name === TEAM_LEAD_NAME ||
+      member.sessionId === options.identity.leadSessionId ||
+      state.config.leadAgentId === options.target.memberId) throw new MemberModelScopeConflict();
+  if (member.origin === "config" && state.plan.members?.some(item =>
+    item?.id === options.target.memberId && item.name !== options.target.name)) throw new MemberModelScopeConflict();
+  const entry = state.lifecycle[member.name];
+  if (member.origin === "plan" && member.sessionId) {
+    // Do not revive a draft/launching/cancelled projection based on a
+    // same-name lifecycle left behind by another member. Modern plans also
+    // record approved IDs and the actual launch session; corroborate them
+    // when present, preserving older running-plan-only rows.
+    if (state.plan.state !== "running") throw new MemberModelScopeConflict();
+    const plan = state.plan as ScopedModelPlan & {
+      approvedSnapshot?: { members?: unknown };
+      launch?: { memberIds?: unknown };
+    };
+    if (plan.approvedSnapshot !== undefined) {
+      const approved = plan.approvedSnapshot?.members;
+      if (!Array.isArray(approved)) throw new MemberModelScopeConflict();
+      const matches = approved.filter(item => item?.id === options.target.memberId || item?.name === options.target.name);
+      if (matches.length !== 1 || matches[0].id !== options.target.memberId || matches[0].name !== options.target.name) {
+        throw new MemberModelScopeConflict();
+      }
+    }
+    if (plan.launch?.memberIds !== undefined) {
+      const launched = plan.launch.memberIds;
+      if (!launched || typeof launched !== "object" || Array.isArray(launched) ||
+          (launched as Record<string, unknown>)[options.target.name] !== member.sessionId) throw new MemberModelScopeConflict();
+    }
+  }
+  // The lifecycle entry is where ensureLive reads. If it exists but its
+  // session disagrees with the projected config fallback, don't revive that
+  // unconfirmed registration based on config alone.
+  if (entry && (entry.sessionId || null) !== (member.sessionId || null)) throw new MemberModelScopeConflict();
+  return {
+    planId: state.planId,
+    origin: member.origin,
+    joinedAt: member.joinedAt,
+    sessionId: member.sessionId || null,
+    generation: entry ? entry.generation ?? 0 : null,
+    status: entry?.status ?? null,
+    lifecyclePresent: !!entry,
+  };
+}
+
 async function applyScopedTeamMemberModelChanges(
   options: ApplyTeamMemberModelsOptions,
   identity: TeamMemberModelIdentity,

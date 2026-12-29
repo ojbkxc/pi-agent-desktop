@@ -35,10 +35,10 @@ const copy={
  "zh-CN":{inspect:"查看成员",revive:"重置熔断并复活",check:"检查状态",unknown:"无法确认操作结果。",openTicket:"打开工单"},
  "zh-TW":{inspect:"檢視成員",revive:"重置熔斷並復活",check:"檢查狀態",unknown:"無法確認操作結果，",openTicket:"開啟工單"},
 };
-function snapshot(seq,healthy=false,failure="Fixture failure",incarnation="first"){
+function snapshot(seq,healthy=false,failure="Fixture failure",incarnation="first",leadSessionId="leader-session"){
  const when=Date.now()+seq;
  return projectTeamWorkbench({teamName:"red",generatedAt:new Date(when).toISOString(),team:{
-  name:"red",description:"Fixture outcome",createdAt:when-60000,leadAgentId:"lead",leadSessionId:"leader-session",members:[
+  name:"red",description:"Fixture outcome",createdAt:when-60000,leadAgentId:"lead",leadSessionId,members:[
    {agentId:"lead",name:"Lead",cwd:"",joinedAt:when-60000},{agentId:"qa",name:"QA",cwd:"",joinedAt:when-60000}
   ]},plan:{incarnationId:incarnation},lifecycle:{QA:healthy
    ? {name:"QA",status:"running",sessionId:"observed-recovered",circuitBroken:false}
@@ -52,7 +52,8 @@ try{
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const writes=[],errors=[];
-  let seq=0,healthy=false,failure="Fixture failure",incarnation="first",ack=false,getCount=0;
+  let seq=0,healthy=false,failure="Fixture failure",incarnation="red",leadSessionId="leader-session",ack=false,getCount=0,hold=false,release;
+  const held=new Promise(resolve=>{release=resolve;});
   page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",async route=>{
    const req=route.request(),url=new URL(req.url());
@@ -61,14 +62,19 @@ try{
    if(req.method()!=="GET"){
     writes.push({method:req.method(),path:url.pathname,body:req.postDataJSON()});
     if(req.method()==="POST"&&url.pathname==="/api/teams/red/members"){
-     return route.fulfill({status:200,json:ack?{ok:true,team:"red",action:"revive",results:[{name:"QA",status:"revived"}]}:{}});
+     const sent=req.postDataJSON();
+     if(hold)await held;
+     // A forged identity echo is uncertain even though the receipt looks successful.
+     return route.fulfill({status:200,json:{ok:true,team:"red",action:"revive",
+      identity:ack?sent.identity:{...sent.identity,leadSessionId:"foreign-lead"},
+      results:[{...sent.targets[0],status:"revived",sessionId:"revived-session"}]}});
     }
     return route.abort();
    }
    if(url.pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2}]}});
    if(url.pathname.endsWith("/workbench")){
     getCount++;
-    return route.fulfill({json:snapshot(++seq,healthy,failure,incarnation)});
+    return route.fulfill({json:snapshot(++seq,healthy,failure,incarnation,leadSessionId)});
    }
    return route.fulfill({status:503,json:{error:"Unavailable in fixture"}});
   });
@@ -80,7 +86,21 @@ try{
    const inspect=()=>issue.getByRole("button",{name:copy.en.inspect,exact:true});
    const revive=()=>issue.getByRole("button",{name:copy.en.revive,exact:true});
    await revive().waitFor();
-   assert.equal(await revive().getAttribute("aria-disabled"),"false");
+   // A directory slug in place of the true incarnation cannot authorize a write.
+   assert.equal(await revive().getAttribute("aria-disabled"),"true");
+   await issue.getByText("Team or member identity cannot be verified;",{exact:false}).waitFor();
+   await revive().focus();await page.keyboard.press("Enter");
+   assert.equal(writes.length,0);
+   await inspect().focus();await page.keyboard.press("Enter");
+   const legacyInspector=page.getByTestId("agent-teams-member-inspector");
+   await legacyInspector.waitFor();
+   const legacyRevive=legacyInspector.getByTestId("agent-teams-member-revive");
+   assert.equal(await legacyRevive.getAttribute("aria-disabled"),"true");
+   await legacyRevive.focus();await page.keyboard.press("Enter");
+   assert.equal(writes.length,0);
+   await page.keyboard.press("Escape");await legacyInspector.waitFor({state:"detached"});
+   incarnation="first";
+   await page.waitForFunction(()=>document.querySelector('[data-attention-kind="circuit_broken"] button[aria-disabled]')?.getAttribute("aria-disabled")==="false");
    await revive().focus();await page.keyboard.press("Enter");
    await issue.getByRole("alert").waitFor();
    assert.equal(await revive().getAttribute("aria-disabled"),"true");
@@ -151,10 +171,33 @@ try{
    await issue.getByText("Revive acknowledged;",{exact:false}).waitFor();
    assert.equal(await revive().getAttribute("aria-disabled"),"true");
    await revive().focus();await page.keyboard.press("Enter");
-   assert.deepEqual(writes,Array.from({length:2},()=>({method:"POST",path:"/api/teams/red/members",body:{action:"revive",names:["QA"],resetCircuit:true}})));
+   const firstBody={action:"revive",names:["QA"],resetCircuit:true,identity:{incarnationId:"first",leadSessionId:"leader-session"},
+     targets:[{name:"QA",memberId:"qa",expectedSessionId:null}]};
+   assert.deepEqual(writes,Array.from({length:2},()=>({method:"POST",path:"/api/teams/red/members",body:firstBody})));
+   // Hold a receipt for an old scope while the live lead identity changes.
+   // The new workbench must not display the old result, disable its action,
+   // or receive a stale action-completion focus/refresh callback.
+   incarnation="second";
+   await page.waitForFunction(()=>document.querySelector('[data-attention-kind="circuit_broken"] button[aria-disabled]')?.getAttribute("aria-disabled")==="false");
+   hold=true;
+   await revive().focus();await page.keyboard.press("Enter");
+   await page.waitForFunction(()=>document.querySelector('[data-attention-kind="circuit_broken"] button[aria-disabled]')?.getAttribute("aria-disabled")==="true");
+   leadSessionId="leader-replaced";
+   await page.waitForFunction(()=>document.querySelector('[data-attention-kind="circuit_broken"] button[aria-disabled]')?.getAttribute("aria-disabled")==="false");
+   await inspect().focus();
+   const mockResponse=page.waitForResponse(response=>response.url().endsWith("/api/teams/red/members")&&response.request().method()==="POST");
+   release();
+   await mockResponse;
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.equal(await issue.getByRole("alert").count(),0);
+   assert.equal(await issue.getByText("Revive acknowledged;",{exact:false}).count(),0);
+   assert.equal(await revive().getAttribute("aria-disabled"),"false");
+   assert.ok(await inspect().evaluate(el=>document.activeElement===el));
+   assert.deepEqual(writes,[...Array.from({length:2},()=>({method:"POST",path:"/api/teams/red/members",body:firstBody})),
+     {method:"POST",path:"/api/teams/red/members",body:{...firstBody,identity:{incarnationId:"second",leadSessionId:"leader-session"}}}]);
    assert.equal(await page.evaluate(()=>window.__abort),0);
    assert.deepEqual(errors,[]);
-   console.log(`PASS: revive recovery ${width}px ${colorScheme}: three locales, shared lock, explicit readback/recovery, exact return focus and read-only replay; two authorized fixture writes`);
-  }finally{await page.close()}
+   console.log(`PASS: revive recovery ${width}px ${colorScheme}: three locales, shared lock, explicit readback/recovery, exact return focus and read-only replay; three explicit scoped fixture writes, no stale receipt`);
+  }finally{release();await page.close()}
  }
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}

@@ -4,13 +4,35 @@ import { useEffect, useRef, useState } from "react";
 import type { TeamWorkbenchSnapshot, WorkbenchMember } from "@/lib/agent-teams-swimlane";
 
 export type ReviveReceipt = "pending" | "acknowledged" | "uncertain";
+export type ReviveIdentity = { incarnationId: string; leadSessionId: string };
+export type ReviveTarget = { name: string; memberId: string; expectedSessionId: string | null };
 export interface TeamReviveActions {
+  available: boolean;
   receiptFor(memberId: string): ReviveReceipt | undefined;
   busy: boolean;
   revive(expected: Pick<WorkbenchMember, "id" | "name" | "sessionId" | "status" | "circuitBroken">): Promise<ReviveReceipt | null>;
 }
 
 type ReceiptEntry = { memberName: string; receipt: ReviveReceipt };
+
+function verifiedIdentifier(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value
+    && value !== "unknown-session" && value !== "unknown";
+}
+
+/** A legacy team slug/placeholder lead is never an incarnation receipt. */
+export function reviveIdentityOf(snapshot: TeamWorkbenchSnapshot | null, teamName: string | null): ReviveIdentity | null {
+  if (!snapshot || !teamName || snapshot.team.id !== teamName) return null;
+  const { incarnationId, leadSessionId } = snapshot.team;
+  if (!verifiedIdentifier(incarnationId) || incarnationId === teamName || !verifiedIdentifier(leadSessionId)) return null;
+  return { incarnationId, leadSessionId };
+}
+
+export function reviveTargetOf(member: Pick<WorkbenchMember, "id" | "name" | "sessionId">): ReviveTarget | null {
+  if (!verifiedIdentifier(member.id) || !verifiedIdentifier(member.name) || member.name === "*" || member.name === "@idle"
+    || (member.sessionId !== null && !verifiedIdentifier(member.sessionId))) return null;
+  return { name: member.name, memberId: member.id, expectedSessionId: member.sessionId };
+}
 
 function recovering(member: WorkbenchMember): boolean {
   return Boolean(member.circuitBroken || ["parked", "aborted", "failed"].includes(member.status));
@@ -20,16 +42,22 @@ function recovering(member: WorkbenchMember): boolean {
  * clears a revive lock. Different error text, a poll, or replay isn't evidence
  * that a lost action receipt can safely be retried. */
 export function observedMemberRecovery(member: WorkbenchMember): boolean {
-  return !recovering(member) && Boolean(member.sessionId)
+  return !recovering(member) && verifiedIdentifier(member.sessionId)
     && (member.status === "running" || member.status === "idle" || member.status === "completed");
 }
 
-export function verifiedReviveReceipt(ok: boolean, payload: unknown, teamName: string, memberName: string): boolean {
+export function verifiedReviveReceipt(ok: boolean, payload: unknown, teamName: string, identity: ReviveIdentity, target: ReviveTarget): boolean {
   if (!ok || !payload || typeof payload !== "object") return false;
-  const data = payload as { ok?: unknown; team?: unknown; action?: unknown; results?: Array<{ name?: unknown; status?: unknown }> };
-  return data.ok === true && data.team === teamName && data.action === "revive"
-    && Array.isArray(data.results) && data.results.length === 1
-    && data.results[0]?.name === memberName && data.results[0]?.status === "revived";
+  const data = payload as { ok?: unknown; team?: unknown; action?: unknown; identity?: unknown; results?: unknown };
+  if (data.ok !== true || data.team !== teamName || data.action !== "revive"
+    || !data.identity || typeof data.identity !== "object"
+    || !Array.isArray(data.results) || data.results.length !== 1) return false;
+  const echoed = data.identity as Partial<ReviveIdentity>;
+  if (echoed.incarnationId !== identity.incarnationId || echoed.leadSessionId !== identity.leadSessionId) return false;
+  const result = data.results[0] as Partial<ReviveTarget> & { status?: unknown; sessionId?: unknown } | null;
+  return Boolean(result && result.name === target.name && result.memberId === target.memberId
+    && result.expectedSessionId === target.expectedSessionId && result.status === "revived"
+    && verifiedIdentifier(result.sessionId));
 }
 
 /**
@@ -43,11 +71,18 @@ export function useTeamReviveActions(
   snapshot: TeamWorkbenchSnapshot | null,
   teamName: string | null,
   isLive: boolean,
+  observedIdentity = reviveIdentityOf(snapshot, teamName),
 ): TeamReviveActions {
-  const scope = snapshot && teamName && snapshot.team.id === teamName
-    ? JSON.stringify([teamName, snapshot.team.incarnationId]) : null;
-  const context = useRef({ snapshot, teamName, scope, isLive });
-  context.current = { snapshot, teamName, scope, isLive };
+  const currentIdentity = reviveIdentityOf(snapshot, teamName);
+  // The caller's selection gate must agree with the currently rendered
+  // workbench. Never fall back to an unscoped revive when identity is absent.
+  const identity = currentIdentity && observedIdentity
+    && currentIdentity.incarnationId === observedIdentity.incarnationId
+    && currentIdentity.leadSessionId === observedIdentity.leadSessionId ? currentIdentity : null;
+  const scope = identity && teamName ? JSON.stringify([teamName, identity.incarnationId, identity.leadSessionId]) : null;
+  const available = Boolean(scope && isLive);
+  const context = useRef({ snapshot, teamName, scope, identity, isLive });
+  context.current = { snapshot, teamName, scope, identity, isLive };
   const ledger = useRef(new Map<string, Map<string, ReceiptEntry>>());
   const [version, setVersion] = useState(0);
   const touch = () => setVersion(current => current + 1);
@@ -77,7 +112,7 @@ export function useTeamReviveActions(
   const revive: TeamReviveActions["revive"] = async (expected) => {
     const memberId = expected.id;
     const live = context.current;
-    if (!live.isLive || !live.scope || !live.snapshot || !live.teamName || live.scope !== scope) return null;
+    if (!live.isLive || !live.scope || !live.identity || !live.snapshot || !live.teamName || live.scope !== scope) return null;
     const members = live.snapshot.members;
     const matches = members.filter(member => member.id === memberId);
     const member = matches.length === 1 ? matches[0] : null;
@@ -85,6 +120,8 @@ export function useTeamReviveActions(
       || !member.name || members.filter(item => item.name === member.name).length !== 1 || !recovering(member)
       || member.name !== expected.name || member.sessionId !== expected.sessionId || member.status !== expected.status
       || Boolean(member.circuitBroken) !== Boolean(expected.circuitBroken)) return null;
+    const target = reviveTargetOf(member);
+    if (!target) return null;
     const entries = ledger.current.get(live.scope) ?? new Map<string, ReceiptEntry>();
     if (entries.has(memberId) || [...entries.values()].some(entry => entry.receipt === "pending")) return null;
     ledger.current.set(live.scope, entries);
@@ -96,18 +133,26 @@ export function useTeamReviveActions(
         method: "POST",
         signal: AbortSignal.timeout(20_000),
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "revive", names: [member.name], resetCircuit: Boolean(member.circuitBroken) }),
+        body: JSON.stringify({
+          action: "revive",
+          names: [target.name],
+          resetCircuit: Boolean(member.circuitBroken),
+          identity: live.identity,
+          targets: [target],
+        }),
       });
       const payload: unknown = await response.json().catch(() => null);
-      if (verifiedReviveReceipt(response.ok, payload, live.teamName, member.name)) receipt = "acknowledged";
+      if (verifiedReviveReceipt(response.ok, payload, live.teamName, live.identity, target)) receipt = "acknowledged";
     } catch {
       // Failure may be after ensureLive triggered. Never infer a safe retry.
     } finally {
       entries.set(memberId, { memberName: member.name, receipt });
-      touch();
+      // A late response is evidence only for the exact operation scope.
+      // Keep its lock in the old ledger; don't refresh/focus the new team.
+      if (context.current.scope === live.scope && context.current.isLive) touch();
     }
-    return receipt;
+    return context.current.scope === live.scope && context.current.isLive ? receipt : null;
   };
 
-  return { receiptFor, busy, revive };
+  return { available, receiptFor, busy, revive };
 }

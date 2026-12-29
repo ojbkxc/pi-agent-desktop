@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { getLifecycle, hasLifecycle, readMergedMemberNames, resolveTeamHost } from "@/lib/team-engine";
+import { getLifecycle, hasLifecycle, peekLifecycle, readMergedMemberNames, resolveTeamHost } from "@/lib/team-engine";
 import {
   applyTeamMemberModelChanges,
   verifyTeamMemberOperationScope,
@@ -22,8 +22,10 @@ import {
   removeTeamMembersBatch,
   runGlobalQuotaGate,
   type MembersDeps,
+  type RemoveMemberTarget,
 } from "@/lib/agent-teams-members";
 import { dispatchViaBus } from "@/lib/agent-teams-assignments";
+import { parseScopedRevive, runScopedRevive } from "@/lib/agent-teams-scoped-revive";
 
 import { teamDirFor } from "@/lib/agent-teams-swimlane-store";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -170,6 +172,7 @@ interface PostMembersBody {
   names?: unknown;
   resetCircuit?: unknown;
   identity?: unknown;
+  targets?: unknown;
 }
 
 /** POST 的 deps 装配（真实宿主；members.ts 保持纯模块可测）。 */
@@ -326,6 +329,15 @@ export async function POST(
   }
 
   if (action === "revive") {
+    if (body.identity !== undefined || body.targets !== undefined) {
+      const parsed = parseScopedRevive(body);
+      if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 });
+      const result = await runScopedRevive({
+        teamDirName, teamDir, rawName: config.rawName, request: parsed.value,
+      });
+      return NextResponse.json(result, { status: result.ok ? 200 : 409, headers: { "Cache-Control": "no-store" } });
+    }
+    // Unscoped callers retain the legacy contract.
     const parsedNames = parseRemoveMemberNames(body.names);
     if (!parsedNames.ok) {
       return NextResponse.json({ error: parsedNames.error }, { status: 400 });
@@ -372,27 +384,53 @@ export async function POST(
     );
   }
 
-  // action === "remove"
+  // action === "remove": old clients use names, scoped callers bind exact
+  // reviewed member/session identities. A partial scope is never accepted.
   const parsedNames = parseRemoveMemberNames(body.names);
-  if (!parsedNames.ok) {
-    return NextResponse.json({ error: parsedNames.error }, { status: 400 });
-  }
+  if (!parsedNames.ok) return NextResponse.json({ error: parsedNames.error }, { status: 400 });
   const names = parsedNames.value;
-
+  let identity: TeamMemberModelIdentity | undefined;
   const deps = buildMembersDeps(teamDirName, teamDir, config.rawName, limits.perTeamLimit, config.leadSessionId);
-  // 逐成员失败隔离 + 小并发（旧实现遇第一个冲突就 break，后面的成员根本没被尝试）。
-  const { results, conflict: removeConflict } = await removeTeamMembersBatch(deps, names, {
-    concurrency: readTeamSpawnConcurrency(),
-  });
-  const ok = results.every((result) => result.status !== "failed");
-  return NextResponse.json(
-    {
-      team: teamDirName,
-      action,
-      ok,
-      results,
-      ...(removeConflict ? { error: removeConflict } : {}),
-    },
-    { status: removeConflict ? 409 : 200, headers: { "Cache-Control": "no-store" } },
-  );
+  if (body.identity !== undefined || body.targets !== undefined) {
+    const raw=body.identity as Partial<TeamMemberModelIdentity>|null;
+    if(!raw||typeof raw!=="object"||Array.isArray(raw)||typeof raw.incarnationId!=="string"||!raw.incarnationId.trim()||
+      typeof raw.leadSessionId!=="string"||!raw.leadSessionId.trim()||!Array.isArray(body.targets)||body.targets.length!==names.length)
+      return NextResponse.json({error:"identity 与 targets 必须完整匹配 names"}, {status:400});
+    identity={incarnationId:raw.incarnationId,leadSessionId:raw.leadSessionId};
+    const targets=new Map<string,RemoveMemberTarget>(), ids=new Set<string>();
+    for(const item of body.targets){
+      const t=item as Partial<RemoveMemberTarget>|null;
+      if(!t||typeof t!=="object"||typeof t.name!=="string"||!names.includes(t.name)||targets.has(t.name)||
+        typeof t.memberId!=="string"||!t.memberId.trim()||ids.has(t.memberId)||
+        !(t.expectedSessionId===null||(typeof t.expectedSessionId==="string"&&t.expectedSessionId.trim())))
+        return NextResponse.json({error:"targets 必须包含唯一 name、memberId 与 expectedSessionId"}, {status:400});
+      ids.add(t.memberId);targets.set(t.name,{name:t.name,memberId:t.memberId,expectedSessionId:t.expectedSessionId});
+    }
+    let planId:string;
+    try { planId=await verifyTeamMemberOperationScope(teamDirName,identity,undefined,undefined,undefined,config.rawName); }
+    catch { return NextResponse.json({team:teamDirName,action,identity,ok:false,results:[],code:"team_scope_changed",error:new AddMemberScopeConflict().message},{status:409}); }
+    const scopedIdentity=identity;
+    const instance=peekLifecycle(config.rawName);
+    deps.removeTargets=targets;
+    deps.isRemoveScopeCurrent=()=>peekLifecycle(config.rawName)===instance;
+    deps.assertRemoveScope=async lockedConfig=>{
+      try {
+        if(!deps.isRemoveScopeCurrent?.())throw new Error("registry changed");
+        await verifyTeamMemberOperationScope(teamDirName,scopedIdentity,planId,lockedConfig,undefined,config.rawName);
+        if(!deps.isRemoveScopeCurrent?.())throw new Error("registry changed");
+      } catch {throw new AddMemberScopeConflict();}
+    };
+    deps.hasLifecycleInstance=()=>Boolean(instance);
+    deps.lifecycle=()=>{
+      if(!instance||!deps.isRemoveScopeCurrent?.())throw new AddMemberScopeConflict();
+      return {get:name=>instance.get(name),adopt:(name,info)=>instance.adopt(name,info),
+        release:(name,options)=>instance.release(name,options),ensureLive:name=>instance.ensureLive(name)};
+    };
+  }
+  const { results, conflict: removeConflict } = await removeTeamMembersBatch(deps, names, {concurrency: readTeamSpawnConcurrency()});
+  const scopeChanged=results.some(result=>result.code==="team_scope_changed");
+  const ok=results.length===names.length&&results.every(result=>result.status==="removed");
+  return NextResponse.json({team:teamDirName,action,ok,results,...(identity?{identity}:{}),
+    ...(scopeChanged?{code:"team_scope_changed"}:{}),...(removeConflict?{error:removeConflict}:{})},
+    {status:removeConflict||scopeChanged||(identity&&!ok)?409:200,headers:{"Cache-Control":"no-store"}});
 }

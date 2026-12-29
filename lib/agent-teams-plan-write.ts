@@ -264,13 +264,14 @@ function readPlanSync(dir: string, teamName: string): Record<string, unknown> | 
 }
 
 /** 原子写：临时文件 + rename（Windows 瞬时错误有界退避），失败清临时。 */
-async function writePlanWithRetry(dir: string, plan: Record<string, unknown>): Promise<void> {
+async function writePlanWithRetry(dir: string, plan: Record<string, unknown>, beforeCommit?: () => Promise<void>): Promise<void> {
   const target = join(dir, "plan.json");
   const temp = join(dir, `plan.json.${randomUUID()}.tmp`);
   try {
     await writeFile(temp, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
     for (let attempt = 0; ; attempt += 1) {
       try {
+        await beforeCommit?.();
         await rename(temp, target);
         return;
       } catch (error) {
@@ -311,16 +312,60 @@ export async function readRawPlan(teamName: string): Promise<Record<string, unkn
  * - **同步摘 `approvedSnapshot.members`**：漏了它，launch 认领时会把已删成员又派出去。
  * - 名字不在计划里（或没有 plan.json）算成功：这个函数的目标是「这个名字不该再占名额」。
  */
+/** Capture exact plan lineage and both member identities before stopping a
+ * worker. A same-name row with a new ID or a newly-created plan is not the
+ * row the original removal authorized. Missing plans are explicit evidence. */
+export interface PlanPruneEvidence {
+  fingerprint: string;
+  memberId: string | null;
+  approvedMemberId: string | null;
+}
+export function capturePlanPruneEvidence(teamName: string, name: string, dir: string): PlanPruneEvidence {
+  const plan = readPlanSync(dir, teamName);
+  if (!plan) return { fingerprint: "absent", memberId: null, approvedMemberId: null };
+  const matching = (list: unknown, required: boolean): Record<string, unknown> | null => {
+    if (!Array.isArray(list)) {
+      if (!required && list === undefined) return null;
+      throw planChangedError();
+    }
+    const ids=new Set<string>(), names=new Set<string>();
+    for(const row of list){
+      if(!row||typeof row!=="object"||Array.isArray(row)||typeof row.id!=="string"||!row.id||typeof row.name!=="string"||!row.name||ids.has(row.id)||names.has(row.name))throw planChangedError();
+      ids.add(row.id);names.add(row.name);
+    }
+    const rows = list.filter(row => row.name === name) as Record<string,unknown>[];
+    return rows[0] ?? null;
+  };
+  const member = matching(plan.members, true);
+  const snapshot = plan.approvedSnapshot;
+  if (snapshot !== undefined && snapshot !== null && (typeof snapshot !== "object" || Array.isArray(snapshot))) throw planChangedError();
+  const approved = matching((snapshot as Record<string,unknown> | null | undefined)?.members, false);
+  if (approved && (!member || approved.id !== member.id)) throw planChangedError();
+  return {
+    fingerprint: JSON.stringify([plan.planId ?? null, plan.incarnationId ?? null, plan.sessionId ?? null, member, approved]),
+    memberId: member ? member.id as string : null,
+    approvedMemberId: approved ? approved.id as string : null,
+  };
+}
+
 export async function prunePlanRosterMember(
   teamName: string,
   name: string,
   teamDir: string = teamDirFor(teamName),
+  expected?: PlanPruneEvidence,
+  assertCurrent?: () => Promise<void>,
 ): Promise<{ ok: boolean; error?: string; removed: boolean }> {
   const dir = teamDir;
   const target = join(dir, "plan.json");
   // 目录/计划文件都不存在 ⇒ 没有条目可摘，算成功：调用方要的是「这个名字不再占名额」，
   // 而不是「必须删掉一行」。也让 remove 在「团队从未提交计划」时照常工作。
-  if (!existsSync(target)) return { ok: true, removed: false };
+  let evidence: PlanPruneEvidence;
+  try {
+    evidence = expected ?? capturePlanPruneEvidence(teamName, name, dir);
+    await assertCurrent?.();
+    if (capturePlanPruneEvidence(teamName, name, dir).fingerprint !== evidence.fingerprint) throw planChangedError();
+  } catch (error) { return { ok: false, removed: false, error: error instanceof Error ? error.message : String(error) }; }
+  if (!existsSync(target)) return evidence.fingerprint === "absent" ? { ok: true, removed: false } : { ok: false, removed: false, error: "plan changed; refresh before continuing" };
   let release: () => Promise<void>;
   try {
     release = await lockfile.lock(target, {
@@ -342,19 +387,24 @@ export async function prunePlanRosterMember(
     } catch (error) {
       return { ok: false, removed: false, error: error instanceof Error ? error.message : String(error) };
     }
+    const verify = async () => {
+      await assertCurrent?.();
+      if (capturePlanPruneEvidence(teamName, name, dir).fingerprint !== evidence.fingerprint) throw planChangedError();
+    };
+    await verify();
     if (!plan) return { ok: true, removed: false };
 
-    const drop = (list: unknown): { next: unknown[]; changed: boolean } => {
+    const drop = (list: unknown, id: string | null): { next: unknown[]; changed: boolean } => {
       if (!Array.isArray(list)) return { next: [], changed: false };
-      const kept = list.filter((item) => !(item && typeof item === "object" && (item as { name?: unknown }).name === name));
+      const kept = list.filter((item) => !(id && item && typeof item === "object" && (item as { name?: unknown; id?: unknown }).name === name && (item as {id?:unknown}).id === id));
       return { next: kept, changed: kept.length !== list.length };
     };
 
-    const members = drop(plan.members);
+    const members = drop(plan.members, evidence.memberId);
     const snapshot = plan.approvedSnapshot && typeof plan.approvedSnapshot === "object"
       ? plan.approvedSnapshot as Record<string, unknown>
       : null;
-    const snapshotMembers = drop(snapshot?.members);
+    const snapshotMembers = drop(snapshot?.members, evidence.approvedMemberId);
     if (!members.changed && !snapshotMembers.changed) return { ok: true, removed: false };
 
     const next: Record<string, unknown> = { ...plan };
@@ -365,7 +415,7 @@ export async function prunePlanRosterMember(
     // bump revision：任何写入都要让界面/轮询知道计划变了（与 applyEdits 同一口径）。
     next.revision = typeof plan.revision === "number" ? plan.revision + 1 : 1;
     next.updatedAt = Date.now();
-    await writePlanWithRetry(dir, next);
+    await writePlanWithRetry(dir, next, verify);
     return { ok: true, removed: true };
   } catch (error) {
     return { ok: false, removed: false, error: error instanceof Error ? error.message : String(error) };

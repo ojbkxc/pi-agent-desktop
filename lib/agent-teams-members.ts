@@ -29,7 +29,10 @@ import {
   withTeamConfigLock,
 } from "./agent-teams-swimlane-store";
 import { readPlanRosterMembers, RosterEvidenceError } from "./agent-teams-roster";
-import { prunePlanRosterMember } from "./agent-teams-plan-write";
+import { capturePlanPruneEvidence, prunePlanRosterMember } from "./agent-teams-plan-write";
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { readLifecycleSnapshot } from "./agent-teams-team-actions";
 import { syncPiTeamQuotaEnv } from "./pi-team-quota-env";
 
 /** 409 语义（上限/冲突/在跑）。 */
@@ -71,9 +74,14 @@ export interface AddMemberResult {
   reason?: string;
 }
 
+export interface RemoveMemberTarget { name: string; memberId: string; expectedSessionId: string | null }
 export interface RemoveMemberResult {
   name: string;
-  status: "removed" | "failed";
+  memberId?: string;
+  expectedSessionId?: string | null;
+  status: "removed" | "failed" | "uncertain";
+  code?: "team_scope_changed";
+  partial?: { sessionStopped: boolean; configRemoved: boolean; planRemoved: boolean };
   sessionId?: string;
   warning?: string;
   reason?: string;
@@ -159,15 +167,18 @@ export function parseRemoveMemberNames(raw: unknown): BatchParse<string[]> {
 }
 
 export interface LifecyclePort {
-  get(name: string): Promise<{ status?: string; sessionId?: string; sessionFile?: string; generation?: number } | undefined>;
+  get(name: string): Promise<{ status?: string; sessionId?: string; sessionFile?: string; generation?: number; executionId?: string } | undefined>;
   adopt(name: string, info: { sessionId?: string; sessionFile?: string }): Promise<unknown>;
-  release(name: string, options: { tombstone: boolean }): Promise<{ status?: string; generation?: number; sessionId?: string }>;
+  release(name: string, options: { tombstone: boolean; strictStop?: boolean; expected?: {generation:number;sessionId?:string;executionId?:string}; stillCurrent?:()=>boolean }): Promise<{ name?:string; status?: string; generation?: number; sessionId?: string; stopError?:string }>;
   ensureLive(name: string): Promise<{ sessionId?: string; sessionFile?: string }>;
 }
 
 export interface MembersDeps {
   teamDir: string;
   rawTeamName: string;
+  removeTargets?: ReadonlyMap<string,RemoveMemberTarget>;
+  assertRemoveScope?(lockedConfig?: Record<string,unknown>): Promise<void>;
+  isRemoveScopeCurrent?(): boolean;
   assertAddScope?(lockedConfig?: Record<string, unknown>, target?: { name: string; agentId: string }): Promise<void>;
   /** per-team 上限（route 从 readTeamQuotaLimits 装配；临界区内复核用）。 */
   quotaPerTeamLimit: number;
@@ -699,6 +710,7 @@ export async function removeTeamMembersBatch(
 ): Promise<RemoveMembersBatchResult> {
   const results = new Array<RemoveMemberResult | undefined>(names.length);
   let conflict: string | null = null;
+  let scopeStopped = false;
   const cursor = { value: 0 };
   const workerCount = Math.min(Math.max(1, options.concurrency ?? 4), names.length);
   await Promise.all(Array.from({ length: workerCount }, async () => {
@@ -707,12 +719,20 @@ export async function removeTeamMembersBatch(
       if (index >= names.length) return;
       cursor.value += 1;
       const name = names[index]!;
+      const target=deps.removeTargets?.get(name);
+      if(scopeStopped){
+        results[index]={name,status:"failed",code:"team_scope_changed",reason:"团队身份变化，未开始移除",...(target?{memberId:target.memberId,expectedSessionId:target.expectedSessionId,partial:{sessionStopped:false,configRemoved:false,planRemoved:false}}:{})};
+        continue;
+      }
       try {
         results[index] = await removeTeamMember(deps, name);
+        if(results[index]?.code==="team_scope_changed"){scopeStopped=true;conflict??=results[index]?.reason??"团队身份变化";}
+        else if(results[index]?.status==="uncertain")conflict??=results[index]?.reason??"移除结果待确认";
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         if (error instanceof MemberConflictError && conflict === null) conflict = reason;
-        results[index] = { name, status: "failed", reason };
+        if(error instanceof AddMemberScopeConflict){scopeStopped=true;conflict??=reason;}
+        results[index] = { name, status: "failed", reason, ...(target ? {memberId:target.memberId,expectedSessionId:target.expectedSessionId} : {}), ...(error instanceof AddMemberScopeConflict ? {code:"team_scope_changed" as const} : {}) };
       }
     }
   }));
@@ -723,125 +743,130 @@ export async function removeTeamMembersBatch(
 }
 
 async function removeTeamMemberCore(deps: MembersDeps, name: string): Promise<RemoveMemberResult> {
-  // 预读：定位名册条目 + lifecycle 状态（config 锁临界区；只读）。
-  const roster = await withTeamConfigLock<{ entry: Record<string, unknown> | null }>(
-    deps.teamDir,
-    (config) => {
-      const members = config.members;
-      if (!Array.isArray(members)) throw new MemberConflictError("config.json 的 members 不是数组");
-      const entry = members.find((item) => isMemberObject(item) && memberName(item) === name);
-      return { value: { entry: entry ?? null }, next: null };
-    },
-    "config.json 在移除成员时不可读",
-  );
-  if (!roster.entry) throw new MemberNotFoundError(`成员「${name}」不在团队名册中`);
-  const originalJson = deps.snapshotEntry(roster.entry);
-
-  const entry = await deps.lifecycle().get(name);
-  if (entry?.status === "running") {
-    throw new MemberConflictError(`成员「${name}」正在执行任务（running），不能直接移除。请先停止该成员或等它完成。`);
-  }
-
-  let sessionId = entry?.sessionId ?? (typeof roster.entry.sessionId === "string" ? roster.entry.sessionId : undefined);
-  if (deps.hasLifecycleInstance()) {
-    const released = await deps.lifecycle().release(name, { tombstone: false });
-    // 回执校验：release 吞 stop 异常，「parked + generation 前进」只证明记了账。
-    const advanced = typeof entry?.generation !== "number"
-      || typeof released.generation !== "number"
-      || released.generation > entry.generation;
-    if (released.status !== "parked" || !advanced) {
-      return {
-        name,
-        status: "failed",
-        sessionId: released.sessionId ?? sessionId,
-        reason: `停止回执异常（status=${released.status}${advanced ? "" : "，代数未前进"}），名册未移除`,
-      };
-    }
-    sessionId = released.sessionId ?? sessionId;
-  }
-
-  // 真探：任一已知 sessionId 仍在跑 ⇒ 拒绝（release 吞异常，「parked」≠已停）。
-  const knownSessionIds = [sessionId, typeof roster.entry.sessionId === "string" ? roster.entry.sessionId : undefined]
-    .filter((value): value is string => typeof value === "string" && value.length > 0);
-  for (const candidate of knownSessionIds) {
-    let running: boolean;
-    try {
-      running = await deps.probeRunning(candidate);
-    } catch (error) {
-      return {
-        name,
-        status: "failed",
-        sessionId: candidate,
-        reason: `无法确认会话是否已停（探测出错）：${error instanceof Error ? error.message : String(error)}；名册未移除`,
-      };
-    }
-    if (running) {
-      return {
-        name,
-        status: "failed",
-        sessionId: candidate,
-        reason: `release 回执已置 parked，但会话仍在运行（sessionId=${candidate}）；名册未移除`,
-      };
-    }
-  }
-
-  // release + probe 全成功 ⇒ 临界区移名册；移出时重读发现原值被并发改写 ⇒ 冲突不移除。
-  try {
-    await withTeamConfigLock(
-      deps.teamDir,
-      (config) => {
-        const members = config.members;
-        if (!Array.isArray(members)) throw new MemberConflictError("config.json 的 members 不是数组");
-        const index = members.findIndex((item) => isMemberObject(item) && memberName(item) === name);
-        if (index < 0) {
-          throw new MemberConflictError(`成员「${name}」的名册条目已被并发移除，无需重复移除`);
-        }
-        if (deps.snapshotEntry(members[index]) !== originalJson) {
-          throw new MemberConflictError(
-            `成员「${name}」的名册条目在停止期间被并发修改，为不覆盖他人改动本次不移除；请刷新后重试。`,
-          );
-        }
-        members.splice(index, 1);
-        return { value: undefined, next: config };
-      },
-      "config.json 在移除成员时不可读",
-    );
-  } catch (error) {
-    // 停止已成功、名册移除失败：如实报，不伪造会话仍在跑。
-    return {
-      name,
-      status: "failed",
-      sessionId,
-      reason: `成员已停止，但名册移除失败：${error instanceof Error ? error.message : String(error)}；请重试移除`,
-    };
-  }
-
-  // 名册已经移掉，但**配额口径是 config ∪ plan**：不同步摘 plan 条目，全局数字一点不降，
-  // 对 launch 派发出来的成员更是永远删不掉（它们只在 plan 里）。失败如实报告，
-  // 不谎报「已移除」——用户要靠这个数字腾名额（团队计数审计 P0-1）。
-  try {
-    const pruned = await prunePlanRosterMember(deps.rawTeamName, name, deps.teamDir);
-    if (!pruned.ok) {
-      return {
-        name,
-        status: "failed",
-        sessionId,
-        reason: `成员已从 config 名册移除，但 plan.json 仍有同名条目（${pruned.error ?? "未知错误"}）：全局配额不会下降，请重试。`,
-      };
-    }
-  } catch (error) {
-    return {
-      name,
-      status: "failed",
-      sessionId,
-      reason: `成员已从 config 名册移除，但清理 plan.json 失败：${error instanceof Error ? error.message : String(error)}；全局配额不会下降，请重试。`,
-    };
-  }
-
-  return {
-    name,
-    status: "removed",
-    sessionId,
-    warning: `成员「${name}」名下未结束的工单派活将无人认领；如需保留请在移除前先改派。`,
+  const target = deps.removeTargets?.get(name);
+  const scoped = deps.removeTargets !== undefined;
+  if (scoped && !target) throw new AddMemberScopeConflict();
+  const id = () => {
+    const info = lstatSync(deps.teamDir);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new AddMemberScopeConflict();
+    return JSON.stringify([info.dev,info.ino,info.birthtimeMs]);
   };
+  const fingerprint = (config: Record<string,unknown>) => JSON.stringify([config.name,config.createdAt,config.leadSessionId]);
+  const readConfig = () => JSON.parse(readFileSync(join(deps.teamDir,"config.json"),"utf8")) as Record<string,unknown>;
+  const dirId=id();
+  const configFingerprint=fingerprint(readConfig());
+  const planEvidence=capturePlanPruneEvidence(deps.rawTeamName,name,deps.teamDir);
+  if (scoped && planEvidence.approvedMemberId && planEvidence.approvedMemberId !== planEvidence.memberId) throw new AddMemberScopeConflict();
+  let originalJson: string | null = null;
+  let configEntry: Record<string,unknown> | null = null;
+  let sessionStopped=false, configRemoved=false, planRemoved=false, attempted=false;
+  let sessionId: string | undefined;
+  const receipt = () => target ? {memberId:target.memberId,expectedSessionId:target.expectedSessionId} : {};
+  const matching = (config: Record<string,unknown>) => {
+    if (!Array.isArray(config.members)) throw new MemberConflictError("config.json 的 members 不是数组");
+    const same=config.members.filter(item=>isMemberObject(item)&&memberName(item)===name) as Record<string,unknown>[];
+    if (same.length>1) throw new AddMemberScopeConflict();
+    return same[0]??null;
+  };
+  const verifyPhysical = (config?: Record<string,unknown>, verifyPlan=true) => {
+    const now=config??readConfig();
+    if (id()!==dirId || fingerprint(now)!==configFingerprint || (deps.isRemoveScopeCurrent && !deps.isRemoveScopeCurrent())) throw new AddMemberScopeConflict();
+    if (verifyPlan && capturePlanPruneEvidence(deps.rawTeamName,name,deps.teamDir).fingerprint!==planEvidence.fingerprint) throw new AddMemberScopeConflict();
+    const current=matching(now);
+    if (configRemoved || !configEntry) {
+      if (current) throw new AddMemberScopeConflict();
+    } else if (!current || deps.snapshotEntry(current)!==originalJson) {
+      throw new MemberConflictError(`成员「${name}」的名册条目被并发修改，本次不移除；请刷新核对。`);
+    }
+  };
+  const verify = async (config?: Record<string,unknown>, verifyPlan=true) => {
+    await deps.assertRemoveScope?.(config);
+    verifyPhysical(config,verifyPlan);
+  };
+  const sameScope = () => {try{verifyPhysical();return true;}catch{return false;}};
+  const fail = (reason:string, stale=false): RemoveMemberResult => ({
+    name,...receipt(),status:scoped && (attempted || configRemoved || planRemoved) ? "uncertain" : "failed",
+    ...(stale?{code:"team_scope_changed" as const}:{}),...(sessionId?{sessionId}:{}),reason,
+    ...(scoped?{partial:{sessionStopped,configRemoved,planRemoved}}:{}),
+  });
+
+  // Admission is read-only and guarded under the config lock.
+  const admitted = await withTeamConfigLock<Record<string,unknown>|null>(deps.teamDir,async config=>{
+    await deps.assertRemoveScope?.(config);
+    if(id()!==dirId || fingerprint(config)!==configFingerprint)throw new AddMemberScopeConflict();
+    const found=matching(config);
+    const leadNames=deps.leadNamesOf((config.members as unknown[]).filter(isMemberObject));
+    if(leadNames.has(name) || name==="team-lead" || (found && config.leadAgentId===found.agentId))throw new MemberConflictError("不能移除团队负责人");
+    if(!found && !planEvidence.memberId)throw new MemberNotFoundError(`成员「${name}」不在团队名册中`);
+    const actualId=found?.agentId??planEvidence.memberId;
+    if(target && actualId!==target.memberId)throw new AddMemberScopeConflict();
+    return {value:found,next:null};
+  },"config.json 在移除成员时不可读");
+  configEntry=admitted;originalJson=admitted?deps.snapshotEntry(admitted):null;
+  await verify();
+  const hasInstance=deps.hasLifecycleInstance();
+  const lifecycle=hasInstance?deps.lifecycle():null;
+  const entry=lifecycle?await lifecycle.get(name):(await readLifecycleSnapshot(name,()=>deps.teamDir,{strict:true}))[name];
+  await verify();
+  if(entry?.status==="running")throw new MemberConflictError(`成员「${name}」正在执行任务（running），不能直接移除。请先停止该成员或等它完成。`);
+  const configSession=typeof admitted?.sessionId==="string" ? admitted.sessionId : undefined;
+  sessionId=entry?.sessionId??configSession;
+  if(scoped && (target!.expectedSessionId!==(sessionId??null) || (configSession&&entry?.sessionId&&configSession!==entry.sessionId)))throw new AddMemberScopeConflict();
+  if(scoped && (!hasInstance || !entry) && sessionId) return fail("无法确认当前成员宿主，未移除。");
+  // A plan ID is a different namespace than a config agent ID. Capture both;
+  // if a launch mapping explicitly disagrees with the current session, refuse.
+  if(scoped && configEntry && planEvidence.memberId && planEvidence.memberId!==target!.memberId) {
+    const raw=JSON.parse(readFileSync(join(deps.teamDir,"plan.json"),"utf8")) as {launch?:{memberIds?:Record<string,string>}};
+    const mapped=raw.launch?.memberIds?.[name];
+    if(!sessionId || mapped!==sessionId)throw new AddMemberScopeConflict();
+  }
+  try {
+    if(lifecycle && (!scoped || entry || sessionId)){
+      await verify();
+      attempted=true;
+      const released=await lifecycle.release(name,{tombstone:false,...(scoped?{strictStop:true,expected:{generation:entry?.generation??0,sessionId:entry?.sessionId,...(entry && "executionId" in entry && typeof entry.executionId==="string"?{executionId:entry.executionId}: {})},stillCurrent:sameScope}:{stillCurrent:sameScope})});
+      await verify();
+      const advanced=typeof entry?.generation!=="number" ? (!scoped || typeof released.generation==="number") : typeof released.generation==="number"&&released.generation>entry.generation;
+      if(released.status!=="parked"||!advanced||released.stopError||
+        (released.name!==undefined&&released.name!==name)||
+        (sessionId&&released.sessionId!==undefined&&released.sessionId!==sessionId)) return fail("停止回执异常，名册未移除");
+      if(scoped && (released.name!==name || (released.sessionId??null)!==(sessionId??null)))return fail("停止回执身份不一致，名册未移除",true);
+      sessionId=released.sessionId??sessionId;
+      if(scoped){
+        const persisted=await lifecycle.get(name);
+        if(!persisted||persisted.status!=="parked"||persisted.generation!==released.generation||persisted.sessionId!==released.sessionId)return fail("成员已变化，停止结果待确认。",true);
+      }
+    }
+    for(const candidate of new Set([sessionId,configSession].filter((v):v is string=>typeof v==="string"&&v.length>0))){
+      await verify();
+      let running:boolean;
+      try{running=await deps.probeRunning(candidate);}catch(error){return fail(`无法确认会话是否已停（探测出错）：${error instanceof Error?error.message:String(error)}；名册未移除`);}
+      await verify();
+      if(running)return fail(`release 回执已置 parked，但会话仍在运行（sessionId=${candidate}）；名册未移除`);
+    }
+    sessionStopped=true;
+    if(configEntry){
+      await withTeamConfigLock(deps.teamDir,async config=>{
+        await verify(config);
+        const members=config.members as unknown[];
+        const index=members.findIndex(item=>isMemberObject(item)&&memberName(item)===name);
+        if(index<0||deps.snapshotEntry(members[index])!==originalJson)throw new AddMemberScopeConflict();
+        members.splice(index,1);
+        return {value:undefined,next:config};
+      },"config.json 在移除成员时不可读");
+      configRemoved=true;
+    }
+    // Do not reconstruct an old config row or remove by name from a new plan.
+    // On partial failure the caller must inspect current roster and plan.
+    const pruned=await prunePlanRosterMember(deps.rawTeamName,name,deps.teamDir,planEvidence,()=>verify(undefined,false));
+    if(!pruned.ok)return fail(`名册或会话已处理，但计划清理未确认：${pruned.error??"未知错误"}`,true);
+    planRemoved=pruned.removed;
+    await verify(undefined,false);
+    if(capturePlanPruneEvidence(deps.rawTeamName,name,deps.teamDir).memberId!==null ||
+      capturePlanPruneEvidence(deps.rawTeamName,name,deps.teamDir).approvedMemberId!==null)return fail("计划出现新的同名成员，旧操作结果待核对",true);
+    return {name,...receipt(),status:"removed",sessionId,warning:`成员「${name}」名下未结束的工单派活将无人认领；如需保留请先改派。`,...(scoped?{partial:{sessionStopped,configRemoved,planRemoved}}:{})};
+  }catch(error){
+    const reason=error instanceof Error?error.message:String(error);
+    return fail(reason,error instanceof AddMemberScopeConflict || error instanceof MemberConflictError || (error instanceof Error && error.name==="MemberReleaseScopeChanged"));
+  }
 }

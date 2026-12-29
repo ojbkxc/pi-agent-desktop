@@ -1,0 +1,103 @@
+{
+  "request": {
+    "schemaVersion": 1,
+    "requestId": "command-q",
+    "kind": "command_rehearsal",
+    "commands": [
+      {
+        "schemaVersion": 1,
+        "teamId": "native-command-team",
+        "incarnationId": "native-command-incarnation",
+        "expectedRevision": 0,
+        "commandId": "native-command-0",
+        "command": {
+          "type": "register_task",
+          "taskId": "native-command-task"
+        }
+      },
+      {
+        "schemaVersion": 1,
+        "teamId": "native-command-team",
+        "incarnationId": "native-command-incarnation",
+        "expectedRevision": 1,
+        "commandId": "native-command-1",
+        "command": {
+          "type": "admit_attempt",
+          "identity": {
+            "taskId": "native-command-task",
+            "assignmentId": "native-command-assignment",
+            "attemptId": "native-command-attempt",
+            "workerId": "native-command-worker"
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "result": {
+      "status": "reply",
+      "frame": {
+        "schemaVersion": 1,
+        "requestId": "command-q",
+        "status": "ok",
+        "initialReceipts": [
+          {
+            "commandId": "native-command-0",
+            "status": "applied",
+            "revision": 1
+          },
+          {
+            "commandId": "native-command-1",
+            "status": "unknown"
+          }
+        ],
+        "reopenedReceipts": [
+          {
+            "commandId": "native-command-0",
+            "status": "duplicate",
+            "revision": 1
+          },
+          {
+            "commandId": "native-command-1",
+            "status": "duplicate",
+            "revision": 2
+          }
+        ],
+        "staleRevisionRejected": true,
+        "conflictingCommandRejected": true,
+        "projection": {
+          "schemaVersion": 1,
+          "teamId": "native-command-team",
+          "incarnationId": "native-command-incarnation",
+          "revision": 2,
+          "workers": [
+            {
+              "workerId": "native-command-worker",
+              "taskId": "native-command-task",
+              "assignmentId": "native-command-assignment",
+              "attemptId": "native-command-attempt",
+              "delivery": "pending",
+              "host": "unknown",
+              "activity": "unknown",
+              "resultId": null,
+              "acceptance": "unknown",
+              "reviewerId": null
+            }
+          ]
+        }
+      }
+    },
+    "path": {
+      "status": "rejected",
+      "code": "invalid_frame"
+    },
+    "scope": {
+      "status": "rejected",
+      "code": "scope_mismatch"
+    },
+    "oversize": {
+      "status": "rejected",
+      "code": "frame_too_large"
+    }
+  }
+}

@@ -199,7 +199,6 @@ export function AgentTeamsView({
   // replay, an obsolete selection, or a snapshot whose refresh has failed.
   const canControlTeam = Boolean(selected && snapshot?.team.id === selected
     && !timeline.isReplaying && timeline.isLive && !failed && !loading);
-  const reviveActions = useTeamReviveActions(snapshot, selected, canControlTeam);
 
   // Receipts from a prior team/replay cannot reset the active timeline.
   const teamIdentity = snapshot ? JSON.stringify([selected, snapshot.team.id, snapshot.team.incarnationId]) : null;
@@ -213,6 +212,7 @@ export function AgentTeamsView({
     ? { incarnationId: snapshot.team.incarnationId, leadSessionId: snapshot.team.leadSessionId } : null;
   const modelIdentityKey = memberModelIdentity ? JSON.stringify([teamIdentity, memberModelIdentity.leadSessionId]) : null;
   const canChangeMemberModels = canControlTeam && selectionCurrent && memberModelIdentity !== null;
+  const reviveActions = useTeamReviveActions(snapshot, selected, canControlTeam && selectionCurrent, memberModelIdentity);
   const selectedMemberId = selectionCurrent ? storedMemberId : null;
   const selectedTicketId = selectionCurrent ? storedTicketId : null;
   const commOpen = selectionCurrent && storedCommOpen;

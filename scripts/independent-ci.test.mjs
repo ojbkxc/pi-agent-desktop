@@ -138,3 +138,13 @@ test("attribution artifact readback is a separate read-only job with pinned down
   assert.equal(download.with.name, "independent-attribution-candidate");
   assert.deepEqual(commandList(job), ["node scripts/independent-attribution-verify.mjs"]);
 });
+
+
+test("runtime input gate uses public locked packages and publishes only inventory, not runtime files", () => {
+  const { config } = workflow("independent-checks");
+  const job = config.jobs["runtime-input-evidence"];
+  assert.deepEqual(commandList(job), ["npm ci --ignore-scripts", "node scripts/independent-runtime-stage.mjs"]);
+  const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@")).with;
+  assert.equal(artifact.name, "independent-runtime-input-evidence");
+  assert.match(artifact.path, /independent-runtime-inputs\.json$/);
+});

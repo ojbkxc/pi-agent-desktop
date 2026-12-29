@@ -49,6 +49,26 @@ function validCompletionReceipt(value: unknown, executionId: unknown, generation
     (receipt.errorSha256 === undefined || (typeof receipt.errorSha256 === "string" && HASH.test(receipt.errorSha256)));
 }
 
+export interface ScopedReviveIntent {
+  id: string;
+  sessionId: string;
+  admittedGeneration: number;
+}
+
+export class ScopedReviveError extends Error {
+  constructor(readonly code: "team_scope_changed" | "revive_outcome_uncertain" | "revive_unavailable", message: string) {
+    super(message);
+    this.name = "ScopedReviveError";
+  }
+}
+
+export interface ScopedReviveGuard {
+  expectedSessionId: string;
+  expectedGeneration: number;
+  expectedStatus: MemberLifecycleStatus;
+  assertCurrent(entry: MemberLifecycleEntry): Promise<void>;
+}
+
 export interface MemberLifecycleEntry {
   name: string;
   sessionId?: string;
@@ -64,8 +84,14 @@ export interface MemberLifecycleEntry {
   executionId?: string;
   completionReceipt?: MemberCompletionReceipt;
   completionEvidenceInvalid?: true;
+  /** Pending effect admission survives a reconnect; no scoped automatic replay. */
+  scopedReviveIntent?: ScopedReviveIntent;
+  scopedReviveIntentInvalid?: true;
 }
 
+export class MemberReleaseScopeChanged extends Error {
+  constructor() { super("成员会话或代际已变化，停止结果待确认。"); this.name = "MemberReleaseScopeChanged"; }
+}
 export interface ReleaseResult extends MemberLifecycleEntry {
   /** 非空表示 host.stop 发生了非预期失败（已记入 lastError，调用方不得误判为真停）。 */
   stopError?: string;
@@ -82,11 +108,14 @@ function lifecyclePath(teamName: string): string {
   return join(getTeamDir(teamName), "lifecycle.json");
 }
 
-async function writeAtomic(path: string, content: string): Promise<void> {
+async function writeAtomic(path: string, content: string, beforeRename?: () => Promise<void>): Promise<void> {
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, content, { encoding: "utf-8", flag: "wx", mode: 0o600 });
     for (let attempt = 0; ; attempt += 1) {
+      // Temp-file IO and Windows retries also create scope-change windows.
+      // A guarded writer revalidates immediately before every rename.
+      if (beforeRename) await beforeRename();
       try {
         await rename(temp, path);
         return;
@@ -150,6 +179,13 @@ export class TeamLifecycle {
             (partial.name !== undefined && partial.name !== name) ||
             typeof partial.sessionId !== "string" || !partial.sessionId)) ||
           (partial.completionReceipt !== undefined && !validCompletionReceipt(partial.completionReceipt, partial.executionId, partial.generation));
+        const intent = partial.scopedReviveIntent;
+        const intentValid = !!intent && typeof intent === "object" && validExecutionId(intent.id) &&
+          typeof intent.sessionId === "string" && intent.sessionId === partial.sessionId &&
+          Number.isSafeInteger(intent.admittedGeneration) && intent.admittedGeneration > 0 &&
+          typeof partial.generation === "number" && intent.admittedGeneration <= partial.generation;
+        const intentInvalid = partial.scopedReviveIntentInvalid !== undefined ||
+          (intent !== undefined && !intentValid);
         this.#members.set(name, {
           name: partial.name ?? name,
           status: partial.status ?? "idle",
@@ -164,6 +200,8 @@ export class TeamLifecycle {
           ...(validExecutionId(partial.executionId) ? { executionId: partial.executionId } : {}),
           ...(!evidenceInvalid && partial.completionReceipt ? { completionReceipt: partial.completionReceipt } : {}),
           ...(evidenceInvalid ? { completionEvidenceInvalid: true as const } : {}),
+          ...(!intentInvalid && intentValid ? { scopedReviveIntent: intent } : {}),
+          ...(intentInvalid ? { scopedReviveIntentInvalid: true as const } : {}),
         });
       }
     } catch (error) {
@@ -180,11 +218,13 @@ export class TeamLifecycle {
     return this.#loadFailed;
   }
 
-  async #persist(name: string, next: MemberLifecycleEntry): Promise<void> {
+  async #persist(name: string, next: MemberLifecycleEntry, beforeRename?: () => Promise<void>): Promise<void> {
     if (!isLifecyclePersisted()) return;
     const file: LifecycleFile = { version: 1, members: { ...Object.fromEntries(this.#members), [name]: next } };
-    await mkdir(getTeamDir(this.#teamName), { recursive: true });
-    await writeAtomic(lifecyclePath(this.#teamName), JSON.stringify(file, null, 2));
+    // Scoped callers require the already-existing directory. Never recreate
+    // a team that disappeared while we were preparing its snapshot.
+    if (!beforeRename) await mkdir(getTeamDir(this.#teamName), { recursive: true });
+    await writeAtomic(lifecyclePath(this.#teamName), JSON.stringify(file, null, 2), beforeRename);
   }
 
   async get(name: string): Promise<MemberLifecycleEntry | undefined> {
@@ -202,10 +242,13 @@ export class TeamLifecycle {
     expected: number | undefined,
     mutate: (entry: MemberLifecycleEntry) => MemberLifecycleEntry,
     shouldApply?: (entry: MemberLifecycleEntry) => boolean,
+    beforeCommit?: () => Promise<void>,
   ): Promise<MemberLifecycleEntry> {
     const operation = this.#mutations.then(async () => {
       await this.#ensureLoaded();
       if (this.#loadFailed || this.#disposed) throw new Error("团队生命周期状态不可用。");
+      if (beforeCommit) await beforeCommit();
+      if (this.#disposed) throw new Error("团队生命周期状态不可用。");
       const current = this.#members.get(name) ?? { name, status: "idle", generation: 0, updatedAt: 0 };
       if (expected !== undefined && current.generation !== expected) return current;
       if (shouldApply && !shouldApply(current)) return current;
@@ -213,7 +256,8 @@ export class TeamLifecycle {
       // Serialize writes to the shared snapshot, and publish to readers only
       // after the atomic rename succeeds. No in-memory confirmed receipt on
       // a failed write, and no old concurrent snapshot overwriting a newer one.
-      await this.#persist(name, next);
+      await this.#persist(name, next, beforeCommit);
+      if (beforeCommit && this.#disposed) throw new Error("团队生命周期状态不可用。");
       this.#members.set(name, next);
       return next;
     });
@@ -265,6 +309,8 @@ export class TeamLifecycle {
       sessionId: info.sessionId ?? current.sessionId,
       sessionFile: info.sessionFile ?? current.sessionFile,
       ...this.#newExecution(current, info.executionId),
+      scopedReviveIntent: undefined,
+      scopedReviveIntentInvalid: undefined,
       status: "idle",
       parkedAt: undefined,
       lastError: undefined,
@@ -312,11 +358,22 @@ export class TeamLifecycle {
    */
   async release(
     name: string,
-    options: { tombstone?: boolean; strictStop?: boolean } = {},
+    options: { tombstone?: boolean; strictStop?: boolean;
+      expected?: { generation: number; sessionId?: string; executionId?: string };
+      stillCurrent?: () => boolean;
+    } = {},
   ): Promise<ReleaseResult> {
-    this.#clearTimer(name);
     await this.#ensureLoaded();
     const current = this.#members.get(name);
+    const generation = current?.generation ?? 0;
+    const stillCurrent = () => !this.#disposed && !this.#loadFailed &&
+      (!options.stillCurrent || options.stillCurrent()) &&
+      this.#members.get(name) === current;
+    if (!stillCurrent() || (options.expected && (
+      options.expected.generation !== generation || options.expected.sessionId !== current?.sessionId ||
+      (options.expected.executionId !== undefined && options.expected.executionId !== current?.executionId)
+    ))) throw new MemberReleaseScopeChanged();
+    this.#clearTimer(name);
     let stopError: string | undefined;
     if (current?.sessionId) {
       try {
@@ -331,12 +388,19 @@ export class TeamLifecycle {
         }
       }
     }
-    const entry = await this.#apply(name, undefined, (prev) => ({
-      ...prev,
-      status: options.tombstone ? "aborted" : "parked",
-      parkedAt: Date.now(),
-      ...(stopError ? { lastError: stopError } : {}),
-    }));
+    // A stop result is evidence for this exact captured member only. In
+    // particular, an adopt/restore racing the host await must not be parked by
+    // an old request. The queued mutation rechecks the captured object as well
+    // as its generation; returning the untouched replacement is not success.
+    let applied = false;
+    const entry = await this.#apply(name, generation, (prev) => {
+      applied = true;
+      return { ...prev, status: options.tombstone ? "aborted" : "parked",
+        parkedAt: Date.now(), ...(stopError ? { lastError: stopError } : {}) };
+    }, () => stillCurrent(), async () => {
+      if (!stillCurrent()) throw new MemberReleaseScopeChanged();
+    });
+    if (!applied) throw new MemberReleaseScopeChanged();
     if (stopError && options.strictStop) {
       throw new Error(`停止成员 "${name}" 失败：${stopError}`);
     }
@@ -354,11 +418,19 @@ export class TeamLifecycle {
 
   async ensureLive(
     name: string,
-    options: { resetCircuit?: boolean } = {},
+    options: { resetCircuit?: boolean; scope?: ScopedReviveGuard } = {},
   ): Promise<MemberLifecycleEntry> {
+    if (options.scope) return this.#ensureScopedRevive(name, options.resetCircuit === true, options.scope);
     await this.#ensureLoaded();
     let current = this.#members.get(name);
     if (!current) throw new Error(`成员 "${name}" 未登记到生命周期中。`);
+    if (current.scopedReviveIntent || current.scopedReviveIntentInvalid) {
+      // Older callers (including mailbox wake) must not bypass a known
+      // ambiguous scoped admission. Legacy behavior is unchanged otherwise.
+      const pending = this.#revives.get(name);
+      if (pending) return pending.promise;
+      throw new ScopedReviveError("revive_outcome_uncertain", "已有未确认的复活回执，请人工核对，未自动重试。");
+    }
     if (current.circuitBroken) {
       if (!options.resetCircuit) {
         throw new Error(
@@ -378,6 +450,103 @@ export class TeamLifecycle {
     try {
       return await promise;
     } finally {
+      if (this.#revives.get(name)?.promise === promise) this.#revives.delete(name);
+    }
+  }
+
+  async #ensureScopedRevive(name: string, resetCircuit: boolean, scope: ScopedReviveGuard): Promise<MemberLifecycleEntry> {
+    const conflict = () => new ScopedReviveError("team_scope_changed", "团队或成员身份已变化，请刷新核对。");
+    const uncertain = () => new ScopedReviveError("revive_outcome_uncertain", "复活回执未确认，请人工核对，未自动重试。");
+    const unavailable = (message: string) => new ScopedReviveError("revive_unavailable", message);
+    await this.#ensureLoaded();
+    const current = this.#members.get(name);
+    if (!current || this.#loadFailed || this.#disposed ||
+        current.sessionId !== scope.expectedSessionId || current.generation !== scope.expectedGeneration ||
+        current.status !== scope.expectedStatus) throw conflict();
+    const ensureScope = async (entry: MemberLifecycleEntry) => {
+      try { await scope.assertCurrent(entry); } catch { throw conflict(); }
+      if (this.#disposed || this.#members.get(name) !== entry) throw conflict();
+    };
+    await ensureScope(current);
+    if (current.scopedReviveIntent || current.scopedReviveIntentInvalid || this.#revives.has(name)) throw uncertain();
+    if (!current.sessionId) throw unavailable("成员没有已登记的可复活会话。");
+    if (!isLifecyclePersisted()) throw unavailable("生命周期持久化未启用，无法安全复活。");
+    if (current.circuitBroken && !resetCircuit) throw unavailable("成员已触发熔断，请明确重置熔断后复活。");
+
+    if (current.status === "running" || current.status === "idle") {
+      // A persisted idle/running row alone is not proof of a live host. Do
+      // not launch another worker on missing/terminal/unknown lookup.
+      let handle: MemberRunHandle | null;
+      try { handle = await this.#host.get(current.sessionId); } catch { throw uncertain(); }
+      await ensureScope(current);
+      if (!handle || handle.sessionId !== current.sessionId || handle.settlementUnconfirmed ||
+          (current.executionId && handle.executionId && current.executionId !== handle.executionId) ||
+          (handle.teamName !== undefined && handle.teamName !== this.#teamName) ||
+          (handle.agentName !== undefined && handle.agentName !== name) ||
+          (current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) ||
+          !["queued", "running", "idle", "revived"].includes(handle.status)) throw uncertain();
+      if (current.circuitBroken && resetCircuit) {
+        const entry = await this.#apply(name, current.generation,
+          previous => ({ ...previous, consecutiveFailures: 0, circuitBroken: false, lastError: undefined }),
+          undefined, () => ensureScope(current));
+        if (entry.generation !== current.generation + 1 || entry.sessionId !== current.sessionId) throw conflict();
+        return entry;
+      }
+      return current;
+    }
+
+    // Pin the actual in-flight operation before any awaited mutation. Legacy
+    // ensureLive still coalesces real in-flight revivals; a scoped caller
+    // never joins an unchecked operation or restarts an ambiguous one.
+    const promise = (async () => {
+      let admitted: MemberLifecycleEntry | undefined;
+      try {
+        const intent: ScopedReviveIntent = {
+          id: randomUUID(), sessionId: current.sessionId!, admittedGeneration: current.generation + 1,
+        };
+        const staged = await this.#apply(name, current.generation,
+          previous => ({ ...previous, scopedReviveIntent: intent }),
+          previous => previous === current, () => ensureScope(current));
+        if (staged.scopedReviveIntent?.id !== intent.id) throw conflict();
+        admitted = staged;
+        await ensureScope(staged);
+        const handle = await this.#host.revive({
+          sessionId: scope.expectedSessionId, sessionFile: staged.sessionFile,
+          teamName: this.#teamName, agentName: name, name, description: `复活成员 ${name}`,
+        });
+        // A scoped resume must demonstrably address the original session.
+        // Missing/foreign IDs, ambiguous result and terminal projections are
+        // not successful revival receipts.
+        if (!handle || !handle.sessionId || handle.sessionId !== scope.expectedSessionId ||
+            handle.settlementUnconfirmed ||
+            (staged.executionId && handle.executionId && staged.executionId === handle.executionId) ||
+            (handle.teamName !== undefined && handle.teamName !== this.#teamName) ||
+            (handle.agentName !== undefined && handle.agentName !== name) ||
+            (staged.sessionFile && handle.sessionFile && staged.sessionFile !== handle.sessionFile) ||
+            !["queued", "running", "idle", "revived"].includes(handle.status)) throw uncertain();
+        const entry = await this.#apply(name, staged.generation, previous => ({
+          ...previous,
+          sessionId: handle.sessionId,
+          sessionFile: handle.sessionFile ?? previous.sessionFile,
+          ...this.#newExecution(previous, handle.executionId),
+          scopedReviveIntent: undefined,
+          scopedReviveIntentInvalid: undefined,
+          status: "idle", parkedAt: undefined, lastError: undefined,
+          ...(resetCircuit ? { consecutiveFailures: 0, circuitBroken: false } : {}),
+        }), previous => previous === staged && previous.scopedReviveIntent?.id === intent.id,
+        () => ensureScope(staged));
+        if (entry.generation !== staged.generation + 1 || entry.sessionId !== handle.sessionId ||
+            entry.scopedReviveIntent || entry.status !== "idle") throw uncertain();
+        this.#armIdleTimer(name, entry.generation);
+        return entry;
+      } catch (error) {
+        if (admitted) throw uncertain(); // durable intent: never silently clear/replay
+        throw error;
+      }
+    })();
+    this.#revives.set(name, { promise });
+    try { return await promise; }
+    finally {
       if (this.#revives.get(name)?.promise === promise) this.#revives.delete(name);
     }
   }
@@ -408,6 +577,8 @@ export class TeamLifecycle {
       sessionId: handle.sessionId || current.sessionId,
       sessionFile: handle.sessionFile ?? current.sessionFile,
       ...this.#newExecution(current, handle.executionId),
+      scopedReviveIntent: undefined,
+      scopedReviveIntentInvalid: undefined,
       status: "idle",
       parkedAt: undefined,
       lastError: undefined,

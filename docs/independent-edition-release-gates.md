@@ -291,3 +291,30 @@ runtime (`resources/node` or macOS helper executable + npm), and installer must 
 inventoried against this candidate. The Node distribution license remains explicitly
 `not-observed` where not present in the local Node install. No unsigned package,
 compatible app/feed/signing reuse or new product identity is authorized by readback.
+
+#### Actual locked runtime-input staging rehearsal
+
+`node scripts/independent-runtime-stage.mjs` now exercises a **real partial** staging
+recipe in two fresh OS temporary directories. It uses the same `switchSdkToBundle`,
+`stageCompletePackage`, `stageResolvedClosure`, external Bedrock import discovery and
+`scanPayload` helpers as `prepare-desktop.mjs`. The actual installed, lock-matched
+Pi SDK `dist` trees and bundle rewrite, complete jiti and quickjs-wasi packages,
+Bedrock dynamic dependency resolution (including nested conflicting versions),
+koffi/native optional dependency closure, and the actual Node executable are
+copied. Before the copy, only resolved identities in `package-lock.json`, ordinary
+paths under admitted source roots, and exact precomputed file hashes are admitted;
+config paths, linked files and unlocked dynamic modules cause failure. Each staged
+path and byte count/hash must match the admitted original (the deterministic SDK
+manifest rewrite is labeled separately). The existing payload scanner must also
+pass. Two separate stages must yield identical inventories before reporting success.
+The CI `runtime-input-evidence` gate uses fresh locked npm dependencies and uploads
+only the JSON receipt, not executable code or a runtime/package artifact. No stable
+build or resource directory is touched; the temporary rehearsal trees are removed.
+
+This is not the app's traced standalone payload. It does not build Next, include all
+traced dependencies, stage bundled npm, link native system libraries, install, sign
+or publish the app. Node/npm source license evidence remains as above, including a
+possible missing Node distribution LICENSE. A verified input receipt is not a
+claim of complete distribution licensing or final installer reproducibility. A
+true clean independent build using approved identity, audited complete payload,
+platform-specific installer and verified signature/update feed remains gated.

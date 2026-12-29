@@ -578,3 +578,6 @@ impl Team {
 /// Optional versioned projection and command/event codec. No execution or I/O.
 #[cfg(feature = "wire")]
 pub mod wire;
+
+/// Independent synthetic roster/dependency domain; never the v1 runtime.
+pub mod baseline_v2;

@@ -299,3 +299,37 @@ scope rejection, oversized frame rejection, plus absence of probe directories
 at the native receipt. The pure owned-store Rust tests exercise the same helper
 without needing the Tauri host. Native smoke evidence is distinct from
 standalone core tests; neither demonstrates production team execution.
+
+### Fixed native command rehearsal
+
+The same opt-in independent native smoke feature also grants a **separate**
+`command_independent_team_probe` permission. Query and command probes share
+one host-side single-flight limit and identical build, origin, window, marker
+and private temp-tree checks. Stable/normal development does not link the
+store or grant a live command. This is not a real team command API.
+
+The command frame (≤4 KiB) requires a bounded ASCII correlation ID, version 1,
+`kind:"command_rehearsal"` and **exactly two compiled-in synthetic command
+envelopes**, decoded via the existing strict v1 wire codec without normalizing
+nested duplicate keys. Unknown fields, altered payloads, identities, order,
+arbitrary paths, extra commands and excessive frames reject *before* creating a
+database. The fixture namespace differs from the read-only query fixture.
+
+In a new owned temporary store, the real Rust actor commits the first envelope
+and returns its durable Applied receipt. It admits the second and intentionally
+abandons only the acknowledgement, marking that outcome unknown. Normal owner
+shutdown drains; after a real reopen exact replay of both input envelopes must
+return Duplicate revisions 1 and 2. Changed payload with the same command ID
+and a distinct stale-CAS command must both reject. The actor shuts down and the
+read-only reader validates the complete committed projection at revision 2.
+The receipt includes the observed applied, initial unknown, exact duplicate
+reconciliation and independent projection. No worker is launched; a normal
+drain/reopen is not a crash or power-loss test. Each IPC request is a fresh
+synthetic rehearsal, not a cross-request production deduplication ledger.
+
+Standalone Rust checks the exact JSON response and rejection fixtures also
+used by the real native WebView smoke. The smoke requires its separate
+token-bound command receipt (still ≤1024 bytes) before the existing query
+receipt, checks both against fixed expected results and verifies cleanup before
+accepting either. Native smoke CI remains the evidence for actual Tauri IPC;
+standalone Rust and JavaScript test harnesses do not substitute for it.

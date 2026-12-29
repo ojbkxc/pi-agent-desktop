@@ -9,6 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtemp, readFile, readdir, rm, access } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,6 +38,11 @@ const expectedQuery = {
     }],
   },
 };
+// This independent fixture is also checked byte-for-semantic-byte against
+// the real standalone Rust actor probe. It does not modify the old v1 wire.
+const commandFixture = JSON.parse(readFileSync(new URL("../src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json", import.meta.url), "utf8"));
+const commandFrame = commandFixture.request;
+export const expectedCommandReceipt = commandFixture.expected;
 const pageScript = `
 (async () => {
   // This is the same native invoke bridge used by @tauri-apps/api/core.
@@ -56,6 +62,20 @@ const pageScript = `
   const queryOversize = await invoke("query_independent_team_probe", { serialized: "x".repeat(4097) });
   let autostartDenied = false;
   try { await invoke("plugin:autostart|is_enabled"); } catch { autostartDenied = true; }
+  const commandFrame = ${JSON.stringify(commandFrame)};
+  const command = (value) => invoke("command_independent_team_probe", { serialized: JSON.stringify(value) });
+  const result = unwrap(await command(commandFrame));
+  const pathDenied = await command({ ...commandFrame, path: "/not-a-fixture" });
+  const scopeDenied = await command({ ...commandFrame, commands: [{ ...commandFrame.commands[0], incarnationId: "wrong" }, commandFrame.commands[1]] });
+  const oversizeDenied = await invoke("command_independent_team_probe", { serialized: "x".repeat(4097) });
+  // Keep the existing per-receipt 1024-byte transport cap. Exact command and
+  // query evidence are separate, independently token-verified receipts.
+  const commandResponse = await fetch("/smoke-command-result", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-pi-desktop-token": token },
+    body: JSON.stringify({ result, path: pathDenied, scope: scopeDenied, oversize: oversizeDenied }),
+  });
+  if (!commandResponse.ok) throw new Error("Native command receipt rejected");
   await invoke("app_ready", { reason: "independent-native-smoke" });
   const response = await fetch("/smoke-result", {
     method: "POST",
@@ -90,7 +110,7 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.match(instance, /^[a-f0-9]{64}$/);
   assert.notEqual(token, instance);
-  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, badNavigation: false };
+  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, badNavigation: false };
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.method === "GET" && req.url === "/api/desktop/identity") {
@@ -123,8 +143,9 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       res.setHeader("content-type", "text/html; charset=utf-8");
       return res.end(page);
     }
-    if (req.method === "POST" && req.url === "/smoke-result") {
-      if (!state.confirmed || !state.pageLoaded || state.receipt || req.headers["x-pi-desktop-token"] !== token) {
+    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result")) {
+      const command = req.url === "/smoke-command-result";
+      if (!state.confirmed || !state.pageLoaded || (command ? state.commandReceipt : state.receipt || !state.commandReceipt) || req.headers["x-pi-desktop-token"] !== token) {
         res.writeHead(403);
         return res.end();
       }
@@ -134,13 +155,14 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
           body += chunk.toString("utf8");
           if (body.length > 1024) throw new Error("oversize");
         }
-        assert.deepEqual(JSON.parse(body), expectedReceipt);
+        assert.deepEqual(JSON.parse(body), command ? expectedCommandReceipt : expectedReceipt);
         await verifyNativeLock();
       } catch {
         res.writeHead(400);
         return res.end();
       }
-      state.receipt = true;
+      if (command) state.commandReceipt = true;
+      else state.receipt = true;
       res.writeHead(204);
       return res.end();
     }
@@ -275,6 +297,7 @@ async function smoke() {
     assert.ok(fixture.state.probes >= 3, "native handshake must retry mismatches");
     assert.equal(fixture.state.badNavigation, false, "WebView must not connect before valid handshake");
     assert.equal(fixture.state.pageLoaded, true);
+    assert.equal(fixture.state.commandReceipt, true, "actual native actor receipt required");
     assert.equal(fixture.state.receipt, true, "actual native IPC receipt required");
     await assert.rejects(access(lock), { code: "ENOENT" }, "native exit must release its independent instance lock");
     await waitForGroupExit(app.pid);

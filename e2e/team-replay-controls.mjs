@@ -50,7 +50,7 @@ try {
   for (const width of [1280, 390]) {
     const page = await browser.newPage({ viewport:{width,height:800}, locale:"en-US", reducedMotion:"reduce" });
     await pinLocale(page, "en");
-    const writes = [], errors = [];
+    const writes = [], errors = [], reviveRequests = [];
     let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, reviveReceipt = {}, incarnationId = "first", recovered = false;
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", async route => {
@@ -59,6 +59,7 @@ try {
       if (!url.pathname.startsWith("/api/")) return route.continue();
       if (req.method() !== "GET") {
         writes.push(req.method()+" "+url.pathname);
+        if (url.pathname.endsWith("/members") && req.postDataJSON()?.action === "revive") reviveRequests.push(req.postDataJSON());
         if (allowFixtureMutation) return route.fulfill({ status:200, json:url.pathname.endsWith("/message") ? directReceipt : reviveReceipt });
         return route.abort();
       }
@@ -257,7 +258,8 @@ try {
       await blockedRevive.waitFor();
       assert.notEqual(await blockedRevive.getAttribute("aria-disabled"), "true");
       // A new failure after observed recovery may be acted on explicitly.
-      reviveReceipt = {ok:true, team:"red", action:"revive", results:[{name:"QA",status:"revived"}]};
+      reviveReceipt = {ok:true, team:"red", action:"revive", identity:{incarnationId, leadSessionId:"lead-session"},
+        results:[{name:"QA",memberId:"qa",expectedSessionId:null,status:"revived",sessionId:"qa-revived-session"}]};
       const revive = attention.getByRole("button",{name:"Reset & revive",exact:true});
       await revive.focus();
       await page.keyboard.press("Enter");
@@ -289,6 +291,10 @@ try {
       incarnationId = "third";
       await page.getByTestId("agent-teams-member-inspector").waitFor({state:"detached"});
       assert.deepEqual(writes, ["POST /api/teams/red/members","POST /api/teams/red/members","POST /api/teams/red/message","POST /api/teams/red/message"]);
+      assert.deepEqual(reviveRequests, Array.from({length:2},()=>({
+        action:"revive",names:["QA"],resetCircuit:true,identity:{incarnationId:"second",leadSessionId:"lead-session"},
+        targets:[{name:"QA",memberId:"qa",expectedSessionId:null}],
+      })));
       assert.deepEqual(errors, []);
       console.log(`PASS: real workbench at ${width}px (newest/older replay, read-only inspection, explicit live return, mismatch/recovery; no historical writes, unconfirmed live fixture receipts)`);
     } finally { await page.close(); }

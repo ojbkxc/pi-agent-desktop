@@ -37,7 +37,7 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "scripts/independent-release-preflight.mjs", "scripts/independent-release-inventory.mjs",
   "lib/edition-mode.ts",
   "scripts/stage-package.mjs", "scripts/sdk-bundle.mjs",
-  "scripts/independent-license-audit.mjs", "scripts/independent-attribution-stage.mjs", "scripts/independent-attribution-verify.mjs",
+  "scripts/independent-license-audit.mjs", "scripts/independent-attribution-stage.mjs", "scripts/independent-attribution-verify.mjs", "scripts/independent-runtime-stage.mjs",
   "tests/fixtures/team-events-v1.json",
 ].sort();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

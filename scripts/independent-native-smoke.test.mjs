@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSmokeFixture, removeSmokeRoot, expectedReceipt } from "./independent-native-smoke.mjs";
+import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt } from "./independent-native-smoke.mjs";
 
 const token = "a".repeat(64);
 const instance = "b".repeat(64);
@@ -41,7 +41,7 @@ test("native smoke fixture denies navigation before identity and supplies two mi
 
 test("native smoke fixture requires expected token and exact IPC receipts; doesn't confuse page load with success", async (t) => {
   const { base, state } = await start(t);
-  const submit = (body, value = token) => fetch(`${base}/smoke-result`, {
+  const submit = (body, value = token, path = "smoke-result") => fetch(`${base}/${path}`, {
     method: "POST", headers: { "x-pi-desktop-token": value, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -55,9 +55,19 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   assert.match(script, /window\.__TAURI_INTERNALS__\.invoke/);
   assert.match(script, /validate_independent_team_projection/);
   assert.match(script, /query_independent_team_probe/);
+  assert.match(script, /command_independent_team_probe/);
   assert.match(script, /quit_app/);
   assert.doesNotMatch(script, new RegExp(token));
   assert.equal((await submit(validReceipt, "wrong")).status, 403);
+  assert.equal((await submit(validReceipt)).status, 403, "cannot finish before exact actor receipt");
+  assert.equal((await submit(expectedCommandReceipt, "wrong", "smoke-command-result")).status, 403);
+  assert.equal((await submit({ ...expectedCommandReceipt, result: { status:"reply", frame: {status:"ok"} } }, token, "smoke-command-result")).status, 400);
+  assert.equal(state.commandReceipt,false);
+  assert.equal(Buffer.byteLength(JSON.stringify(expectedCommandReceipt)) < 1024,true,"existing separate receipt byte cap");
+  assert.equal((await submit(expectedCommandReceipt, token, "smoke-command-result")).status, 204);
+  assert.equal(state.commandReceipt,true);
+  assert.equal((await submit(expectedCommandReceipt, token, "smoke-command-result")).status, 403);
+
   assert.equal((await submit({ valid: { status: "valid" } })).status, 400);
   assert.equal((await submit({ ...validReceipt, autostartDenied: false })).status, 400);
   assert.equal((await submit({ ...validReceipt, queryValid: { status: "reply", frame: { projection: { revision: 2 } } } })).status, 400);
@@ -73,11 +83,12 @@ test("native smoke fixture refuses even valid IPC results when native lock evide
   const { base, state } = await start(t, { verifyNativeLock: async () => { throw new Error("missing lock"); } });
   for (let i = 0; i < 3; i++) await fetch(`${base}/api/desktop/identity`);
   await fetch(base);
-  const result = await fetch(`${base}/smoke-result`, {
+  const result = await fetch(`${base}/smoke-command-result`, {
     method: "POST", headers: { "x-pi-desktop-token": token, "content-type": "application/json" },
-    body: JSON.stringify(validReceipt),
+    body: JSON.stringify(expectedCommandReceipt),
   });
   assert.equal(result.status, 400);
+  assert.equal(state.commandReceipt,false);
   assert.equal(state.receipt, false);
 });
 
@@ -121,4 +132,24 @@ test("query probe is separately capability-gated and opt-in by build and smoke r
     /cfg\(not\(feature = "independent-query-probe"\)\)/,
   ]) assert.match(command, guard);
   assert.doesNotMatch(await source("scripts/independent-dev.mjs"), /PI_INDEPENDENT_QUERY_PROBE/);
+});
+
+test("command rehearsal has its own smoke-only capability and shares one native admission guard", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = (path) => readFile(new URL("../" + path, import.meta.url), "utf8");
+  const stable = JSON.parse(await source("src-tauri/tauri.conf.json"));
+  const independent = JSON.parse(await source("src-tauri/tauri.independent.dev.conf.json"));
+  const capability = JSON.parse(await source("src-tauri/capabilities/independent-team-command-probe.json"));
+  assert.ok(!stable.app.security.capabilities.includes(capability.identifier));
+  assert.ok(independent.app.security.capabilities.includes(capability.identifier));
+  assert.deepEqual(capability.windows,["main"]);
+  assert.deepEqual(capability.remote.urls,["http://127.0.0.1:30142/*"]);
+  assert.deepEqual(capability.permissions,["allow-command-independent-team-probe"]);
+  assert.match(await source("src-tauri/permissions/independent-team-command-probe.toml"), /commands\.allow = \["command_independent_team_probe"\]/);
+  const rust = await source("src-tauri/src/lib.rs");
+  assert.match(rust,/run_independent_team_probe\(webview, serialized, IndependentProbeKind::Query\)/);
+  assert.match(rust,/run_independent_team_probe\(webview, serialized, IndependentProbeKind::Command\)/);
+  assert.equal((rust.match(/static IN_FLIGHT: AtomicBool/g)??[]).length,1);
+  assert.match(rust,/IndependentProbeKind::Command => \{[\s\S]*?run_command_probe\(serialized.as_bytes\(\)\)/);
+  assert.match(await source("src-tauri/crates/team-store/src/native_probe.rs"), /decode_envelope_json\(raw.get\(\)\)/);
 });

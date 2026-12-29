@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-command-independent-team-probe"
+description = "Exercise only two fixed synthetic command envelopes in a fresh temporary store in explicit native smoke mode; never select a path or mutate user data."
+commands.allow = ["command_independent_team_probe"]

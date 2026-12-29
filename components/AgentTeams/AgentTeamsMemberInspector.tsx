@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
+import { reviveTargetOf, useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
 import { AppSelect } from "@/components/AppSelect";
@@ -311,9 +311,10 @@ export function AgentTeamsMemberInspector({
     && snapshot.members.filter(item => item.id === member.id).length === 1
     && snapshot.members.filter(item => item.name === member.name).length === 1
     && (member.circuitBroken || workState === "stopped" || workState === "error");
+  const reviveScopeUnavailable = canRevive && (!reviveActions.available || !reviveTargetOf(member));
 
   const handleRevive = async (opener: HTMLButtonElement) => {
-    if (!canRevive || !teamName || mutationPending.current || reviveActions.busy || memberReceipt) return;
+    if (!canRevive || reviveScopeUnavailable || !teamName || mutationPending.current || reviveActions.busy || memberReceipt) return;
     mutationPending.current = true;
     try {
       const receipt = await reviveActions.revive(member);
@@ -475,19 +476,25 @@ export function AgentTeamsMemberInspector({
                   type="button"
                   className="agent-teams-timeline-button agent-teams-timeline-button--primary"
                   data-testid="agent-teams-member-revive"
-                  aria-disabled={reviveActions.busy || Boolean(memberReceipt) || directSending}
+                  aria-disabled={reviveScopeUnavailable || reviveActions.busy || Boolean(memberReceipt) || directSending}
+                  title={reviveScopeUnavailable ? t("teams.needsYou.reviveScopeUnavailable") : undefined}
                   onClick={event => void handleRevive(event.currentTarget)}
                 >
                   {member.circuitBroken ? t("teams.inspector.resetCircuit") : t("teams.inspector.revive")}
                 </button>
               </div>
             )}
+            {isLive && reviveScopeUnavailable && (
+              <p role="status" style={{ margin: 0, fontSize: "var(--fs-small)", color: "var(--text-muted)", overflowWrap: "anywhere" }}>
+                {t("teams.needsYou.reviveScopeUnavailable")}
+              </p>
+            )}
             {isLive && reviveFeedback && (
               <p role={memberReceipt === "uncertain" ? "alert" : "status"} style={{ margin: 0, fontSize: "var(--fs-small)", color: memberReceipt === "uncertain" ? "var(--warning)" : "var(--text-muted)", overflowWrap: "anywhere" }}>
                 {reviveFeedback}
               </p>
             )}
-            {isLive && memberReceipt && memberReceipt !== "pending" && onActionDone && (
+            {isLive && (reviveScopeUnavailable || (memberReceipt && memberReceipt !== "pending")) && onActionDone && (
               <button type="button" className="agent-teams-timeline-button" onClick={event => {
                 if (document.activeElement === event.currentTarget) backRef.current?.focus({ preventScroll: true });
                 onActionDone();

@@ -371,3 +371,39 @@ The shared synthetic parity test exercises these conditions against actual
 temporary SQLite stores, including unchanged bytes and absence of created
 sidecars. This does not evolve the domain wire, migrate user data, or claim
 support for roster/dependency semantics.
+
+### Isolated V2 roster and DAG domain (synthetic fixture only)
+
+The independent `team_domain::baseline_v2` is a new schema, **not** an
+extension of V1 event bytes, replay, database, actor, or desktop runtime.
+An explicitly authored `synthetic-team-plan-v2` supplies a new synthetic
+team/incarnation, exactly one lead, separate worker/reviewer roles, task
+owners, bounded concurrency, and full dependency edges. Legacy roster IDs
+do not imply permissions or owners; the V1 migration assessment remains
+blocked and does not generate such a plan. The complete validated plan is
+immutable, with duplicate members/tasks/dependencies, unknown owners/edges,
+cross namespaces and cycles rejected. Bounds: 256 members, 1,024 tasks,
+8,192 edges/events, 1–64 concurrent admissions.
+
+V2's domain-only `admit_task` checks lead role, pending state, ownership,
+worker/capacity availability and every dependency's **accepted** result.
+`report_result` requires the declared owner and a prior admission;
+`accept_result` / `reject_result` require a separate declared reviewer and
+that exact reported result. Reported/idle/unknown/rejected is not accepted.
+A rejected result does not release dependent tasks or automatically retry.
+Commands use explicit revision, actor, team/incarnation and idempotency
+identity; replay requires equality between the recorded full immutable plan
+and independently supplied expected plan, plus exact accepted event revisions,
+not mutable metadata. Future storage must actually pin and persist that plan.
+
+Shared fixture `synthetic-team-plan-v2.json` proves TS object-contract parity
+and native Rust applied/denied/duplicate decision transitions with review,
+rejection, dependency, conflict and replay assertions. TS validates decoded
+objects only, never raw ambiguous JSON or running authorization. Native
+roster roles and synthetic report records are a **domain simulation**, not
+authenticated users, host activity, physical worker dispatch or a live
+scheduler. No SQLite writer, IPC, migration, worker launcher or V1 behavior
+changes. Future integration needs authenticated principals, transactional
+V2 plan+event persistence, delivery/host reconciliation, and explicit user
+authorization; do not migrate legacy execution state into V2 based on this
+prototype.
