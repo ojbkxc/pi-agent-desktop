@@ -23,7 +23,7 @@ test("path display tracing does not enumerate the runtime home directory", { tim
   // regression detectable on every OS, independently of cross-drive behavior.
   t.mock.method(os, "homedir", () => home);
   const { nodeFileTrace } = require("next/dist/compiled/@vercel/nft");
-  const source = await readFile(new URL("../lib/enabled-models-runtime.ts", import.meta.url), "utf8");
+  const source = await readFile(new URL("../lib/settings-path-display.ts", import.meta.url), "utf8");
   const helper = await readFile(new URL("../lib/user-home.ts", import.meta.url), "utf8");
   const legacy = source.replace(
     'import { userHome } from "./user-home";',

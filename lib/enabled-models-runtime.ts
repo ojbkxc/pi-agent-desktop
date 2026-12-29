@@ -1,8 +1,9 @@
-import { join } from "path";
+import { join, resolve } from "path";
 import { displaySettingsPath } from "./settings-path-display";
 import { getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
+  getAgentDir,
   resolveModelScopeWithDiagnostics,
   SettingsManager,
   type ModelRuntime,
@@ -17,6 +18,13 @@ import {
   type PatternResolution,
 } from "./enabled-models";
 import { getProjectTrustStatus } from "./project-trust";
+import { getModelRuntimeWithExtensions } from "./model-runtime";
+import { withDeferredProviderModels } from "./deferred-provider-models";
+import { filterProvidersWithoutStoredCredential } from "./model-scope";
+import { invalidateModelsCache } from "./models-cache";
+import { serializeByKey } from "./key-serializer";
+import { sessionPathKey } from "./session-path";
+import { applyEnabledModelsCommand, type EnabledModelsPreferences, type EnabledModelsResolution } from "./enabled-models-commands";
 
 export { displaySettingsPath } from "./settings-path-display";
 
@@ -132,9 +140,16 @@ export function customProviderIds(modelRuntime: ModelRuntime): Set<string> {
   );
 }
 
+export interface EnabledModelDescriptor {
+  provider: string;
+  id: string;
+  name?: string;
+  contextWindow?: number;
+}
+
 export interface EnabledModelsViewOptions {
   input: EnabledModelsInput;
-  models: readonly Model<Api>[];
+  models: readonly EnabledModelDescriptor[];
   providerNames: Map<string, string>;
   customProviders: ReadonlySet<string>;
   scope: "global" | "project";
@@ -229,10 +244,15 @@ export function readEnabledModelsSettings(
   settingsManager: SettingsManager,
   { cwd, agentDir }: { cwd: string; agentDir: string },
 ): EnabledModelsSettings {
+  assertEnabledModelsSettingsReadable(settingsManager);
   const projectPatterns = settingsManager.getProjectSettings().enabledModels;
+  const patterns = settingsManager.getEnabledModels();
+  if (patterns !== undefined && (!Array.isArray(patterns) || patterns.some((pattern) => typeof pattern !== "string"))) {
+    throw new Error("Invalid enabledModels settings");
+  }
   const scope = projectPatterns === undefined ? "global" : "project";
   return {
-    patterns: settingsManager.getEnabledModels(),
+    patterns,
     scope,
     path: displaySettingsPath(scope === "project"
       ? join(cwd, ".pi", "settings.json")
@@ -251,14 +271,80 @@ export async function writeEnabledModels(
   settingsManager: SettingsManager,
   patterns: string[] | undefined,
 ): Promise<void> {
-  const loadErrors = settingsManager.drainErrors();
-  const globalLoadError = loadErrors.find((entry) => entry.scope === "global");
-  if (globalLoadError) throw globalLoadError.error;
+  assertEnabledModelsSettingsReadable(settingsManager);
   settingsManager.setEnabledModels(patterns);
   await settingsManager.flush();
   const errors = settingsManager.drainErrors();
   if (errors.length > 0) throw errors[0].error;
 }
+
+function assertEnabledModelsSettingsReadable(settingsManager: SettingsManager): void {
+  // An unreadable trusted project may override global settings. Refuse even
+  // an unchanged toggle or read rather than claiming the scope is global.
+  const errors = settingsManager.drainErrors();
+  if (errors.length > 0) throw errors[0].error;
+}
+
+interface RequestContext {
+  modelRuntime: ModelRuntime;
+  models: readonly Model<Api>[];
+  settingsManager: SettingsManager;
+  paths: { cwd: string; agentDir: string };
+}
+
+async function loadContext(cwd: string, agentDir: string): Promise<RequestContext> {
+  const modelRuntime = withDeferredProviderModels(await getModelRuntimeWithExtensions());
+  return {
+    modelRuntime,
+    // This is the global model editor, not a project-local provider catalog.
+    // Apply the same stored-credential listing cut as the session selector.
+    models: await filterProvidersWithoutStoredCredential(await modelRuntime.getAvailable(), modelRuntime),
+    settingsManager: createEnabledModelsSettingsManager(cwd, agentDir),
+    paths: { cwd, agentDir },
+  };
+}
+
+async function buildView(context: RequestContext): Promise<EnabledModelsView> {
+  const { patterns, scope, path } = readEnabledModelsSettings(context.settingsManager, context.paths);
+  const input = await buildEnabledModelsInput(patterns, context.models);
+  const providerNames = new Map(context.modelRuntime.getProviders().map((provider) => [provider.id, provider.name]));
+  const modelError = context.modelRuntime.getError();
+  return buildEnabledModelsView({
+    input, models: context.models, providerNames,
+    customProviders: customProviderIds(context.modelRuntime),
+    scope, settingsPath: path,
+    ...(modelError ? { modelError } : {}),
+  });
+}
+
+const SCOPE_WRITE_QUEUE_KEY = Symbol.for("pi-web:enabled-models-scope-write");
+export const enabledModelsPreferences: EnabledModelsPreferences = {
+  async read(cwd) {
+    return buildView(await loadContext(cwd, getAgentDir()));
+  },
+  async mutate(cwd, command) {
+    const agentDir = getAgentDir();
+    // The target is the global settings file, regardless of the supplied cwd.
+    // Do not prepare two edits concurrently from the same pre-write scope.
+    // Cross-process writes still use the SDK's existing storage contract.
+    return serializeByKey(SCOPE_WRITE_QUEUE_KEY, sessionPathKey(resolve(agentDir, "settings.json")), async () => {
+      const context = await loadContext(cwd, agentDir);
+      const { patterns, scope } = readEnabledModelsSettings(context.settingsManager, context.paths);
+      if (scope === "project") return { ok: false, reason: "project-scope" };
+      const resolution: EnabledModelsResolution = {
+        resolve: (next) => buildEnabledModelsInput(next, context.models, { withProviderGlobs: true }),
+        refsForProvider: (id) => context.models.filter((model) => model.provider === id).map(modelRef),
+      };
+      const edit = await applyEnabledModelsCommand(command, await resolution.resolve(patterns), resolution);
+      if (!edit.ok) return edit;
+      if (edit.changed) {
+        await writeEnabledModels(context.settingsManager, edit.patterns);
+        invalidateModelsCache();
+      }
+      return { ok: true, view: await buildView(context) };
+    });
+  },
+};
 
 export { modelRefProvider };
 export type { EnabledModelsModelView, EnabledModelsProviderView, EnabledModelsView };

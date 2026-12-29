@@ -108,8 +108,18 @@ try {
       await user.getByRole("button",{name:"Copied",exact:true}).waitFor();
       await page.evaluate(()=>{document.activeElement.blur();window.clipboardFailure=true});
       await page.mouse.move(0,0);
+      // The copied state is already present, but the prior hover/focus opacity
+      // transition can still be settling on CI. Wait for that finite actual
+      // CSS transition, not a relaxed opacity threshold or the feedback timer.
+      await page.waitForFunction(()=>{
+        const group=document.querySelector('[data-testid="user"] .message-copy-actions');
+        if(!group||group.closest(".conversation-message-footer")?.dataset.feedback!=="true")return false;
+        void getComputedStyle(group).opacity;
+        return !group.getAnimations().some(animation=>animation instanceof CSSTransition&&animation.transitionProperty==="opacity"&&animation.playState==="running");
+      },undefined,{timeout:800});
       const visibleFeedback=await user.locator(".message-copy-actions").evaluate(el=>getComputedStyle(el).opacity);
       assert.equal(visibleFeedback,"1","copy receipt remains visible off hover");
+      assert.equal(await user.getByRole("button",{name:"Copied",exact:true}).count(),1,"receipt is still current after transition");
       await answer.getByRole("button",{name:"Copy",exact:true}).focus();
       await page.keyboard.press("Enter");
       await answer.getByRole("button",{name:"Copy failed",exact:true}).waitFor();

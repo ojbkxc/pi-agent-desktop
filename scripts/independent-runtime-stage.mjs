@@ -13,6 +13,7 @@ import { externalPackageSpecifiers, stageCompletePackage, stageResolvedClosure }
 import { SDK_BUNDLE_KEEP, SDK_BUNDLE_ENTRY, switchSdkToBundle } from "./sdk-bundle.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { auditBundledRuntime } from "./independent-license-audit.mjs";
+import { stageRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
 import { stageIndependentNodeBinary } from "./independent-node-binary.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
@@ -226,6 +227,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const output = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, "independent-runtime-inputs.json") : join(parent, "runtime-inputs.json");
       const receipt = { ...result, candidateRun: candidateRun(), reproductionStatus: "verified-two-source-stages" };
       if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
+        receipt.sdkPackagePayload=await stageRuntimePackagePayload({stagedRoot:join(parent,"candidate"),originalRoot:project,
+          destination:join(process.env.RUNNER_TEMP,"independent-sdk-runtime-package-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun,
+          lock:JSON.parse(await readFile(join(project,"package-lock.json"),"utf8"))});
         receipt.nodeBinaryPayload=await stageIndependentNodeBinary({stagedRoot:join(parent,"candidate"),destination:join(process.env.RUNNER_TEMP,"independent-node-binary-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun});
       }
       const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);

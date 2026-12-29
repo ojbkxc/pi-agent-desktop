@@ -32,6 +32,49 @@ jobs:
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --offline --locked
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --features wire --offline --locked
 
+  session-history:
+    # Standalone Rust read-only conversation history, bounded synthetic stdin only.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.85.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt
+      - run: cargo fmt --manifest-path src-tauri/crates/session-history/Cargo.toml -- --check
+      - run: cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked
+      - run: cargo test --manifest-path src-tauri/crates/session-history/Cargo.toml --offline --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: matrix.toolchain == 'stable'
+        with:
+          node-version: 22.19.0
+      - if: matrix.toolchain == 'stable'
+        run: npm ci --ignore-scripts
+      - name: Verify real Rust history process against app-owned TypeScript projection
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          PI_RUST_SESSION_HISTORY_TEST: "1"
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/src-tauri/crates/session-history/target"
+          cargo build --manifest-path src-tauri/crates/session-history/Cargo.toml --offline --locked
+          test -x "$CARGO_TARGET_DIR/debug/session-history"
+          report="$(mktemp "$RUNNER_TEMP/session-history-parity.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --test --test-reporter=tap lib/session-history-rust-parity.test.mjs | tee "$report"
+          grep -Fx '# tests 4' "$report"
+          grep -Fx '# pass 4' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
   store:
     # Store crate is also isolated from the native shell and product data:
     # persistent storage tests create fixtures, not customer databases.

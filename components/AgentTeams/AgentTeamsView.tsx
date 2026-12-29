@@ -1136,6 +1136,7 @@ export function AgentTeamsView({
         <AgentTeamTaskDetail
           snapshot={snapshot}
           ticketId={selectedTicketId}
+          observationMode={timeline.isReplaying ? "historical" : canControlTeam ? "current" : "last-known"}
           onClose={() => { setTaskMemberDrill(null); setTaskOpener(null); setSelectedTicketId(null); }}
           returnFocusTo={taskOpener?.scope === teamIdentity ? taskOpener?.element : null}
           allowReturnFocus={() => currentTeamIdentityRef.current === teamIdentity}

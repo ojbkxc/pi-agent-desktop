@@ -26,6 +26,7 @@ const cargoManifests = [
   "src-tauri/Cargo.toml",
   "src-tauri/crates/team-domain/Cargo.toml",
   "src-tauri/crates/team-store/Cargo.toml",
+  "src-tauri/crates/session-history/Cargo.toml",
 ];
 const cargoLocks = cargoManifests.map((path) => path.replace("Cargo.toml", "Cargo.lock"));
 export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
@@ -37,7 +38,7 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "scripts/independent-release-preflight.mjs", "scripts/independent-release-inventory.mjs",
   "lib/edition-mode.ts",
   "scripts/stage-package.mjs", "scripts/sdk-bundle.mjs",
-  "scripts/independent-license-audit.mjs", "scripts/independent-attribution-stage.mjs", "scripts/independent-attribution-verify.mjs", "scripts/independent-runtime-stage.mjs", "scripts/independent-node-binary.mjs", "scripts/independent-standalone-trace.mjs", "scripts/independent-standalone-payload.mjs", "scripts/independent-standalone-probe.mjs", "scripts/independent-web-assets.mjs",
+  "scripts/independent-license-audit.mjs", "scripts/independent-attribution-stage.mjs", "scripts/independent-attribution-verify.mjs", "scripts/independent-runtime-stage.mjs", "scripts/independent-runtime-package-payload.mjs", "scripts/independent-node-binary.mjs", "scripts/independent-standalone-trace.mjs", "scripts/independent-standalone-payload.mjs", "scripts/independent-standalone-probe.mjs", "scripts/independent-web-assets.mjs",
   "scripts/independent-standalone-network.cjs", "scripts/independent-candidate-evidence.mjs", "scripts/independent-preassembly-evidence.mjs",
   "scripts/independent-evidence-run.mjs", "scripts/independent-native-evidence.mjs", "scripts/independent-native-binary.mjs", "scripts/independent-development-assembly.mjs",
   "scripts/independent-release-review.mjs", "scripts/independent-e2e-shards.json", "scripts/independent-e2e-shards.mjs", ".github/workflows/independent-checks.yml", "scripts/independent-windows-v2-refusal.mjs",
@@ -65,6 +66,11 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "components/AgentTeams/SyntheticV2SessionProbePanel.tsx",
   "tests/fixtures/synthetic-v2-session-replay-receipt.json", "tests/fixtures/synthetic-v2-session-event-pages.json",
   "src-tauri/crates/team-store/src/native_v2_session.rs",
+  "src-tauri/crates/session-history/src/lib.rs",
+  "src-tauri/crates/session-history/src/main.rs",
+  "src-tauri/crates/session-history/tests/history.rs",
+  "tests/fixtures/session-history-rust-v1.json",
+  "lib/session-history-rust-parity.test.mjs",
   "src-tauri/crates/team-store/src/native_v2_event_page.rs",
 ].sort();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

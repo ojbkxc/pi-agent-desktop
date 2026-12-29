@@ -342,11 +342,22 @@ path and byte count/hash must match the admitted original (the deterministic SDK
 manifest rewrite is labeled separately). The existing payload scanner must also
 pass. Two separate stages must yield identical inventories before reporting success.
 The CI `runtime-input-evidence` gate uses fresh locked npm dependencies and uploads
-the JSON receipt plus the **actual Node executable only**, copied from the
-already verified stage into an isolated artifact, with a 256 MiB bound, seven-day
-retention and a small manifest. This is not the SDK/npm runtime tree or an app
-package; no additional compilation occurs. No stable build or resource
-directory is touched; the temporary rehearsal trees are removed.
+the JSON receipt, **actual Node executable** and a separate **actual admitted
+SDK and dynamic-runtime package byte artifact** copied from the same already
+verified stage. Node has a 256 MiB bound. The SDK package artifact has a
+40,000-file/512 MiB bound plus a bounded original SDK package manifest; it has
+seven-day retention and no duplicate Node executable. No additional compilation
+occurs. No stable build or resource directory is touched; the temporary rehearsal
+trees are removed. The package artifact includes every admitted recipe file
+(including hidden ordinary files) and rejects missing, extra, linked, forbidden
+or tampered paths. The readback independently rehashes its exact file set,
+verifies each actual package manifest against the committed lock, recovers the
+original SDK package.json bytes, independently derives the allowed bundle
+rewrite, verifies both original and transformed hashes, and reapplies the
+existing prohibited-content scan to all transported bytes. The manifest's exact
+source, producer run/attempt and inventory digest must bind to the separate
+runtime receipt. This proves the recipe's actual staged package bytes, not a
+complete platform runtime, runtime integration or full application.
 
 The executable manifest binds the clean commit/tree, exact producer run/attempt,
 Linux x64 ELF architecture, Node **22.19.0**, byte size and SHA-256 to the actual
@@ -459,7 +470,7 @@ complete attribution or signature/update readiness.
 The `candidate-evidence-readback` gate is separate from compatible releases. It
 requires the successful attribution readback, runtime-input staging and actual
 standalone trace/loopback preflight and Linux native smoke jobs, downloads their
-four receipts/attribution artifacts plus the actual standalone, static/public, Node executable and native debug-probe binary artifacts
+four receipts/attribution artifacts plus the actual standalone, static/public, Node executable, SDK runtime package bytes and native debug-probe binary artifacts
 from the **same run** in a fresh checkout (no cross-run IDs, repositories or
 feeds), and records an evidence receipt only if all agree on the clean exact
 source commit/tree, Linux platform/architecture, Node source identity and run ID.
@@ -479,11 +490,16 @@ the standalone producer's copies (including the allowed SDK manifest rewrite),
 requires identical Node/npm distribution metadata, and checks traced project
 source against ordinary committed Git blob IDs from the exact tree. It records
 distinct-source destination collisions as unresolved assembly-order evidence,
-rather than selecting an overwrite. It also records the actual attribution text
+rather than selecting an overwrite. The full actual-byte overlap summary also
+distinguishes identical bytes eligible for deduplication, the specifically
+verified SDK manifest rewrite requiring an overlay, and conflicting byte
+destinations. It does not execute an overlay or choose an unresolved winner.
+It also records the actual attribution text
 readback, Node and standalone entry digests, and the native debug probe binary
 digest. Attribution texts, committed source blobs, isolated generated
 static/public assets, the exact Node executable, complete admitted standalone
-trace files and the real native debug probe binary are physically read back.
+trace files, the SDK/dynamic recipe package files and the real native debug probe
+binary are physically read back.
 
 The readback now constructs one temporary fixed **development byte layout**:
 resources/server for the verified standalone/static/public bytes,
@@ -497,14 +513,28 @@ asset digests, native/Node mode restrictions, source provenance and actual file
 SHA-256, with a 50,000-file / 1.5 GiB total bound. The server is then launched
 using the copy at its actual resources/node/node relative layout, and serves
 both independently verified assets through the same fixed identity/update/HTTP
-probe. The entire layout's byte/mode inventory must be identical after the
-child exits. It is deleted before reporting success. No giant combined
-artifact, native execution from the combined layout, real model, full app
-startup or installer is produced. The physical verification audit includes an
-independent layout-inventory digest.
+probe, using a separate private **disposable execution copy** of the admitted
+layout. Every clone file is copied or copy-on-write reflinked (never hardlinked
+to the source), and the clone must pass the same exact prelaunch inventory.
+Both actual server and combined native/Next probes use the copy. Next and
+dependency cache output may legitimately appear during real workbench startup;
+it is never allowed to alter the immutable candidate. After clean process exit,
+the original admitted layout must pass the exact same byte/mode/file-set proof,
+and every preexisting clone file must match it. New clone output is inventoried
+and prohibited-content scanned independently, bounded to ordinary,
+non-executable private server files (no additions in public/static assets,
+no output outside the server, no hidden unsafe paths or links). The resulting
+digest and counts explicitly mark all created output as **not admitted to
+payload**. Missing/changed files or prohibited outputs fail the gate; diagnostic
+logs include only fixed categories, counts and path hashes. Both trees are
+deleted before reporting success. No giant combined artifact, real model, full
+packaged application startup or installer is produced.
 
-The **full** SDK/dynamic/npm runtime and release-grade native binary/library
-inventories remain **receipt-only or unavailable**. The
+Actual bytes for the admitted SDK and dynamic closure recipe are now read back
+separately, but their executable overlay/merge with the standalone layout is
+not yet accepted. The full npm/platform native dependency runtime and
+release-grade native binary/library inventories remain **receipt-only or
+unavailable**. The
 `independent-preassembly-gap-evidence` artifact therefore has
 `payloadVerified: false`, `installerVerified: false`, lists exact missing
 integrated-assets/dynamic/npm/native/launcher/scan/notice/brand/signing/installer
@@ -516,9 +546,9 @@ This is a consistency contract for development evidence from the same CI run, no
 an independently signed attestation, complete payload re-download or SBOM:
 original attribution documents, exact partial web asset bytes, the complete
 admitted standalone files, verified Node executable and previously exercised
-Linux native debug probe bytes are present in the artifacts. Full SDK/dynamic/npm
-runtime and release-grade native inventories remain separate, not final combined
-app payload bytes. The candidate still has `licenseStatus: unverified` and
+Linux native debug probe bytes and all admitted SDK/dynamic package recipe bytes
+are present in separate artifacts. The remaining platform runtime and release-grade
+native inventories remain incomplete, not final combined app payload bytes. The candidate still has `licenseStatus: unverified` and
 `releaseStatus: blocked`, regardless of successful evidence. A final approved
 independent name/identifier, separate repository/feed and keys, complete
 platform-specific assembled payload/installer license audit, independent signed
@@ -555,7 +585,8 @@ commit/tree, run/attempt, dev identifier, probe features, byte size and SHA-256
 (512 MiB maximum, seven-day retention) to the final receipt. The independent
 readback rehashes the actual bytes and includes them as non-executable probe
 evidence in the partial development layout above. The assembled binary remains
-non-executable. A separately copied, rehashed private executable is launched only
+non-executable. The byte-identical disposable execution copy supplies a separately
+copied, rehashed private executable which is launched only
 in Linux CI under an isolated Xvfb/D-Bus session, using the same already verified
 Node and standalone/static/public bytes. This extra combined gate requires a fresh
 private HOME, exact fixed loopback port and child instance identity, compiled

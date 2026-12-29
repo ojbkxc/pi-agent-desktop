@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
+import { TaskAssignmentHistory, type TaskObservationMode } from "./TaskAssignmentHistory";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { getTicketUrgency, runtimeDependencyBlockers, type TicketUrgency } from "@/lib/agent-teams-task-layout";
 import { resolveTicketOwner } from "@/lib/agent-teams-owner";
@@ -85,6 +86,8 @@ export interface AgentTeamTaskDetailProps {
   allowReturnFocus?: () => boolean;
   /** Temporarily hide the exact mounted detail while inspecting its owner. */
   suspended?: boolean;
+  /** Snapshot evidence only; never infer live worker state from a replay. */
+  observationMode?: TaskObservationMode;
 }
 
 /**
@@ -102,6 +105,7 @@ export function AgentTeamTaskDetailBody({
   returnFocusTo = null,
   allowReturnFocus,
   suspended = false,
+  observationMode = "last-known",
 }: AgentTeamTaskDetailProps) {
   const { t } = useI18n();
   const asideRef = useRef<HTMLElement>(null);
@@ -288,6 +292,14 @@ export function AgentTeamTaskDetailBody({
             #{ticketId}{urgency && <> · {t(ticketStateLabelKey(urgency))}</>}
           </div>
         </div>
+        {ticket && ticket.assignments.length>0 && (
+          <button type="button" className="agent-teams-timeline-button"
+            onClick={()=>{
+              const evidence=asideRef.current?.querySelector<HTMLElement>("[data-testid='task-assignment-history']");
+              evidence?.scrollIntoView({block:"start"});
+              evidence?.focus({preventScroll:true});
+            }}>{t("teams.task.resultJump")}</button>
+        )}
         <button
           type="button"
           className="agent-teams-timeline-button"
@@ -414,6 +426,8 @@ export function AgentTeamTaskDetailBody({
               )}
               {chip(t("teams.task.unblocks"), unblocks)}
             </div>
+            <TaskAssignmentHistory key={JSON.stringify([snapshot.team.id,snapshot.team.incarnationId,ticket.id])}
+              ticket={ticket} mode={observationMode}/>
           </>
         ) : <p role="status">{t("teams.task.missing")}</p>}
       </div>

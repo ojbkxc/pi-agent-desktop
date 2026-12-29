@@ -14,7 +14,11 @@ function fixture(){
   const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[]}};
   const receipts={attribution:"c".repeat(64),runtime:"d".repeat(64),trace:"e".repeat(64),native:"f".repeat(64)};
   const native={...common,binarySha256:"9".repeat(64),binaryPayload:{manifestSha256:"3".repeat(64),binarySha256:"9".repeat(64),bytes:128},packagedPayloadVerified:false,signedVerified:false};
-  const runtime={...common,runtime:runtimeMetadata,nodeBinaryPayload:{manifestSha256:"6".repeat(64),binarySha256:digest.sha256,bytes:digest.bytes,version:"22.19.0"},bytes:48,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
+  const runtime={...common,runtime:runtimeMetadata,nodeBinaryPayload:{manifestSha256:"6".repeat(64),binarySha256:digest.sha256,bytes:digest.bytes,version:"22.19.0"},packages:[{path:"@earendil-works/pi-coding-agent"},{path:"jiti"}],bytes:changed.bytes+2*digest.bytes,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
+  runtime.sdkPackagePayload={manifestSha256:"1".repeat(64),inventorySha256:"0".repeat(64),files:2,bytes:changed.bytes+digest.bytes};
+  const verifiedSdkPackages={status:"verified-actual-sdk-runtime-package-byte-readback",...common,...runtime.sdkPackagePayload,
+    platform:"linux",architecture:"x64",packages:2,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
+    mergedIntoExecutableAssembly:false,payloadVerified:false};
   const trace={...common,bytes:58,standalonePayload:{manifestSha256:"5".repeat(64),traceInventorySha256:"4".repeat(64)},webAssets:{buildId:"fixture",manifestSha256:"7".repeat(64),files:3,bytes:30},files:[{path:"server.js",sourcePath:null,origin:"next-generated-standalone-entry",...digest},{path:sdk,sourcePath:sdk,origin:"locked-local-package-copy",...digest},{path:jiti,sourcePath:jiti,origin:"locked-local-package-copy",...digest},{path:"package.json",sourcePath:"package.json",origin:"tracked-project-source-copy",...file(committed)}]};
   const attribution={...common,runtime:runtimeMetadata,files:[{path:"texts/a.txt",...digest}]};
   const candidate={evidenceStatus:"verified-same-run-development-receipts",source,runId:run.runId,platform:"linux",architecture:"x64",producerAttempts:[],nativeBinarySha256:native.binarySha256,licenseStatus:"unverified",releaseStatus:"blocked"};
@@ -26,13 +30,16 @@ function fixture(){
     nativeProbeBytesVerified:true,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false,packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const developmentAssembly={status:"verified-partial-development-assembly-byte-boundary",source,readbackRun:run,identifier:verifiedNativeBinary.identifier,files:trace.files.length+2,bytes:trace.bytes+128+digest.bytes,layoutInventorySha256:"2".repeat(64),nativeProbeSha256:native.binarySha256,nodeSha256:digest.sha256,standaloneManifestSha256:trace.standalonePayload.manifestSha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,nativeProbeNonExecutable:true,nodeOwnerExecutable:true,nativeExecutionInAssembly:false,payloadVerified:false,installerVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  developmentAssembly.executionClone={schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:developmentAssembly.layoutInventorySha256,
+    admittedSourceUnchanged:true,admittedExecutionFilesUnchanged:true,generatedFiles:1,generatedBytes:2,outputInventorySha256:"c".repeat(64),
+    categories:{"next-cache":1,"dependency-cache":0,"other-isolated-server-output":0},prohibitedContentFindings:0,generatedOutputAdmittedAsPayload:false};
   developmentAssembly.combinedWorkbench={schemaVersion:1,status:"verified-real-independent-debug-workbench",identifier:developmentAssembly.identifier,port:30142,
     nativeSha256:developmentAssembly.nativeProbeSha256,nodeSha256:developmentAssembly.nodeSha256,ownLoopbackIdentity:true,actualProductionAssets:true,
     actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanExit:true,packagedNativeServerLaunchVerified:false,installerVerified:false,releaseStatus:"blocked"};
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -40,6 +47,7 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.relationships.sharedOriginalLockedFiles.files,2);
   assert.equal(r.relationships.committedTraceSources.files,1);
   assert.equal(r.relationships.destinationCollisions.count,0);
+  assert.deepEqual({...r.relationships.actualByteDestinationOverlap,inventorySha256:"digest"},{count:2,identical:1,sdkRewriteRequiresOverlay:1,unresolved:0,inventorySha256:"digest",overlayExecuted:false});
   assert.equal(r.components.attribution.actualTextReadback,true);
   assert.equal(r.components.staticPublic.actualPayloadReadback,true);
   assert.equal(r.components.nodeExecutable.verifiedOfflineExecution,true);
@@ -47,7 +55,8 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.components.native.actualPayloadReadback,true);
   assert.equal(r.developmentAssembly.verifiedLoopbackStartup,true);
   assert.equal(r.developmentAssembly.nativeExecutionInAssembly,false);
-  assert.equal(r.components.runtime.actualPayloadReadback,false);
+  assert.equal(r.components.runtime.actualPayloadReadback,true);
+  assert.equal(r.components.runtime.sdkPackages.mergedIntoExecutableAssembly,false);
   assert.ok(r.requiredMissingPayload.includes("Node-npm-full-runtime-byte-inventory"));
   assert.equal(r.payloadVerified,false);assert.equal(r.installerVerified,false);assert.equal(r.releaseStatus,"blocked");
 });
@@ -62,9 +71,15 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-standalone-runtime-proof-missing",f=>f.verifiedStandalone.runtimeStartupVerified=false],
     ["actual-native-probe-binary-proof-missing",f=>f.verifiedNativeBinary.nativeProbeBytesVerified=false],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],
+    ["actual-disposable-execution-copy-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.executionClone],
+    ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedOutputAdmittedAsPayload=true],
+    ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedFiles=99],
     ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],
+    ["actual-sdk-runtime-package-proof-missing",f=>delete f.verifiedSdkPackages],
+    ["actual-sdk-runtime-package-proof-missing",f=>f.verifiedSdkPackages.exactSdkRewriteVerified=false],
+    ["actual-sdk-runtime-package-proof-missing",f=>f.verifiedSdkPackages.inventorySha256="7".repeat(64)],
     ["committed-source-blob-mismatch",f=>f.readCommitted=()=>Buffer.from("changed")],
     ["invalid-trace-plan-input",f=>f.trace.files[3].sourcePath=".pi/mcp.json"],
     ["essential-payload-receipt-missing",f=>f.trace.files.shift()],
@@ -76,9 +91,13 @@ test("different source paths for an overlapping destination remain unresolved ra
   const row=f.runtime.files[1];
   row.sourcePath="node_modules/other/node_modules/jiti/index.js";
   row.original=row.staged=file(Buffer.from("different locked dependency"));
+  f.runtime.bytes=f.runtime.files.reduce((n,x)=>n+x.staged.bytes,0);
+  f.verifiedSdkPackages.bytes=f.runtime.sdkPackagePayload.bytes=f.runtime.bytes-f.runtime.files.at(-1).staged.bytes;
   const r=createPreassemblyEvidence(f);
   assert.equal(r.status,"verified-preassembly-relationships-payload-unavailable");
   assert.equal(r.relationships.destinationCollisions.unresolved,1);
+  assert.equal(r.relationships.actualByteDestinationOverlap.unresolved,1);
+  assert.equal(r.relationships.actualByteDestinationOverlap.overlayExecuted,false);
   assert.equal(r.payloadVerified,false);
 });
 test("committed blob reader only reads ordinary tracked blob from exact tree (not receipt path or private filesystem)",()=>{

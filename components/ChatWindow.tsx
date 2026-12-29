@@ -1568,7 +1568,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             各自返回 null，不留空位；这里只负责与消息列一致的居中内边距。 */}
         <div className="conversation-context-column" style={{ flexShrink: 0, padding: `0 ${CHAT_COLUMN_PADDING + scrollbarGutter}px`, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ width: "100%", maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-            <SessionTitleStrip session={session} compact={isMobile} onRenamed={onSessionRenamed} />
+            <SessionTitleStrip session={session} compact={isMobile} scope={chatOnly ? "chat" : "project"} onRenamed={onSessionRenamed} />
             <GoalStrip
               goal={goalState.goal}
               isRunning={sessionRunning}

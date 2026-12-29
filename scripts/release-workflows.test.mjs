@@ -297,7 +297,7 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
     "lib/skill-lock.ts",
     "app/api/cwd/validate/route.ts",
     "lib/default-cwd.ts",
-    "lib/enabled-models-runtime.ts",
+    "lib/settings-path-display.ts",
     "lib/linked-directory.ts",
     "app/api/skills/route.ts",
     "lib/chat-workspace-policy.ts",
@@ -314,6 +314,17 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
       `${file} calls homedir() directly — use userHome() from lib/user-home.ts instead`,
     );
     assert.match(code, /userHome\s*\(/, `${file} should resolve the home directory via userHome()`);
+  }
+
+  // Display logic is now shared by both model settings callers. Keep the
+  // original consumer guarded as well: neither may reintroduce its own
+  // literal home resolution or bypass the separately traced helper.
+  for (const file of ["lib/enabled-models-runtime.ts", "lib/default-preferences.ts"]) {
+    const source = await readText(join(root, file), "utf8");
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+    assert.doesNotMatch(code, /\bhomedir\s*\(/, `${file} calls homedir() directly`);
+    assert.match(code, /import\s*\{\s*displaySettingsPath\s*\}\s*from\s*["']\.\/settings-path-display["']/);
+    assert.match(code, /\bdisplaySettingsPath\s*\(/, `${file} must use the shared path-display helper`);
   }
 });
 

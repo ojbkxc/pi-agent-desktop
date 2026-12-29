@@ -137,7 +137,7 @@ test("publishes the chat column's inner width for portal dialogs", () => {
 
 test("conversation title, goal and inline team context share the scrollbar-inset reading column", () => {
   assert.match(source, /className="conversation-context-column"[^>]*padding: `0 \$\{CHAT_COLUMN_PADDING \+ scrollbarGutter\}px`/);
-  assert.match(source, /className="conversation-context-column"[\s\S]*?<SessionTitleStrip[\s\S]*?<GoalStrip[\s\S]*?\{teamStrip\}/);
+  assert.match(source, /className="conversation-context-column"[\s\S]*?<SessionTitleStrip[\s\S]*?scope=\{chatOnly \? "chat" : "project"\}[\s\S]*?<GoalStrip[\s\S]*?\{teamStrip\}[\s\S]*?<OutageBanner/);
 });
 
 test("only the empty new-session workspace can scroll when a tall draft or short viewport exceeds its height", async () => {

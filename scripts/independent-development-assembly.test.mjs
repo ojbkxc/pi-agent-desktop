@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs";
 import { chmod,lstat,mkdir,mkdtemp,realpath,rm,writeFile } from "node:fs/promises";
 import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone } from "./independent-development-assembly.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
 const linux=process.platform==="linux"&&process.arch==="x64";
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
@@ -26,7 +26,7 @@ test("fixed combined byte boundary runs actual local Node from relative resource
     const http=require("node:http"),fs=require("node:fs");
     http.createServer((req,res)=>{
       if(req.url==="/api/desktop/identity"){res.writeHead(204,{"x-pi-desktop-instance":process.env.PI_DESKTOP_INSTANCE_ID});res.end();}
-      else if(req.url==="/api/updates?refresh=1"){res.writeHead(403,{"content-type":"application/json"});res.end(JSON.stringify({error:"Independent development has no configured release feed"}));}
+      else if(req.url==="/api/updates?refresh=1"){fs.mkdirSync(".next-desktop/cache",{recursive:true});fs.writeFileSync(".next-desktop/cache/runtime-fixture","generated output");res.writeHead(403,{"content-type":"application/json"});res.end(JSON.stringify({error:"Independent development has no configured release feed"}));}
       else if(req.url==="/_next/static/chunks/app.js")res.end(fs.readFileSync(".next-desktop/static/chunks/app.js"));
       else if(req.url==="/provider-icons.svg")res.end(fs.readFileSync("public/provider-icons.svg"));
       else {res.writeHead(404);res.end();}
@@ -45,8 +45,31 @@ test("fixed combined byte boundary runs actual local Node from relative resource
   assert.equal((await lstat(nativePath)).mode&0o777,0o600);assert.equal((await lstat(nodePath)).mode&0o777,0o700);
   const before=await verifyDevelopmentAssembly(input);
   assert.equal(before.files,5);assert.equal(before.nativeProbeNonExecutable,true);assert.equal(before.payloadVerified,false);
-  const result=await runtimeProbe(serverDir,join(scratch,"isolated"),{executable:nodePath,assetChecks:[{kind:"static",url:"/_next/static/chunks/app.js",...proof(staticBytes)},{kind:"public",url:"/provider-icons.svg",...proof(publicBytes)}]});
+  const executionDirectory=join(scratch,"execution"),execution=await cloneDevelopmentAssembly({assemblyInput:input,destination:executionDirectory,before});
+  const result=await runtimeProbe(execution.runtime,join(scratch,"isolated"),{executable:execution.nodePath,assetChecks:[{kind:"static",url:"/_next/static/chunks/app.js",...proof(staticBytes)},{kind:"public",url:"/provider-icons.svg",...proof(publicBytes)}]});
   assert.equal(result.identity,"verified-own-child");assert.equal(result.servedAssets.length,2);
+  assert.deepEqual(await verifyDevelopmentAssembly(input),before);
+  await assert.rejects(verifyDevelopmentAssembly({...input,directory:executionDirectory}),/file-set/);
+  const generated=await auditExecutionClone({assemblyInput:input,directory:executionDirectory,before});
+  assert.equal(generated.generatedFiles,1);
+  assert.equal(generated.categories["next-cache"],1);
+  assert.equal(generated.generatedOutputAdmittedAsPayload,false);
+  assert.equal(generated.preLaunchLayoutSha256,before.layoutInventorySha256);
+  // Mutating an admitted byte still refuses; the cache is never excused.
+  await put(execution.runtime,"server.js","tampered");
+  await assert.rejects(auditExecutionClone({assemblyInput:input,directory:executionDirectory,before}),/execution-clone-mutation/);
+  await put(execution.runtime,"server.js",server);
+  // An arbitrary new file outside the server or in public/static is rejected.
+  await put(executionDirectory,"resources/node/unexpected","extra");
+  await assert.rejects(auditExecutionClone({assemblyInput:input,directory:executionDirectory,before}),/execution-clone-mutation/);
+  await rm(join(executionDirectory,"resources/node/unexpected"));
+  await put(execution.runtime,"public/new.txt","extra");
+  await assert.rejects(auditExecutionClone({assemblyInput:input,directory:executionDirectory,before}),/execution-clone-unexpected-output/);
+  await rm(join(execution.runtime,"public/new.txt"));
+  // Prohibited content is checked even in disposable newly generated output.
+  await put(execution.runtime,".next-desktop/cache/runtime-fixture","Bearer ak_"+ "synthetic-canary");
+  await assert.rejects(auditExecutionClone({assemblyInput:input,directory:executionDirectory,before}),/execution-clone-prohibited-output/);
+  await assert.rejects(cloneDevelopmentAssembly({assemblyInput:input,destination:directory,before}),/execution-clone-scope/);
   assert.deepEqual(await verifyDevelopmentAssembly(input),before);
   await chmod(nativePath,0o700);
   await assert.rejects(verifyDevelopmentAssembly(input),/byte-or-mode-mismatch/);

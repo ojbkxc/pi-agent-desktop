@@ -1,6 +1,6 @@
 /** Partial preassembly consistency check. Actual attribution and static/public
  * assets, Node binary, standalone bytes and committed source blobs are read back; full SDK/native
- * runtime files remain deliberately receipt-only. */
+ * runtime package inputs are verified as separate actual byte artifacts, not merged output. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -46,7 +46,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -68,7 +68,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       if(previous&&!sameBytes(previous.original,row.original))return invalid("contradictory-runtime-source-hashes");
       runtimeBySource.set(row.sourcePath,row);runtimeByDestination.set(row.path,row);
     }
-    const shared=[],tracked=[],collisions=[];
+    const shared=[],tracked=[],collisions=[],overlaps=[];
     for(const row of trace.files){
       if(!safePath(row.path)||(row.sourcePath!==null&&!safePath(row.sourcePath))||!ordinary(row))return invalid("invalid-trace-plan-input");
       if(row.origin==="locked-local-package-copy"){
@@ -84,6 +84,13 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         tracked.push({sourcePath:row.sourcePath,bytes:row.bytes,sha256:row.sha256});
       }
       const overlap=runtimeByDestination.get(`resources/server/${row.path}`);
+      if(overlap){
+        const classification=sameBytes(overlap.staged,row)
+          ? (overlap.sourcePath===row.sourcePath?"identical-source-and-bytes":"distinct-source-identical-bytes")
+          : (overlap.sourcePath===row.sourcePath&&overlap.transform==="sdk-bundle-entry-rewrite"?"verified-sdk-rewrite-requires-overlay":"unresolved-assembly-order");
+        overlaps.push({destination:overlap.path,classification,traceSource:row.sourcePath,runtimeSource:overlap.sourcePath,
+          traceSha256:row.sha256,runtimeStagedSha256:overlap.staged.sha256,traceBytes:row.bytes,runtimeStagedBytes:overlap.staged.bytes});
+      }
       if(overlap&&overlap.sourcePath!==row.sourcePath){
         // Different locked source paths may land at the same future output
         // path (stageCompletePackage/hoisting). No override choice is inferred.
@@ -92,8 +99,15 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       }
     }
     if(shared.length<1)return invalid("shared-locked-source-evidence-missing");
-    shared.sort((a,b)=>compare(a.sourcePath,b.sourcePath));tracked.sort((a,b)=>compare(a.sourcePath,b.sourcePath));collisions.sort((a,b)=>compare(a.destination,b.destination));
+    shared.sort((a,b)=>compare(a.sourcePath,b.sourcePath));tracked.sort((a,b)=>compare(a.sourcePath,b.sourcePath));collisions.sort((a,b)=>compare(a.destination,b.destination));overlaps.sort((a,b)=>compare(a.destination,b.destination));
     const node=runtimeByDestination.get("resources/node/node"),server=trace.files.find(row=>row.path==="server.js");
+    if(verifiedSdkPackages?.status!=="verified-actual-sdk-runtime-package-byte-readback"||verifiedSdkPackages.originalSdkManifestVerified!==true||verifiedSdkPackages.exactSdkRewriteVerified!==true||
+      verifiedSdkPackages.prohibitedContentFindings!==0||verifiedSdkPackages.mergedIntoExecutableAssembly!==false||verifiedSdkPackages.payloadVerified!==false||verifiedSdkPackages.releaseStatus!=="blocked"||verifiedSdkPackages.licenseStatus!=="unverified"||
+      !isDeepStrictEqual(verifiedSdkPackages.source,candidate.source)||!isDeepStrictEqual(verifiedSdkPackages.candidateRun,runtime.candidateRun)||verifiedSdkPackages.platform!==candidate.platform||verifiedSdkPackages.architecture!==candidate.architecture||
+      verifiedSdkPackages.packages!==runtime.packages.length||verifiedSdkPackages.files!==runtime.files.length-1||verifiedSdkPackages.bytes!==runtime.bytes-node?.staged.bytes||
+      !sha.test(verifiedSdkPackages.manifestSha256)||!sha.test(verifiedSdkPackages.inventorySha256)||verifiedSdkPackages.manifestSha256!==runtime.sdkPackagePayload?.manifestSha256||verifiedSdkPackages.inventorySha256!==runtime.sdkPackagePayload?.inventorySha256||
+      verifiedSdkPackages.files!==runtime.sdkPackagePayload?.files||verifiedSdkPackages.bytes!==runtime.sdkPackagePayload?.bytes)return invalid("actual-sdk-runtime-package-proof-missing");
+
     if(!node||!server||!sha.test(native.binarySha256)||native.binarySha256!==candidate.nativeBinarySha256||native.packagedPayloadVerified!==false||native.signedVerified!==false)return invalid("essential-payload-receipt-missing");
     if(verifiedNodeBinary?.status!=="verified-actual-node-binary-offline-execution"||verifiedNodeBinary.actualNodeExecutableVerified!==true||verifiedNodeBinary.offlineBuiltinProbeVerified!==true||verifiedNodeBinary.trustedPinnedDistributionMatched!==true
       ||verifiedNodeBinary.payloadVerified!==false||verifiedNodeBinary.releaseStatus!=="blocked"||verifiedNodeBinary.licenseStatus!=="unverified"||verifiedNodeBinary.platform!==candidate.platform||verifiedNodeBinary.architecture!==candidate.architecture
@@ -114,6 +128,12 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||assembly.identifier!==verifiedNativeBinary.identifier||!isDeepStrictEqual(assembly.source,candidate.source)||!isDeepStrictEqual(assembly.readbackRun,run)||!sha.test(assembly.layoutInventorySha256)||!Number.isSafeInteger(assembly.files)||assembly.files<trace.files.length+2
       ||!Number.isSafeInteger(assembly.bytes)||assembly.bytes<trace.bytes+verifiedNativeBinary.binary.bytes+verifiedNodeBinary.binary.bytes||assembly.nativeProbeSha256!==native.binarySha256||assembly.nodeSha256!==verifiedNodeBinary.binary.sha256
       ||assembly.standaloneManifestSha256!==verifiedStandalone.manifestSha256||assembly.staticPublicManifestSha256!==verifiedAssets.manifestSha256)return invalid("actual-partial-development-assembly-proof-missing");
+    const executionClone=assembly.executionClone;
+    if(executionClone?.schemaVersion!==1||executionClone.scope!=="disposable-execution-copy-not-admitted-payload"||executionClone.preLaunchLayoutSha256!==assembly.layoutInventorySha256||
+      executionClone.admittedSourceUnchanged!==true||executionClone.admittedExecutionFilesUnchanged!==true||executionClone.generatedOutputAdmittedAsPayload!==false||executionClone.prohibitedContentFindings!==0||
+      !Number.isSafeInteger(executionClone.generatedFiles)||executionClone.generatedFiles<0||executionClone.generatedFiles>2048||!Number.isSafeInteger(executionClone.generatedBytes)||executionClone.generatedBytes<0||executionClone.generatedBytes>128*1024*1024||
+      !sha.test(executionClone.outputInventorySha256)||!isDeepStrictEqual(Object.keys(executionClone.categories||{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||
+      Object.values(executionClone.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(executionClone.categories).reduce((a,b)=>a+b,0)!==executionClone.generatedFiles)return invalid("actual-disposable-execution-copy-proof-missing");
     const combined=assembly.combinedWorkbench;
     if(combined?.schemaVersion!==1||combined.status!=="verified-real-independent-debug-workbench"||combined.identifier!==assembly.identifier||combined.port!==30142
       ||combined.nativeSha256!==assembly.nativeProbeSha256||combined.nodeSha256!==assembly.nodeSha256||combined.ownLoopbackIdentity!==true||combined.actualProductionAssets!==true
@@ -123,7 +143,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{
         nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
-        runtime:{transport:"receipt-only-except-Node-binary",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
+        runtime:{transport:"actual-locked-runtime-package-bytes-and-separate-Node",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:true,sdkPackages:verifiedSdkPackages},
         standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets},
         native:{transport:"actual-native-debug-probe-bytes",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:true,manifestSha256:verifiedNativeBinary.manifestSha256,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false},
         staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
@@ -131,9 +151,12 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       },
       developmentAssembly:assembly,
       relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},
+        actualByteDestinationOverlap:{count:overlaps.length,identical:overlaps.filter(x=>x.classification.endsWith("and-bytes")||x.classification==="distinct-source-identical-bytes").length,
+          sdkRewriteRequiresOverlay:overlaps.filter(x=>x.classification==="verified-sdk-rewrite-requires-overlay").length,
+          unresolved:overlaps.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(overlaps))),overlayExecuted:false},
         sameDistributionMetadata:true},
       requiredMissingPayload:[
-        "actual-full-SDK-and-dynamic-runtime-byte-readback","integrate-verified-standalone-Node-static-public-with-dynamic-runtime","actual-native-binary-without-probe-features-and-linked-library-audit",
+        "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","integrate-verified-standalone-Node-static-public-with-dynamic-runtime","actual-native-binary-without-probe-features-and-linked-library-audit",
         "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],

@@ -81,3 +81,16 @@ test("未命名会话也可改名：不渲染裸 id，保留入口", () => {
   assert.doesNotMatch(html, /s-1/);
   assert.match(html, /data-testid="session-title-rename"/);
 });
+
+
+test("the title identity exposes actual chat/project scope separately from the name", () => {
+  const chat = render(React.createElement(SessionTitleStrip, {session: session(),scope:"chat",onRenamed:()=>{}}));
+  const project = render(React.createElement(SessionTitleStrip, {session:session(),scope:"project"}));
+  assert.match(chat,/data-scope="chat"/);
+  assert.match(chat,/Conversation/);
+  assert.match(project,/data-scope="project"/);
+  assert.match(project,/Project session/);
+  assert.equal((chat.match(/data-testid="session-title-rename"/g)??[]).length,1);
+  assert.match(chat,/Rename session: Fix SSE reconnect/);
+  assert.doesNotMatch(chat,/s-1/);
+});

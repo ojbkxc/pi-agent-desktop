@@ -1,6 +1,8 @@
 export interface PendingComposerMessage {
   id: string;
   message: string;
+  /** External history changed; this original input requires explicit review and editing. */
+  reviewRequired?: true;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
 }
 

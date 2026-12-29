@@ -137,6 +137,7 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
     "node scripts/independent-attribution-stage.mjs",
   ]);
@@ -195,7 +196,7 @@ test("candidate readback binds only same-run independent artifacts with required
   const job = config.jobs["candidate-evidence-readback"];
   assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.equal(commandList(job).length,2);
   assert.match(commandList(job)[0],/libwebkit2gtk-4.1-dev/);
@@ -219,4 +220,23 @@ test("stable Linux store gate exercises all real synthetic Node-to-Rust bridge t
   assert.ok(bridge.run.includes('test "$(stat -c %h "$binary")" = 1'));
   assert.match(bridge.run,/node --test --test-reporter=tap lib\/team-contract\/native-v2-session-process.test.mjs/);
   for(const marker of ["# tests 6","# pass 6","# fail 0","# skipped 0"])assert.ok(bridge.run.includes(marker));
+});
+
+test("standalone Rust history CI checks actual MSRV, stable and real TypeScript parity", () => {
+  const { config } = workflow("independent-domain");
+  const job = config.jobs["session-history"];
+  assert.deepEqual(job.strategy.matrix.toolchain, ["1.85.0", "stable"]);
+  const commands = commandList(job);
+  assert.deepEqual(commands.slice(0, 4), [
+    "cargo fmt --manifest-path src-tauri/crates/session-history/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked",
+    "cargo test --manifest-path src-tauri/crates/session-history/Cargo.toml --offline --locked",
+    "npm ci --ignore-scripts",
+  ]);
+  const bridge = job.steps.at(-1);
+  assert.equal(bridge.if, "matrix.toolchain == 'stable'");
+  assert.equal(bridge.env.PI_RUST_SESSION_HISTORY_TEST, "1");
+  assert.match(bridge.run, /cargo build --manifest-path src-tauri\/crates\/session-history\/Cargo.toml --offline --locked/);
+  assert.match(bridge.run, /node --test --test-reporter=tap lib\/session-history-rust-parity.test.mjs/);
+  for (const marker of ["# tests 4", "# pass 4", "# fail 0", "# skipped 0"]) assert.ok(bridge.run.includes(marker));
 });

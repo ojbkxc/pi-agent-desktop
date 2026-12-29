@@ -273,10 +273,16 @@ export function computeEnabledModelsState(input: EnabledModelsInput): EnabledMod
   const entries = toEntries(input.resolutions);
   const enabled = enabledRefs(entries);
   const pins: Record<string, string> = {};
+  const seen = new Set<string>();
   for (const entry of entries) {
-    if (!entry.pin) continue;
-    // The resolver keeps the first occurrence of a model, so its pin wins.
-    for (const ref of entry.matched) pins[ref] ??= entry.pin;
+    // The SDK keeps the first occurrence of a model, including an occurrence
+    // with no pin. A later broad pinned glob cannot override an earlier
+    // explicit unpinned selection.
+    for (const ref of entry.matched) {
+      if (seen.has(ref)) continue;
+      seen.add(ref);
+      if (entry.pin) pins[ref] = entry.pin;
+    }
   }
   // pi falls back to every available model when the patterns resolve to
   // nothing, so a fully stale list reads as "all enabled" here too.

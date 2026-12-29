@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "sessionId": "synthetic-history-v1",
+  "entries": [
+    {
+      "type": "message",
+      "id": "root",
+      "parentId": null,
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic prompt"
+          }
+        ]
+      }
+    },
+    {
+      "type": "model_change",
+      "id": "model",
+      "parentId": "root",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "provider": "synthetic-provider",
+      "modelId": "synthetic-model"
+    },
+    {
+      "type": "thinking_level_change",
+      "id": "thinking",
+      "parentId": "model",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "thinkingLevel": "high"
+    },
+    {
+      "type": "future_extension_entry",
+      "id": "extension",
+      "parentId": "thinking",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "payload": {
+        "opaque": [
+          1,
+          false,
+          {
+            "text": "测试"
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "system",
+      "parentId": "extension",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "system",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic system message not a visible anchor"
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "answer",
+      "parentId": "system",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic answer"
+          }
+        ],
+        "provider": "recorded-provider",
+        "model": "recorded-model"
+      }
+    },
+    {
+      "type": "message",
+      "id": "tool",
+      "parentId": "answer",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "toolResult",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic tool result"
+          }
+        ],
+        "toolCallId": "call-1",
+        "toolName": "synthetic",
+        "isError": true
+      }
+    },
+    {
+      "type": "custom_message",
+      "id": "hidden",
+      "parentId": "tool",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "customType": "synthetic-extension",
+      "display": false,
+      "content": "hidden",
+      "details": {
+        "payload": "opaque"
+      }
+    },
+    {
+      "type": "custom_message",
+      "id": "notify",
+      "parentId": "hidden",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "customType": "pi-web:subagent-notification",
+      "display": true,
+      "content": "synthetic notification"
+    },
+    {
+      "type": "context_edit",
+      "id": "edit",
+      "parentId": "notify",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "targetId": "root",
+      "replacement": null
+    },
+    {
+      "type": "message",
+      "id": "answer2",
+      "parentId": "edit",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic follow-up"
+          }
+        ],
+        "provider": "recorded-provider",
+        "model": "second-recorded-model"
+      }
+    },
+    {
+      "type": "compaction",
+      "id": "compacted",
+      "parentId": "answer2",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "summary": "synthetic summary",
+      "firstKeptEntryId": "answer",
+      "tokensBefore": 100
+    },
+    {
+      "type": "branch_summary",
+      "id": "branchsummary",
+      "parentId": "compacted",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "summary": "synthetic branch summary",
+      "fromId": "answer2",
+      "details": {
+        "preserve": true
+      }
+    },
+    {
+      "type": "message",
+      "id": "main-leaf",
+      "parentId": "branchsummary",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic question"
+          }
+        ]
+      }
+    },
+    {
+      "type": "message",
+      "id": "fork",
+      "parentId": "root",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "forked response"
+          }
+        ],
+        "provider": "fork-provider",
+        "model": "fork-model"
+      }
+    },
+    {
+      "type": "message",
+      "id": "fork-leaf",
+      "parentId": "fork",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "synthetic fork question"
+          }
+        ]
+      }
+    },
+    {
+      "type": "custom_message",
+      "id": "gap",
+      "parentId": "missing-parent",
+      "timestamp": "2026-01-01T00:00:00Z",
+      "customType": "test",
+      "display": true,
+      "content": "synthetic dangling branch"
+    }
+  ]
+}

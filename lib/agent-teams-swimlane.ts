@@ -249,6 +249,9 @@ export interface WorkbenchAssignment {
   lastActivityAt: string | null;
   result: string | null;
   outcome: "completed" | "failed" | "cancelled" | null;
+  /** Exact runtime assignment record vs a planning-derived compatibility row.
+   * Absent on old saved snapshots: merged rows then have unverified origin. */
+  evidenceOrigin?: "runtime" | "plan";
 }
 
 export interface WorkbenchTicket {
@@ -756,6 +759,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
         lastActivityAt: isoFromMillis(entry?.updatedAt) || null,
         result: null,
         outcome: null,
+        evidenceOrigin: "plan",
       });
     }
     return {
@@ -792,6 +796,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
         lastActivityAt: isoFromMillis(assignment.updatedAt) || null,
         result: assignment.result ?? null,
         outcome: assignment.outcome ?? null,
+        evidenceOrigin: "runtime",
       };
     });
     const runtimeDependencies = runtime.dependsOn === undefined ? []
@@ -813,7 +818,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
         // （他从此不再出现在调度建议的候选里）。所以票结束时要一并收尾保留的派活。
         existing.assignments = existing.assignments.map((item) =>
           item.status === "running" || item.status === "pending"
-            ? { ...item, status: "ended" as const, outcome: item.outcome ?? "completed" }
+            ? { ...item, status: "ended" as const, outcome: null }
             : item);
       }
       if (runtimeDependencies?.length) {

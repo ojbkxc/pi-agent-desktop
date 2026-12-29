@@ -224,6 +224,7 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
+      - run: cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked
       - name: Record locked dependency source-license and attribution evidence (not packaging)
         run: node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"
       - name: Stage original candidate attribution texts in isolated runner temp directory
@@ -282,6 +283,14 @@ jobs:
         with:
           name: independent-node-binary-payload
           path: ${{ runner.temp }}/independent-node-binary-payload/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-sdk-runtime-package-payload
+          path: ${{ runner.temp }}/independent-sdk-runtime-package-payload/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
@@ -364,6 +373,10 @@ jobs:
         with:
           name: independent-native-probe-binary
           path: ${{ runner.temp }}/independent-candidate-evidence/native-binary
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-sdk-runtime-package-payload
+          path: ${{ runner.temp }}/independent-candidate-evidence/sdk-packages
       - name: Install Linux WebView and virtual display for real combined candidate
         run: |
           sudo apt-get update

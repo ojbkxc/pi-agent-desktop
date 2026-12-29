@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
-const cargoManifests = ["src-tauri/Cargo.toml", "src-tauri/crates/team-domain/Cargo.toml", "src-tauri/crates/team-store/Cargo.toml"];
+const cargoManifests = ["src-tauri/Cargo.toml", "src-tauri/crates/team-domain/Cargo.toml", "src-tauri/crates/team-store/Cargo.toml", "src-tauri/crates/session-history/Cargo.toml"];
 const identity = /^[A-Za-z0-9_@+.-]+(?:\/[A-Za-z0-9_@+.-]+)*$/;
 const version = /^[A-Za-z0-9.+-]{1,100}$/;
 const licenseText = /^[A-Za-z0-9. +()_:-]{1,300}$/;

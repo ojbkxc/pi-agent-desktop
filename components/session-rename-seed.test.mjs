@@ -41,3 +41,15 @@ test("submitting an untouched rename still does not persist the fallback", () =>
   const commit = strip.slice(strip.indexOf("const commit = useCallback"), strip.indexOf("const cancelEdit") > 0 ? undefined : undefined);
   assert.match(commit, /if \(!storedName\.trim\(\) && next === title\.trim\(\)\) \{/, "no fallback persistence");
 });
+
+
+test("conversation rename guards exact edit intent, IME and intra-editor Tab rather than repeated PATCH", () => {
+  assert.match(strip, /<SessionTitleEditor key=\{session\.id\}/);
+  assert.match(strip, /editingRef\.current = false;[\s\S]*?setEditing\(false\)/);
+  assert.match(strip, /if \(!onRenamed \|\| !editingRef\.current \|\| inFlightRef\.current\) return;/);
+  assert.match(strip, /inFlightRef\.current = true;[\s\S]*?await fetch\(/);
+  assert.match(strip, /!event\.currentTarget\.contains\(event\.relatedTarget\) && !failedRef\.current/);
+  assert.match(strip, /maxLength=\{SESSION_NAME_MAX_LENGTH\}/);
+  assert.match(strip, /event\.key !== "Enter" \|\| isImeComposing\(event\)/);
+  assert.match(strip, /event\.key !== "Escape" \|\| isImeComposing\(event\)/);
+});

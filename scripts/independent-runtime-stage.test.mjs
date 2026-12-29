@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { stageIndependentRuntime } from "./independent-runtime-stage.mjs";
+import { stageRuntimePackagePayload,verifyRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
 import { SDK_BUNDLE_KEEP } from "./sdk-bundle.mjs";
 
 async function fixture(t) {
@@ -77,4 +78,42 @@ test("rejects unapproved config or unlocked closure before staging, without read
   try { await symlink(join(root, "outside.txt"), join(root, "node_modules/jiti/linked.txt"), "file"); }
   catch (error) { if (process.platform === "win32" && ["EACCES", "EPERM"].includes(error.code)) return; throw error; }
   await assert.rejects(stageIndependentRuntime({ ...options, destination }), /symbolic link/);
+});
+
+test("actual SDK/closure artifact transports every admitted package byte and independently reconstructs SDK rewrite",async t=>{
+  if(process.platform!=="linux"||process.arch!=="x64"){t.skip("Linux x64 candidate contract");return;}
+  const {root,options}=await fixture(t),stagedRoot=join(root,"stage");
+  const outer=await mkdtemp(join(tmpdir(),"runtime-package-readback-test-"));
+  t.after(()=>rm(outer,{recursive:true,force:true}));
+  const directory=join(outer,"artifact");
+  const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
+  const runtime={...await stageIndependentRuntime({...options,source,destination:stagedRoot}),candidateRun:run,reproductionStatus:"verified-two-source-stages"};
+  const lock=JSON.parse(await readFile(join(root,"package-lock.json"),"utf8"));
+  runtime.sdkPackagePayload=await stageRuntimePackagePayload({stagedRoot,originalRoot:root,destination:directory,runtime,source,run,lock});
+  const verify=()=>verifyRuntimePackagePayload({directory,runtime,source,run:{runId:"123",attempt:"2"},lock});
+  const result=await verify();
+  assert.equal(result.status,"verified-actual-sdk-runtime-package-byte-readback",JSON.stringify(result));
+  assert.equal(result.files,runtime.files.length-1);
+  assert.equal(result.packages,runtime.packages.length);
+  assert.equal(result.exactSdkRewriteVerified,true);
+  assert.equal(result.mergedIntoExecutableAssembly,false);
+  assert.equal(result.payloadVerified,false);
+  assert.equal(result.releaseStatus,"blocked");
+  await assert.rejects(stat(join(directory,"payload/resources/node/node")),{code:"ENOENT"});
+  assert.equal((await verifyRuntimePackagePayload({directory,runtime,source,run:{runId:"999",attempt:"2"},lock})).status,"invalid-runtime-package-payload");
+  const sdkOriginal=join(directory,"sdk-original-package.json"),original=await readFile(sdkOriginal);
+  await writeFile(sdkOriginal,"{}");
+  assert.equal((await verify()).code,"runtime-packages-sdk-rewrite-mismatch");
+  await writeFile(sdkOriginal,original);
+  const row=runtime.files.find(row=>row.path.endsWith("quickjs.wasm")),wasm=join(directory,"payload",row.path),bytes=await readFile(wasm);
+  await writeFile(wasm,"tampered");
+  assert.equal((await verify()).code,"runtime-packages-byte-mismatch");
+  await writeFile(wasm,bytes);
+  const extra=join(directory,"payload/resources/server/node_modules/quickjs-wasi/extra");
+  await writeFile(extra,"extra");
+  assert.equal((await verify()).code,"runtime-packages-file-set");
+  await rm(extra);
+  await rm(wasm);
+  await symlink(join(root,"outside-not-admitted"),wasm);
+  assert.equal((await verify()).code,"runtime-packages-unsafe-path");
 });

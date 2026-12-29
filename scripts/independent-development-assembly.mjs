@@ -4,9 +4,10 @@
 import { createHash } from "node:crypto";
 import { constants,createReadStream } from "node:fs";
 import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath } from "node:fs/promises";
-import { dirname,join,resolve } from "node:path";
+import { dirname,join,resolve,sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
+import { scanPayload } from "./packaged-payload.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 
 export const developmentLayout=Object.freeze({native:"development-only/native-probe/pi-agent-desktop",node:"resources/node/node",server:"resources/server"});
@@ -20,7 +21,7 @@ const compare=(a,b)=>a<b?-1:a>b?1:0;
 async function fileProof(path){
   if(await realpath(path)!==path)throw new Error("development-assembly-redirected-file");
   const st=await lstat(path);
-  if(!st.isFile()||st.size>maxFile||(st.mode&0o7000)!==0)throw new Error("development-assembly-file-bound");
+  if(!st.isFile()||st.nlink!==1||st.size>maxFile||(st.mode&0o7000)!==0)throw new Error("development-assembly-file-bound");
   const h=createHash("sha256");let bytes=0;
   for await(const chunk of createReadStream(path)){bytes+=chunk.length;if(bytes>maxFile)throw new Error("development-assembly-file-bound");h.update(chunk);}
   if(bytes!==st.size)throw new Error("development-assembly-file-changed");
@@ -102,4 +103,95 @@ export async function verifyDevelopmentAssembly({directory,assetsDirectory,trace
     layout:developmentLayout,files:files.length,bytes:total,layoutInventorySha256:digest(Buffer.from(JSON.stringify(files))),
     nativeProbeSha256:verifiedNative.binary.sha256,nodeSha256:verifiedNode.binary.sha256,standaloneManifestSha256:trace.standalonePayload.manifestSha256,
     staticPublicManifestSha256:verifiedAssets.manifestSha256,nativeExecutionInAssembly:false,nativeProbeNonExecutable:true,nodeOwnerExecutable:true,payloadVerified:false,installerVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+}
+
+// Runtime execution is a separate disposable copy, not the admitted candidate.
+// COPYFILE_FICLONE may optimize the storage, but inode identity must differ
+// and both trees must pass the independently computed exact byte/mode proof.
+export async function cloneDevelopmentAssembly({assemblyInput,destination,before}){
+  const source=resolve(assemblyInput.directory),target=resolve(destination);
+  if(source===target||target.startsWith(source+sep)||source.startsWith(target+sep)||await realpath(dirname(target))!==dirname(target))throw new Error("development-assembly-execution-clone-scope");
+  if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-source-before-clone");
+  await mkdir(target,{mode:0o700});
+  const paths=await walk(source);
+  for(let i=0;i<paths.length;i+=16)await Promise.all(paths.slice(i,i+16).map(async path=>{
+    const src=join(source,path),dst=join(target,path),initial=await lstat(src);
+    await mkdir(dirname(dst),{recursive:true,mode:0o700});
+    await copyFile(src,dst,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);
+    await chmod(dst,initial.mode&0o777);
+    const copied=await lstat(dst);
+    if(copied.nlink!==1||(copied.dev===initial.dev&&copied.ino===initial.ino))throw new Error("development-assembly-execution-clone-alias");
+  }));
+  if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly({...assemblyInput,directory:target})))throw new Error("development-assembly-execution-clone-mismatch");
+  return {nodePath:join(target,developmentLayout.node),nativePath:join(target,developmentLayout.native),runtime:join(target,developmentLayout.server)};
+}
+const outputKind=path=>path.startsWith("resources/server/.next-desktop/cache/")?"next-cache"
+  :path.startsWith("resources/server/node_modules/.cache/")?"dependency-cache"
+  :path.startsWith("resources/server/")?"other-isolated-server-output":"outside-server";
+const pathSignature=path=>({category:outputKind(path),pathSha256:digest(Buffer.from(path))});
+function reportPathDifferences(missing,added,changed){
+  // No path text, process output or file content is emitted. The stable
+  // category and path digest allow comparison across retries.
+  console.error(JSON.stringify({phase:"execution-clone-path-audit",missing:missing.length,added:added.length,changed:changed.length,
+    missingPaths:missing.slice(0,8).map(pathSignature),addedPaths:added.slice(0,8).map(pathSignature),changedPaths:changed.slice(0,8).map(pathSignature)}));
+}
+// Only the immutable original counts as admitted payload. The private runtime
+// copy may generate ordinary bounded server output, but all existing admitted
+// bytes/modes must still match. Every newly generated file is inventoried and
+// scanned, not silently filtered from the actual packaged proof; no output is
+// selected or copied back into the candidate.
+export async function auditExecutionClone({assemblyInput,directory,before}){
+  const source=resolve(assemblyInput.directory),target=resolve(directory);
+  if(source===target||target.startsWith(source+sep)||source.startsWith(target+sep))throw new Error("development-assembly-execution-clone-scope");
+  if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-immutable-source-mutation");
+  const originalPaths=await walk(source),executionPaths=await walk(target),originalSet=new Set(originalPaths),executionSet=new Set(executionPaths);
+  const missing=originalPaths.filter(path=>!executionSet.has(path)),added=executionPaths.filter(path=>!originalSet.has(path)),changed=[];
+  for(let i=0;i<originalPaths.length;i+=16){
+    const batch=originalPaths.slice(i,i+16).filter(path=>executionSet.has(path));
+    const matches=await Promise.all(batch.map(async path=>isDeepStrictEqual(await fileProof(join(source,path)),await fileProof(join(target,path)))));
+    for(let j=0;j<batch.length;j++)if(!matches[j])changed.push(batch[j]);
+  }
+  if(missing.length||changed.length||added.some(path=>outputKind(path)==="outside-server")||added.length>2048){
+    reportPathDifferences(missing,added,changed);
+    throw new Error("development-assembly-execution-clone-mutation");
+  }
+  // Cache/output must not introduce new externally served static/public files
+  // or new executable-mode material. All eligible outputs remain ephemeral.
+  let addedBytes=0;const output=[];
+  for(const path of added){
+    const actual=await fileProof(join(target,path));
+    if((actual.mode&0o111)!==0||path.startsWith("resources/server/.next-desktop/static/")||path.startsWith("resources/server/public/")){
+      reportPathDifferences(missing,added,[path]);
+      throw new Error("development-assembly-execution-clone-unexpected-output");
+    }
+    addedBytes+=actual.bytes;
+    if(addedBytes>128*1024*1024)throw new Error("development-assembly-execution-clone-output-bound");
+    output.push({...pathSignature(path),...actual});
+  }
+  // The existing admitted files are already independently proved unchanged;
+  // scan exactly the newly generated paths (including traversal ancestors),
+  // not unrelated embedded parser literals in the unchanged native probe.
+  const admittedOutput=new Set();
+  for(const path of added){
+    let current=path;
+    while(current!=="."){admittedOutput.add(current);current=dirname(current);}
+  }
+  const scan=await scanPayload(target,{readFile:async path=>{
+    // The exact owned output remains ordinary and within its proven size
+    // when inspected; only then is it handed to the existing scanner.
+    const relative=path.slice(target.length+1),row=output.find(x=>x.pathSha256===digest(Buffer.from(relative)));
+    if(!row||!isDeepStrictEqual(await fileProof(path),{bytes:row.bytes,sha256:row.sha256,mode:row.mode}))throw new Error("development-assembly-execution-clone-output-changed");
+    const bytes=await readFile(path);
+    if(bytes.length!==row.bytes||digest(bytes)!==row.sha256)throw new Error("development-assembly-execution-clone-output-changed");
+    return bytes;
+  },readdir:async(dir,options)=>{
+    const prefix=dir===target?"":dir.slice(target.length+1)+"/";
+    return (await readdir(dir,options)).filter(entry=>admittedOutput.has(prefix+entry.name));
+  }});
+  if(scan.findings.length||scan.files!==added.length)throw new Error("development-assembly-execution-clone-prohibited-output");
+  if(added.length)reportPathDifferences(missing,added,changed);
+  return {schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:before.layoutInventorySha256,
+    admittedSourceUnchanged:true,admittedExecutionFilesUnchanged:true,generatedFiles:output.length,generatedBytes:addedBytes,
+    outputInventorySha256:digest(Buffer.from(JSON.stringify(output))),categories:Object.fromEntries(["next-cache","dependency-cache","other-isolated-server-output"].map(category=>[category,output.filter(row=>row.category===category).length])),
+    prohibitedContentFindings:0,generatedOutputAdmittedAsPayload:false};
 }

@@ -200,6 +200,25 @@ try {
       assert.equal(await editor.inputValue(), '', 'stale edit must not restore already-sent text');
       await page.unroute(base + '/command');
     }
+    // The real independently tested external-history transfer becomes a
+    // review-only outbox in the actual composer. It must not look sendable.
+    const beforeRecovery = current.sent.length;
+    await queueMessage(page, '外部更新前的输入');
+    await rows.waitFor();
+    current.wrapper.composerQueue.retainForExternalReload([{ message: '找回的输入' }]);
+    await page.evaluate(() => window.__fixture.refresh());
+    await page.waitForFunction(() => document.querySelectorAll('.composer-outbox-row').length === 2);
+    const recoveryNote = page.getByText('会话已在其他地方更新，请先编辑并确认恢复的输入。', { exact: true });
+    assert.equal(await recoveryNote.isVisible(), true);
+    for (const button of await rows.getByRole('button', { name: '立即发送', exact: true }).all()) {
+      assert.equal(await button.isDisabled(), true);
+    }
+    await rows.last().getByRole('button', { name: '编辑待发送消息', exact: true }).click();
+    await page.waitForFunction(() => document.querySelector('textarea').value === '找回的输入');
+    await rows.first().getByRole('button', { name: '删除待发送消息', exact: true }).click();
+    await rows.waitFor({ state: 'hidden' });
+    assert.equal(await recoveryNote.count(), 0);
+    assert.equal(current.sent.length, beforeRecovery, 'recovered input is never dispatched by review or delete');
     assert.deepEqual(errors, []);
     await page.close(); current.inner.finish(); current.wrapper.destroy();
     console.log(`${theme} ${width}: one action, queue/edit/delete/steer, reload, stop, automatic delivery, concentric geometry passed`);

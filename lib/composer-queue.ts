@@ -52,6 +52,27 @@ export class ComposerQueue {
 
   snapshot() { return this.state.items.map(item => ({ ...item })); }
   get version() { return this.state.version; }
+  get deliveryInFlight() { return this.delivering; }
+
+  /** Transfer already-admitted input custody, not new admission. Preserve every
+   * accepted item (even if recovery exceeds the normal admission cap). No
+   * callback or scheduling is allowed until the stale wrapper is disposed. */
+  retainForExternalReload(parked: readonly Pick<PendingComposerMessage, "message" | "images">[]): void {
+    if (!parked.length && !this.state.items.length) return;
+    const ids = new Set(this.state.items.map(item => item.id));
+    const recovered = parked.map((entry, index): PendingComposerMessage => {
+      let id = `external-recovery:${this.state.version + 1}:${index}`;
+      while (ids.has(id)) id += ":";
+      ids.add(id);
+      return { id, message: entry.message, ...(entry.images?.length ? { images: entry.images } : {}), reviewRequired: true };
+    });
+    const held = this.state.items.map((item): PendingComposerMessage => ({ ...item, reviewRequired: true }));
+    this.state.items = [...held, ...recovered];
+    this.state.paused = true;
+    this.state.version++;
+    if (this.timer) { clearTimeout(this.timer); this.timer = undefined; }
+  }
+
 
   enqueue(message: string, images?: PendingComposerMessage["images"], id = randomUUID()) {
     if (typeof message !== "string" || (!message.trim() && !images?.length)) throw new Error("Message is empty");
@@ -71,10 +92,15 @@ export class ComposerQueue {
     if (index < 0) return null;
     const [item] = this.state.items.splice(index, 1);
     this.changed();
+    if (item.reviewRequired) this.wake();
     return item;
   }
 
   async sendNow(id: string) {
+    if (this.state.items.some(item => item.id === id && item.reviewRequired)) {
+      throw new Error("Review the recovered input before sending it.");
+    }
+
     const item = this.take(id);
     if (!item) return;
     try {
@@ -90,7 +116,7 @@ export class ComposerQueue {
   pause() { this.state.paused = true; }
 
   wake() {
-    if (this.disposed || this.timer || this.delivering || this.state.paused || !this.state.items.length) return;
+    if (this.disposed || this.timer || this.delivering || this.state.paused || !this.state.items.length || this.state.items[0].reviewRequired) return;
     // agent_settled is emitted before SDK idle flags and RPC admission settle.
     this.timer = setTimeout(() => {
       this.timer = undefined;
@@ -99,7 +125,7 @@ export class ComposerQueue {
   }
 
   private async drain() {
-    if (this.disposed || this.delivering || this.state.paused || !this.state.items.length || !this.callbacks.canDeliver()) return;
+    if (this.disposed || this.delivering || this.state.paused || !this.state.items.length || this.state.items[0].reviewRequired || !this.callbacks.canDeliver()) return;
     const item = this.take(this.state.items[0].id);
     if (!item) return;
     this.delivering = true;

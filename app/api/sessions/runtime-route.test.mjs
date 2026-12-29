@@ -20,6 +20,8 @@ const {
   invalidateSessionListCache,
 } = await jiti.import("../../../lib/session-reader.ts");
 const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
+const { AgentSessionWrapper } = await jiti.import("../../../lib/rpc-manager.ts");
+const { disposeComposerQueueState } = await jiti.import("../../../lib/composer-queue.ts");
 const {
   readSessionUiState,
   resetSessionUiStateCacheForTests,
@@ -590,4 +592,94 @@ test("an unreadable sibling is skipped while the delete still succeeds (d1-5)", 
   await assert.rejects(readFile(parentPath), { code: "ENOENT" });
   const header = JSON.parse((await readFile(childPath, "utf8")).split("\n")[0]);
   assert.equal(header.parentSession, undefined);
+});
+
+test("external JSONL append recovers all app-owned unsent input without executing it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-disk-ahead-custody-"));
+  const oldAgent = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  const manager = SessionManager.create(dir);
+  manager.appendMessage({ role: "user", content: "Original fixture", timestamp: Date.now() });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Done" }], timestamp: Date.now() });
+  const id = manager.getSessionId(), file = manager.getSessionFile();
+  cacheSessionPath(id, file);
+  const previousRegistry = globalThis.__piSessions;
+  globalThis.__piSessions = new Map();
+  let rebound;
+  const listeners = new Set(), events = [], image = { type: "image", data: "aGk=", mimeType: "image/png" };
+  let disposed = 0, flushCalls = 0, unexpected = 0;
+  const inner = {
+    sessionId: id, sessionFile: file, sessionManager: manager,
+    isStreaming: false, isCompacting: true, isBashRunning: false,
+    model: undefined, systemPrompt: "", agent: { state: {} }, extensionRunner: {},
+    getContextUsage: () => undefined, getSteeringMessages: () => [], getFollowUpMessages: () => [],
+    clearQueue: () => ({ steering: [], followUp: [] }),
+    subscribe: (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
+    dispose: () => { disposed++; },
+    async prompt() { throw new Error("Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."); },
+  };
+  const wrapper = new AgentSessionWrapper(inner, { suppressCompletionNotifications: true });
+  t.after(async () => {
+    rebound?.destroy(); wrapper.destroy(); globalThis.__piSessions = previousRegistry;
+    disposeComposerQueueState(id); invalidateSessionPathCache(id); invalidateSessionListCache();
+    if (oldAgent === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = oldAgent;
+    await rm(dir, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  globalThis.__piSessions.set(id, wrapper); wrapper.start();
+  const unsub = wrapper.onEvent((e) => events.push(e));
+  const old = await wrapper.send({ type: "queue_composer", message: "existing outbox", images: [image] });
+  await wrapper.send({ type: "prompt", message: "parked fixture", images: [image] });
+  inner.prompt = async () => { flushCalls++; throw new Error("Model not found: fixture"); };
+  inner.isCompacting = false;
+  for (const emit of [...listeners]) emit({ type: "compaction_end" });
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(flushCalls, 1);
+  assert.equal(wrapper.isRunning(), false);
+  assert.deepEqual(events.filter((e) => e.type === "queue_update").at(-1).steering, ["parked fixture"]);
+  unsub();
+  const oldVersion = (await wrapper.send({ type: "get_state" })).queuedMessages.pendingVersion;
+  assert.equal(wrapper.evictIfDiskAhead(), false, "same history does not transfer");
+  const other = SessionManager.open(file);
+  other.appendMessage({ role: "user", content: "External fixture append", timestamp: Date.now() });
+  assert.equal(manager.getEntry(other.getLeafId()), undefined);
+  const externalBytes = await readFile(file, "utf8");
+  const ctx = { params: Promise.resolve({ id }) }, url = "http://localhost/api/sessions/" + id;
+  const detailResp = await getSessionDetail(new Request(url + "?force=1"), ctx);
+  assert.equal(detailResp.status, 200);
+  const detail = await detailResp.json();
+  assert.equal(detail.wrapperRebuilt, true);
+  assert.equal(detail.leafId, other.getLeafId());
+  assert.equal(wrapper.isAlive(), false); assert.equal(disposed, 1);
+  assert.equal(await readFile(file, "utf8"), externalBytes);
+  const state = await (await getSessionState(new Request(url + "/state"), ctx)).json();
+  assert.equal(state.running, false);
+  const recovered = state.state.queuedMessages.pending;
+  assert.deepEqual(recovered.map((i) => i.message), ["existing outbox", "parked fixture"]);
+  assert.equal(recovered[0].id, old.id);
+  assert.equal(new Set(recovered.map((i) => i.id)).size, 2);
+  assert.ok(recovered.every((i) => i.reviewRequired === true));
+  assert.ok(state.state.queuedMessages.pendingVersion > oldVersion);
+  for (const item of recovered) assert.deepEqual(item.images, [image]);
+
+  const reboundInner = {
+    ...inner, sessionManager: other, isCompacting: false,
+    prompt: async () => { unexpected++; throw new Error("unexpected dispatch"); },
+    subscribe: () => () => {}, dispose() {},
+  };
+  rebound = new AgentSessionWrapper(reboundInner, { suppressCompletionNotifications: true });
+  globalThis.__piSessions.set(id, rebound); rebound.start();
+  for (const item of recovered) await assert.rejects(rebound.send({ type: "send_composer_message", id: item.id }), /Review/);
+  t.mock.timers.tick(1);
+  for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(unexpected, 0);
+  const reboundState = await (await getSessionState(new Request(url + "/state"), ctx)).json();
+  assert.deepEqual(reboundState.state.queuedMessages.pending, recovered);
+  for (const item of recovered) {
+    const recall = await rebound.send({ type: "take_composer_message", id: item.id });
+    assert.deepEqual(recall.item, item);
+  }
+  assert.deepEqual((await rebound.send({ type: "get_state" })).queuedMessages.pending, []);
+  assert.equal(unexpected, 0);
+  assert.equal(await readFile(file, "utf8"), externalBytes);
 });

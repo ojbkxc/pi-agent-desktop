@@ -299,3 +299,26 @@ test("缺失的负责人保留真实 id，而不是打开空白成员检查器",
   });
   assert.match(html, /<button[^>]+disabled=""[^>]*title="Member is not present in this snapshot\."[^>]*>ghost-member · Not in snapshot/);
 });
+
+test("actual assignment result disclosure uses selected frame, escapes text and separates outcome from acceptance",()=>{
+  const html=render({snapshot:snapshot({tickets:[ticket("r",{source:"runtime",assignments:[
+    {id:"a-fail",assignee:"Original worker",status:"ended",outcome:"failed",result:"<script>alert('fixture')</script>",lastActivityAt:"2024-01-01T00:00:00Z",evidenceOrigin:"runtime"},
+  ]})]}),ticketId:"r",observationMode:"historical",onClose:()=>{}});
+  assert.match(html,/Assignment result history/);
+  assert.match(html,/Historical frame/);
+  assert.match(html,/Recorded assignee: Original worker/);
+  assert.match(html,/Recorded outcome: Failed/);
+  assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>alert/);
+  assert.match(html,/not independent acceptance/);
+  assert.doesNotMatch(html,/Accept result|Retry assignment/);
+});
+
+test("assignment history initially bounds records, keeps latest attempts and explicit more control",()=>{
+  const assignments=Array.from({length:10},(_,i)=>({id:"attempt-"+i,assignee:"worker-"+i,status:"ended",outcome:null,
+    result:"fixture-result-"+i,evidenceOrigin:"runtime"}));
+  const html=render({snapshot:snapshot({tickets:[ticket("r",{source:"runtime",assignments})]}),ticketId:"r",onClose:()=>{}});
+  assert.equal((html.match(/data-testid="task-assignment-history-row"/g)??[]).length,8);
+  assert.match(html,/fixture-result-9/);
+  assert.doesNotMatch(html,/fixture-result-0/);
+  assert.match(html,/Show more \(2 remaining\)/);
+});
