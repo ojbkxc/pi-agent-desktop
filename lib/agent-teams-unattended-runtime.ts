@@ -153,7 +153,7 @@ export async function runUnattendedSweep(deps: SweepDeps = defaultSweepDeps()): 
 async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
   const { config, state, filePath } = deps.readState();
   const input = await deps.collect();
-  const { actions, state: next } = planUnattendedActions({
+  const { actions, state: plannedState } = planUnattendedActions({
     now: deps.now(),
     config,
     awaitingPlans: input.awaitingPlans,
@@ -168,11 +168,36 @@ async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
   let notified = 0;
   let processed = 0;
 
-  for (const action of actions) {
-    // Re-read before every write so a setting change or manual dismissal while
-    // a previous delivery was in flight is not overwritten by an old snapshot.
+  for (const candidate of actions) {
+    // The initial sweep only selects candidates. A slow earlier delivery may
+    // outlive a human approval, plan edit, lead change or settings update.
+    // Refresh the authoritative input before admitting each candidate, then
+    // read the latest settings/ledger after that asynchronous collection.
+    if (!deps.readState().config.enabled) break;
+    const freshInput = await deps.collect();
     const current = deps.readState();
     if (!current.config.enabled) break;
+    const fresh = planUnattendedActions({
+      now: deps.now(),
+      config: current.config,
+      awaitingPlans: freshInput.awaitingPlans,
+      failedAssignments: freshInput.failedAssignments,
+      state: current.state,
+    });
+    const action = fresh.actions.find((item) => {
+      if (item.kind !== candidate.kind || item.teamName !== candidate.teamName
+        || item.sessionId !== candidate.sessionId) return false;
+      if (item.kind === "nudge-approval" && candidate.kind === "nudge-approval") {
+        return item.planId === candidate.planId && item.revision === candidate.revision;
+      }
+      if (item.kind === "nudge-approval" || candidate.kind === "nudge-approval") return false;
+      return item.ticketId === candidate.ticketId
+        && fresh.state.failureNudges[item.ticketId]?.lastAssignmentId
+          === plannedState.failureNudges[candidate.ticketId]?.lastAssignmentId;
+    });
+    // New or changed work is left for a subsequent sweep. Never persist or
+    // dispatch stale work just because it was eligible at the start.
+    if (!action) continue;
     const key = nudgeKey(action);
     const previousNeed = current.state.manualNeeds?.[key];
     const checkpoint: UnattendedState = {
@@ -185,7 +210,7 @@ async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
       if (checkpoint.approvalNudges[action.planId] === action.revision) continue;
       checkpoint.approvalNudges[action.planId] = action.revision;
     } else {
-      const record = next.failureNudges[action.ticketId];
+      const record = fresh.state.failureNudges[action.ticketId];
       if (!record || checkpoint.failureNudges[action.ticketId]?.lastAssignmentId === record.lastAssignmentId) continue;
       checkpoint.failureNudges[action.ticketId] = record;
     }
