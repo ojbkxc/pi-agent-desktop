@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { UnavailableWorkspaceNotice } from "@/lib/workspace-availability";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, LeafChangeOptions, SessionInfo, SessionTreeNode, SessionWorkspaceKind, ToolResultMessage, UserMessage } from "@/lib/types";
 import type { FileLinkTarget } from "@/lib/file-links";
-import { normalizeCustomPanelLines } from "@/lib/ansi";
+import { normalizeCustomPanelLines, stripAnsi } from "@/lib/ansi";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { isHiddenRelation, SIDE_BOUNDARY_MESSAGE_TYPE } from "@/lib/session-family";
 import { EXTENSION_DIALOG_BASE_WIDTH, fitExtensionDialogWidth } from "@/lib/extension-dialog-fit";
@@ -49,7 +49,9 @@ import { useScrollbarVisibility } from "@/hooks/useScrollbarVisibility";
 import { useArtifactPublisher } from "@/hooks/useArtifactPublisher";
 import type { SessionStatsInfo } from "@/lib/pi-types";
 import { importDroppedProjectFiles, partitionChatDroppedFiles } from "@/lib/chat-file-drop";
-import { formatAttachmentSize } from "@/lib/chat-attachments";
+import { formatAttachmentSize, splitAttachedFiles } from "@/lib/chat-attachments";
+import { userImageDisplayText, userMessageImageCount } from "@/lib/user-image-display";
+import { skillExpansionToCommand } from "@/lib/slash-display";
 import type { ToolEntry } from "@/lib/tool-presets";
 import { rememberModelSettingsFocus, type SettingsSection } from "@/lib/settings-navigation";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
@@ -517,19 +519,27 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     void handleSend(initialPrompt);
   }, [initialPrompt, loading, error, handleSend, onInitialPromptConsumed]);
 
+  const outlineSlotRef = useRef<HTMLDivElement>(null);
   const conversationTurns = useMemo<ConversationTurnLocation[]>(() => {
     const turns: ConversationTurnLocation[] = [];
     for (let userIdx = 0; userIdx < messages.length; userIdx++) {
       const question = getUserInputText(messages[userIdx]);
-      if (!question) continue;
+      if (!question) continue; // preserve exactly the transcript's anchor indexing
+      const user = messages[userIdx] as UserMessage;
+      // Outline/rail are reading surfaces, not raw model input. Use the
+      // same display rules as the user bubble instead of exposing team
+      // instructions, attachment bodies or SDK image metadata.
+      const visibleText = userImageDisplayText(getUserMessageText(user).replace(/\r\n?/g, "\n"), userMessageImageCount(user.content));
+      const { text, files } = splitAttachedFiles(skillExpansionToCommand(visibleText) ?? visibleText);
+      const displayQuestion = stripAnsi(text).trim() || files.map(file => file.name).join(", ") || t("chat.conversationOutlineAttachment");
       let answer: string | null = null;
       for (let idx = userIdx + 1; idx < messages.length && messages[idx].role !== "user"; idx++) {
         answer = getAssistantPreviewText(messages[idx]) ?? answer;
       }
-      turns.push({ index: turns.length, question, answer });
+      turns.push({ index: turns.length, entryId: entryIds[userIdx] ?? undefined, question: displayQuestion, answer: answer ? stripAnsi(answer) : null });
     }
     return turns;
-  }, [messages]);
+  }, [messages, entryIds, t]);
 
   // Fork/navigate stay referentially stable across busy transitions; gating
   // happens at call time (ref) and visually via the data-session-busy CSS
@@ -1269,11 +1279,25 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   // first, then scroll once the anchor is mounted. The window counts rendered
   // items, not messages: a turn's "Process details" group is one more item, so
   // messages.length alone left the first turn outside the window.
+  const navigationScope = `${lazyLoadSessionKey}:${activeLeafId}`;
+  const navigationSnapshot = useRef({ scope: navigationScope, turns: conversationTurns });
+  navigationSnapshot.current = { scope: navigationScope, turns: conversationTurns };
   const selectConversationTurn = useCallback((turnIndex: number) => {
+    const before = navigationSnapshot.current;
+    const target = before.turns[turnIndex];
+    if (!target) return;
     setVisibleCount((current) => Math.max(current, messages.length * 2));
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      const current = navigationSnapshot.current;
+      if (current.scope !== before.scope) return;
       const container = scrollContainerRef.current;
-      const anchor = container?.querySelector<HTMLElement>(`[data-conversation-turn="${turnIndex}"]`);
+      // Prepending an older page can renumber a turn during the rAF wait.
+      // Prefer the exact persisted entry. For provisional turns, decline
+      // an ambiguous jump rather than scrolling to another question.
+      if (!target.entryId && current.turns !== before.turns) return;
+      const anchor = target.entryId
+        ? container?.querySelector<HTMLElement>(`[data-conversation-turn][data-entry-id="${CSS.escape(target.entryId)}"]`)
+        : container?.querySelector<HTMLElement>(`[data-conversation-turn="${turnIndex}"]`);
       if (!container || !anchor) return;
       const top = anchor.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 16;
       container.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
@@ -1568,7 +1592,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             各自返回 null，不留空位；这里只负责与消息列一致的居中内边距。 */}
         <div className="conversation-context-column" style={{ flexShrink: 0, padding: `0 ${CHAT_COLUMN_PADDING + scrollbarGutter}px`, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ width: "100%", maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-            <SessionTitleStrip session={session} compact={isMobile} scope={chatOnly ? "chat" : "project"} onRenamed={onSessionRenamed} />
+            <SessionTitleStrip session={session} compact={isMobile} scope={chatOnly ? "chat" : "project"} onRenamed={onSessionRenamed} outlineSlotRef={outlineSlotRef} />
             <GoalStrip
               goal={goalState.goal}
               isRunning={sessionRunning}
@@ -1916,10 +1940,13 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
         </div>
         </div>
           <ConversationNavigator
+            key={navigationScope}
             turns={conversationTurns}
             scrollContainerRef={scrollContainerRef}
             contentRef={messageContentRef}
             enabled={conversationNavigatorEnabled}
+            outlineSlotRef={outlineSlotRef}
+            hasEarlier={hasEarlierMessages}
             onSelect={selectConversationTurn}
           />
         </>

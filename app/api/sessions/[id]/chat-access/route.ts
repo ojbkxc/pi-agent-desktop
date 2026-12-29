@@ -91,6 +91,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       data: { sessionId: changed.sessionId, recreated: changed.recreated, unlocked: body.unlocked },
     });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    const reviewRequired = (error as { code?: string })?.code === "session_input_review_required";
+    return NextResponse.json({ error: error instanceof Error ? error.message : String(error), ...(reviewRequired ? { code: "session_input_review_required" } : {}) }, { status: reviewRequired ? 409 : 500 });
   }
 }

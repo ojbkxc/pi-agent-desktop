@@ -208,7 +208,7 @@ try {
     current.wrapper.composerQueue.retainForExternalReload([{ message: '找回的输入' }]);
     await page.evaluate(() => window.__fixture.refresh());
     await page.waitForFunction(() => document.querySelectorAll('.composer-outbox-row').length === 2);
-    const recoveryNote = page.getByText('会话已在其他地方更新，请先编辑并确认恢复的输入。', { exact: true });
+    const recoveryNote = page.getByText('输入已保留待审核，请先编辑并确认后再发送。', { exact: true });
     assert.equal(await recoveryNote.isVisible(), true);
     for (const button of await rows.getByRole('button', { name: '立即发送', exact: true }).all()) {
       assert.equal(await button.isDisabled(), true);

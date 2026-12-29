@@ -16,7 +16,7 @@ const source = `
     const [missing, setMissing] = useState(false);
     window.removeTicket = () => setMissing(true);
     const base = { status:"open", dependencies:[], ownerId:null, assignments:[], source:"plan" };
-    const snapshot = { members:[], messages:[], tickets:[
+    const snapshot = { team:{id:"fixture-team",incarnationId:"fixture-incarnation",name:"Fixture",status:"running",leadSessionId:null}, members:[], messages:[], tickets:[
       ...(missing ? [] : [{ ...base, id:"t1", subject:"Long task", description:"Long task detail. ".repeat(1500), dependencies:["ghost","t2"] }]),
       { ...base, id:"t2", subject:"Next task" }
     ] };

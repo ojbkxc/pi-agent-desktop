@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs";
 import { chmod,lstat,mkdir,mkdtemp,realpath,rm,writeFile } from "node:fs/promises";
 import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay } from "./independent-development-assembly.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
 const linux=process.platform==="linux"&&process.arch==="x64";
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
@@ -34,17 +34,20 @@ test("fixed combined byte boundary runs actual local Node from relative resource
   `);
   const staticBytes=Buffer.from("actual small JS fixture"),publicBytes=Buffer.from("<svg>fixture</svg>");
   await put(serverDir,"server.js",server);
+  const sdkPath="node_modules/@earendil-works/pi-coding-agent/package.json",samePath="node_modules/jiti/index.js";
+  const originalSdk=Buffer.from('{"name":"fixture-sdk","main":"./dist/index.js"}'),sameFile=Buffer.from("identical locked bytes");
+  await put(serverDir,sdkPath,originalSdk);await put(serverDir,samePath,sameFile);
   await put(serverDir,".next-desktop/static/chunks/app.js",staticBytes);
   await put(serverDir,"public/provider-icons.svg",publicBytes);
   const files=[{destination:"resources/server/.next-desktop/static/chunks/app.js",...proof(staticBytes)},{destination:"resources/server/public/provider-icons.svg",...proof(publicBytes)}];
   const manifest=Buffer.from(JSON.stringify({files}));await put(assetsDirectory,"manifest.json",manifest);
-  const trace={source,candidateRun:run,files:[{path:"server.js",...proof(server)}],standalonePayload:{manifestSha256:"c".repeat(64)},webAssets:{manifestSha256:proof(manifest).sha256,files:2}};
+  const trace={source,candidateRun:run,files:[{path:"server.js",...proof(server)},{path:sdkPath,...proof(originalSdk)},{path:samePath,...proof(sameFile)}],standalonePayload:{manifestSha256:"c".repeat(64)},webAssets:{manifestSha256:proof(manifest).sha256,files:2}};
   const verifiedAssets={source,partialAssetPayloadVerified:true,manifestSha256:trace.webAssets.manifestSha256};
   const input={directory,assetsDirectory,trace,source,run,verifiedAssets,verifiedNative,verifiedNode};
   const {nodePath,nativePath}=await stageDevelopmentExecutables({directory,nativeDirectory,executable,source,run,verifiedNative,verifiedNode});
   assert.equal((await lstat(nativePath)).mode&0o777,0o600);assert.equal((await lstat(nodePath)).mode&0o777,0o700);
   const before=await verifyDevelopmentAssembly(input);
-  assert.equal(before.files,5);assert.equal(before.nativeProbeNonExecutable,true);assert.equal(before.payloadVerified,false);
+  assert.equal(before.files,7);assert.equal(before.nativeProbeNonExecutable,true);assert.equal(before.payloadVerified,false);
   const executionDirectory=join(scratch,"execution"),execution=await cloneDevelopmentAssembly({assemblyInput:input,destination:executionDirectory,before});
   const result=await runtimeProbe(execution.runtime,join(scratch,"isolated"),{executable:execution.nodePath,assetChecks:[{kind:"static",url:"/_next/static/chunks/app.js",...proof(staticBytes)},{kind:"public",url:"/provider-icons.svg",...proof(publicBytes)}]});
   assert.equal(result.identity,"verified-own-child");assert.equal(result.servedAssets.length,2);
@@ -70,6 +73,42 @@ test("fixed combined byte boundary runs actual local Node from relative resource
   await put(execution.runtime,".next-desktop/cache/runtime-fixture","Bearer ak_"+ "synthetic-canary");
   await assert.rejects(auditExecutionClone({assemblyInput:input,directory:executionDirectory,before}),/execution-clone-prohibited-output/);
   await assert.rejects(cloneDevelopmentAssembly({assemblyInput:input,destination:directory,before}),/execution-clone-scope/);
+  assert.deepEqual(await verifyDevelopmentAssembly(input),before);
+  const overlayDir=join(scratch,"overlay-execution"),sdkDirectory=join(scratch,"sdk-artifact");
+  await cloneDevelopmentAssembly({assemblyInput:input,destination:overlayDir,before});
+  const rewrittenSdk=Buffer.from('{"name":"fixture-sdk","main":"./dist/bundle/index.js"}'),addedBytes=Buffer.from("new locked module");
+  const rows=[
+    {path:"resources/server/"+sdkPath,sourcePath:sdkPath,transform:"sdk-bundle-entry-rewrite",original:proof(originalSdk),staged:proof(rewrittenSdk)},
+    {path:"resources/server/"+samePath,sourcePath:samePath,transform:null,original:proof(sameFile),staged:proof(sameFile)},
+    {path:"resources/server/node_modules/extra/index.js",sourcePath:"node_modules/extra/index.js",transform:null,original:proof(addedBytes),staged:proof(addedBytes)},
+  ].sort((a,b)=>a.path.localeCompare(b.path,"en"));
+  // The byte digest is the same canonical lexical receipt inventory, not a
+  // claim that these small synthetic test files are production dependencies.
+  rows.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+  const artifactManifest=Buffer.from("{}"),inventorySha256=proof(Buffer.from(JSON.stringify(rows))).sha256;
+  await put(sdkDirectory,"manifest.json",artifactManifest);
+  for(const [path,b] of [[rows.find(x=>x.path.endsWith(sdkPath)).path,rewrittenSdk],["resources/server/"+samePath,sameFile],["resources/server/node_modules/extra/index.js",addedBytes]])await put(sdkDirectory,"payload/"+path,b);
+  const runtimeReceipt={files:rows,candidateRun:run,sdkPackagePayload:{manifestSha256:proof(artifactManifest).sha256,inventorySha256}};
+  const verifiedSdkPackages={status:"verified-actual-sdk-runtime-package-byte-readback",source,candidateRun:run,exactSdkRewriteVerified:true,originalSdkManifestVerified:true,mergedIntoExecutableAssembly:false,
+    manifestSha256:proof(artifactManifest).sha256,inventorySha256,files:3,bytes:rows.reduce((n,x)=>n+x.staged.bytes,0)};
+  const overlay=await applyRuntimePackageOverlay({assemblyInput:input,directory:overlayDir,before,runtimeReceipt,verifiedSdkPackages,sdkDirectory});
+  assert.deepEqual([overlay.evidence.added,overlay.evidence.deduplicated,overlay.evidence.rewritten],[1,1,1]);
+  assert.equal((await lstat(join(overlayDir,"resources/server/node_modules/extra/index.js"))).mode&0o777,0o600);
+  const overlayAudit=await auditExecutionClone({assemblyInput:input,directory:overlayDir,before,overlay});
+  assert.equal(overlayAudit.preLaunchLayoutSha256,overlay.evidence.overlayLayoutSha256);
+  // A distinct locked dependency with non-identical destination bytes must
+  // fail before any mutation, including the earlier SDK rewrite.
+  await rm(join(execution.runtime,".next-desktop/cache"),{recursive:true,force:true});
+  assert.deepEqual(await verifyDevelopmentAssembly({...input,directory:executionDirectory}),before);
+  const conflictRows=rows.map(row=>row.path.endsWith(samePath)?{...row,sourcePath:"node_modules/other/node_modules/jiti/index.js",original:proof(Buffer.from("other-version")),staged:proof(Buffer.from("other-version"))}:row);
+  const conflictInventory=proof(Buffer.from(JSON.stringify(conflictRows))).sha256;
+  const conflictReceipt={...runtimeReceipt,files:conflictRows,sdkPackagePayload:{...runtimeReceipt.sdkPackagePayload,inventorySha256:conflictInventory}};
+  const conflictProof={...verifiedSdkPackages,inventorySha256:conflictInventory,bytes:conflictRows.reduce((n,x)=>n+x.staged.bytes,0)};
+  await put(sdkDirectory,"payload/resources/server/"+samePath,"other-version");
+  await assert.rejects(applyRuntimePackageOverlay({assemblyInput:input,directory:executionDirectory,before,runtimeReceipt:conflictReceipt,verifiedSdkPackages:conflictProof,sdkDirectory}),/runtime-overlay-conflict/);
+  assert.deepEqual(await verifyDevelopmentAssembly({...input,directory:executionDirectory}),before);
+  await put(overlayDir,"resources/server/node_modules/extra/index.js","changed");
+  await assert.rejects(auditExecutionClone({assemblyInput:input,directory:overlayDir,before,overlay}),/execution-clone-mutation/);
   assert.deepEqual(await verifyDevelopmentAssembly(input),before);
   await chmod(nativePath,0o700);
   await assert.rejects(verifyDevelopmentAssembly(input),/byte-or-mode-mismatch/);

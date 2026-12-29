@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { getTeamDir } from "./team-engine/teamHelpers";
 import type { PlanIdentity } from "./agent-teams-plan";
 
-type ApprovalState = "pending" | "delivered" | "unknown" | "not-delivered";
+export type ApprovalState = "pending" | "delivered" | "unknown" | "not-delivered";
 interface ApprovalRecord {
   version: 1;
   identity: PlanIdentity;
@@ -23,8 +23,21 @@ function key(identity: PlanIdentity): string {
   return JSON.stringify([identity.planId, identity.sessionId, identity.incarnationId, identity.expectedRevision]);
 }
 
+export function approvalRecordName(identity: PlanIdentity): string {
+  return `desktop-approval-${createHash("sha256").update(key(identity)).digest("hex")}.json`;
+}
 function pathFor(team: string, identity: PlanIdentity): string {
-  return join(getTeamDir(team), `desktop-approval-${createHash("sha256").update(key(identity)).digest("hex")}.json`);
+  return join(getTeamDir(team), approvalRecordName(identity));
+}
+
+/** Exact existing admission-record decoder; usable for a read-only observation
+ * without creating/consuming an admission or interpreting it as approval. */
+export function approvalRecordState(raw:unknown,identity:PlanIdentity,lead:string,requestId:string):ApprovalState|null {
+  try {
+    const saved=raw as ApprovalRecord;
+    return saved.version===1 && key(saved.identity)===key(identity) && saved.lead===lead && saved.requestId===requestId
+      && ["pending","delivered","unknown","not-delivered"].includes(saved.state) ? saved.state : null;
+  } catch { return null; }
 }
 
 export async function admitApproval(team: string, identity: PlanIdentity, lead: string, requestId: string): Promise<
@@ -41,12 +54,8 @@ export async function admitApproval(team: string, identity: PlanIdentity, lead: 
     // A concurrent writer may still be filling this file. An incomplete or
     // invalid record is not permission to send, even after a process restart.
     try {
-      const saved = JSON.parse(await readFile(path, "utf8")) as ApprovalRecord;
-      if (saved.version === 1 && key(saved.identity) === key(identity)
-        && saved.requestId === requestId && saved.lead === lead
-        && ["pending", "delivered", "unknown", "not-delivered"].includes(saved.state)) {
-        return { admitted: false, state: saved.state };
-      }
+      const state=approvalRecordState(JSON.parse(await readFile(path,"utf8")),identity,lead,requestId);
+      if(state)return {admitted:false,state};
     } catch { /* fail closed */ }
     return { admitted: false, state: "unreadable" };
   }
@@ -83,10 +92,8 @@ export async function admitApproval(team: string, identity: PlanIdentity, lead: 
  * still commits under its own plan lock and expectedRevision CAS. */
 export async function hasApprovalAdmission(team: string, identity: PlanIdentity, lead: string, requestId: string): Promise<boolean> {
   try {
-    const saved = JSON.parse(await readFile(pathFor(team, identity), "utf8")) as ApprovalRecord;
-    return saved.version === 1 && key(saved.identity) === key(identity)
-      && saved.lead === lead && saved.requestId === requestId
-      && ["pending", "delivered", "unknown"].includes(saved.state);
+    const state=approvalRecordState(JSON.parse(await readFile(pathFor(team,identity),"utf8")),identity,lead,requestId);
+    return state!==null&&["pending","delivered","unknown"].includes(state);
   } catch {
     return false;
   }

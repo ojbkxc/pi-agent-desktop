@@ -3,9 +3,13 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { conversationRailHeight,conversationRailMarks,conversationRailIndex,conversationRailKeyboardIndex } from "../lib/conversation-navigation";
 import { useI18n } from "../hooks/useI18n";
+import { createPortal } from "react-dom";
+import { ConversationOutline } from "./ConversationOutline";
 
 export interface ConversationTurnLocation {
   index: number;
+  /** Exact persisted anchor if available; never used as visible text. */
+  entryId?: string;
   question: string;
   answer: string | null;
 }
@@ -15,6 +19,8 @@ interface Props {
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
   enabled?: boolean;
+  outlineSlotRef?: RefObject<HTMLDivElement | null>;
+  hasEarlier?: boolean;
   onSelect: (index: number) => void;
 }
 
@@ -23,23 +29,35 @@ function nearestTurnIndex(event: ReactPointerEvent<HTMLDivElement>, count: numbe
   return conversationRailIndex(event.clientY-rect.top,rect.height,count);
 }
 
-export function ConversationNavigator({ turns, scrollContainerRef, contentRef, enabled = true, onSelect }: Props) {
+export function ConversationNavigator({ turns, scrollContainerRef, contentRef, enabled = true, outlineSlotRef, hasEarlier = false, onSelect }: Props) {
   const { t } = useI18n();
   const [activeIndex, setActiveIndex] = useState(0);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [isHovering, setIsHovering] = useState(false);
   const [railHeight, setRailHeight] = useState(0);
   const draggingRef = useRef(false);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const railRef = useRef<HTMLDivElement>(null);
+  const railFocusIntent = useRef(false);
+  const outlineTriggerRef = useRef<HTMLButtonElement>(null);
+  const transferFocus = useRef<"rail" | "outline" | null>(null);
+
+  useLayoutEffect(() => {
+    const pending = transferFocus.current;
+    if (!pending) return;
+    transferFocus.current = null;
+    (pending === "rail" ? railRef.current : outlineTriggerRef.current)?.focus({ preventScroll: true });
+  }, [railHeight, layoutReady]);
 
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     const content = contentRef.current;
-    let visible = false;
+    let trackActive = false;
     let frame = 0;
 
     const updateActive = () => {
       frame = 0;
-      if (!visible || !container || draggingRef.current) return;
+      if (!trackActive || !container || draggingRef.current) return;
       const target = container.getBoundingClientRect().top + 28;
       const anchors = container.querySelectorAll<HTMLElement>("[data-conversation-turn]");
       if (!anchors.length) return;
@@ -64,13 +82,29 @@ export function ConversationNavigator({ turns, scrollContainerRef, contentRef, e
       // alone does not guarantee a free gutter next to the actual text column.
       const area = container?.getBoundingClientRect();
       const text = content?.getBoundingClientRect();
-      visible = Boolean(enabled && turns.length >= 2 && area && text
+      trackActive = Boolean(enabled && turns.length >= 2 && area && text);
+      const hasGutter = Boolean(trackActive && area && text
         && area.width >= 1024 && text.left - area.left >= 64);
-      const height=visible&&area?conversationRailHeight(turns.length,area.height):0;
-      visible=visible&&height>=12;
+      const height=hasGutter&&area?conversationRailHeight(turns.length,area.height):0;
+      const visible=hasGutter&&height>=12;
+      if (visible && outlineTriggerRef.current && document.activeElement === outlineTriggerRef.current) transferFocus.current = "rail";
+      // The mobile CSS hides the rail before ResizeObserver runs, which can
+      // blur it directly to body with no relatedTarget. Preserve only that
+      // genuine rail focus intent, not a user's deliberate focus elsewhere.
+      if (!visible && trackActive && outlineSlotRef?.current &&
+        (document.activeElement === railRef.current ||
+          (railFocusIntent.current && document.activeElement === document.body))) {
+        transferFocus.current = "outline";
+        railFocusIntent.current = false;
+      }
+      if (!trackActive) {
+        railFocusIntent.current = false;
+        transferFocus.current = null;
+      }
+      setLayoutReady(trackActive);
       setRailHeight(visible?height:0);
-      if (visible) scheduleActive();
-      else {
+      if (trackActive) scheduleActive();
+      if (!visible) {
         setPreviewIndex(null);
         setIsHovering(false);
         draggingRef.current = false;
@@ -87,7 +121,7 @@ export function ConversationNavigator({ turns, scrollContainerRef, contentRef, e
       if(frame)cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [enabled, contentRef, scrollContainerRef, turns.length]);
+  }, [enabled, contentRef, scrollContainerRef, outlineSlotRef, turns.length]);
 
   const selectFromPointer = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (turns.length === 0) return;
@@ -102,7 +136,16 @@ export function ConversationNavigator({ turns, scrollContainerRef, contentRef, e
   const tickPositions = useMemo(() => conversationRailMarks(turns.length,currentIndex,previewIndex),
     [turns.length,currentIndex,previewIndex]);
 
-  if (!enabled || !railHeight || turns.length < 2) return null;
+  if (!enabled || turns.length < 2) return null;
+  if (!railHeight) {
+    if (!layoutReady || !outlineSlotRef?.current) return null;
+    return createPortal(
+      <ConversationOutline turns={turns} activeIndex={currentIndex} hasEarlier={hasEarlier}
+        triggerRef={outlineTriggerRef} returnFocusTarget={(opener) => opener?.isConnected && !opener.closest("[inert]") ? opener : railRef.current}
+        onSelect={(index) => { setActiveIndex(index); onSelect(index); }} />,
+      outlineSlotRef.current,
+    );
+  }
 
   return (
     <div
@@ -139,6 +182,7 @@ export function ConversationNavigator({ turns, scrollContainerRef, contentRef, e
         </button>
       )}
       <div
+        ref={railRef}
         className="conversation-navigator-track"
         role="slider"
         aria-label={t("chat.conversationNavigator")}
@@ -147,7 +191,11 @@ export function ConversationNavigator({ turns, scrollContainerRef, contentRef, e
         aria-valuenow={currentIndex + 1}
         aria-orientation="vertical"
         tabIndex={0}
-        onBlur={() => { if (!draggingRef.current) setPreviewIndex(null); }}
+        onFocus={() => { railFocusIntent.current = true; }}
+        onBlur={(event) => {
+          if (event.relatedTarget || event.currentTarget.getClientRects().length > 0) railFocusIntent.current = false;
+          if (!draggingRef.current) setPreviewIndex(null);
+        }}
         onKeyDown={(event) => {
           const next=conversationRailKeyboardIndex(event.key,currentIndex,turns.length);
           if(next===null)return;

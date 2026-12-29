@@ -78,13 +78,15 @@ export async function POST(
     // Read by its fields: the wrapper that threw may come from another route's bundle.
     const missingCwd = missingCwdFromBody(error);
     const status = (error as { status?: number })?.status;
+    const reviewRequired = (error as { code?: string })?.code === "session_input_review_required";
     return NextResponse.json({
       error: error instanceof Error ? error.message : String(error),
       ...(missingCwd ? cwdMissingBody(missingCwd) : {}),
+      ...(reviewRequired ? { code: "session_input_review_required" } : {}),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: status === 404 ? status : 500 });
+    }, { status: reviewRequired ? 409 : status === 404 ? status : 500 });
   }
 }
 

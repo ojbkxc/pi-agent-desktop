@@ -34,3 +34,17 @@ export function conversationRailKeyboardIndex(key:string,current:number,count:nu
   }
   return Math.max(0,Math.min(count-1,target));
 }
+
+
+/** A bounded outline of loaded question turns; indices are the original
+ * transcript anchors, not filtered row positions. */
+export const CONVERSATION_OUTLINE_PAGE_SIZE = 30;
+export function filterConversationOutline<T extends {index:number;question:string}>(turns: readonly T[], filter: string): T[] {
+  const query = filter.trim().normalize("NFKC").toLowerCase();
+  return query ? turns.filter(turn => turn.question.normalize("NFKC").toLowerCase().includes(query)) : [...turns];
+}
+export function conversationOutlinePage<T>(turns: readonly T[], requestedPage: number) {
+  const lastPage = Math.max(0, Math.ceil(turns.length / CONVERSATION_OUTLINE_PAGE_SIZE) - 1);
+  const page = Math.max(0, Math.min(lastPage, Math.floor(requestedPage)));
+  return { page, lastPage, rows: turns.slice(page * CONVERSATION_OUTLINE_PAGE_SIZE, (page + 1) * CONVERSATION_OUTLINE_PAGE_SIZE) };
+}

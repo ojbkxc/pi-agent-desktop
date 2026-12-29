@@ -16,6 +16,19 @@ export function getPendingComposerMessages(sessionId: string): PendingComposerMe
   return registry.__piComposerQueues?.get(sessionId)?.items.map(item => ({ ...item })) ?? [];
 }
 
+/** Hold already-admitted input in a cold wrapper's outbox before policy changes.
+ * Idempotent and non-delivering: a replacement cannot silently send these rows. */
+export function holdPendingComposerInputForReview(sessionId: string): boolean {
+  const state = registry.__piComposerQueues?.get(sessionId);
+  if (!state?.items.length) return false;
+  if (!state.paused || state.items.some(item => !item.reviewRequired)) {
+    state.items = state.items.map((item): PendingComposerMessage => ({ ...item, reviewRequired: true }));
+    state.paused = true;
+    state.version = (state.version ?? 0) + 1;
+  }
+  return true;
+}
+
 export function getComposerQueueVersion(sessionId: string): number {
   return registry.__piComposerQueues?.get(sessionId)?.version ?? 0;
 }

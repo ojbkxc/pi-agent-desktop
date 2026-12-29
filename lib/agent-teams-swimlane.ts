@@ -22,6 +22,8 @@
  * 形态）与设计文档 §7.1 的 `tickets[]/lanes[]/flows[]/taskAnchors[]`，一份数据喂两种渲染。
  */
 
+import type {PlanLifecycleFrame} from "./team-contract/plan-approval-observation";
+
 // ─────────────────────────────────────────────────────────────────────────────
 // 输入：pi-team 落盘结构的结构类型（不 import pi-team，投影保持独立可测）
 // ─────────────────────────────────────────────────────────────────────────────
@@ -162,6 +164,8 @@ export interface SwimlaneInput {
   teamName: string;
   team: TeamFileLike;
   plan?: PlanLike | null;
+  /** Server-verified plan metadata, captured without a sidecar read. */
+  planLifecycle?: PlanLifecycleFrame;
   lifecycle?: Record<string, LifecycleEntryLike>;
   /** 该团队全部邮箱消息（各成员 live + history 合并去重后由调用方提供）。 */
   messages?: MailboxMessageLike[];
@@ -365,6 +369,8 @@ export interface TeamWorkbenchSnapshot {
   version: 1;
   generatedAt: string;
   team: WorkbenchTeam;
+  /** Optional for older snapshots and invalid/unavailable plan metadata. */
+  planLifecycle?: PlanLifecycleFrame;
   members: WorkbenchMember[];
   tickets: WorkbenchTicket[];
   lanes: WorkbenchLane[];
@@ -497,6 +503,7 @@ export function deriveSnapshotContentHash(
     snapshot.messages,
     snapshot.messagesTruncated,
     snapshot.taskListRevision,
+    snapshot.planLifecycle??null,
   ]);
   let forward = 0x811c9dc5;
   let reverse = 0x85ebca6b;
@@ -696,6 +703,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
     teamName,
     team,
     plan = null,
+    planLifecycle,
     lifecycle = {},
     messages = [],
     accepted = [],
@@ -1071,6 +1079,7 @@ function deriveTeamStatus(
       status: deriveTeamStatus(tickets, plan, members, lifecycle, accepted),
       incarnationId: plan?.incarnationId ?? teamName,
     },
+    ...(planLifecycle?{planLifecycle}:{}),
     members,
     tickets,
     lanes,

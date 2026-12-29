@@ -65,6 +65,9 @@ export function independentEnvironment(env, root, { server = false, launch } = {
     PI_TEAM_DIR: join(agent, "teams"),
     CARGO_TARGET_DIR: join(root, "cargo-target"),
   };
+  // Explicit opt-in only within this independent development builder. It
+  // is never added to ordinary compatible or packaged launch environments.
+  if (env.PI_INDEPENDENT_RUST_SESSION_HISTORY === "1") child.PI_INDEPENDENT_RUST_SESSION_HISTORY = "1";
   // These settings are non-production by design and must not silently inherit
   // the stable edition's telemetry or network-exposure defaults.
   Object.assign(child, {

@@ -233,10 +233,25 @@ test("standalone Rust history CI checks actual MSRV, stable and real TypeScript 
     "cargo test --manifest-path src-tauri/crates/session-history/Cargo.toml --offline --locked",
     "npm ci --ignore-scripts",
   ]);
-  const bridge = job.steps.at(-1);
+  const bridge = job.steps.find(step => step.env?.PI_RUST_SESSION_HISTORY_TEST === "1");
   assert.equal(bridge.if, "matrix.toolchain == 'stable'");
   assert.equal(bridge.env.PI_RUST_SESSION_HISTORY_TEST, "1");
   assert.match(bridge.run, /cargo build --manifest-path src-tauri\/crates\/session-history\/Cargo.toml --offline --locked/);
   assert.match(bridge.run, /node --test --test-reporter=tap lib\/session-history-rust-parity.test.mjs/);
   for (const marker of ["# tests 4", "# pass 4", "# fail 0", "# skipped 0"]) assert.ok(bridge.run.includes(marker));
+});
+
+test("explicit native history endpoint CI uses exact installed single-inode binary and never opaque skips", () => {
+  const { config } = workflow("independent-domain");
+  const job = config.jobs["session-history"];
+  const route = job.steps.find(step => step.env?.PI_RUST_SESSION_HISTORY_ROUTE_TEST === "1");
+  assert.equal(route.if, "matrix.toolchain == 'stable'");
+  assert.match(route.run, /install -m 0755 "\$binary" "\$stage\/session-history"/);
+  assert.match(route.run, /cmp "\$binary" "\$stage\/session-history"/);
+  assert.ok(route.run.includes('test "$(stat -c %h "$binary")" = 1'));
+  assert.match(route.run, /sha256sum "\$binary" .*"\$binary.sha256"/);
+  assert.match(route.run, /node --test --test-reporter=tap app\/api\/sessions\/rust-history-route.test.mjs/);
+  for (const marker of ["# tests 3", "# pass 3", "# fail 0", "# skipped 0"]) assert.ok(route.run.includes(marker));
+  const next = readFileSync(new URL("../next.config.ts", import.meta.url), "utf8");
+  assert.ok(next.includes('"src-tauri/crates/session-history/target/**"'));
 });

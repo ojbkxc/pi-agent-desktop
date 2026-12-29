@@ -76,3 +76,67 @@ A future integrated read service must apply those existing presentation
 rules, maintain extension compatibility and validate real authorized storage,
 safety and platform behavior. No production store/worker/model, migration or
 execution authority is provided here.
+
+## Explicit independent development context GET (R26)
+
+The existing `GET /api/sessions/:id/context` can select the Rust history
+path by appending `rustHistory=1` **only** when the Linux independent-dev
+launcher opts in with `PI_INDEPENDENT_RUST_SESSION_HISTORY=1` and both
+independent markers, dedicated root and dev/test runtime are present.
+The request must target exact independent loopback origin
+`http://127.0.0.1:30142`. This is not a default path for the existing UI.
+Ordinary context GETs in both editions remain unchanged. Requests explicitly
+selecting a disabled Rust path fail, never fall through to a different reader.
+The opt-in is only forwarded by the independent dev environment builder.
+Production, packaged and non-Linux runtimes are denied.
+
+Prepare a verified **local development** build in the app launch checkout:
+
+```sh
+cargo build --offline --locked --manifest-path src-tauri/crates/session-history/Cargo.toml
+# If sharing a Cargo target cache, copy (do not hardlink) its executable:
+mkdir -p src-tauri/crates/session-history/target/debug
+install -m 0755 "$CARGO_TARGET_DIR/debug/session-history" src-tauri/crates/session-history/target/debug/session-history
+(cd src-tauri/crates/session-history/target/debug && sha256sum session-history | cut -d' ' -f1 > session-history.sha256)
+PI_RUST_SESSION_HISTORY_ROUTE_TEST=1 node --test app/api/sessions/rust-history-route.test.mjs
+```
+
+Without a shared target, use an ordinary fresh single-link executable from
+Cargo and stamp it (Cargo can create a hardlink to its deps output, so replace
+with an ordinary copy if needed). Runtime never accepts a caller/env path,
+uses the fixed checkout cwd/segments, verifies owner, nofollow links, regular
+single-link executable, ELF header, file identity and SHA-256 stamp, and
+executes the pinned open fd on Linux. The stamp is local integrity evidence,
+not a signed build, sandbox or protection against hostile same-UID mutation.
+Dev target output is excluded from Next standalone tracing/packaging.
+
+The path resolves the existing authorized session ID and only reads ordinary
+owner-controlled **persisted v3** compact JSONL underneath the independent
+profile's sessions directory. No live wrapper, legacy migration, SDK manager
+fallback, or write/read repair. It rejects malformed, torn, duplicate-key,
+unsafe-integer, oversized (16 MiB) or linked source; descriptor identity and
+source digest pin the captured bytes, including header, all branches and
+opaque content. The capture is not a filesystem lock or hostile same-UID
+sandbox. It does not promise a latest snapshot after capture.
+
+The child sees only opaque IDs and settings tokens, branch graph, minimal
+role/summary/extension anchor flags and per-entry/source digests. Raw prompt,
+system/tool text, extension payloads, actual model names, paths, secrets,
+environment, and original user content are not sent. The response must
+match its scope, snapshot and issued entries; transition-time independent
+TS parity validation rejects mismatch and never replaces a failed Rust page.
+Only then does existing TS display conversion format the original selected
+entries (including current tool/media/turn rules). No provider dispatch.
+
+The opted-in response adds `historySource:"rust-independent-v3"` and
+`historySnapshot`. An older-page request with `before` must explicitly give
+that `historySnapshot`, e.g. `rustHistory=1&before=...&historySnapshot=...`.
+Changed source (even inactive branch) returns 409. Invalid/unsupported source,
+artifact, abort, byte/response mismatch and timeout return a fixed error with
+no success page or TS fallback. Child stdin/output are bounded, no shell or
+inherited env, 10s process deadline with SIGKILL and 3s bounded close wait;
+no claim of hard disk/OS I/O deadlines or a confirmed reap when close is lost.
+No raw stderr/exception or original history is logged by this adapter.
+The actual route test uses only generated synthetic files and a locally
+built pinned Rust artifact. Live/legacy history, non-Linux support, packaging
+and replacement of the existing UI/history source remain separate work.

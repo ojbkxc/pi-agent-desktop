@@ -938,3 +938,12 @@ test("the session load has a deadline and re-seeds a run already streaming", () 
   // output the wrapper holds in memory, not an empty bubble until the next delta.
   assert.match(loadSource, /if \(agentState\.running && liveState\?\.isStreaming\) \{\s*seedStreamingSnapshot\(liveState\.streamingMessage\);/);
 });
+
+test("tool policy review refusal is visible only in the originating conversation and rolls back optimism", () => {
+  const change = source.slice(source.indexOf("  const handleToolPresetChange = useCallback"), source.indexOf("  // The server rebuilt this chat"));
+  assert.match(change, /setPreferredToolPreset\(previousPreset\)/);
+  assert.match(change, /setToolPresetState\(previousPreset\)/);
+  assert.match(change, /sessionHookMountedRef\.current && sessionIdRef\.current === sid/);
+  assert.match(change, /addNotice\(\{ type: "error", message: e instanceof AgentCommandError && e\.code === "session_input_review_required"/);
+  assert.match(change, /t\("chat\.reviewPendingBeforePolicyChange"\)/);
+});

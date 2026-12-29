@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { isImeComposing } from "@/lib/ime";
 import { skillExpansionToCommand } from "@/lib/slash-display";
@@ -14,6 +14,8 @@ interface Props {
    * from the session name or a requested (but not yet created) team. */
   scope?: "chat" | "project";
   onRenamed?: (id: string, name: string) => void;
+  /** Real narrow conversation navigation is portaled here only when needed. */
+  outlineSlotRef?: Ref<HTMLDivElement>;
 }
 
 /** The conversation identity belongs to the reading column, beside the
@@ -24,7 +26,7 @@ export function SessionTitleStrip({ session, ...props }: Props) {
   return <SessionTitleEditor key={session.id} session={session} {...props} />;
 }
 
-function SessionTitleEditor({ session, compact = false, scope, onRenamed }: Omit<Props, "session"> & {
+function SessionTitleEditor({ session, compact = false, scope, onRenamed, outlineSlotRef }: Omit<Props, "session"> & {
   session: NonNullable<Props["session"]>;
 }) {
   const { t } = useI18n();
@@ -139,7 +141,10 @@ function SessionTitleEditor({ session, compact = false, scope, onRenamed }: Omit
       data-scope={scope}
       aria-label={scopeLabel}
     >
-      <span className="conversation-identity-scope">{scopeLabel}</span>
+      <div className="conversation-identity-meta">
+        <span className="conversation-identity-scope">{scopeLabel}</span>
+        {outlineSlotRef && <div className="conversation-outline-slot" ref={outlineSlotRef} />}
+      </div>
       {editing ? (
         <div
           ref={editorRef}

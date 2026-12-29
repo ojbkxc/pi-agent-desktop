@@ -34,6 +34,7 @@
         "e2e/independent-member-model-scope.mjs",
         "e2e/independent-session-welcome.mjs",
         "e2e/independent-plan-review.mjs",
+        "e2e/independent-plan-approval-evidence.mjs",
         "e2e/independent-plan-discard-focus.mjs",
         "e2e/independent-team-dependency-readiness.mjs",
         "e2e/independent-task-assignment-history.mjs",
@@ -51,6 +52,7 @@
       "requiresNextBuild": false,
       "scripts": [
         "e2e/conversation-navigator.mjs",
+        "e2e/independent-conversation-outline.mjs",
         "e2e/chat-prompt-anchor.mjs",
         "e2e/option-controls.mjs",
         "e2e/appearance.mjs",

@@ -58,7 +58,7 @@ async function buildDiscoveryRuntime(
           models: [{ id: discoveryModelId }],
         },
       },
-    }, null, 2), "utf8");
+    }, null, 2), { encoding: "utf8", mode: 0o600, flag: "wx" });
 
     const modelRuntime = await createAppModelRuntime({ modelsPath });
     const loadError = modelRuntime.getError();

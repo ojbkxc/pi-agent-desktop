@@ -33,16 +33,6 @@
       "kind": "runtime"
     },
     {
-      "path": "app/api/models-config/test/route.ts",
-      "specifier": "@earendil-works/pi-ai",
-      "kind": "type"
-    },
-    {
-      "path": "app/api/models-config/test/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "type"
-    },
-    {
       "path": "app/api/plugins/route.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

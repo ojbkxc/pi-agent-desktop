@@ -21,6 +21,7 @@ import { join } from "node:path";
 import * as lockfile from "proper-lockfile";
 import { getPiWebSettingsPath, readStored, updatePiWebSettings } from "./artifact-settings";
 import { userHome } from "./user-home";
+import { projectVerifiedPlanLifecycleFrame } from "./team-contract/project-plan-lifecycle-frame";
 import { readSessionParentSessionId } from "./session-reader";
 import {
   projectTeamWorkbench,
@@ -219,6 +220,7 @@ export async function readTeamWorkbench(teamName: string, options: { messagesLim
     teamName,
     team,
     plan,
+    planLifecycle:projectVerifiedPlanLifecycleFrame(team,plan),
     lifecycle,
     accepted,
     messages,

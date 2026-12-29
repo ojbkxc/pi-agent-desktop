@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
 
@@ -128,8 +129,22 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||assembly.identifier!==verifiedNativeBinary.identifier||!isDeepStrictEqual(assembly.source,candidate.source)||!isDeepStrictEqual(assembly.readbackRun,run)||!sha.test(assembly.layoutInventorySha256)||!Number.isSafeInteger(assembly.files)||assembly.files<trace.files.length+2
       ||!Number.isSafeInteger(assembly.bytes)||assembly.bytes<trace.bytes+verifiedNativeBinary.binary.bytes+verifiedNodeBinary.binary.bytes||assembly.nativeProbeSha256!==native.binarySha256||assembly.nodeSha256!==verifiedNodeBinary.binary.sha256
       ||assembly.standaloneManifestSha256!==verifiedStandalone.manifestSha256||assembly.staticPublicManifestSha256!==verifiedAssets.manifestSha256)return invalid("actual-partial-development-assembly-proof-missing");
+    const overlay=assembly.runtimeOverlay,modules=assembly.dynamicModules;
+    const overlapIdentical=overlaps.filter(x=>x.classification==="identical-source-and-bytes"||x.classification==="distinct-source-identical-bytes").length;
+    const overlapRewrite=overlaps.filter(x=>x.classification==="verified-sdk-rewrite-requires-overlay").length;
+    const overlapUnresolved=overlaps.length-overlapIdentical-overlapRewrite;
+    const overlapPaths=new Set(overlaps.map(x=>x.destination));
+    const expectedAdded=runtime.files.filter(row=>row.path!=="resources/node/node"&&!overlapPaths.has(row.path));
+    const expectedOverlayBytes=assembly.bytes+expectedAdded.reduce((n,row)=>n+row.staged.bytes,0)+overlaps.reduce((n,row)=>n+row.runtimeStagedBytes-row.traceBytes,0);
+
+    if(overlay?.schemaVersion!==1||overlay.status!=="verified-runtime-package-overlay-before-execution"||overlay.baseLayoutSha256!==assembly.layoutInventorySha256||
+      overlay.runtimePackageManifestSha256!==verifiedSdkPackages.manifestSha256||overlay.runtimePackageInventorySha256!==verifiedSdkPackages.inventorySha256||!sha.test(overlay.overlayLayoutSha256)||
+      ![overlay.added,overlay.deduplicated,overlay.rewritten,overlay.files,overlay.bytes].every(n=>Number.isSafeInteger(n)&&n>=0)||overlay.rewritten>1||overlay.added+overlay.deduplicated+overlay.rewritten!==verifiedSdkPackages.files||
+      overlay.files!==assembly.files+overlay.added||overlay.bytes!==expectedOverlayBytes||overlay.bytes>1536*1024*1024||overlapUnresolved!==0||overlay.added!==expectedAdded.length||overlay.deduplicated!==overlapIdentical||overlay.rewritten!==overlapRewrite||overlay.unknownConflicts!==0||overlay.baseUnchanged!==true||overlay.artifactUnchangedAfterExecution!==true||overlay.packagedPayloadVerified!==false||overlay.releaseStatus!=="blocked")return invalid("actual-runtime-overlay-proof-missing");
+    if(modules?.schemaVersion!==1||modules.status!=="verified-actual-local-runtime-module-imports"||modules.overlayLayoutSha256!==overlay.overlayLayoutSha256||
+      !isDeepStrictEqual(modules.checks,runtimeModuleChecks)||modules.providerCalls!==false||modules.modelCalls!==false||modules.wasmExecution!==false||modules.cleanExit!==true||modules.payloadVerified!==false||modules.releaseStatus!=="blocked")return invalid("actual-runtime-module-import-proof-missing");
     const executionClone=assembly.executionClone;
-    if(executionClone?.schemaVersion!==1||executionClone.scope!=="disposable-execution-copy-not-admitted-payload"||executionClone.preLaunchLayoutSha256!==assembly.layoutInventorySha256||
+    if(executionClone?.schemaVersion!==1||executionClone.scope!=="disposable-execution-copy-not-admitted-payload"||executionClone.preLaunchLayoutSha256!==overlay.overlayLayoutSha256||
       executionClone.admittedSourceUnchanged!==true||executionClone.admittedExecutionFilesUnchanged!==true||executionClone.generatedOutputAdmittedAsPayload!==false||executionClone.prohibitedContentFindings!==0||
       !Number.isSafeInteger(executionClone.generatedFiles)||executionClone.generatedFiles<0||executionClone.generatedFiles>2048||!Number.isSafeInteger(executionClone.generatedBytes)||executionClone.generatedBytes<0||executionClone.generatedBytes>128*1024*1024||
       !sha.test(executionClone.outputInventorySha256)||!isDeepStrictEqual(Object.keys(executionClone.categories||{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||
@@ -156,8 +171,8 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
           unresolved:overlaps.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(overlaps))),overlayExecuted:false},
         sameDistributionMetadata:true},
       requiredMissingPayload:[
-        "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","integrate-verified-standalone-Node-static-public-with-dynamic-runtime","actual-native-binary-without-probe-features-and-linked-library-audit",
-        "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
+        "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","verify-production-runtime-assembly-platform-pruning-and-launcher","actual-native-binary-without-probe-features-and-linked-library-audit",
+        "complete-production-platform-pruning-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],
       payloadVerified:false,installerVerified:false,signingVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};

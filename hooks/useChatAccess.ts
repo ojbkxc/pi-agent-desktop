@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useI18n } from "@/hooks/useI18n";
 import { revealItemInDirNative } from "@/lib/desktop-native";
 import { isTauriDesktop } from "@/lib/desktop-updater";
 
@@ -32,6 +33,7 @@ export function useChatAccess(
   enabled: boolean,
   onRebuilt?: () => void | Promise<void>,
 ): ChatAccessControls | null {
+  const { t } = useI18n();
   const [state, setState] = useState<ChatAccessState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,8 +82,8 @@ export function useChatAccess(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ unlocked }),
       });
-      const data = await res.json().catch(() => ({})) as { error?: string };
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({})) as { error?: string; code?: string };
+      if (!res.ok) throw new Error(data.code === "session_input_review_required" ? t("chat.reviewPendingBeforePolicyChange") : data.error ?? `HTTP ${res.status}`);
       setState((current) => (current ? { ...current, unlocked } : current));
       await onRebuilt?.();
       return true;
@@ -91,7 +93,7 @@ export function useChatAccess(
     } finally {
       setBusy(false);
     }
-  }, [onRebuilt, sessionId]);
+  }, [onRebuilt, sessionId, t]);
 
   const clearError = useCallback(() => setError(null), []);
 

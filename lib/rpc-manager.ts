@@ -143,7 +143,7 @@ import {
   isChatToolAllowed,
   withoutAgentDelegation,
 } from "./chat-workspace-policy";
-import { ComposerQueue } from "./composer-queue";
+import { ComposerQueue, holdPendingComposerInputForReview } from "./composer-queue";
 import { ScopedStopAdmission } from "./scoped-stop-admission";
 import { isBlockingExtensionUiRequest } from "./browser-notifications";
 import { isAutopilotDialogSession, readAutopilotSettings, resolveAutopilotDialogTimeout } from "./autopilot";
@@ -1669,6 +1669,22 @@ this.emit(this.promptDoneEvent());
     return this.parkedDuringCompaction.length > 0 || this.composerQueue.snapshot().length > 0;
   }
 
+  /** Stop granting new capabilities while accepted input awaits review.
+   * A true privilege revocation can proceed with all input held, never sent. */
+  prepareForPolicyChange(allowHeldOnRevoke = false, ownCommands = 0): void {
+    if (!this.isAlive() || this.isRunning() || this.activeMutatingCommands > ownCommands || this.composerQueue.deliveryInFlight || this.sessionReplacement) {
+      throw new Error("Wait for the session to finish its current operation.");
+    }
+    if (!this.hasPendingInputCustody()) return;
+    this.composerQueue.retainForExternalReload(this.parkedDuringCompaction);
+    this.parkedDuringCompaction = [];
+    if (allowHeldOnRevoke) return;
+    this.emitQueueUpdate();
+    this.emit({ type: "composer_queue_update", items: this.composerQueue.snapshot(), pendingVersion: this.composerQueue.version });
+    throw pendingPolicyInputError();
+  }
+
+
   private resetIdleTimer(): void {
     this.lastUsedAt = Date.now();
     if (!this._alive) {
@@ -2602,6 +2618,7 @@ this.emit(this.promptDoneEvent());
         // a mixed bare+modifier list must be rejected, not silently stripped down
         // to its bare names with every modifier dropped.
         const toolNames = validateSessionToolSelection(command.toolNames);
+        this.prepareForPolicyChange(false, 1);
         this.setActiveToolSelection(toolNames);
         return null;
       }
@@ -3933,6 +3950,12 @@ export interface SetRpcSessionToolsResult {
   recreated: boolean;
 }
 
+function pendingPolicyInputError() {
+  return Object.assign(new Error("Review or remove held input in this conversation before changing tools or computer access."), {
+    code: "session_input_review_required", status: 409,
+  });
+}
+
 /**
  * Persist a normal session's tool selection and rebuild when resource policy changes.
  * An undefined requestedToolNames returns the session to pi's configured defaults:
@@ -3974,6 +3997,7 @@ export async function setRpcSessionTools(
     if (hasSideMetadata(manager.getEntries() as unknown as SessionEntry[])) {
       throw new Error("Side chat tools are fixed when it is forked");
     }
+    if (holdPendingComposerInputForReview(sessionId)) throw pendingPolicyInputError();
     if (toolNames === undefined) appendClearedSessionToolSelection(manager);
     else appendSessionToolSelection(manager, toolNames);
     invalidateSessionListCache();
@@ -3997,6 +4021,7 @@ export async function setRpcSessionTools(
   const crossesChatOnlyBoundary = toolNames === undefined
     || !hasCurrentResourcePolicy
     || existing.isChatOnly() !== (toolNames.length === 0);
+  existing.prepareForPolicyChange();
   if (toolNames === undefined) appendClearedSessionToolSelection(existing.inner.sessionManager);
   else appendSessionToolSelection(existing.inner.sessionManager, toolNames);
   invalidateSessionListCache();
@@ -4059,6 +4084,9 @@ export async function setRpcChatUnlock(
     }
     const manager = SessionManager.open(sessionFile, undefined);
     if (!isChatFolderPath(manager.getCwd())) throw new Error("Only a chat with its own folder can use the computer.");
+    const differs = readChatUnlocked(manager.getEntries() as unknown as SessionEntry[]) !== unlocked;
+    const hasHeld = holdPendingComposerInputForReview(sessionId);
+    if (differs && unlocked && hasHeld) throw pendingPolicyInputError();
     appendChatUnlock(manager, unlocked);
     invalidateSessionListCache();
     const started = await startRpcSession(sessionId, sessionFile, undefined);
@@ -4074,6 +4102,7 @@ export async function setRpcChatUnlock(
   // pi writes a session out only once it has an assistant message; an entry added before
   // that would be lost with the restart.
   if (!persistedFile) throw new Error("Send a message first, then this chat can use the computer.");
+  existing.prepareForPolicyChange(!unlocked);
   appendChatUnlock(existing.inner.sessionManager, unlocked);
   invalidateSessionListCache();
   await existing.shutdown();

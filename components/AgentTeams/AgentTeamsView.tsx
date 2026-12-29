@@ -25,6 +25,7 @@ import { FallbackSettings } from "@/components/AgentTeams/FallbackSettings";
 import { QuotaSettings } from "@/components/AgentTeams/QuotaSettings";
 import { TeamApprovalModeSettings } from "@/components/AgentTeams/TeamApprovalModeSettings";
 import { teamRuntimeScope } from "@/hooks/useTeamRuntimeControlStore";
+import { TeamPlanApprovalEvidence } from "./TeamPlanApprovalEvidence";
 import { TeamMailboxEvidence } from "./TeamMailboxEvidence";
 import { TeamExecutionEvidence } from "@/components/AgentTeams/TeamExecutionEvidence";
 import { AgentTeamsNeedsYou } from "@/components/AgentTeams/AgentTeamsNeedsYou";
@@ -678,6 +679,11 @@ export function AgentTeamsView({
                 </div>
               </div>
             </section>
+            <TeamPlanApprovalEvidence
+              key={JSON.stringify([teamIdentity,snapshot.team.leadSessionId,timeline.isReplaying,canControlTeam&&selectionCurrent])}
+              snapshot={snapshot} mode={timeline.isReplaying?"historical":canControlTeam&&selectionCurrent?"current":"last-known"}
+              sourceSessionId={sourceSessionId} onRequestClose={onRequestClose} onOpenSession={onOpenSession}
+            />
             <AgentTeamsNeedsYou
               key={teamIdentity ?? ""}
               snapshot={snapshot}

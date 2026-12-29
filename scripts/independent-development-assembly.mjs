@@ -3,7 +3,7 @@
  * here. Only the already-pinned Node executable starts the partial server. */
 import { createHash } from "node:crypto";
 import { constants,createReadStream } from "node:fs";
-import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath } from "node:fs/promises";
+import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename } from "node:fs/promises";
 import { dirname,join,resolve,sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
@@ -140,15 +140,17 @@ function reportPathDifferences(missing,added,changed){
 // bytes/modes must still match. Every newly generated file is inventoried and
 // scanned, not silently filtered from the actual packaged proof; no output is
 // selected or copied back into the candidate.
-export async function auditExecutionClone({assemblyInput,directory,before}){
+export async function auditExecutionClone({assemblyInput,directory,before,overlay}){
   const source=resolve(assemblyInput.directory),target=resolve(directory);
   if(source===target||target.startsWith(source+sep)||source.startsWith(target+sep))throw new Error("development-assembly-execution-clone-scope");
   if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-immutable-source-mutation");
-  const originalPaths=await walk(source),executionPaths=await walk(target),originalSet=new Set(originalPaths),executionSet=new Set(executionPaths);
+  const issued=overlay?issuedOverlays.get(overlay):null;
+  if(overlay&&(!issued||issued.directory!==target||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256))throw new Error("development-assembly-overlay-proof-invalid");
+  const originalPaths=issued?[...issued.expected.keys()].sort(compare):await walk(source),executionPaths=await walk(target),originalSet=new Set(originalPaths),executionSet=new Set(executionPaths);
   const missing=originalPaths.filter(path=>!executionSet.has(path)),added=executionPaths.filter(path=>!originalSet.has(path)),changed=[];
   for(let i=0;i<originalPaths.length;i+=16){
     const batch=originalPaths.slice(i,i+16).filter(path=>executionSet.has(path));
-    const matches=await Promise.all(batch.map(async path=>isDeepStrictEqual(await fileProof(join(source,path)),await fileProof(join(target,path)))));
+    const matches=await Promise.all(batch.map(async path=>isDeepStrictEqual(issued?issued.expected.get(path):await fileProof(join(source,path)),await fileProof(join(target,path)))));
     for(let j=0;j<batch.length;j++)if(!matches[j])changed.push(batch[j]);
   }
   if(missing.length||changed.length||added.some(path=>outputKind(path)==="outside-server")||added.length>2048){
@@ -190,8 +192,76 @@ export async function auditExecutionClone({assemblyInput,directory,before}){
   }});
   if(scan.findings.length||scan.files!==added.length)throw new Error("development-assembly-execution-clone-prohibited-output");
   if(added.length)reportPathDifferences(missing,added,changed);
-  return {schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:before.layoutInventorySha256,
+  return {schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:issued?.evidence.overlayLayoutSha256??before.layoutInventorySha256,
     admittedSourceUnchanged:true,admittedExecutionFilesUnchanged:true,generatedFiles:output.length,generatedBytes:addedBytes,
     outputInventorySha256:digest(Buffer.from(JSON.stringify(output))),categories:Object.fromEntries(["next-cache","dependency-cache","other-isolated-server-output"].map(category=>[category,output.filter(row=>row.category===category).length])),
     prohibitedContentFindings:0,generatedOutputAdmittedAsPayload:false};
+}
+
+const issuedOverlays=new WeakMap();
+const sdkManifest="resources/server/node_modules/@earendil-works/pi-coding-agent/package.json";
+const sdkSource="node_modules/@earendil-works/pi-coding-agent/package.json";
+const modulePrefix="resources/server/node_modules/";
+// Deterministic union over a private execution clone: only identical bytes
+// deduplicate, only the separately proven original SDK manifest may be replaced.
+// The immutable source layout and downloaded artifacts are never written.
+export async function applyRuntimePackageOverlay({assemblyInput,directory,before,runtimeReceipt,verifiedSdkPackages,sdkDirectory}){
+  const source=resolve(assemblyInput.directory),target=resolve(directory),artifact=resolve(sdkDirectory);
+  if(source===target||target.startsWith(source+sep)||source.startsWith(target+sep)||artifact===target||artifact.startsWith(target+sep)||target.startsWith(artifact+sep)||
+    !isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||!isDeepStrictEqual(before,await verifyDevelopmentAssembly({...assemblyInput,directory:target})))throw new Error("development-assembly-overlay-scope");
+  if(verifiedSdkPackages?.status!=="verified-actual-sdk-runtime-package-byte-readback"||verifiedSdkPackages.exactSdkRewriteVerified!==true||
+    verifiedSdkPackages.originalSdkManifestVerified!==true||verifiedSdkPackages.mergedIntoExecutableAssembly!==false||
+    !isDeepStrictEqual(verifiedSdkPackages.source,assemblyInput.source)||!isDeepStrictEqual(verifiedSdkPackages.candidateRun,runtimeReceipt.candidateRun)||
+    verifiedSdkPackages.manifestSha256!==runtimeReceipt.sdkPackagePayload?.manifestSha256||
+    verifiedSdkPackages.inventorySha256!==runtimeReceipt.sdkPackagePayload?.inventorySha256||
+    await realpath(artifact)!==artifact|| (await fileProof(join(artifact,"manifest.json"))).sha256!==verifiedSdkPackages.manifestSha256)throw new Error("development-assembly-overlay-proof-invalid");
+  const packageRows=runtimeReceipt.files.filter(row=>row.path!=="resources/node/node").sort((a,b)=>compare(a.path,b.path));
+  if(packageRows.length!==verifiedSdkPackages.files||packageRows.reduce((n,row)=>n+row.staged.bytes,0)!==verifiedSdkPackages.bytes||
+    digest(Buffer.from(JSON.stringify(packageRows)))!==verifiedSdkPackages.inventorySha256)throw new Error("development-assembly-overlay-inventory");
+  const expected=new Map(),basePaths=await walk(source);
+  for(let i=0;i<basePaths.length;i+=16)await Promise.all(basePaths.slice(i,i+16).map(async path=>expected.set(path,await fileProof(join(source,path)))));
+  const plan=[];let added=0,deduplicated=0,rewritten=0;
+  const seen=new Set(),plannedFiles=new Set([...basePaths,...packageRows.map(row=>row.path)]);
+  for(const row of packageRows){
+    if(!safe(row.path)||!row.path.startsWith(modulePrefix)||seen.has(row.path)||!same(row.staged,row.staged))throw new Error("development-assembly-overlay-path");
+    seen.add(row.path);
+    for(let parent=dirname(row.path);parent!==".";parent=dirname(parent))if(plannedFiles.has(parent))throw new Error("development-assembly-overlay-file-directory-conflict");
+    const old=expected.get(row.path),actual=await fileProof(join(artifact,"payload",row.path));
+    if(!same(actual,row.staged))throw new Error("development-assembly-overlay-artifact-mismatch");
+    if(old&&same(old,row.staged)){deduplicated++;continue;}
+    if(old){
+      if(row.path!==sdkManifest||row.sourcePath!==sdkSource||row.transform!=="sdk-bundle-entry-rewrite"||!same(old,row.original)){
+        console.error(JSON.stringify({phase:"runtime-overlay-conflict",pathSha256:digest(Buffer.from(row.path)),sameOriginal:same(old,row.original),declaredTransform:row.transform==="sdk-bundle-entry-rewrite"}));
+        throw new Error("development-assembly-runtime-overlay-conflict");
+      }
+      rewritten++;
+    }else added++;
+    const mode=old?.mode??0o600;
+    if((mode&0o111)!==0&&row.path===sdkManifest)throw new Error("development-assembly-overlay-manifest-mode");
+    expected.set(row.path,{bytes:row.staged.bytes,sha256:row.staged.sha256,mode});
+    plan.push({row,replace:!!old,mode});
+  }
+  const paths=[...expected.keys()].sort(compare),total=[...expected.values()].reduce((n,row)=>n+row.bytes,0);
+  const pathSet=new Set(paths);
+  for(const path of paths)for(let parent=dirname(path);parent!==".";parent=dirname(parent))if(pathSet.has(parent))throw new Error("development-assembly-overlay-file-directory-conflict");
+  if(paths.length>maxFiles||total>maxBytes||rewritten>1||added+rewritten+deduplicated!==packageRows.length)throw new Error("development-assembly-overlay-bound");
+  // Execute only after the entire plan has been validated.
+  for(const {row,replace,mode} of plan){
+    const src=join(artifact,"payload",row.path),dst=join(target,row.path),tmp=replace?dst+".verified-overlay-tmp":dst;
+    await mkdir(dirname(dst),{recursive:true,mode:0o700});
+    if(await realpath(dirname(dst))!==dirname(dst))throw new Error("development-assembly-overlay-redirected");
+    await copyFile(src,tmp,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);
+    await chmod(tmp,mode);
+    if(replace)await rename(tmp,dst);
+  }
+  if(!isDeepStrictEqual(await walk(target),paths))throw new Error("development-assembly-overlay-file-set");
+  for(let i=0;i<paths.length;i+=16)await Promise.all(paths.slice(i,i+16).map(async path=>{
+    if(!isDeepStrictEqual(await fileProof(join(target,path)),expected.get(path)))throw new Error("development-assembly-overlay-byte-mismatch");
+  }));
+  if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-immutable-source-mutation");
+  const evidence={schemaVersion:1,status:"verified-runtime-package-overlay-before-execution",baseLayoutSha256:before.layoutInventorySha256,
+    runtimePackageManifestSha256:verifiedSdkPackages.manifestSha256,runtimePackageInventorySha256:verifiedSdkPackages.inventorySha256,
+    overlayLayoutSha256:digest(Buffer.from(JSON.stringify(paths.map(path=>({path,...expected.get(path)}))))),files:paths.length,bytes:total,
+    added,deduplicated,rewritten,unknownConflicts:0,baseUnchanged:true,packagedPayloadVerified:false,releaseStatus:"blocked"};
+  const overlay=Object.freeze({evidence:Object.freeze(evidence)});issuedOverlays.set(overlay,{directory:target,expected,evidence});return overlay;
 }

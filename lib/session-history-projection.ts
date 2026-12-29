@@ -132,6 +132,19 @@ export function buildSessionContext(
   );
   const parentId = sliced[0]?.parentId;
   const hasMore = Boolean(tail && tail > 0 && parentId && entries.some((entry) => entry.id === parentId));
+  return renderSessionHistoryPage(entries, sliced, hasMore, getSessionSettings(entries, leafId), options);
+}
+
+/** Display-only formatting of an already selected and independently verified
+ * history page. Native history adapter owns selection/settings; formatting
+ * retains existing UI signatures, tool detail/image and turn semantics. */
+export function renderSessionHistoryPage(
+  entries: readonly SessionEntry[],
+  sliced: readonly SessionEntry[],
+  hasMore: boolean,
+  settings: Pick<SessionContext, "thinkingLevel" | "model">,
+  options: BuildSessionContextOptions = {},
+): SessionContext {
   const turnsBefore = hasMore ? countTurnsBefore(entries, sliced) : 0;
 
   // Convert messages and their IDs together to keep fork/navigation targets aligned.
@@ -151,7 +164,7 @@ export function buildSessionContext(
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
     turnsBefore,
-    ...getSessionSettings(entries, leafId),
+    ...settings,
   };
 }
 

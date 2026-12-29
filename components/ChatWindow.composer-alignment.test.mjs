@@ -149,3 +149,13 @@ test("only the empty new-session workspace can scroll when a tall draft or short
   assert.match(source, /\{isEmptyNew && \(\s*<NewSessionWelcome\s+cwd=\{newSessionCwd\}\s+isChat=\{chatOnly\}\s*\/>/);
   assert.match(source, /\{chatInputElement\}/);
 });
+
+
+test("narrow outline uses actual loaded conversation anchors beside existing identity and team context",()=>{
+  assert.match(source,/<SessionTitleStrip[^>]*outlineSlotRef=\{outlineSlotRef\}/);
+  assert.match(source,/<ConversationNavigator[\s\S]*?key=\{navigationScope\}[\s\S]*?turns=\{conversationTurns\}[\s\S]*?outlineSlotRef=\{outlineSlotRef\}[\s\S]*?hasEarlier=\{hasEarlierMessages\}[\s\S]*?onSelect=\{selectConversationTurn\}/);
+  assert.match(source,/userImageDisplayText\(getUserMessageText\(user\)[\s\S]*?splitAttachedFiles\(skillExpansionToCommand\(visibleText\) \?\? visibleText\)/);
+  assert.match(source,/entryId: entryIds\[userIdx\] \?\? undefined/);
+  assert.match(source,/if \(current\.scope !== before\.scope\) return;/);
+  assert.match(source,/data-conversation-turn\]\[data-entry-id="\$\{CSS\.escape\(target\.entryId\)\}"/);
+});

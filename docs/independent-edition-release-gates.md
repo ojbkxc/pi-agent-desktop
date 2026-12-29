@@ -493,7 +493,9 @@ distinct-source destination collisions as unresolved assembly-order evidence,
 rather than selecting an overwrite. The full actual-byte overlap summary also
 distinguishes identical bytes eligible for deduplication, the specifically
 verified SDK manifest rewrite requiring an overlay, and conflicting byte
-destinations. It does not execute an overlay or choose an unresolved winner.
+destinations. The separate disposable execution overlay admits only identical
+bytes or the separately verified exact SDK manifest rewrite; unresolved
+destinations abort execution rather than choosing a winner.
 It also records the actual attribution text
 readback, Node and standalone entry digests, and the native debug probe binary
 digest. Attribution texts, committed source blobs, isolated generated
@@ -516,11 +518,27 @@ both independently verified assets through the same fixed identity/update/HTTP
 probe, using a separate private **disposable execution copy** of the admitted
 layout. Every clone file is copied or copy-on-write reflinked (never hardlinked
 to the source), and the clone must pass the same exact prelaunch inventory.
-Both actual server and combined native/Next probes use the copy. Next and
-dependency cache output may legitimately appear during real workbench startup;
+Before execution the copy receives the verified SDK/dynamic package artifact.
+The overlay is completely planned before any writes: identical destination bytes
+deduplicate; only the single verified original SDK package.json may be replaced
+by its separately reproduced bundle rewrite; new ordinary package files are
+copied owner-readable/non-executable; all other byte or file/directory conflicts
+fail closed, with a safe path digest rather than an overwrite. The exact union
+of original and added file paths, bytes, modes and hashes is recomputed before
+launch. A fixed actual Node subprocess imports the packaged SDK bundle, jiti,
+QuickJS-WASI JavaScript entry (and checks the actual WASM header), Koffi native
+binding, and the Bedrock module with four local dependency resolutions. It
+does not instantiate provider clients, execute WASM, invoke models or submit
+prompts; fixed checks and clean process-group exit are required. Both actual
+server and combined native/Next probes use this verified overlay copy.
+The immutable source and downloaded runtime artifacts remain separate from it.
+The probe is an admitted developmental union, not the final production prune
+or installation payload. Next and dependency cache output may legitimately
+appear during real workbench startup;
 it is never allowed to alter the immutable candidate. After clean process exit,
 the original admitted layout must pass the exact same byte/mode/file-set proof,
-and every preexisting clone file must match it. New clone output is inventoried
+and every admitted overlay file must match its prelaunch byte/mode proof (the
+allowed manifest rewrite is separately bound). New clone output is inventoried
 and prohibited-content scanned independently, bounded to ordinary,
 non-executable private server files (no additions in public/static assets,
 no output outside the server, no hidden unsafe paths or links). The resulting
@@ -531,8 +549,9 @@ deleted before reporting success. No giant combined artifact, real model, full
 packaged application startup or installer is produced.
 
 Actual bytes for the admitted SDK and dynamic closure recipe are now read back
-separately, but their executable overlay/merge with the standalone layout is
-not yet accepted. The full npm/platform native dependency runtime and
+separately and exercised in the verified disposable development overlay.
+The actual production runtime pruning, packaged launcher and complete platform
+runtime are not yet accepted. The full npm/platform native dependency runtime and
 release-grade native binary/library inventories remain **receipt-only or
 unavailable**. The
 `independent-preassembly-gap-evidence` artifact therefore has

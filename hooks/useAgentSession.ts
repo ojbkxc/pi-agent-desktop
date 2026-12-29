@@ -16,7 +16,7 @@ import { readAgentRunActivity, readConnectedRunActivity } from "@/lib/agent-run-
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { attachmentAwareTitle, splitAttachedFiles } from "@/lib/chat-attachments";
-import { isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
+import { AgentCommandError, isPromptRejectedError, sendAgentCommand } from "@/lib/agent-client";
 import { mergeComposerQueueSnapshot, type ComposerQueueActionResult, type PendingComposerMessage } from "@/lib/composer-queue-types";
 import { fetchWithRetry } from "@/lib/fetch-timeout";
 import type { ModelScopeWarning } from "@/lib/model-scope-warnings";
@@ -3245,8 +3245,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       setPreferredToolPreset(previousPreset);
       setToolPresetState(previousPreset);
       sessionToolsPinnedRef.current = getToolNamesForPreset(previousPreset) !== undefined;
+      if (sessionHookMountedRef.current && sessionIdRef.current === sid) {
+        addNotice({ type: "error", message: e instanceof AgentCommandError && e.code === "session_input_review_required"
+          ? t("chat.reviewPendingBeforePolicyChange") : t("chat.toolPolicyChangeFailed") });
+      }
     }
-  }, [cancelEventStreamGrace, chatWorkspace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, setToolPresetState, syncLiveModel]);
+  }, [addNotice, cancelEventStreamGrace, chatWorkspace, clearSlashCommands, closeEvents, loadTools, maintainEventsConnected, setToolPresetState, syncLiveModel, t]);
 
   // The server rebuilt this chat's session (the user let it use the computer, or took that back):
   // drop the old stream and what hung off it, then pick the new session up like a tool change does.

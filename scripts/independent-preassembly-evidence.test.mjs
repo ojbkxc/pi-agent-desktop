@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const file=b=>({bytes:b.length,sha256:sha(b)});
@@ -30,7 +31,12 @@ function fixture(){
     nativeProbeBytesVerified:true,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false,packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const developmentAssembly={status:"verified-partial-development-assembly-byte-boundary",source,readbackRun:run,identifier:verifiedNativeBinary.identifier,files:trace.files.length+2,bytes:trace.bytes+128+digest.bytes,layoutInventorySha256:"2".repeat(64),nativeProbeSha256:native.binarySha256,nodeSha256:digest.sha256,standaloneManifestSha256:trace.standalonePayload.manifestSha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,nativeProbeNonExecutable:true,nodeOwnerExecutable:true,nativeExecutionInAssembly:false,payloadVerified:false,installerVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
-  developmentAssembly.executionClone={schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:developmentAssembly.layoutInventorySha256,
+  developmentAssembly.runtimeOverlay={schemaVersion:1,status:"verified-runtime-package-overlay-before-execution",baseLayoutSha256:developmentAssembly.layoutInventorySha256,
+    runtimePackageManifestSha256:verifiedSdkPackages.manifestSha256,runtimePackageInventorySha256:verifiedSdkPackages.inventorySha256,overlayLayoutSha256:"d".repeat(64),
+    files:developmentAssembly.files,bytes:developmentAssembly.bytes+changed.bytes-digest.bytes,added:0,deduplicated:1,rewritten:1,unknownConflicts:0,baseUnchanged:true,artifactUnchangedAfterExecution:true,packagedPayloadVerified:false,releaseStatus:"blocked"};
+  developmentAssembly.dynamicModules={schemaVersion:1,status:"verified-actual-local-runtime-module-imports",overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,
+    checks:runtimeModuleChecks,providerCalls:false,modelCalls:false,wasmExecution:false,cleanExit:true,payloadVerified:false,releaseStatus:"blocked"};
+  developmentAssembly.executionClone={schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,
     admittedSourceUnchanged:true,admittedExecutionFilesUnchanged:true,generatedFiles:1,generatedBytes:2,outputInventorySha256:"c".repeat(64),
     categories:{"next-cache":1,"dependency-cache":0,"other-isolated-server-output":0},prohibitedContentFindings:0,generatedOutputAdmittedAsPayload:false};
   developmentAssembly.combinedWorkbench={schemaVersion:1,status:"verified-real-independent-debug-workbench",identifier:developmentAssembly.identifier,port:30142,
@@ -71,6 +77,8 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-standalone-runtime-proof-missing",f=>f.verifiedStandalone.runtimeStartupVerified=false],
     ["actual-native-probe-binary-proof-missing",f=>f.verifiedNativeBinary.nativeProbeBytesVerified=false],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],
+    ["actual-runtime-overlay-proof-missing",f=>f.verifiedStandalone.developmentAssembly.runtimeOverlay.unknownConflicts=1],
+    ["actual-runtime-module-import-proof-missing",f=>f.verifiedStandalone.developmentAssembly.dynamicModules.modelCalls=true],
     ["actual-disposable-execution-copy-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.executionClone],
     ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedOutputAdmittedAsPayload=true],
     ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedFiles=99],
@@ -94,10 +102,8 @@ test("different source paths for an overlapping destination remain unresolved ra
   f.runtime.bytes=f.runtime.files.reduce((n,x)=>n+x.staged.bytes,0);
   f.verifiedSdkPackages.bytes=f.runtime.sdkPackagePayload.bytes=f.runtime.bytes-f.runtime.files.at(-1).staged.bytes;
   const r=createPreassemblyEvidence(f);
-  assert.equal(r.status,"verified-preassembly-relationships-payload-unavailable");
-  assert.equal(r.relationships.destinationCollisions.unresolved,1);
-  assert.equal(r.relationships.actualByteDestinationOverlap.unresolved,1);
-  assert.equal(r.relationships.actualByteDestinationOverlap.overlayExecuted,false);
+  assert.equal(r.status,"invalid-preassembly-evidence");
+  assert.equal(r.code,"actual-runtime-overlay-proof-missing");
   assert.equal(r.payloadVerified,false);
 });
 test("committed blob reader only reads ordinary tracked blob from exact tree (not receipt path or private filesystem)",()=>{
