@@ -192,3 +192,134 @@ test("same session string in stale lifecycle registry does not authorize a wake"
   assert.deepEqual(host.calls.wake,[]);
   assert.equal((await readMailbox("alice",f.team)).length,1);
 });
+
+const runtimeRecord=(f,status="running",revision=1)=>({
+  schemaVersion:1,teamName:f.team,...f.identity,revision,epoch:revision,status,
+  ownerId:"session:"+f.identity.leadSessionId,updatedAt:revision,
+});
+const writeRuntime=(f,record)=>writeFile(join(f.dir,"runtime-control.json"),JSON.stringify(record));
+const assertRuntimeBlocked=async (response,f)=>{
+  assert.equal(response.status,409);
+  const payload=await response.json();
+  assert.equal(payload.code,"assignment_runtime_blocked");
+  assert.equal(payload.ok,false);
+  assert.deepEqual(payload.identity,f.identity);
+  assert.deepEqual(payload.target,f.target);
+};
+
+test("runtime gate rejects paused/partial/malformed/stale and in-progress control without effects; other team remains live",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const f=await create(root,teams[0]),other=await create(root,teams[1]);
+  const path=join(f.dir,"runtime-control.json");
+  for(const record of [
+    runtimeRecord(f,"paused"),runtimeRecord(f,"partial"),
+    {...runtimeRecord(f),incarnationId:other.identity.incarnationId},
+    {...runtimeRecord(f),leadSessionId:other.identity.leadSessionId,ownerId:"session:"+other.identity.leadSessionId},
+    {...runtimeRecord(f),schemaVersion:2},{...runtimeRecord(f),ownerId:"wrong"},
+  ]) {
+    await writeRuntime(f,record);
+    await assertRuntimeBlocked(await post(f),f);
+  }
+  await writeFile(path,"{");
+  await assertRuntimeBlocked(await post(f),f);
+  await rm(path);
+  await mkdir(path);
+  await assertRuntimeBlocked(await post(f),f);
+  await rm(path,{recursive:true});
+  await mkdir(path+".lock");
+  await assertRuntimeBlocked(await post(f),f);
+  await rm(path+".lock",{recursive:true});
+  // Legacy caller cannot evade the runtime gate by omitting identity/target.
+  await writeRuntime(f,runtimeRecord(f,"paused"));
+  const legacy=await post(f,{identity:undefined,target:undefined});
+  assert.equal(legacy.status,409);
+  assert.equal((await legacy.json()).code,"assignment_runtime_blocked");
+  assert.deepEqual(await readTicket(f),f.ticket);
+  await assert.rejects(readSidecar(f),{code:"ENOENT"});
+  assert.deepEqual(await readMailbox("alice",f.team),[]);
+  assert.deepEqual(host.calls.wake,[]);
+  const parallel=await post(other);
+  assert.equal(parallel.status,200);
+  assert.equal((await parallel.json()).delivery.outcome,"woken");
+  await writeRuntime(f,runtimeRecord(f,"running",2));
+  const resumed=await post(f);
+  assert.equal(resumed.status,200);
+  assert.equal((await resumed.json()).delivery.outcome,"woken");
+  const before=await readSidecar(f), ticket=await readTicket(f);
+  await writeRuntime(f,runtimeRecord(f,"paused",3));
+  const known=await post(f);
+  assert.equal(known.status,200);
+  assert.equal((await known.json()).delivery.skipped,"already-delivered");
+  assert.deepEqual(await readTicket(f),ticket);
+  assert.deepEqual(await readSidecar(f),before);
+  assert.equal((await readMailbox("alice",f.team)).length,1);
+  assert.equal(host.calls.wake.length,2);
+});
+
+test("runtime transition while waiting for mailbox lock does not deliver; durable uncertainty never retries",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const f=await create(root,teams[0]);
+  const inbox=join(f.dir,"inboxes");
+  await mkdir(inbox);
+  await writeFile(join(inbox,"alice.json"),"[]");
+  const inboxLock=join(inbox,"alice.json.lock");
+  await mkdir(inboxLock);
+  const pending=post(f);
+  try {
+    const deadline=Date.now()+5000;
+    let admitted=false;
+    while(Date.now()<deadline){
+      try{admitted=(await readSidecar(f)).records[0].outcome==="pending-send";}catch{}
+      if(admitted)break;
+      await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.ok(admitted);
+    // Simulates a concurrent external control writer, not an in-process
+    // runtime-control route (which shares the per-team queue).
+    await writeRuntime(f,runtimeRecord(f,"paused"));
+  } finally {await rm(inboxLock,{recursive:true,force:true});}
+  const refused=await pending;
+  assert.equal(refused.status,409);
+  assert.equal((await refused.json()).code,"assignment_delivery_uncertain");
+  assert.deepEqual(await readMailbox("alice",f.team),[]);
+  assert.deepEqual(host.calls.wake,[]);
+  const durable=await readSidecar(f);
+  assert.equal(durable.records[0].outcome,"pending-send");
+  // Resuming cannot turn an unresolved prior attempt into a fresh dispatch.
+  await writeRuntime(f,runtimeRecord(f,"running",2));
+  const replay=await post(f);
+  assert.equal(replay.status,409);
+  assert.equal((await replay.json()).code,"assignment_delivery_uncertain");
+  assert.deepEqual(await readSidecar(f),durable);
+  assert.deepEqual(await readMailbox("alice",f.team),[]);
+  assert.deepEqual(host.calls.wake,[]);
+});
+
+test("previous definite inbox rejection cannot be manually retried while paused",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const oldMax=process.env.PI_TEAM_MAX_UNREAD;
+  process.env.PI_TEAM_MAX_UNREAD="1";
+  t.after(()=>{if(oldMax===undefined)delete process.env.PI_TEAM_MAX_UNREAD;else process.env.PI_TEAM_MAX_UNREAD=oldMax;});
+  const f=await create(root,teams[0]);
+  const dir=join(f.dir,"inboxes"), file=join(dir,"alice.json");
+  await mkdir(dir);
+  await writeFile(file,JSON.stringify([{id:"fixture-capacity",from:"human",text:"other job",timestamp:new Date().toISOString(),read:false}]));
+  const rejected=await post(f);
+  assert.equal(rejected.status,200);
+  assert.equal((await rejected.json()).delivery.outcome,"failed");
+  const before=await readSidecar(f), ticket=await readTicket(f);
+  assert.equal(before.records[0].outcome,"failed");
+  await writeRuntime(f,runtimeRecord(f,"paused",1));
+  await writeFile(file,"[]");
+  await assertRuntimeBlocked(await post(f),f);
+  assert.deepEqual(await readSidecar(f),before);
+  assert.deepEqual(await readTicket(f),ticket);
+  assert.deepEqual(host.calls.wake,[]);
+  assert.deepEqual(await readMailbox("alice",f.team),[]);
+  await writeRuntime(f,runtimeRecord(f,"running",2));
+  const retry=await post(f);
+  assert.equal(retry.status,200);
+  assert.equal((await retry.json()).delivery.outcome,"woken");
+  assert.equal((await readSidecar(f)).records[0].assignmentId,before.records[0].assignmentId);
+  assert.equal(host.calls.wake.length,1);
+});

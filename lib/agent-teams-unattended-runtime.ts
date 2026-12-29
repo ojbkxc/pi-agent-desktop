@@ -25,6 +25,15 @@ import {
   type UnattendedInput,
 } from "./agent-teams-unattended-store";
 
+import { assertTeamExecutionAllowed,teamExecutionDecision } from "./team-engine/teamExecutionGate";
+
+async function verifyAutoLead(teamName:string,sessionId:string):Promise<boolean>{
+  if(!(await teamExecutionDecision(teamName,"auto-prompt",{sessionId})).allowed)return false;
+  const {resolveTeamLeadSession}=await import("./agent-teams-swimlane-store");
+  return (await resolveTeamLeadSession(teamName).catch(()=>null))===sessionId
+    && (await teamExecutionDecision(teamName,"auto-prompt",{sessionId})).allowed;
+}
+
 export interface DeliveryResult {
   ok: boolean;
   reason?: string;
@@ -45,7 +54,9 @@ export interface SweepDeps {
   writeState(state: UnattendedState, filePath: string): void;
   collect(): Promise<UnattendedInput>;
   /** 把 prompt 发给 lead 会话；不在则先 revive。 */
-  deliver(sessionId: string, message: string): Promise<DeliveryResult>;
+  deliver(sessionId: string, message: string,teamName?:string): Promise<DeliveryResult>;
+  /** Production gate before consuming a retry / approval reminder budget. */
+  admit?(teamName:string,sessionId:string):Promise<boolean>;
   notify(event: NotifyEvent): Promise<void>;
   log(message: string): void;
 }
@@ -70,19 +81,29 @@ const nudgeKey = (action: UnattendedAction): string =>
  * 导出供 B3 计划卡的「用户手动批准」动作复用：批准同样不写盘、只投递 prompt 给 lead，
  * 由 lead 用 team_plan 工具执行（桌面无法自己 launch）。
  */
-export async function defaultDeliver(sessionId: string, message: string): Promise<DeliveryResult> {
+export async function defaultDeliver(sessionId: string, message: string,teamName?:string): Promise<DeliveryResult> {
   try {
+    if(!teamName)return {ok:false,reason:"缺少已核对的团队投递身份"};
+    const verify=async()=>{
+      await assertTeamExecutionAllowed(teamName,"auto-prompt",{sessionId});
+      if(!await verifyAutoLead(teamName,sessionId))throw Error("负责人身份或运行时状态已变化，未投递");
+    };
+    await verify();
     const { getRpcSession, startRpcSession } = await import("./rpc-manager");
     const existing = getRpcSession(sessionId);
     if (existing?.isAlive()) {
       if (existing.isRunning()) return { ok: false, reason: "lead 会话正在运行，跳过以免打断" };
+      await verify();
+      if(getRpcSession(sessionId)!==existing||!existing.isAlive()||existing.isRunning())return {ok:false,reason:"负责人会话已变化"};
       await existing.send({ type: "prompt", message });
       return { ok: true };
     }
     const { resolveSessionPath } = await import("./session-reader");
     const filePath = await resolveSessionPath(sessionId);
     if (!filePath) return { ok: false, reason: "找不到 lead 会话文件（可能已被删除）" };
+    await verify();
     const { session } = await startRpcSession(sessionId, filePath, undefined, {});
+    await verify();
     await session.send({ type: "prompt", message });
     return { ok: true };
   } catch (error) {
@@ -117,6 +138,7 @@ export function defaultSweepDeps(): SweepDeps {
     },
     collect: () => collectUnattendedInput(),
     deliver: defaultDeliver,
+    admit:verifyAutoLead,
     notify: defaultNotify,
     log: (message) => console.log(`[teams-fallback] ${message}`),
   };
@@ -198,6 +220,7 @@ async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
     // New or changed work is left for a subsequent sweep. Never persist or
     // dispatch stale work just because it was eligible at the start.
     if (!action) continue;
+    if(deps.admit && !await deps.admit(action.teamName,action.sessionId))continue;
     const key = nudgeKey(action);
     const previousNeed = current.state.manualNeeds?.[key];
     const checkpoint: UnattendedState = {
@@ -241,7 +264,7 @@ async function runUnattendedSweepOnce(deps: SweepDeps): Promise<SweepResult> {
     processed += 1;
     let result: DeliveryResult;
     try {
-      result = await deps.deliver(action.sessionId, action.prompt);
+      result = await deps.deliver(action.sessionId, action.prompt,action.teamName);
     } catch (error) {
       result = { ok: false, reason: `投递结果未确认：${error instanceof Error ? error.message : String(error)}` };
     }

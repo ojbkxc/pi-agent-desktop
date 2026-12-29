@@ -3,6 +3,7 @@ import { admitApproval } from "@/lib/agent-teams-plan-approval";
 import { readTeamPlanView } from "@/lib/agent-teams-plan-store";
 import { buildUserApprovalPrompt, checkPlanIdentity, desktopApprovalRequestId, isApproveDisabled } from "@/lib/agent-teams-plan";
 import { resolveTeamLeadSession, UNKNOWN_LEAD_SESSION } from "@/lib/agent-teams-swimlane-store";
+import { teamExecutionDecision } from "@/lib/team-engine/teamExecutionGate";
 import { defaultDeliver } from "@/lib/agent-teams-unattended-runtime";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -135,6 +136,8 @@ export async function POST(
     return NextResponse.json({ ok: false, reason: "计划缺少成员、成员名无效或任务未分配，请修正后再批准。" }, { status: 409 });
   }
   const identity = { planId, sessionId, incarnationId, expectedRevision };
+  const gate=await teamExecutionDecision(current.teamName,"auto-prompt",{sessionId:deliverTo});
+  if(!gate.allowed)return NextResponse.json({ok:false,requestId,reason:gate.reason},{status:409});
   let admission: Awaited<ReturnType<typeof admitApproval>>;
   try {
     admission = await admitApproval(team, identity, deliverTo, requestId);
@@ -157,10 +160,12 @@ export async function POST(
     await admission.finish("not-delivered").catch(() => undefined);
     return NextResponse.json({ ok: false, requestId, reason: "plan changed; refresh before approving" }, { status: 409 });
   }
+  const finalGate=await teamExecutionDecision(latest.teamName,"auto-prompt",{sessionId:deliverTo});
+  if(!finalGate.allowed){await admission.finish("not-delivered").catch(()=>undefined);return NextResponse.json({ok:false,requestId,reason:finalGate.reason},{status:409});}
   const prompt = buildUserApprovalPrompt(latest);
   let result: Awaited<ReturnType<typeof defaultDeliver>>;
   try {
-    result = await defaultDeliver(deliverTo, prompt);
+    result = await defaultDeliver(deliverTo, prompt,latest.teamName);
   } catch {
     result = { ok: false, reason: "投递异常" };
   }

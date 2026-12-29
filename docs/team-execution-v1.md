@@ -488,3 +488,48 @@ wrong expected scope/head, and fabricated acceptance. Bounded 20 MiB
 receipt text, at most 8,192 events, 64 KiB/event and 16 MiB accepted event
 payloads. No IPC endpoint, user file access, migration, real model call or
 production deployment is implemented by this contract.
+
+### Fixed synthetic native V2 receipt consumer
+
+The client `native-v2-probe.ts` performs exactly one explicitly requested
+`command_independent_team_v2_probe` call. It requires a Tauri invoke bridge
+at the exact independent root `http://127.0.0.1:30142/`: no foreign
+origin, other port, subpath, query, hash, credentials or nonnative browser.
+This is a frontend precheck, not capability authorization: the Rust host
+must independently check its native feature, edition, isolated smoke root,
+origin and explicit opt-in. A missing/denied command is not proof; there is
+no V1 fallback, retry, arbitrary path/command, or auto-polling.
+
+The only request is a bounded schema 2
+`synthetic-v2-command-rehearsal` with a fresh Web Crypto UUID and the fixed
+fixture/team/incarnation/plan SHA-256. Success must have exactly
+`{status:"reply",requestId,serialized}`, with the current outer request ID
+and a compact receipt at most 16 KiB. The complete expected plan and final
+revision 9/head digest are independently pinned in the consumer, not
+copied from the returned JSON. This rejects a correctly correlated but
+stale revision 0/3 response, wrong scope, altered DAG/head, V1/unknown
+schema, missing/replaced evidence or fabricated acceptance. The existing
+TS receipt verifier recomputes the event chain and replay, no second
+scheduler logic. Rejected, unsupported, malformed, missing bridge or
+timeout/cancelled responses expose only a bounded status/code, never raw
+IPC data or exception text. Timeout/abort discards later evidence; it does
+not claim the native fixture was physically cancelled.
+
+`selectNativeV2ReceiptView` accepts a frozen process-issued result (not a
+caller-created lookalike or persisted/JSON-cloned receipt). Ready state
+contains only reviewed synthetic receipt evidence and task-state counts.
+This provenance marker is intentionally in-process UI hygiene, not an
+external signature or permission; a dependency-injected test bridge
+matching the fixture does not prove that the native binary executed.
+Future UI must clear old visible evidence on new explicit requests, pass
+the original result to the selector, and cancel/discard obsolete requests.
+It must label this as **synthetic rehearsal**, not current live team
+execution, installed capability or authorization to import/dispatch.
+
+Contract tests exercise the fixed request/scope/correlation against the
+same exact committed SQLite fixture bytes verified by Rust, nonnative and
+non-root rejection, host denial, bounded malformed/oversized responses,
+stale/forged receipts, false authority, process-local result provenance,
+and timeout/cancellation. Actual Tauri smoke execution is separately
+verified by the native lane; no production UI mount, real tasks or user
+files are accessed by this consumer.

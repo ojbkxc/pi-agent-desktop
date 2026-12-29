@@ -61,7 +61,7 @@ export interface TeamHost {
   get(sessionId: string, ctx?: CompatToolContext): Promise<MemberRunHandle | null>;
   steer(sessionId: string, message: string, ctx?: CompatToolContext): Promise<void>;
   stop(sessionId: string, ctx?: CompatToolContext): Promise<void>;
-  wake(request: { sessionId: string; text: string }, ctx?: CompatToolContext): Promise<boolean>;
+  wake(request: { sessionId: string; text: string; teamName?:string;agentName?:string }, ctx?: CompatToolContext): Promise<boolean>;
   onFinish(listener: (handle: MemberRunHandle) => void): () => void;
 }
 

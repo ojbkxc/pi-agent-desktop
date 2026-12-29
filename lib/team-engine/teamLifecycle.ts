@@ -13,6 +13,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { getTeamDir } from "./teamHelpers";
+import { assertTeamExecutionAllowed } from "./teamExecutionGate";
 import { getCircuitBreakerThreshold, getIdleTtlMs, isLifecyclePersisted } from "./constants";
 import type { MemberRunHandle, TeamHost } from "./teamHost";
 
@@ -424,6 +425,8 @@ export class TeamLifecycle {
     await this.#ensureLoaded();
     let current = this.#members.get(name);
     if (!current) throw new Error(`成员 "${name}" 未登记到生命周期中。`);
+    await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:current.sessionId});
+    if(this.#members.get(name)!==current)throw new Error("成员生命周期发生变化，请重新核对。");
     if (current.scopedReviveIntent || current.scopedReviveIntentInvalid) {
       // Older callers (including mailbox wake) must not bypass a known
       // ambiguous scoped admission. Legacy behavior is unchanged otherwise.
@@ -468,6 +471,8 @@ export class TeamLifecycle {
       if (this.#disposed || this.#members.get(name) !== entry) throw conflict();
     };
     await ensureScope(current);
+    await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:current.sessionId});
+    await ensureScope(current);
     if (current.scopedReviveIntent || current.scopedReviveIntentInvalid || this.#revives.has(name)) throw uncertain();
     if (!current.sessionId) throw unavailable("成员没有已登记的可复活会话。");
     if (!isLifecyclePersisted()) throw unavailable("生命周期持久化未启用，无法安全复活。");
@@ -509,6 +514,8 @@ export class TeamLifecycle {
           previous => previous === current, () => ensureScope(current));
         if (staged.scopedReviveIntent?.id !== intent.id) throw conflict();
         admitted = staged;
+        await ensureScope(staged);
+        await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:staged.sessionId});
         await ensureScope(staged);
         const handle = await this.#host.revive({
           sessionId: scope.expectedSessionId, sessionFile: staged.sessionFile,
@@ -559,6 +566,8 @@ export class TeamLifecycle {
     }
     let handle: MemberRunHandle;
     try {
+      await assertTeamExecutionAllowed(this.#teamName,"revive",{name,sessionId:snapshot.sessionId});
+      if(this.#members.get(name)!==snapshot)throw new Error("成员生命周期发生变化，未发出复活。");
       handle = await this.#host.revive({
         sessionId: snapshot.sessionId,
         teamName: this.#teamName,

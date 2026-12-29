@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { withTeamResumePermit } from "@/lib/team-engine/teamExecutionGate";
 import { getLifecycle, peekLifecycle, resolveTeamHost } from "@/lib/team-engine";
 import { enqueueTeamMutation, teamDirFor, verifyTeamMemberOperationScope } from "@/lib/agent-teams-swimlane-store";
 import { readLifecycleSnapshot } from "@/lib/agent-teams-team-actions";
@@ -134,6 +135,11 @@ export async function POST(
       catch { throw new RuntimeControlError("无法确认团队或负责人身份，未发出操作",409); }
       const scoped:RuntimeControlDeps={
         ...deps,
+        async ensureLive(rawTeamName,memberName,scope) {
+          if(!scopedResume||!scope)throw new RuntimeControlError("必须在已审阅版本的恢复操作中复活成员",409);
+          return withTeamResumePermit({teamName:rawTeamName,...identity,revision:Number(body.expectedRevision),name:memberName,sessionId:scope.expectedSessionId},
+            ()=>deps.ensureLive(rawTeamName,memberName,scope));
+        },
         assertPauseScope:async()=>{
           try { await verifyTeamMemberOperationScope(teamDirName,identity,planId); }
           catch { throw new RuntimeControlError("团队身份已变化，暂停结果待核对",409); }

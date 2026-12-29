@@ -43,6 +43,26 @@ const expectedQuery = {
 const commandFixture = JSON.parse(readFileSync(new URL("../src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json", import.meta.url), "utf8"));
 const commandFrame = commandFixture.request;
 export const expectedCommandReceipt = commandFixture.expected;
+// The V2 smoke verifies the full canonical plan/chain receipt, not a V1
+// projection or a success flag. Pin the separately reviewed fixture head.
+const v2Fixture = JSON.parse(readFileSync(new URL("../tests/fixtures/synthetic-v2-replay-receipts.json", import.meta.url), "utf8"));
+const finalV2 = v2Fixture.cases.find((entry) => entry.revision === 9 && entry.headSha256 === "89825b6e4df07de3d82ff4b9742129fc1b1c4b93ca6e94b0c9fbac9aea23e000");
+assert.ok(finalV2);
+const v2Request = {
+  schemaVersion: 2, kind: "synthetic-v2-command-rehearsal", requestId: "native-v2-q",
+  fixtureId: "fixture-v2-dag", teamId: "fixture-v2-dag:v2-team", incarnationId: "fixture-v2-dag:v2-inc:round10",
+  planSha256: "e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e",
+};
+assert.equal(v2Fixture.planSha256, v2Request.planSha256);
+export const expectedV2Receipt = {
+  result: { status: "reply", requestId: v2Request.requestId, serialized: finalV2.receiptJson },
+  wrongSchema: { status: "rejected", code: "invalid_frame" },
+  wrongScope: { status: "rejected", code: "scope_mismatch" },
+  path: { status: "rejected", code: "invalid_frame" },
+  commands: { status: "rejected", code: "invalid_frame" },
+  oversize: { status: "rejected", code: "frame_too_large" },
+};
+const MAX_V2_SMOKE_RECEIPT_BYTES = 16 * 1024;
 const pageScript = `
 (async () => {
   // This is the same native invoke bridge used by @tauri-apps/api/core.
@@ -76,6 +96,21 @@ const pageScript = `
     body: JSON.stringify({ result, path: pathDenied, scope: scopeDenied, oversize: oversizeDenied }),
   });
   if (!commandResponse.ok) throw new Error("Native command receipt rejected");
+  const v2Frame = ${JSON.stringify(v2Request)};
+  const v2 = (value) => invoke("command_independent_team_v2_probe", { serialized: JSON.stringify(value) });
+  const v2Result = await v2(v2Frame);
+  const wrongSchema = await v2({ ...v2Frame, schemaVersion: 1 });
+  const wrongScope = await v2({ ...v2Frame, incarnationId: "wrong" });
+  const v2Path = await v2({ ...v2Frame, path: "/not-a-fixture" });
+  const v2Commands = await v2({ ...v2Frame, commands: [] });
+  const v2Oversize = await invoke("command_independent_team_v2_probe", { serialized: "x".repeat(4097) });
+  const v2Response = await fetch("/smoke-v2-result", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-pi-desktop-token": token },
+    body: JSON.stringify({ result: v2Result, wrongSchema, wrongScope, path: v2Path, commands: v2Commands, oversize: v2Oversize }),
+  });
+  if (!v2Response.ok) throw new Error("Native V2 replay receipt rejected");
+
   await invoke("app_ready", { reason: "independent-native-smoke" });
   const response = await fetch("/smoke-result", {
     method: "POST",
@@ -110,7 +145,7 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.match(instance, /^[a-f0-9]{64}$/);
   assert.notEqual(token, instance);
-  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, badNavigation: false };
+  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, v2Receipt: false, receiptInFlight: false, badNavigation: false };
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.method === "GET" && req.url === "/api/desktop/identity") {
@@ -143,25 +178,33 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       res.setHeader("content-type", "text/html; charset=utf-8");
       return res.end(page);
     }
-    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result")) {
+    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result" || req.url === "/smoke-v2-result")) {
       const command = req.url === "/smoke-command-result";
-      if (!state.confirmed || !state.pageLoaded || (command ? state.commandReceipt : state.receipt || !state.commandReceipt) || req.headers["x-pi-desktop-token"] !== token) {
+      const v2 = req.url === "/smoke-v2-result";
+      const forbidden = command ? state.commandReceipt : v2 ? state.v2Receipt || !state.commandReceipt : state.receipt || !state.commandReceipt || !state.v2Receipt;
+      if (!state.confirmed || !state.pageLoaded || state.receiptInFlight || forbidden || req.headers["x-pi-desktop-token"] !== token) {
         res.writeHead(403);
         return res.end();
       }
-      let body = "";
+      state.receiptInFlight = true;
+      let bytes = 0;
+      const chunks = [];
       try {
         for await (const chunk of req) {
-          body += chunk.toString("utf8");
-          if (body.length > 1024) throw new Error("oversize");
+          bytes += chunk.length;
+          if (bytes > (v2 ? MAX_V2_SMOKE_RECEIPT_BYTES : 1024)) throw new Error("oversize");
+          chunks.push(chunk);
         }
-        assert.deepEqual(JSON.parse(body), command ? expectedCommandReceipt : expectedReceipt);
+        assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), command ? expectedCommandReceipt : v2 ? expectedV2Receipt : expectedReceipt);
         await verifyNativeLock();
       } catch {
         res.writeHead(400);
         return res.end();
+      } finally {
+        state.receiptInFlight = false;
       }
       if (command) state.commandReceipt = true;
+      else if (v2) state.v2Receipt = true;
       else state.receipt = true;
       res.writeHead(204);
       return res.end();
@@ -226,6 +269,7 @@ async function smoke() {
   if (process.platform !== "linux" || !process.env.DISPLAY || !process.env.DBUS_SESSION_BUS_ADDRESS) {
     throw new Error("Run the Linux native smoke inside Xvfb and a D-Bus session");
   }
+  const { hashNativeSmokeBinary, writeNativeSmokeEvidence } = await import("./independent-native-evidence.mjs");
   const base = await mkdtemp(join(tmpdir(), "pi-independent-native-smoke-"));
   const root = independentDataRoot(base);
   const token = randomBytes(32).toString("hex");
@@ -233,7 +277,7 @@ async function smoke() {
   const launch = { token, instance };
   let server, app, appExit, timeout;
   let groupActive = false;
-  let failure;
+  let failure, binarySha256;
   try {
     const env = independentEnvironment(process.env, root, { launch });
     await prepareIndependentStorage(root, env);
@@ -257,9 +301,10 @@ async function smoke() {
     };
     const manifest = "src-tauri/Cargo.toml";
     await cargo(["fetch", "--manifest-path", manifest, "--locked"], buildEnv);
-    await cargo(["build", "--manifest-path", manifest, "--no-default-features", "--features", "independent-query-probe", "--offline", "--locked"], buildEnv);
+    await cargo(["build", "--manifest-path", manifest, "--no-default-features", "--features", "independent-query-probe,independent-v2-probe", "--offline", "--locked"], buildEnv);
     const binary = join(env.CARGO_TARGET_DIR, "debug", "pi-agent-desktop");
     await access(binary);
+    binarySha256 = await hashNativeSmokeBinary(binary);
 
     // The root is ours and the lock is expected to contain this app's PID
     // while its WebView sends the successful native receipt.
@@ -279,6 +324,7 @@ async function smoke() {
     const runtime = independentEnvironment(process.env, root, { server: true, launch });
     // Never inherited by the generic independent launcher or stable app.
     runtime.PI_INDEPENDENT_QUERY_PROBE = "1";
+    runtime.PI_INDEPENDENT_V2_PROBE = "1";
     for (const key of ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]) {
       if (process.env[key]) runtime[key] = process.env[key];
     }
@@ -298,6 +344,7 @@ async function smoke() {
     assert.equal(fixture.state.badNavigation, false, "WebView must not connect before valid handshake");
     assert.equal(fixture.state.pageLoaded, true);
     assert.equal(fixture.state.commandReceipt, true, "actual native actor receipt required");
+    assert.equal(fixture.state.v2Receipt, true, "actual native V2 owned-journal receipt required");
     assert.equal(fixture.state.receipt, true, "actual native IPC receipt required");
     await assert.rejects(access(lock), { code: "ENOENT" }, "native exit must release its independent instance lock");
     await waitForGroupExit(app.pid);
@@ -337,7 +384,8 @@ async function smoke() {
     }
   }
   if (failure) throw failure;
-  console.log("Independent native smoke: verified identity retry, WebView IPC validation, denied autostart, clean exit and cleaned temporary state");
+  await writeNativeSmokeEvidence({v2Verified:true, binarySha256});
+  console.log("Independent native smoke: verified identity retry, WebView V1/V2 IPC evidence, denied autostart, clean exit and cleaned temporary state");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

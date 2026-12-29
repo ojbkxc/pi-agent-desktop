@@ -39,6 +39,9 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "scripts/stage-package.mjs", "scripts/sdk-bundle.mjs",
   "scripts/independent-license-audit.mjs", "scripts/independent-attribution-stage.mjs", "scripts/independent-attribution-verify.mjs", "scripts/independent-runtime-stage.mjs", "scripts/independent-standalone-trace.mjs",
   "scripts/independent-standalone-network.cjs", "scripts/independent-candidate-evidence.mjs",
+  "scripts/independent-evidence-run.mjs", "scripts/independent-native-evidence.mjs",
+  "scripts/independent-native-smoke.mjs", "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
+  "tests/fixtures/synthetic-team-plan-v2.json", "tests/fixtures/synthetic-v2-replay-receipts.json",
   "tests/fixtures/team-events-v1.json",
 ].sort();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

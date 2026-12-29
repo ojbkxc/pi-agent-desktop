@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { candidateRun, verifyCandidateReceipts } from "./independent-candidate-evidence.mjs";
+import { nativeEvidenceInputs, nativeSmokeChecks, nativeProbeFeatures } from "./independent-native-evidence.mjs";
 
 function fixture() {
   const source = { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
@@ -19,7 +20,10 @@ function fixture() {
     ], bytes: 32, scan: { files: 3, prohibited: 0 }, packages: [{ path: sdk, sourcePath: `node_modules/${sdk}`, version: "1.0.0" }, { path: "jiti", sourcePath: "node_modules/jiti", version: "1.0.0" }] };
   const trace = { ...common, scope: "verified-next-standalone-trace-not-final-payload", runtimePreflight: { status: "verified", identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed" },
     files: [{ path: "server.js", origin: "next-generated-standalone-entry", sourcePath: null, ...digest }, { path: "node_modules/jiti/index.js", origin: "locked-local-package-copy", sourcePath: "node_modules/jiti/index.js", ...digest }], bytes: 20, scan: { files: 2, prohibited: 0 }, packages: [{ path: "node_modules/jiti", name: "jiti", version: "1.0.0" }] };
-  return structuredClone({ source, run, attribution, runtime, trace, lock: { packages: { [`node_modules/${sdk}`]: { version: "1.0.0" }, "node_modules/jiti": { version: "1.0.0" } } } });
+  const nativeInputs = nativeEvidenceInputs.map(path => ({ path, ...digest }));
+  const native = { ...common, scope: "verified-linux-native-development-webview-not-installer", identifier: "com.ojbkxc.pi-agent-independent-dev", buildFeatures: nativeProbeFeatures,
+    binarySha256: "a".repeat(64), evidenceInputs: nativeInputs, checks: nativeSmokeChecks, v2Verified: true, packagedPayloadVerified: false, signedVerified: false };
+  return structuredClone({ source, run, attribution, runtime, trace, native, nativeInputs, lock: { packages: { [`node_modules/${sdk}`]: { version: "1.0.0" }, "node_modules/jiti": { version: "1.0.0" } } } });
 }
 
 test("same run receipts bind exact source, lock, platform, evidence and remain release blocked", () => {
@@ -30,6 +34,7 @@ test("same run receipts bind exact source, lock, platform, evidence and remain r
   assert.equal(result.nodeLicenseObserved, false);
   assert.equal(result.traceFiles, 2);
   assert.equal(result.runtimeBytes, 32);
+  assert.equal(result.nativeV2Verified, true);
   assert.equal(candidateRun({ GITHUB_ACTIONS: "false" }), null);
   assert.throws(() => candidateRun({ GITHUB_ACTIONS: "true", GITHUB_RUN_ID: "invalid", GITHUB_RUN_ATTEMPT: "1" }));
 });
@@ -43,6 +48,12 @@ test("reject stale/cross-run evidence, missing runtime proof, false release clai
     ["standalone-preflight-not-verified", x => { x.trace.runtimePreflight.status = "blocked"; }],
     ["candidate-scope-or-gate-mismatch", x => { x.attribution.releaseStatus = "ready"; }],
     ["candidate-platform-mismatch", x => { x.trace.architecture = "aarch64"; }],
+    ["native-smoke-evidence-mismatch", x => { x.native.platform = "win32"; }],
+    ["native-smoke-evidence-mismatch", x => { x.native.v2Verified = false; }],
+    ["native-smoke-evidence-mismatch", x => { x.native.checks = x.native.checks.slice(1); }],
+    ["native-smoke-evidence-mismatch", x => { x.native.evidenceInputs = x.native.evidenceInputs.slice(1); }],
+    ["native-smoke-evidence-mismatch", x => { x.native.packagedPayloadVerified = true; }],
+    ["candidate-run-mismatch", x => { x.native.candidateRun = { runId: "124", attempt: "1" }; }],
     ["candidate-runtime-source-mismatch", x => { x.runtime.runtime = { node: { version: "99.0.0" } }; }],
     ["runtime-lock-identity-mismatch", x => { x.runtime.packages[1].version = "2.0.0"; }],
     ["trace-lock-identity-mismatch", x => { x.trace.packages[0].name = "other"; }],

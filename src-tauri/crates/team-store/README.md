@@ -455,3 +455,48 @@ Non-Unix fails closed. Tests use only temporary synthetic profiles and real
 SQLite transactions, including concurrent creation, atomic read snapshots,
 wrong pin/scope, corrupt/missing/link/replaced DB, and explicit unknown outcome
 after actual commit and path replacement.
+
+### Independent native V2 fixed command rehearsal
+
+The Linux native-development smoke now exercises the separate Tauri
+`command_independent_team_v2_probe` command. It needs the explicit
+`independent-v2-probe` Cargo feature (which depends on the existing smoke-only
+query feature), its own narrow independent main-window capability and the
+additional `PI_INDEPENDENT_V2_PROBE=1` marker inside the isolated smoke launch.
+All previous independent build/origin/root-page/identity checks still apply,
+and all V1/V2 probes share one native single-flight admission guard. Normal
+independent and compatible builds remain unsupported. Non-Unix V2 storage
+returns `unsupported_platform` with no path-based fallback.
+
+A ≤4 KiB strict request identifies only the fixed synthetic fixture:
+schemaVersion 2, kind `synthetic-v2-command-rehearsal`, bounded ASCII
+requestId, fixtureId/teamId/incarnationId/planSha256. The scope must match
+`fixture-v2-dag`; no caller path, command array, plan, other fixture or real
+storage is accepted. Unknown and duplicate fields, incorrect schema/scope and
+oversize frames reject without creating a database. Successful outer
+response is exactly `{status:"reply",requestId,serialized}`; `serialized`
+contains the existing exact compact canonical ReplayReceiptV2 JSON, never a
+V1 projection or guessed receipt, and is bounded at 16 KiB. The current
+fixture's canonical receipt is 4877 bytes.
+
+Inside a fresh runner-owned temporary independent profile the actual
+`OwnedV2Writer` accepts only the compiled fixed 19-step rehearsal from the
+shared synthetic V2 fixture. Every Applied, Duplicate and domain rejection
+is individually checked, including unchanged revision on rejection or
+duplicate. No real worker, model or provider is called. The writer closes;
+a new profile and V2 reader re-open read-only and produce the full journal
+receipt at revision 9, with independently pinned plan/head and import and
+execution authorization both false. The output must exactly match the
+existing shared final receipt JSON and pass native receipt replay validation.
+The temporary directory must be removed before a successful IPC response.
+The fixture is a bounded deterministic rehearsal, not a cross-call
+production writer, persistent command API, migration or scheduler.
+
+The real Linux WebView smoke verifies V2 success and wrong schema/scope,
+arbitrary path/commands and oversized request denials, with a separate
+token-bound V2 receipt (≤16 KiB HTTP body), leaving the two V1 receipt caps
+at 1024 bytes. All three receipts, clean process-group exit, released lock
+and removed temporary state are required before the CI evidence helper
+records the actual binary SHA-256 and native smoke receipt. Standalone
+Rust checks the exact same canonical receipt from actual SQLite journal
+operations; only native CI proves the Tauri IPC path.

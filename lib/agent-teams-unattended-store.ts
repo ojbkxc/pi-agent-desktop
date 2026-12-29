@@ -18,6 +18,7 @@ import { writePrivateFileAtomicSync } from "./atomic-file";
 import { resolveTeamLeadSession, UNKNOWN_LEAD_SESSION } from "./agent-teams-swimlane-store";
 import { remoteAccessSettingsPath } from "./remote-access";
 import { userHome } from "./user-home";
+import { teamExecutionDecision } from "./team-engine/teamExecutionGate";
 import {
   DEFAULT_UNATTENDED_CONFIG,
   type AwaitingPlan,
@@ -339,13 +340,16 @@ export async function collectUnattendedInput(env: NodeJS.ProcessEnv = process.en
     // config.json 读取失败不阻断 plan/tickets 侧（memberModel 会回退 plan.runtime）。
     const configRaw = readJson(join(teamDir, "config.json"));
     const config = isRecord(configRaw) ? (configRaw as ConfigFileLike) : null;
+    const rawName=asString(isRecord(configRaw)?configRaw.name:undefined)??asString(plan.teamName)??dirName;
+    const gate=await teamExecutionDecision(rawName,"auto-prompt",{sessionId},teamDir);
+    if(!gate.allowed){skippedTeams.push(dirName);continue;}
 
     if (plan.state === "review_pending") {
       const updatedAt = asNumber(plan.updatedAt) ?? 0;
       awaitingPlans.push({
         // 展示名：plan.json 记录的原始团队名（D4-4，v2 裁定），中文团队名不再显示成
         // 「------」；plan 缺该字段才回退 sanitize 目录名。
-        teamName: asString(plan.teamName) ?? dirName,
+        teamName: rawName,
         planId: asString(plan.planId) ?? "",
         revision: asNumber(plan.revision) ?? 0,
         sessionId,
@@ -380,7 +384,7 @@ export async function collectUnattendedInput(env: NodeJS.ProcessEnv = process.en
         const { providerId, modelId } = memberModel(config, plan, member);
         failedAssignments.push({
           // 同 D4-4：优先 plan 记录的原始团队名，目录名兜底。
-          teamName: asString(plan.teamName) ?? dirName,
+          teamName: rawName,
           sessionId,
           ticketId,
           ticketSubject: subject,

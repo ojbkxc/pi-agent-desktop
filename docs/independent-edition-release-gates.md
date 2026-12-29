@@ -384,3 +384,32 @@ platform-specific assembled payload/installer license audit, independent signed
 updates and actual installation/updater acceptance are separate release gates.
 No stable updater assets, compatible release run, signing credentials or stable
 publication workflows are used here.
+
+#### Linux native V1/V2 synthetic proof in the same-run contract
+
+The native-smoke producer runs the actual independently configured debug Tauri
+shell on Linux under Xvfb + D-Bus, with explicit smoke-only
+`independent-query-probe` and `independent-v2-probe` features. Its WebView must
+complete the mismatched-identity retry and own-lock check before navigation,
+validate the original V1 projection/query/command and separate bounded V2
+synthetic command receipts, reject unsupported invocation/paths/scopes and
+autostart, and exit cleanly with the owned process group and temporary state
+removed. The V2 receipt is a separate token-bound synthetic test boundary, not a
+live team writer or installed product capability. The original V1 receipt cap is
+unchanged. Native evidence does not establish macOS, Windows, signing, updater or
+installer support.
+
+Only after **all** real smoke assertions and cleanup succeed does the harness
+publish `independent-native-smoke-evidence.json` in isolated CI runner temp. It
+contains the SHA-256 of the actual debug binary computed before cleanup, the clean
+source commit/tree, same-run/attempt metadata and fixed committed harness, overlay,
+Cargo manifests/locks and original V1/V2 fixture file digest records. It contains
+no executable, launch token, synthetic database, raw IPC payload, or private path.
+The native-smoke job uploads only this JSON on success and requires its presence.
+The candidate evidence readback now additionally depends on the native-smoke job,
+downloads this exact same-run independent artifact, and rejects a missing/foreign
+source or run, non-Linux platform, different architecture, inactive/absent V2
+proof, mismatched fixed input hashes, or any claim of a packaged/signed payload.
+Successful source receipts still mean development evidence only; the final brand,
+release identity, independent signing/feed and actual multi-platform installers
+remain blocked and unverified. The compatible release workflow remains separate.

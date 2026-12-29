@@ -7,10 +7,12 @@ import { pathToFileURL } from "node:url";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 import { createLicenseAudit } from "./independent-license-audit.mjs";
 import { verifyIndependentAttribution } from "./independent-attribution-verify.mjs";
+import { candidateRun, sameCandidateRun } from "./independent-evidence-run.mjs";
+import { nativeInputEvidence, nativeSmokeChecks, nativeProbeFeatures } from "./independent-native-evidence.mjs";
+export { candidateRun };
 
 const sha = /^[a-f0-9]{64}$/;
 const commit = /^[a-f0-9]{40,64}$/;
-const id = /^[1-9]\d{0,19}$/;
 const digest = data => createHash("sha256").update(data).digest("hex");
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const sameAnchor = (a, b) => a?.status === "clean" && b?.status === "clean" && commit.test(a.commitSha) && commit.test(a.treeSha) && a.commitSha === b.commitSha && a.treeSha === b.treeSha;
@@ -18,25 +20,19 @@ const invalid = code => ({ schemaVersion: 1, evidenceStatus: "invalid", releaseS
 const safePath = path => typeof path === "string" && path.length <= 4096 && path.split("/").every(part => part && part !== "." && part !== ".." && !/[\\\p{Cc}]/u.test(part));
 const isBytes = n => Number.isSafeInteger(n) && n >= 0 && n <= 1536 * 1024 * 1024;
 const fileEvidence = row => !!row && sha.test(row.sha256) && isBytes(row.bytes);
-function sameRun(actual, expected) {
-  return actual?.runId === expected?.runId && id.test(actual.runId) && id.test(actual.attempt) && id.test(expected.attempt)
-    && BigInt(actual.attempt) <= BigInt(expected.attempt);
-}
-export function candidateRun(env = process.env) {
-  if (env.GITHUB_ACTIONS !== "true") return null;
-  const runId = env.GITHUB_RUN_ID, attempt = env.GITHUB_RUN_ATTEMPT;
-  if (!id.test(runId) || !id.test(attempt)) throw new Error("invalid CI run identity");
-  return { runId, attempt };
-}
 
-export function verifyCandidateReceipts({ source, run, attribution, runtime, trace, lock }) {
+export function verifyCandidateReceipts({ source, run, attribution, runtime, trace, native, nativeInputs, lock }) {
   try {
-    const expected = [[attribution, "candidate-original-attribution-texts-not-built-payload"], [runtime, "verified-partial-runtime-input-staging-not-app-payload"], [trace, "verified-next-standalone-trace-not-final-payload"]];
+    const expected = [[attribution, "candidate-original-attribution-texts-not-built-payload"], [runtime, "verified-partial-runtime-input-staging-not-app-payload"], [trace, "verified-next-standalone-trace-not-final-payload"], [native, "verified-linux-native-development-webview-not-installer"]];
     for (const [receipt, scope] of expected) {
       if (receipt?.schemaVersion !== 1 || receipt.scope !== scope || receipt.releaseStatus !== "blocked" || receipt.licenseStatus !== "unverified") return invalid("candidate-scope-or-gate-mismatch");
       if (!sameAnchor(receipt.source ?? receipt.sourceAudit?.source, source)) return invalid("candidate-source-anchor-mismatch");
-      if (!sameRun(receipt.candidateRun, run)) return invalid("candidate-run-mismatch");
+      if (!sameCandidateRun(receipt.candidateRun, run)) return invalid("candidate-run-mismatch");
     }
+    if (native.platform !== "linux" || native.platform !== runtime.platform || native.architecture !== runtime.architecture
+      || native.identifier !== "com.ojbkxc.pi-agent-independent-dev" || native.v2Verified !== true || native.packagedPayloadVerified !== false || native.signedVerified !== false
+      || !sha.test(native.binarySha256) || JSON.stringify(native.buildFeatures) !== JSON.stringify(nativeProbeFeatures)
+      || JSON.stringify(native.checks) !== JSON.stringify(nativeSmokeChecks) || JSON.stringify(native.evidenceInputs) !== JSON.stringify(nativeInputs)) return invalid("native-smoke-evidence-mismatch");
     if (runtime.reproductionStatus !== "verified-two-source-stages" || runtime.recipe !== "actual-desktop-runtime-inputs") return invalid("runtime-reproduction-not-verified");
     if (trace.runtimePreflight?.status !== "verified" || trace.runtimePreflight.identity !== "verified-own-child" || trace.runtimePreflight.compiledIndependentUpdate !== "denied-stable-feed") return invalid("standalone-preflight-not-verified");
     if (runtime.platform !== trace.platform || runtime.architecture !== trace.architecture || runtime.platform !== "linux"
@@ -95,6 +91,7 @@ export function verifyCandidateReceipts({ source, run, attribution, runtime, tra
     return { schemaVersion: 1, evidenceStatus: "verified-same-run-development-receipts", source, runId: run.runId,
       producerAttempts: expected.map(([receipt, scope]) => ({ scope, attempt: receipt.candidateRun.attempt })), platform: runtime.platform, architecture: runtime.architecture,
       runtimeFiles: runtime.files.length, runtimeBytes: runtime.bytes, traceFiles: trace.files.length, traceBytes: trace.bytes,
+      nativeV2Verified: true, nativeBinarySha256: native.binarySha256,
       nodeLicenseObserved: attribution.runtime?.node?.status === "local-runtime-license-observed" && attribution.runtime.node.notices?.length > 0,
       releaseStatus: "blocked", licenseStatus: "unverified", requiredBeforeRelease: ["owner-approved-identity-and-brand-rights", "assembled-platform-payload-and-installer-inspected", "complete-license-and-notice-audit", "separate-signed-update-feed-and-publication", "true-install-and-updater-acceptance"] };
   } catch { return invalid("malformed-candidate-receipt"); }
@@ -112,18 +109,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     if (process.argv.length !== 2 || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("same-run CI only");
     const root = resolve(process.env.RUNNER_TEMP, "independent-candidate-evidence");
-    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "attribution|runtime|trace") throw new Error("invalid candidate readback layout");
-    for (const [dir, name] of [["runtime", "independent-runtime-inputs.json"], ["trace", "independent-standalone-trace.json"]]) {
+    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "attribution|native|runtime|trace") throw new Error("invalid candidate readback layout");
+    for (const [dir, name] of [["runtime", "independent-runtime-inputs.json"], ["trace", "independent-standalone-trace.json"], ["native", "independent-native-smoke-evidence.json"]]) {
       if (realpathSync(resolve(root, dir)) !== resolve(root, dir) || readdirSync(resolve(root, dir)).join("|") !== name) throw new Error("unexpected candidate receipt files");
     }
-    const a = readEvidence(root, "attribution/manifest.json"), r = readEvidence(root, "runtime/independent-runtime-inputs.json"), t = readEvidence(root, "trace/independent-standalone-trace.json");
+    const a = readEvidence(root, "attribution/manifest.json"), r = readEvidence(root, "runtime/independent-runtime-inputs.json"), t = readEvidence(root, "trace/independent-standalone-trace.json"), n = readEvidence(root, "native/independent-native-smoke-evidence.json");
     const expectedAudit = createLicenseAudit();
     const verifiedAttribution = verifyIndependentAttribution({ directory: resolve(root, "attribution"), expectedAudit });
     if (verifiedAttribution.artifactStatus !== "verified-source-candidate" || verifiedAttribution.manifestSha256 !== a.sha256) result = invalid("attribution-byte-readback-failed");
     else {
-      result = verifyCandidateReceipts({ source: createIndependentInventory().source, run: candidateRun(), attribution: a.value, runtime: r.value, trace: t.value,
+      const inventory = createIndependentInventory();
+      result = verifyCandidateReceipts({ source: inventory.source, run: candidateRun(), attribution: a.value, runtime: r.value, trace: t.value, native: n.value, nativeInputs: nativeInputEvidence(inventory.inputs),
         lock: JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")) });
-      if (result.evidenceStatus === "verified-same-run-development-receipts") result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256 };
+      if (result.evidenceStatus === "verified-same-run-development-receipts") result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256, native: n.sha256 };
     }
   } catch { result = invalid("unreadable-same-run-evidence"); }
   console.log(JSON.stringify(result));

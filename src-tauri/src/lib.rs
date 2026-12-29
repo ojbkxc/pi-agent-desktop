@@ -86,9 +86,21 @@ async fn command_independent_team_probe(
     run_independent_team_probe(webview, serialized, IndependentProbeKind::Command).await
 }
 
+/// V2 is separate from the existing V1 synthetic command and query. It
+/// replays only the compiled fixture through the owned V2 journal adapter.
+#[tauri::command]
+async fn command_independent_team_v2_probe(
+    webview: tauri::WebviewWindow,
+    serialized: String,
+) -> serde_json::Value {
+    run_independent_team_probe(webview, serialized, IndependentProbeKind::CommandV2).await
+}
+
+#[derive(Clone, Copy)]
 enum IndependentProbeKind {
     Query,
     Command,
+    CommandV2,
 }
 
 async fn run_independent_team_probe(
@@ -123,7 +135,11 @@ async fn run_independent_team_probe(
             && independent_runtime_configured()
             && env::var("PI_INDEPENDENT_QUERY_PROBE").as_deref() == Ok("1")
             && independent_probe_temp_root();
-        if !authorized {
+        if !authorized
+            || matches!(kind, IndependentProbeKind::CommandV2)
+                && (!cfg!(feature = "independent-v2-probe")
+                    || env::var("PI_INDEPENDENT_V2_PROBE").as_deref() != Ok("1"))
+        {
             return serde_json::json!({"status":"unsupported"});
         }
         if serialized.len() > team_store::query::MAX_QUERY_BYTES {
@@ -141,18 +157,21 @@ async fn run_independent_team_probe(
         return match tauri::async_runtime::spawn_blocking(move || {
             let _permit = permit;
             match kind {
-                IndependentProbeKind::Query => {
-                    team_store::native_probe::run_query_probe(serialized.as_bytes())
-                }
-                IndependentProbeKind::Command => {
-                    team_store::native_probe::run_command_probe(serialized.as_bytes())
-                }
+                IndependentProbeKind::Query => serde_json::to_value(
+                    team_store::native_probe::run_query_probe(serialized.as_bytes()),
+                ),
+                IndependentProbeKind::Command => serde_json::to_value(
+                    team_store::native_probe::run_command_probe(serialized.as_bytes()),
+                ),
+                IndependentProbeKind::CommandV2 => serde_json::to_value(
+                    team_store::native_probe::run_command_v2_probe(serialized.as_bytes()),
+                ),
             }
+            .unwrap_or_else(|_| serde_json::json!({"status":"rejected","code":"reply_lost"}))
         })
         .await
         {
-            Ok(value) => serde_json::to_value(value)
-                .unwrap_or_else(|_| serde_json::json!({"status":"rejected","code":"reply_lost"})),
+            Ok(value) => value,
             Err(_) => serde_json::json!({"status":"rejected","code":"reply_lost"}),
         };
     }
@@ -1990,7 +2009,8 @@ pub fn run() {
             clear_app_cache,
             validate_independent_team_projection,
             query_independent_team_probe,
-            command_independent_team_probe
+            command_independent_team_probe,
+            command_independent_team_v2_probe
         ])
         .setup(move |app| {
             desktop_log(

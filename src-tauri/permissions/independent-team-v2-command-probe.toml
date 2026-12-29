@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-command-independent-team-v2-probe"
+description = "Exercise only the compiled synthetic V2 fixture in a new runner-owned private store; no caller paths, plans, commands or user data."
+commands.allow = ["command_independent_team_v2_probe"]

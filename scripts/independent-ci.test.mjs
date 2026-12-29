@@ -101,7 +101,7 @@ test("native smoke runs real isolated Tauri development launch, not packaging or
   const harness = readFileSync(new URL("./independent-native-smoke.mjs", import.meta.url), "utf8");
   assert.match(harness, /tauri\.independent\.dev\.conf\.json/);
   assert.match(harness, /cargo\(\["fetch"[\s\S]*?"--locked"\]/);
-  assert.match(harness, /cargo\(\["build"[\s\S]*?"--no-default-features", "--features", "independent-query-probe", "--offline", "--locked"\]/);
+  assert.match(harness, /cargo\(\["build"[\s\S]*?"--no-default-features", "--features", "independent-query-probe,independent-v2-probe", "--offline", "--locked"\]/);
   assert.match(harness, /spawn\(binary, \[\]/);
   assert.match(harness, /fixture\.state\.receipt, true/);
   assert.match(harness, /fixture\.state\.badNavigation, false/);
@@ -163,9 +163,9 @@ test("standalone trace evidence uses a dedicated real build and only publishes a
 test("candidate readback binds only same-run independent artifacts with required evidence jobs", () => {
   const { config } = workflow("independent-checks");
   const job = config.jobs["candidate-evidence-readback"];
-  assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence"]);
+  assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
 });

@@ -685,3 +685,382 @@ mod command_probe_tests {
         );
     }
 }
+
+/// V2 is deliberately a separate request and response contract from the
+/// legacy V1 native query/command probe. It returns the actual canonical
+/// ReplayReceiptV2, never a converted V1 projection.
+pub const MAX_V2_NATIVE_RECEIPT_BYTES: usize = 16 * 1024;
+const V2_FIXTURE_ID: &str = "fixture-v2-dag";
+const V2_TEAM_ID: &str = "fixture-v2-dag:v2-team";
+const V2_INCARNATION_ID: &str = "fixture-v2-dag:v2-inc:round10";
+const V2_PLAN_SHA256: &str = "e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e";
+const V2_FINAL_REVISION: u64 = 9;
+const V2_FINAL_HEAD: &str = "89825b6e4df07de3d82ff4b9742129fc1b1c4b93ca6e94b0c9fbac9aea23e000";
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum V2ProbeReply {
+    Reply {
+        request_id: String,
+        serialized: String,
+    },
+    Rejected {
+        code: V2ProbeError,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V2ProbeError {
+    InvalidFrame,
+    ScopeMismatch,
+    FrameTooLarge,
+    FixtureUnavailable,
+    ReplyLost,
+    CleanupFailed,
+    UnsupportedPlatform,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct V2ProbeRequest {
+    schema_version: u16,
+    kind: String,
+    request_id: String,
+    fixture_id: String,
+    team_id: String,
+    incarnation_id: String,
+    plan_sha256: String,
+}
+
+fn decode_v2_probe(frame: &[u8]) -> Result<V2ProbeRequest, V2ProbeError> {
+    if frame.len() > MAX_QUERY_BYTES {
+        return Err(V2ProbeError::FrameTooLarge);
+    }
+    let request: V2ProbeRequest =
+        serde_json::from_slice(frame).map_err(|_| V2ProbeError::InvalidFrame)?;
+    if request.schema_version != 2
+        || request.kind != "synthetic-v2-command-rehearsal"
+        || request.request_id.is_empty()
+        || request.request_id.len() > 64
+        || !request
+            .request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(V2ProbeError::InvalidFrame);
+    }
+    if request.fixture_id != V2_FIXTURE_ID
+        || request.team_id != V2_TEAM_ID
+        || request.incarnation_id != V2_INCARNATION_ID
+        || request.plan_sha256 != V2_PLAN_SHA256
+    {
+        return Err(V2ProbeError::ScopeMismatch);
+    }
+    Ok(request)
+}
+
+#[cfg(unix)]
+fn run_v2_fixture(directory: &OwnedDirectory) -> Result<String, V2ProbeError> {
+    use crate::{
+        baseline_v2_receipt::{verify_receipt_json, ExpectedHeadV2},
+        baseline_v2_store::{Genesis, StoreErrorV2},
+        owned_storage::{OwnedProfile, PROFILE_BASENAME},
+        owned_v2::{AdapterError, OwnedV2Reader, OwnedV2Writer},
+    };
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+    use team_domain::baseline_v2::{Envelope, Error as DomainError, Outcome, Plan, TaskState};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Fixture {
+        plan: Plan,
+        steps: Vec<Step>,
+        final_revision: u64,
+        final_states: BTreeMap<String, TaskState>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Step {
+        envelope: Envelope,
+        status: String,
+        error: Option<DomainError>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Receipts {
+        plan: Plan,
+        plan_sha256: String,
+        cases: Vec<PinnedReceipt>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct PinnedReceipt {
+        revision: u64,
+        head_sha256: String,
+        receipt_json: String,
+    }
+
+    // Caller cannot supply commands, a plan, database path or filesystem.
+    // Compile-time fixed fixture and independently pinned final head.
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/synthetic-team-plan-v2.json"
+    ))
+    .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    let receipts: Receipts = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/synthetic-v2-replay-receipts.json"
+    ))
+    .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    if fixture.steps.len() != 19
+        || fixture.final_revision != V2_FINAL_REVISION
+        || fixture.plan.fixture_id != V2_FIXTURE_ID
+        || fixture.plan.team_id != V2_TEAM_ID
+        || fixture.plan.incarnation_id != V2_INCARNATION_ID
+        || receipts.plan != fixture.plan
+        || receipts.plan_sha256 != V2_PLAN_SHA256
+    {
+        return Err(V2ProbeError::FixtureUnavailable);
+    }
+    let expected = receipts
+        .cases
+        .iter()
+        .find(|case| case.revision == V2_FINAL_REVISION && case.head_sha256 == V2_FINAL_HEAD)
+        .ok_or(V2ProbeError::FixtureUnavailable)?;
+    let genesis =
+        Genesis::new(fixture.plan, V2_PLAN_SHA256).map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    let expected_head = ExpectedHeadV2 {
+        revision: V2_FINAL_REVISION,
+        head_sha256: V2_FINAL_HEAD.into(),
+    };
+    // Validate pinned receipt fixture independently before executing any
+    // transition. Never derive expected scope or head from the actual reply.
+    verify_receipt_json(&expected.receipt_json, &genesis, &expected_head)
+        .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+
+    let parent = fs::canonicalize(directory.0.as_ref().expect("owned directory"))
+        .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    let profile_path = parent.join(PROFILE_BASENAME);
+    let mut builder = DirBuilder::new();
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&profile_path)
+        .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    let profile = OwnedProfile::create(&profile_path, "native-v2-smoke", true)
+        .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    let mut writer = OwnedV2Writer::create(&profile, genesis.clone(), true)
+        .map_err(|_| V2ProbeError::FixtureUnavailable)?;
+    let mut accepted = BTreeMap::new();
+    let mut revision = 0;
+    for step in fixture.steps {
+        let id = step.envelope.command_id.clone();
+        match (step.status.as_str(), writer.apply(step.envelope.clone())) {
+            ("applied", Ok(Outcome::Applied(event)))
+                if event.revision == revision + 1 && event.envelope == step.envelope =>
+            {
+                revision = event.revision;
+                if accepted.insert(id, event).is_some() {
+                    return Err(V2ProbeError::ReplyLost);
+                }
+            }
+            ("duplicate", Ok(Outcome::Duplicate { revision: prior }))
+                if accepted.get(&id).is_some_and(|event| {
+                    event.revision == prior && event.envelope == step.envelope
+                }) => {}
+            ("rejected", Err(AdapterError::Journal(StoreErrorV2::Domain(error))))
+                if Some(error) == step.error => {}
+            _ => return Err(V2ProbeError::ReplyLost),
+        }
+        if writer
+            .inspect()
+            .map_err(|_| V2ProbeError::ReplyLost)?
+            .revision()
+            != revision
+        {
+            return Err(V2ProbeError::ReplyLost);
+        }
+    }
+    if revision != V2_FINAL_REVISION {
+        return Err(V2ProbeError::ReplyLost);
+    }
+    let state = writer.inspect().map_err(|_| V2ProbeError::ReplyLost)?;
+    if state.occupied_slots() != 0
+        || fixture
+            .final_states
+            .iter()
+            .any(|(task, expected)| state.task_state(task) != Some(expected))
+    {
+        return Err(V2ProbeError::ReplyLost);
+    }
+    // Close the writer. A fresh profile and team capability may reopen only
+    // read-only, not reacquire an existing mutation path.
+    drop(writer);
+    drop(profile);
+    let profile = OwnedProfile::open_read_only(&profile_path, "native-v2-smoke", true)
+        .map_err(|_| V2ProbeError::ReplyLost)?;
+    let reader = OwnedV2Reader::open(&profile, genesis.clone(), true)
+        .map_err(|_| V2ProbeError::ReplyLost)?;
+    let receipt = reader
+        .inspect_receipt()
+        .map_err(|_| V2ProbeError::ReplyLost)?;
+    let serialized = serde_json::to_string(&receipt).map_err(|_| V2ProbeError::ReplyLost)?;
+    if serialized.len() > MAX_V2_NATIVE_RECEIPT_BYTES
+        || serialized != expected.receipt_json
+        || verify_receipt_json(&serialized, &genesis, &expected_head).is_err()
+    {
+        return Err(V2ProbeError::ReplyLost);
+    }
+    Ok(serialized)
+}
+
+/// Strict smoke-only fixed V2 rehearsal. This helper requires host-side
+/// edition/probe authorization and single-flight admission before invocation.
+/// No user HOME, legacy data, file path, model or worker command is accessed.
+pub fn run_command_v2_probe(frame: &[u8]) -> V2ProbeReply {
+    let request = match decode_v2_probe(frame) {
+        Ok(request) => request,
+        Err(code) => return V2ProbeReply::Rejected { code },
+    };
+    #[cfg(not(unix))]
+    {
+        let _ = request;
+        V2ProbeReply::Rejected {
+            code: V2ProbeError::UnsupportedPlatform,
+        }
+    }
+    #[cfg(unix)]
+    {
+        let directory = match OwnedDirectory::create() {
+            Ok(dir) => dir,
+            Err(_) => {
+                return V2ProbeReply::Rejected {
+                    code: V2ProbeError::FixtureUnavailable,
+                }
+            }
+        };
+        let result = run_v2_fixture(&directory);
+        if directory.cleanup().is_err() {
+            return V2ProbeReply::Rejected {
+                code: V2ProbeError::CleanupFailed,
+            };
+        }
+        match result {
+            Ok(serialized) => V2ProbeReply::Reply {
+                request_id: request.request_id,
+                serialized,
+            },
+            Err(code) => V2ProbeReply::Rejected { code },
+        }
+    }
+}
+
+#[cfg(test)]
+mod v2_probe_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    fn request() -> Value {
+        json!({"schemaVersion":2,"kind":"synthetic-v2-command-rehearsal","requestId":"native-v2-q",
+            "fixtureId":V2_FIXTURE_ID,"teamId":V2_TEAM_ID,"incarnationId":V2_INCARNATION_ID,"planSha256":V2_PLAN_SHA256})
+    }
+    fn run(value: &Value) -> V2ProbeReply {
+        run_command_v2_probe(&serde_json::to_vec(value).unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_owned_v2_commands_reopen_exact_shared_receipt() {
+        let V2ProbeReply::Reply {
+            request_id,
+            serialized,
+        } = run(&request())
+        else {
+            panic!("native V2 rehearsal did not return receipt")
+        };
+        assert_eq!(request_id, "native-v2-q");
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/synthetic-v2-replay-receipts.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            serialized,
+            fixture["cases"][2]["receiptJson"].as_str().unwrap()
+        );
+        let receipt: Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(receipt["revision"], V2_FINAL_REVISION);
+        assert_eq!(receipt["headSha256"], V2_FINAL_HEAD);
+        assert_eq!(receipt["events"].as_array().unwrap().len(), 9);
+        assert_eq!(receipt["executionAuthorized"], false);
+        assert_eq!(receipt["importAuthorized"], false);
+        assert_eq!(
+            run(&request()),
+            V2ProbeReply::Reply {
+                request_id,
+                serialized
+            }
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn unsupported_platform_has_no_v2_store_fallback() {
+        assert_eq!(
+            run(&request()),
+            V2ProbeReply::Rejected {
+                code: V2ProbeError::UnsupportedPlatform
+            }
+        );
+    }
+
+    #[test]
+    fn v1_scope_schema_extra_path_commands_and_duplicate_keys_reject() {
+        for (key, bad) in [
+            ("schemaVersion", json!(1)),
+            ("kind", json!("command_rehearsal")),
+            ("requestId", json!("bad / path")),
+            ("path", json!("/forbidden")),
+            ("commands", json!([])),
+            ("plan", json!({})),
+        ] {
+            let mut value = request();
+            value[key] = bad;
+            assert_eq!(
+                run(&value),
+                V2ProbeReply::Rejected {
+                    code: V2ProbeError::InvalidFrame
+                }
+            );
+        }
+        for key in ["fixtureId", "teamId", "incarnationId", "planSha256"] {
+            let mut value = request();
+            value[key] = json!("wrong");
+            assert_eq!(
+                run(&value),
+                V2ProbeReply::Rejected {
+                    code: V2ProbeError::ScopeMismatch
+                }
+            );
+        }
+        let duplicate = request()
+            .to_string()
+            .replace("\"teamId\":", "\"teamId\":\"other\",\"team\\u0049d\":");
+        assert_eq!(
+            run_command_v2_probe(duplicate.as_bytes()),
+            V2ProbeReply::Rejected {
+                code: V2ProbeError::InvalidFrame
+            }
+        );
+        assert_eq!(
+            run_command_v2_probe(&vec![b'x'; MAX_QUERY_BYTES + 1]),
+            V2ProbeReply::Rejected {
+                code: V2ProbeError::FrameTooLarge
+            }
+        );
+    }
+}

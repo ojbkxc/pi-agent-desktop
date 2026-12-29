@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt } from "./independent-native-smoke.mjs";
+import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt, expectedV2Receipt } from "./independent-native-smoke.mjs";
 
 const token = "a".repeat(64);
 const instance = "b".repeat(64);
@@ -56,6 +56,7 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   assert.match(script, /validate_independent_team_projection/);
   assert.match(script, /query_independent_team_probe/);
   assert.match(script, /command_independent_team_probe/);
+  assert.match(script, /command_independent_team_v2_probe/);
   assert.match(script, /quit_app/);
   assert.doesNotMatch(script, new RegExp(token));
   assert.equal((await submit(validReceipt, "wrong")).status, 403);
@@ -67,6 +68,17 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   assert.equal((await submit(expectedCommandReceipt, token, "smoke-command-result")).status, 204);
   assert.equal(state.commandReceipt,true);
   assert.equal((await submit(expectedCommandReceipt, token, "smoke-command-result")).status, 403);
+  assert.equal((await submit(validReceipt)).status, 403, "cannot finish before exact V2 replay receipt");
+  assert.equal((await submit(expectedV2Receipt, "wrong", "smoke-v2-result")).status, 403);
+  assert.equal((await submit({ ...expectedV2Receipt, result: { ...expectedV2Receipt.result, requestId: "stale" } }, token, "smoke-v2-result")).status, 400);
+  assert.equal((await submit({ ...expectedV2Receipt, result: { ...expectedV2Receipt.result, serialized: expectedV2Receipt.result.serialized + " " } }, token, "smoke-v2-result")).status, 400);
+  assert.equal((await submit({ ...expectedV2Receipt, extra: "x".repeat(16385) }, token, "smoke-v2-result")).status, 400);
+  assert.ok(Buffer.byteLength(JSON.stringify(expectedV2Receipt)) < 16384);
+  assert.equal(state.v2Receipt, false);
+  assert.equal((await submit(expectedV2Receipt, token, "smoke-v2-result")).status, 204);
+  assert.equal(state.v2Receipt, true);
+  assert.equal((await submit(expectedV2Receipt, token, "smoke-v2-result")).status, 403);
+
 
   assert.equal((await submit({ valid: { status: "valid" } })).status, 400);
   assert.equal((await submit({ ...validReceipt, autostartDenied: false })).status, 400);
@@ -150,6 +162,38 @@ test("command rehearsal has its own smoke-only capability and shares one native 
   assert.match(rust,/run_independent_team_probe\(webview, serialized, IndependentProbeKind::Query\)/);
   assert.match(rust,/run_independent_team_probe\(webview, serialized, IndependentProbeKind::Command\)/);
   assert.equal((rust.match(/static IN_FLIGHT: AtomicBool/g)??[]).length,1);
-  assert.match(rust,/IndependentProbeKind::Command => \{[\s\S]*?run_command_probe\(serialized.as_bytes\(\)\)/);
+  assert.match(rust,/IndependentProbeKind::Command => serde_json::to_value\([\s\S]*?run_command_probe\(serialized.as_bytes\(\)\)/);
   assert.match(await source("src-tauri/crates/team-store/src/native_probe.rs"), /decode_envelope_json\(raw.get\(\)\)/);
+});
+
+test("V2 probe requires separate feature, capability, marker and full canonical replay receipt", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = (path) => readFile(new URL("../" + path, import.meta.url), "utf8");
+  const stable = JSON.parse(await source("src-tauri/tauri.conf.json"));
+  const independent = JSON.parse(await source("src-tauri/tauri.independent.dev.conf.json"));
+  const capability = JSON.parse(await source("src-tauri/capabilities/independent-team-v2-command-probe.json"));
+  assert.ok(!stable.app.security.capabilities.includes(capability.identifier));
+  assert.ok(independent.app.security.capabilities.includes(capability.identifier));
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.deepEqual(capability.remote.urls, ["http://127.0.0.1:30142/*"]);
+  assert.deepEqual(capability.permissions, ["allow-command-independent-team-v2-probe"]);
+  assert.match(await source("src-tauri/permissions/independent-team-v2-command-probe.toml"), /commands\.allow = \["command_independent_team_v2_probe"\]/);
+  assert.match(await source("src-tauri/Cargo.toml"), /independent-v2-probe = \["independent-query-probe"\]/);
+  const rust = await source("src-tauri/src/lib.rs");
+  assert.match(rust,/run_independent_team_probe\(webview, serialized, IndependentProbeKind::CommandV2\)/);
+  assert.match(rust,/cfg!\(feature = "independent-v2-probe"\)/);
+  assert.match(rust,/PI_INDEPENDENT_V2_PROBE/);
+  assert.match(rust,/run_command_v2_probe\(serialized.as_bytes\(\)\)/);
+  assert.equal((rust.match(/static IN_FLIGHT: AtomicBool/g)??[]).length,1);
+  assert.doesNotMatch(await source("scripts/independent-dev.mjs"), /PI_INDEPENDENT_V2_PROBE/);
+  const receipt = JSON.parse(expectedV2Receipt.result.serialized);
+  assert.equal(receipt.schemaVersion,2);
+  assert.equal(receipt.revision,9);
+  assert.equal(receipt.events.length,9);
+  assert.equal(receipt.executionAuthorized,false);
+  assert.equal(receipt.importAuthorized,false);
+  const harness = await source("scripts/independent-native-smoke.mjs");
+  assert.match(harness,/runtime\.PI_INDEPENDENT_V2_PROBE = "1"/);
+  assert.match(harness,/fixture\.state\.v2Receipt, true/);
+  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, binarySha256})"));
 });

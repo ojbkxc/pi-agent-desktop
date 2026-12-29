@@ -27,6 +27,8 @@ import { randomUUID } from "node:crypto";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as lockfile from "proper-lockfile";
+import { isRuntimeRecord } from "./team-engine/runtimeControlRecord";
+export { isRuntimeRecord } from "./team-engine/runtimeControlRecord";
 import { mergeRosterMembers, readPlanRosterMembers, type RosterMember } from "./agent-teams-roster";
 import { enqueueTeamMutation, withTeamConfigLock } from "./agent-teams-swimlane-store";
 
@@ -162,35 +164,6 @@ async function readJson<T>(path: string): Promise<T | null> {
   } catch {
     return null;
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isCounter(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function nonempty(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function isRuntimeRecord(raw: unknown): raw is RuntimeControlRecord {
-  if (!isObject(raw) || raw.schemaVersion !== 1 || !nonempty(raw.teamName)
-    || !nonempty(raw.incarnationId) || !nonempty(raw.leadSessionId)
-    || raw.ownerId !== `session:${raw.leadSessionId}`
-    || !isCounter(raw.revision) || raw.revision < 1 || !isCounter(raw.epoch) || !isCounter(raw.updatedAt)
-    || (raw.status !== "running" && raw.status !== "paused" && raw.status !== "partial")
-    || (raw.pausedAt !== undefined && !isCounter(raw.pausedAt))
-    || (raw.error !== undefined && typeof raw.error !== "string")
-    || (raw.memberErrors !== undefined && (!isObject(raw.memberErrors)
-      || !Object.values(raw.memberErrors).every((value) => typeof value === "string")))) return false;
-  const resume = raw.resume;
-  return resume === undefined || (isObject(resume) && nonempty(resume.requestId)
-    && isCounter(resume.epoch) && resume.epoch <= raw.epoch && isCounter(resume.createdAt)
-    && Array.isArray(resume.eligibleSessionIds) && resume.eligibleSessionIds.every(nonempty)
-    && Array.isArray(resume.startedSessionIds) && resume.startedSessionIds.every(nonempty));
 }
 
 /** Only absence is an uninitialized runtime. Never overwrite unreadable or unknown-version state. */
@@ -416,7 +389,7 @@ export async function pauseTeamRuntime(
     retries: { ...RUNTIME_CONTROL_LOCK_RETRIES },
   });
   try {
-    const record = await readRecord(teamDir);
+    let record = await readRecord(teamDir);
     const state = await deps.readTeamState(teamDirName);
     if (!state) throw new RuntimeControlError("团队不存在", 404);
     if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
@@ -445,6 +418,17 @@ export async function pauseTeamRuntime(
     const confirmed = new Map<string,{sessionId:string;generation?:number}>();
     let leadConfirmed = true;
     if (options.abortLead) {
+      // Close admission durably before touching any session. If the process
+      // exits here, the last persisted state is partial pause, never running.
+      const closing:RuntimeControlRecord={
+        schemaVersion:1,teamName:state.rawName,leadSessionId:identity.leadSessionId,
+        incarnationId:identity.incarnationId,revision:nextRevision(record),epoch:(record?.epoch??0)+1,
+        ownerId:`session:${identity.leadSessionId}`,status:"partial",updatedAt:Date.now(),
+        error:"暂停尚未确认，已关闭新的团队执行准入。",
+        ...(record?.resume?{resume:record.resume}:{}),
+      };
+      await writeRecordWithRetry(teamDir,closing,verify);
+      record=closing;
       await verify();
       try {
         const result=await deps.abortLead!(identity.leadSessionId,verify);
@@ -515,7 +499,7 @@ export async function pauseTeamRuntime(
       leadSessionId: identity.leadSessionId,
       incarnationId: identity.incarnationId,
       revision: nextRevision(record),
-      epoch: (record?.epoch ?? 0) + 1,
+      epoch: options.abortLead ? record!.epoch : (record?.epoch ?? 0) + 1,
       status: Object.keys(memberErrors).length > 0 ? "partial" : "paused",
       ownerId: `session:${identity.leadSessionId}`,
       updatedAt: now,

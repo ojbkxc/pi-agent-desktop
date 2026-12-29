@@ -17,6 +17,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MemberRunHandle, MemberRunStatus, TeamHost } from "./team-engine";
 import { isLeanMode } from "./lean-mode";
 import { randomUUID } from "node:crypto";
+import { assertTeamExecutionAllowed,teamExecutionDecision } from "./team-engine/teamExecutionGate";
 import type { SubagentController } from "./subagent-runtime";
 import type { SubagentExecution, StartSubagentRequest } from "./subagent-extension";
 import type { SubagentRunInfo } from "./subagents";
@@ -163,11 +164,13 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
           ? { lean: true }
           : { loadSkills: true, loadExtensions: true }),
       };
+      if(request.teamName)await assertTeamExecutionAllowed(request.teamName,"start",{name:request.agentName??request.name});
       return attach(await controller.extensionRuntime.start(startRequest), { teamName: request.teamName, agentName: request.agentName });
     },
     async revive(request) {
       const parentContext = requireContext();
       const task = request.task ?? "继续你之前的任务，并把结果回报给团队。";
+      if(request.teamName)await assertTeamExecutionAllowed(request.teamName,"revive",{name:request.agentName??request.name,sessionId:request.sessionId});
       return attach(
         await controller.extensionRuntime.resume({
           parentContext,
@@ -193,7 +196,8 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
     async stop(sessionId) {
       await controller.abort(sessionId);
     },
-    async wake({ sessionId, text }) {
+    async wake({ sessionId, text,teamName,agentName }) {
+      if(teamName && !(await teamExecutionDecision(teamName,"wake",{name:agentName,sessionId})).allowed)return false;
       const session = getHostSessions()?.get(sessionId);
       if (!session?.isAlive?.() || !session.inner?.sendCustomMessage) return false;
       // 活跃会话（running 或 idle）都能接：running 时按 followUp 入队，idle 时直接触发新一轮。

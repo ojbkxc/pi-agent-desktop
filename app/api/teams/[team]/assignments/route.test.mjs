@@ -28,7 +28,7 @@ test("POST assignments: wrong-recipient bus receipt remains uncertain across sam
     return { to: "other", messageId: "m", outcome: "injected" };
   } }]]);
   await mkdir(join(dir, "tickets"), { recursive: true });
-  await writeFile(join(dir, "config.json"), JSON.stringify({ name: team, members: [
+  await writeFile(join(dir, "config.json"), JSON.stringify({ name: team, leadSessionId:"test-lead", createdAt:1, members: [
     {name: "alice", agentId: "a", cwd: "", joinedAt: 1},
   ] }));
   await writeFile(join(dir, "tickets", "t.json"), JSON.stringify({

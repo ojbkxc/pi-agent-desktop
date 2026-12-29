@@ -24,6 +24,7 @@ import {
   TEAM_LEAD_NAME,
 } from "./constants";
 import type { MemberRunHandle, TeamHost } from "./teamHost";
+import { teamExecutionDecision } from "./teamExecutionGate";
 import type { MemberLifecycleEntry, MemberLifecycleStatus } from "./teamLifecycle";
 
 export type DeliveryOutcome = "injected" | "woken" | "revived" | "buffered" | "failed";
@@ -220,7 +221,9 @@ export class TeamBus {
     const isDirect = !options.progress && options.to !== "*";
 
     // 1) 正在等待的收件人直接取走。
-    const waiter = this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress });
+    const admission=await teamExecutionDecision(this.#ctx.teamName(),"waiter",{name:options.to});
+    if(!admission.allowed&&!admission.bufferable)return {to:options.to,messageId,outcome:"failed",error:admission.reason};
+    const waiter = admission.allowed ? this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress }) : undefined;
     if (waiter) {
       waiter.resolve({
         id: messageId,
@@ -262,7 +265,9 @@ export class TeamBus {
       };
     }
 
-    // 3) 判定投递结果并调度唤醒。
+    // 3) 判定投递结果并调度唤醒。暂停期间邮件仅落盘，不交给 waiter 或宿主。
+    const effect=await teamExecutionDecision(this.#ctx.teamName(),"wake",{name:options.to});
+    if(!effect.allowed)return {to:options.to,messageId,outcome:"buffered",error:effect.reason};
     const entry = await this.#ctx.lifecycle().get(options.to);
     let outcome: DeliveryOutcome;
     let error: string | undefined;
@@ -364,7 +369,7 @@ export class TeamBus {
     await verify("effect");
     // Never flush other unread messages after an asynchronous same-name team
     // replacement. Deliver only our own persisted message to the checked ID.
-    const woke = await this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages([message])});
+    const woke = await this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages([message]),teamName:this.#ctx.teamName(),agentName:options.to});
     await verify("receipt");
     if (!woke) {
       record();
@@ -512,10 +517,12 @@ export class TeamBus {
     if (pending) clearTimeout(pending.timer);
     this.#pending.delete(to);
     try {
+      if(!(await teamExecutionDecision(this.#ctx.teamName(),"wake",{name:to,sessionId})).allowed)return;
       const unread = await readUnreadMessages(to, this.#ctx.teamName());
       if (unread.length === 0) return;
       const text = formatTeammateMessages(unread);
-      const ok = await this.#ctx.host().wake({ sessionId, text });
+      if(!(await teamExecutionDecision(this.#ctx.teamName(),"wake",{name:to,sessionId})).allowed)return;
+      const ok = await this.#ctx.host().wake({ sessionId, text,teamName:this.#ctx.teamName(),agentName:to });
       if (ok) {
         await claimMailboxMessages(to, this.#ctx.teamName(), unread);
       }

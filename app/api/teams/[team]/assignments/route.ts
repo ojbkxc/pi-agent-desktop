@@ -5,6 +5,7 @@ import {
   dispatchViaBus,
   AssignmentConflictError,
   AssignmentScopeConflict,
+  AssignmentRuntimeBlocked,
   AssignmentDeliveryUncertain,
   AssignmentNotFoundError,
   isValidTicketId,
@@ -131,7 +132,7 @@ export async function POST(
       roster: async () => {
         // 团队消失/损坏 => 返回 null（核心侧如实失败，**不回退旧快照后照常派发**——
         // lead 复核：过期名册派发会把活派给已删成员造成孤儿）。
-        if (clientScope) { await guard.assertCurrent("effect"); return {names:[toMember]}; }
+        if (clientScope) { await guard.assertCurrent("receipt"); return {names:[toMember]}; }
         const fresh = await readTeamConfigSnapshot(teamDirName);
         return fresh
           ? { names: fresh.members.map((member) => member.name) }
@@ -145,7 +146,7 @@ export async function POST(
     const result = await dispatchAssignment(deps, input);
     return NextResponse.json({ ...echo, ...result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    if (error instanceof AssignmentScopeConflict || error instanceof AssignmentDeliveryUncertain) {
+    if (error instanceof AssignmentScopeConflict || error instanceof AssignmentDeliveryUncertain || error instanceof AssignmentRuntimeBlocked) {
       return NextResponse.json({ ...echo, ok:false, error:error.message, code:error.code }, { status:409, headers:{"Cache-Control":"no-store"} });
     }
     if (error instanceof TeamTicketError) {

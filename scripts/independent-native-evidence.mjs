@@ -1,0 +1,70 @@
+/** Receipt emitted only after the actual Linux WebView smoke verifies all
+ * synthetic V1/V2 boundaries and cleans its own runtime. No binary or raw IPC
+ * receipts (including launch token/instance) are stored in artifact. */
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { lstat, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve, join, sep } from "node:path";
+import { createIndependentInventory } from "./independent-release-inventory.mjs";
+import { candidateRun } from "./independent-evidence-run.mjs";
+
+const sha = /^[a-f0-9]{64}$/;
+export const nativeEvidenceInputs = [
+  "scripts/independent-native-smoke.mjs",
+  "scripts/independent-native-evidence.mjs",
+  "src-tauri/tauri.independent.dev.conf.json",
+  "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
+  "src-tauri/crates/team-store/Cargo.toml", "src-tauri/crates/team-store/Cargo.lock",
+  "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
+  "tests/fixtures/synthetic-team-plan-v2.json", "tests/fixtures/synthetic-v2-replay-receipts.json",
+].sort();
+export const nativeSmokeChecks = [
+  "identity-retry", "no-early-webview-navigation", "desktop-instance-lock-owned", "projection-validation-v1", "owned-query-v1-synthetic",
+  "owned-command-v1-synthetic", "owned-command-v2-synthetic", "denied-autostart", "clean-process-group-exit", "temporary-state-removed",
+].sort();
+export const nativeProbeFeatures = ["independent-query-probe", "independent-v2-probe"];
+export function nativeInputEvidence(inputs) {
+  return nativeEvidenceInputs.map(path => {
+    const entry = inputs.find(x => x.path === path);
+    if (!entry || !sha.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) throw new Error("native fixed input evidence missing");
+    return { path, bytes: entry.bytes, sha256: entry.sha256 };
+  });
+}
+
+// Accept only the actual owned debug binary beneath our Linux smoke temp root,
+// not a supplied installation, a symlink, stable artifact or arbitrary file.
+export async function hashNativeSmokeBinary(binary) {
+  if (process.platform !== "linux") throw new Error("native smoke evidence is Linux-only");
+  const root = await realpath(tmpdir());
+  const path = resolve(binary);
+  const rel = path.slice(root.length + 1);
+  if (!path.startsWith(root + sep) || !/^pi-independent-native-smoke-[A-Za-z0-9]+\/\.pi-agent-independent-development\/cargo-target\/debug\/pi-agent-desktop$/.test(rel) || await realpath(path) !== path) throw new Error("native smoke binary not in owned temp root");
+  const stat = await lstat(path);
+  if (!stat.isFile() || stat.size <= 0 || stat.size > 512 * 1024 * 1024) throw new Error("invalid native smoke binary");
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) { bytes += chunk.length; hash.update(chunk); }
+  if (bytes !== stat.size) throw new Error("native smoke binary changed during digest");
+  return hash.digest("hex");
+}
+
+export function nativeSmokeEvidence({ v2Verified, binarySha256, inventory, run, platform, architecture }) {
+  if (platform !== "linux" || !["x64", "arm64"].includes(architecture) || v2Verified !== true || !sha.test(binarySha256)
+    || inventory?.sourceStatus !== "recorded" || inventory.source?.status !== "clean" || !run) throw new Error("native smoke evidence prerequisites failed");
+  return { schemaVersion: 1, scope: "verified-linux-native-development-webview-not-installer", source: inventory.source, candidateRun: run,
+    platform, architecture, identifier: "com.ojbkxc.pi-agent-independent-dev", buildFeatures: nativeProbeFeatures, binarySha256,
+    evidenceInputs: nativeInputEvidence(inventory.inputs), checks: nativeSmokeChecks, v2Verified: true,
+    releaseStatus: "blocked", licenseStatus: "unverified", packagedPayloadVerified: false, signedVerified: false };
+}
+
+export async function writeNativeSmokeEvidence({ v2Verified, binarySha256 }) {
+  // Local native smoke may be exercised outside CI; no release artifact is
+  // implied or emitted. CI must produce a positive receipt only after cleanup.
+  if (process.env.GITHUB_ACTIONS !== "true") return;
+  if (!process.env.RUNNER_TEMP) throw new Error("native smoke evidence requires isolated runner temp");
+  const receipt = nativeSmokeEvidence({ v2Verified, binarySha256, inventory: createIndependentInventory(), run: candidateRun(), platform: process.platform, architecture: process.arch });
+  const bytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
+  await writeFile(join(process.env.RUNNER_TEMP, "independent-native-smoke-evidence.json"), bytes, { flag: "wx" });
+  console.log(JSON.stringify({ scope: receipt.scope, nativeReceiptSha256: createHash("sha256").update(bytes).digest("hex"), v2Verified: true, releaseStatus: "blocked" }));
+}

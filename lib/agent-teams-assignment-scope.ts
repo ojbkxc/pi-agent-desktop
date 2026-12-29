@@ -1,11 +1,13 @@
 /** Server-side assignment admission identity. Scoped clients bind the actual
  * workbench identity/target; legacy callers still pin a current directory
  * incarnation so a queued/late receipt cannot write a replacement team. */
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { getInboxPath } from "./team-engine/teammateMailbox";
-import { readScopedReviveTarget, type TeamMemberModelIdentity } from "./agent-teams-swimlane-store";
-import { AssignmentScopeConflict, type AssignmentScopeRecord } from "./agent-teams-assignments";
+import { readScopedReviveTarget, resolveTeamLeadSession, verifyTeamMemberOperationScope, type TeamMemberModelIdentity } from "./agent-teams-swimlane-store";
+import { isRuntimeRecord } from "./agent-teams-runtime-control";
+import { AssignmentRuntimeBlocked, AssignmentScopeConflict, type AssignmentScopeRecord } from "./agent-teams-assignments";
 
 export interface AssignmentTarget {
   name: string;
@@ -37,8 +39,36 @@ async function readDirectoryStamp(teamDir: string, rawName: string) {
     const config = JSON.parse(await readFile(join(teamDir, "config.json"), "utf8")) as Record<string, unknown>;
     if (!dir.isDirectory() || config.name !== rawName || !Array.isArray(config.members)) throw Error();
     const stamp = JSON.stringify([dir.dev, dir.ino, config.name, config.createdAt ?? null, config.leadSessionId ?? null]);
-    return { stamp, members: config.members as Array<Record<string, unknown>> };
+    return { stamp, config, members: config.members as Array<Record<string, unknown>> };
   } catch { throw new AssignmentScopeConflict(); }
+}
+
+/** Observe genuine absence only: a dangling link, unreadable record or
+ * in-progress runtime-control writer is not an uninitialized team. */
+async function readDispatchRuntime(teamDir: string, rawName: string, identity: TeamMemberModelIdentity) {
+  const path = join(teamDir, "runtime-control.json");
+  const fileStamp = async (file: string) => {
+    try { return await lstat(file); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  };
+  try {
+    if (await fileStamp(path + ".lock")) throw Error();
+    const before = await fileStamp(path);
+    let snapshot: string | null = null;
+    if (before) {
+      if (!before.isFile()) throw Error();
+      const record: unknown = JSON.parse(await readFile(path, "utf8"));
+      if (!isRuntimeRecord(record) || record.teamName !== rawName ||
+          record.incarnationId !== identity.incarnationId || record.leadSessionId !== identity.leadSessionId ||
+          record.status !== "running") throw Error();
+      snapshot = JSON.stringify(record);
+    }
+    const after = await fileStamp(path);
+    if (await fileStamp(path + ".lock") || !!before !== !!after ||
+        (before && after && (before.dev !== after.dev || before.ino !== after.ino ||
+          before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs))) throw Error();
+    return { snapshot };
+  } catch { throw new AssignmentRuntimeBlocked(); }
 }
 
 /** Scope guard is based on the admitted directory incarnation, not its name.
@@ -69,18 +99,44 @@ export async function createAssignmentScope(options: {
     return JSON.stringify([nameOf(member), (typeof member.agentId === "string" && member.agentId) || nameOf(member), member.joinedAt ?? null]);
   };
   let legacy: string | undefined;
+  let runtimeIdentity: TeamMemberModelIdentity;
+  const legacyIdentity = async (config: Record<string, unknown>): Promise<TeamMemberModelIdentity> => {
+    if (typeof config.createdAt !== "number" || !Number.isFinite(config.createdAt) ||
+        (config.leadSessionId !== undefined && typeof config.leadSessionId !== "string")) throw Error();
+    const leadSessionId = await resolveTeamLeadSession(teamDirName);
+    if (!leadSessionId || leadSessionId === "unknown-session") throw Error();
+    const incarnationId = createHash("sha256").update(JSON.stringify([
+      rawName, config.leadSessionId ?? "", config.createdAt,
+    ])).digest("hex");
+    const identity = {leadSessionId, incarnationId};
+    // Legacy configs may contain the real lead. Inferred leads must satisfy
+    // the strict plan/current-lifecycle identity proof, not a permissive
+    // best-effort session lookup on corrupt evidence.
+    if (config.leadSessionId !== leadSessionId) {
+      await verifyTeamMemberOperationScope(teamDirName, identity, undefined, config, undefined, rawName);
+    }
+    return identity;
+  };
   try {
     if (client) {
       scoped = await readScopedReviveTarget({ teamName: teamDirName, identity: client.identity,
         expectedRawName: rawName, target: client.target });
       if (scoped.sessionId !== client.target.expectedSessionId) throw Error();
-    } else legacy = legacyTarget(first.members);
+      runtimeIdentity = client.identity;
+    } else {
+      legacy = legacyTarget(first.members);
+      runtimeIdentity = await legacyIdentity(first.config);
+    }
   } catch { throw new AssignmentScopeConflict(); }
   const record: AssignmentScopeRecord | undefined = client && scoped ? {
     incarnationId: client.identity.incarnationId, leadSessionId: client.identity.leadSessionId,
     planId: scoped.planId, memberId: client.target.memberId, expectedSessionId: client.target.expectedSessionId,
     generation: scoped.generation, origin: scoped.origin, joinedAt: scoped.joinedAt,
   } : undefined;
+  // Snapshot at admission, including a blocked state. Only an exact prior
+  // receipt may be read in that state; no queued operation becomes a new
+  // effect merely because a pause/resume happened while it waited.
+  const admissionRuntime = await readDispatchRuntime(teamDir, rawName, runtimeIdentity).catch(() => null);
   const assertCurrent = async (phase: "effect" | "receipt" = "effect") => {
     try {
       const current = await readDirectoryStamp(teamDir, rawName);
@@ -91,11 +147,22 @@ export async function createAssignmentScope(options: {
         if (next.origin !== scoped.origin || next.joinedAt !== scoped.joinedAt ||
             next.sessionId !== scoped.sessionId || next.lifecyclePresent !== scoped.lifecyclePresent ||
             (phase === "effect" && (next.generation !== scoped.generation || next.status !== scoped.status))) throw Error();
-      } else if (legacyTarget(current.members) !== legacy) throw Error();
+      } else {
+        if (legacyTarget(current.members) !== legacy) throw Error();
+        const currentIdentity = await legacyIdentity(current.config);
+        if (currentIdentity.leadSessionId !== runtimeIdentity.leadSessionId ||
+            currentIdentity.incarnationId !== runtimeIdentity.incarnationId) throw Error();
+      }
       if ((await readDirectoryStamp(teamDir,rawName)).stamp !== first.stamp) throw Error();
     } catch { throw new AssignmentScopeConflict(); }
+    if (phase === "effect") {
+      if (!admissionRuntime) throw new AssignmentRuntimeBlocked();
+      const currentRuntime = await readDispatchRuntime(teamDir, rawName, runtimeIdentity);
+      if (currentRuntime.snapshot !== admissionRuntime.snapshot) throw new AssignmentRuntimeBlocked();
+      if ((await readDirectoryStamp(teamDir,rawName)).stamp !== first.stamp) throw new AssignmentScopeConflict();
+    }
   };
-  await assertCurrent();
+  await assertCurrent("receipt");
   return { record, assertCurrent, strictTarget: !!client, expectedSessionId: record?.expectedSessionId,
     expectedGeneration: scoped?.generation, expectedStatus: scoped?.status };
 }

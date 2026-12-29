@@ -28,15 +28,15 @@ test("HTTP scoped pause only stops requested team's lead; stale revision and ABA
   const stale=await post({expectedRevision:2});assert.equal(stale.status,409);
   assert.deepEqual(calls,[]);
   const correct=await post({});const data=await correct.json();assert.equal(correct.status,200,JSON.stringify(data));
-  assert.equal(data.status,"paused");
+  assert.equal(data.status,"paused");assert.equal(data.revision,3);
   assert.deepEqual(calls,[["lead-b",{type:"abort",preserveQueued:true}]]);
   assert.equal(JSON.parse(await readFile(join(dir,"runtime-control.json"),"utf8")).leadSessionId,"lead-b");
   const replay=await post({});assert.equal(replay.status,409);
-  const resume=(body)=>post({action:"resume",abortLead:false,requestId:"resume-exact",expectedRevision:2,...body});
+  const resume=(body)=>post({action:"resume",abortLead:false,requestId:"resume-exact",expectedRevision:3,...body});
   assert.equal((await resume({expectedRevision:1})).status,409);
   assert.equal((await resume({leadSessionId:"chat-a"})).status,409);
   const restored=await resume({});const restoredView=await restored.json();
-  assert.equal(restored.status,200,JSON.stringify(restoredView));assert.equal(restoredView.revision,3);
+  assert.equal(restored.status,200,JSON.stringify(restoredView));assert.equal(restoredView.revision,4);
   assert.equal(restoredView.resumeRequestId,"resume-exact");
   assert.equal(restoredView.status,"running");
   assert.equal((await resume({})).status,409);

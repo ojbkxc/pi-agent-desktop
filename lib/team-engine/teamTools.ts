@@ -4,6 +4,7 @@
  * 已根治缺陷：A1-A9、B1-B2、U1-U4，并补齐 worktree 隔离、团队级 team_stop、
  * 连续失败熔断提示与证据式 team_accept 防假交付。
  */
+import { assertTeamExecutionAllowed } from "./teamExecutionGate";
 import { existsSync } from "node:fs";
 import { hasApprovalAdmission } from "../agent-teams-plan-approval";
 import { desktopApprovalRequestId } from "../agent-teams-plan";
@@ -314,6 +315,8 @@ export function createTeamRuntime(
         if (!starts.size && pendingStarts.get(teamName) === starts) pendingStarts.delete(teamName);
       };
       try {
+        await assertTeamExecutionAllowed(teamName,"start",{name:agentName});
+        if(!current())throw new Error("团队已关闭或被替换，未发出派发。");
         const handle = await host.start(request, ctx);
         if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");
         let adoptionError: string | undefined;

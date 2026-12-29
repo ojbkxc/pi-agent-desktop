@@ -60,6 +60,7 @@ ksni = "0.2.2"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 independent-query-probe = ["dep:team-store"]
+independent-v2-probe = ["independent-query-probe"]
 
 [profile.release]
 panic = "abort"

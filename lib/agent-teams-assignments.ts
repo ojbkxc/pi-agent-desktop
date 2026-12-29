@@ -76,6 +76,12 @@ export class AssignmentScopeConflict extends AssignmentConflictError {
   constructor() { super("团队或派活对象身份已变化，请刷新核对，未自动重发。"); this.name = "AssignmentScopeConflict"; }
 }
 
+/** Runtime controls forbid a new effect without invalidating a known receipt. */
+export class AssignmentRuntimeBlocked extends AssignmentConflictError {
+  readonly code = "assignment_runtime_blocked";
+  constructor() { super("团队运行时已暂停、正在变更或无法确认，未发出新派活。请核对运行时状态。"); this.name = "AssignmentRuntimeBlocked"; }
+}
+
 export interface AssignmentScopeRecord {
   incarnationId: string;
   leadSessionId: string;
@@ -445,13 +451,13 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
 
   const effectGuard = deps.assertScope ? () => deps.assertScope!("effect") : undefined;
   const receiptGuard = deps.assertScope ? () => deps.assertScope!("receipt") : undefined;
-  if (effectGuard) await effectGuard();
+  if (receiptGuard) await receiptGuard();
   // 段一：票锁临界区。
   if (resolve(deps.teamDir) !== resolve(getTeamDir(deps.rawTeamName))) throw new AssignmentConflictError("工单目录与团队不一致");
   const lock = <T>(run: () => Promise<T>, guard = effectGuard): Promise<T> =>
     withTicketsListLock(deps.rawTeamName, () => withTicketLock(deps.teamDir, input.ticketId, run, guard), {guard});
   const staged = await lock(async () => {
-    if (effectGuard) await effectGuard();
+    if (receiptGuard) await receiptGuard();
     const paths = ticketPaths(deps.teamDir, input.ticketId);
     const ticket = await readTicketFile(paths.ticket);
     if (!ticket) throw new AssignmentNotFoundError(`工单 ${input.ticketId} 不存在`);
@@ -503,6 +509,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         );
       }
       if (mine.outcome === "prepared") {
+        if (effectGuard) await effectGuard();
         await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
         const existing = await finishPrepared(paths, ticket, sidecar, mine, effectGuard);
         return {
@@ -537,6 +544,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         throw new AssignmentConflictError(`该派活已结束（${existing.status}），无需重发`);
       }
       // 在释放票锁之前为本次重试占位；其他进程不能同时消费同一失败回执。
+      if (effectGuard) await effectGuard();
       await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
       mine.outcome = "pending-send";
       delete mine.error;
@@ -549,6 +557,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       };
     }
 
+    if (effectGuard) await effectGuard();
     await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
     if (isReassign) {
       const views = assignmentViews(ticket);
@@ -612,7 +621,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       subject: ticketSubject(ticket),
       assignment: { id: assignmentId, assignee: toMember, status: "pending", updatedAt: now },
     };
-  });
+  }, receiptGuard);
 
   const warnings: string[] = [];
 

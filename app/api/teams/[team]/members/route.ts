@@ -1,3 +1,4 @@
+import { teamExecutionDecision } from "@/lib/team-engine/teamExecutionGate";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getLifecycle, hasLifecycle, peekLifecycle, readMergedMemberNames, resolveTeamHost } from "@/lib/team-engine";
@@ -209,6 +210,8 @@ function buildMembersDeps(teamDirName: string, teamDir: string, rawTeamName: str
     },
     hasLifecycleInstance: () => hasLifecycle(rawTeamName),
     start: async (request) => {
+      const gate=await teamExecutionDecision(rawTeamName,"start",{name:request.agentName??request.name});
+      if(!gate.allowed)throw Error(gate.reason);
       const handle = await resolveTeamHost().start(request);
       return { sessionId: handle.sessionId, sessionFile: handle.sessionFile };
     },
@@ -260,6 +263,10 @@ export async function POST(
   }
   const teamDir = teamDirFor(teamDirName);
   const limits = readTeamQuotaResolution();
+  if(action==="add"||action==="revive"){
+    const gate=await teamExecutionDecision(config.rawName,action==="add"?"start":"revive");
+    if(!gate.allowed)return NextResponse.json({team:teamDirName,action,ok:false,results:[],code:"team_runtime_blocked",error:gate.reason},{status:409,headers:{"Cache-Control":"no-store"}});
+  }
 
   if (action === "add") {
     const parsed = parseAddMembersBatch(body.members);
@@ -289,6 +296,8 @@ export async function POST(
       }
       deps = buildMembersDeps(teamDirName, teamDir, config.rawName, limits.perTeamLimit, identity.leadSessionId);
       deps.assertAddScope = async (lockedConfig, target) => {
+        const gate=await teamExecutionDecision(config.rawName,"start",target?{name:target.name}:{});
+        if(!gate.allowed)throw new AddMemberScopeConflict();
         try { await verifyTeamMemberOperationScope(teamDirName, identity, planId, lockedConfig, target, config.rawName); }
         catch { throw new AddMemberScopeConflict(); }
       };
