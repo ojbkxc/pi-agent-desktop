@@ -31,16 +31,31 @@ const componentDigest = "58075b5be1ca29635f0b01886c759083afff917b3a105c58b5d384f
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const sorted = values => [...values].sort();
 const work = mkdtempSync(join(tmpdir(), "v094-verified-draft-"));
-let phase="workflow-context";
+let phase="workflow-context", operation="none", commandFailure=null;
 const safeEnv = Object.fromEntries(Object.keys(process.env).filter(key => ["PATH","HOME","GH_TOKEN","GITHUB_TOKEN","SYSTEMROOT","WINDIR","TMPDIR","TMP","TEMP"].includes(key.toUpperCase())).map(key => [key,process.env[key]]));
 function command(program,args,options={}) {
   const result = spawnSync(program,args,{env:safeEnv,encoding:options.encoding??"utf8",maxBuffer:32*1024*1024,stdio:options.stdio??"pipe"});
-  if(result.status!==0) throw new Error(`${program} failed (${result.status ?? result.error?.code ?? "unknown"})`);
+  if(result.status!==0) {
+    const http=String(result.stderr??"").match(/\bHTTP ([1-5][0-9]{2})\b/);
+    const spawnCode=["ENOENT","EACCES","ENOBUFS","ETIMEDOUT"].includes(result.error?.code)?result.error.code:null;
+    commandFailure={program,exitCode:Number.isInteger(result.status)?result.status:null,httpStatus:http?Number(http[1]):null,spawnCode};
+    throw new Error("bounded command failure");
+  }
   return result.stdout;
 }
-const github = (...args) => JSON.parse(command("gh",["api",...args]));
+function github(...args) {
+  const endpoint=args.find(a=>typeof a==="string"&&(a.startsWith(api+"/")||a.startsWith("https://uploads.github.com/")) )||"";
+  operation=endpoint.includes("/actions/runs/")?(endpoint.includes("/jobs?")?"workflow-job-list":"workflow-run-metadata"):
+    endpoint.includes("/releases/assets/")?"release-asset-metadata":
+    endpoint.startsWith("https://uploads.github.com/")?"component-asset-upload":
+    endpoint.includes("/git/refs")?"tag-create":
+    endpoint.endsWith("/releases/latest")?"latest-release-readback":
+    endpoint===releaseApi?(args.includes("PATCH")?"draft-update":"draft-release-metadata"):"other-github-api";
+  return JSON.parse(command("gh",["api",...args]));
+}
 const git = (...args) => command("git",args).trim();
 function tagTarget() {
+  operation="tag-readback";
   const result=spawnSync("gh",["api",`${api}/git/ref/tags/${tag}`],{env:safeEnv,encoding:"utf8"});
   if(result.status===0) {const ref=JSON.parse(result.stdout);assert.equal(ref.object.type,"commit");return ref.object.sha;}
   assert.match(result.stderr||"",/HTTP 404/);return null;
@@ -73,6 +88,7 @@ function verifyOriginalRun() {
   assert.equal(jobs.find(j=>j.name==="manifest")?.conclusion,"skipped");
 }
 function downloadAsset(id,path,expectedDigest,expectedSize){
+  operation="release-asset-download";
   const fd=openSync(path,"wx",0o600);
   try {command("gh",["api","-H","Accept: application/octet-stream",`${api}/releases/assets/${id}`],{stdio:["ignore",fd,"pipe"]});}finally{closeSync(fd);}
   assert.equal(statSync(path).size,expectedSize);assert.equal(hash(readFileSync(path)),expectedDigest);
@@ -92,11 +108,11 @@ function verifyEvidence() {
     assert.equal(entry.url,`https://api.github.com/repos/${repo}/releases/assets/${originalAssets[file][0]}`);
     assert.equal(entry.signature,readFileSync(join(work,`${file}.sig`),"utf8"));
   }
-  phase="actual-minisign-verification";
+  phase="actual-minisign-verification";operation="minisign-verify";
   const publicKey=b64(process.env.TAURI_UPDATER_PUBLIC_KEY||"");assert.match(publicKey.toString("utf8"),/^untrusted comment:[^\r\n]+\r?\nRW[A-Za-z0-9+/=]+/);
   const keyPath=join(work,"public.minisign");writeFileSync(keyPath,publicKey,{flag:"wx",mode:0o600});
   for(const file of new Set(Object.values(platforms))){const sig=join(work,`${file}.minisig`);writeFileSync(sig,b64(readFileSync(join(work,`${file}.sig`),"utf8")),{flag:"wx",mode:0o600});command("minisign",["-Vm",join(work,file),"-p",keyPath,"-x",sig,"-q"]);}
-  phase="exact-component-manifest";
+  phase="exact-component-manifest";operation="component-source-read";
   const component=command("git",["show",`${source}:src-tauri/resources/component-versions.json`],{encoding:"buffer"});assert.equal(hash(component),componentDigest);writeFileSync(join(work,"component-versions.json"),component,{flag:"wx"});
   return {draft:d,latestDigest:originalAssets["latest.json"][2],latestSize:originalAssets["latest.json"][1],componentSize:component.length};
 }
@@ -143,4 +159,4 @@ try {
     const latest=github(`${api}/releases/latest`);assert.equal(latest.id,releaseId);
     console.log(JSON.stringify({published:true,releaseId,tag,source,platforms:Object.keys(platforms),arm64:"omitted-pending-verification",componentDigest,latestDigest:proof.latestDigest}));
   }
-} catch(error){const type=["AssertionError","Error","SyntaxError","TypeError"].includes(error?.name)?error.name:"UnknownError";console.error(JSON.stringify({status:"stopped",phase,errorType:type,releaseId,source}));process.exitCode=1;} finally{rmSync(work,{recursive:true,force:true});}
+} catch(error){const type=["AssertionError","Error","SyntaxError","TypeError"].includes(error?.name)?error.name:"UnknownError";console.error(JSON.stringify({status:"stopped",phase,operation,errorType:type,commandFailure,releaseId,source}));process.exitCode=1;} finally{rmSync(work,{recursive:true,force:true});}

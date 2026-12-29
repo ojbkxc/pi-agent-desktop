@@ -18,6 +18,11 @@ jobs:
     if: github.repository == 'ojbkxc/pi-agent-desktop' && github.ref == 'refs/heads/release/v094-three-platform-finalize'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # GitHub restricts draft-release reads to callers with push access.
+    # The verifier itself remains read-only; the second approval gate is unchanged.
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
