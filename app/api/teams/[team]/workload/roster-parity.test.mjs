@@ -112,11 +112,27 @@ test("an incomplete ticket snapshot never advertises idle capacity; a repaired s
     await checkBlocked();
   }
   writeFileSync(path, JSON.stringify(busy));
+  writeFileSync(join(tickets, ".lifecycle.json"), JSON.stringify({ generation: 1, deleted: true }));
+  await checkBlocked();
+  writeFileSync(join(tickets, ".lifecycle.json"), "{");
+  await checkBlocked();
+  writeFileSync(join(tickets, ".lifecycle.json"), JSON.stringify({ generation: 1, deleted: false }));
   writeFileSync(join(tickets, "busy.dispatch.json"), "{"); // dispatch receipts are not assignment evidence
-  writeFileSync(join(tickets, ".lifecycle.json"), JSON.stringify({ generation: 1, deleted: false })); // internal metadata
   const response = await get();
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.members.find((m) => m.name === "alice").state, "running");
   assert.equal(body.suggestions.find((s) => s.kind === "assign").toMember, "bob");
+});
+
+test("unknown global roster withdraws workload recommendations until repaired", async () => {
+  const dir = seedTeam("roster-evidence");
+  const plan = join(dir, "plan.json");
+  const get = () => GET(new Request("http://localhost/"), { params: Promise.resolve({ team: "roster-evidence" }) });
+  writeFileSync(plan, "{invalid");
+  const blocked = await get();
+  assert.equal(blocked.status, 503);
+  assert.equal((await blocked.json()).code, "workload_snapshot_unavailable");
+  rmSync(plan);
+  assert.equal((await get()).status, 200);
 });

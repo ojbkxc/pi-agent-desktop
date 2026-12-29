@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { enqueueTeamMutation, teamDirFor } from "@/lib/agent-teams-swimlane-store";
+import { teamDirFor } from "@/lib/agent-teams-swimlane-store";
 import { readLifecycleSnapshot } from "@/lib/agent-teams-team-actions";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
@@ -21,7 +21,7 @@ export const dynamic = "force-dynamic";
 
 const readDeps = {
   readTeamState: (teamDirName: string) => readTeamStateForRuntime(teamDirName, teamDirFor),
-  readLifecycle: (teamDirName: string) => readLifecycleSnapshot(teamDirName, teamDirFor),
+  readLifecycle: (teamDirName: string) => readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
 };
 
 export async function POST(
@@ -50,6 +50,9 @@ export async function POST(
   const modelId = typeof body.modelId === "string" ? body.modelId.trim() : "";
   const sessionId = typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim() : undefined;
   const effortLevel = typeof body.effortLevel === "string" && body.effortLevel.trim() ? body.effortLevel.trim() : undefined;
+  if (body.expectedRevision !== undefined && (!Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 1)) {
+    return NextResponse.json({ error: "expectedRevision 无效" }, { status: 400 });
+  }
   if (!leadSessionId || !incarnationId || !agentId || !providerId || !modelId) {
     return NextResponse.json(
       { error: "leadSessionId / incarnationId / agentId / providerId / modelId 必填" },
@@ -62,8 +65,7 @@ export async function POST(
     // updateMemberRuntime 只用 readTeamState / readLifecycle / release / ensureLive 中的
     // 前两者（不改成员生命周期）；release/ensureLive 不会被触达，stub 即可（纯模块单测
     // 同款约束：不 import pi-team）。
-    const view = await enqueueTeamMutation(`team:${teamDirFor(teamDirName)}`, () =>
-      updateMemberRuntime(teamDirName, teamDirFor, {
+    const view = await updateMemberRuntime(teamDirName, teamDirFor, {
         readTeamState: readDeps.readTeamState,
         readLifecycle: readDeps.readLifecycle,
         release: async () => {
@@ -72,15 +74,20 @@ export async function POST(
         ensureLive: async () => {
           throw new Error("成员运行时更新不复活成员（内部约束被触达）");
         },
-        resolveLead: async () => null,
+        resolveLead: (name) => import("@/lib/agent-teams-swimlane-store").then((m) => m.resolveTeamLeadSession(name)),
+        probeRunning: async (sessionId) => {
+          const { getRpcSession } = await import("@/lib/rpc-manager");
+          return getRpcSession(sessionId)?.isRunning() ?? false;
+        },
+        probeAlive: async () => false,
       }, { leadSessionId, incarnationId }, {
         agentId,
         ...(sessionId ? { sessionId } : {}),
         providerId,
         modelId,
         ...(effortLevel ? { effortLevel } : {}),
-      }),
-    );
+        ...(typeof body.expectedRevision === "number" ? { expectedRevision: body.expectedRevision } : {}),
+      });
     return NextResponse.json(view, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     if (error instanceof RuntimeControlError) {

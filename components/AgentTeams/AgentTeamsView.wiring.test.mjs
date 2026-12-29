@@ -41,7 +41,7 @@ test("无人值守兜底设置面被挂上（含 manualNeeds 清除入口）", a
 test("d5-2：换模型面板按 mode+成员集重挂载，切团队时关闭", async () => {
   const source = await read("./AgentTeamsView.tsx");
   assert.match(source, /key=\{`\$\{modelPanel\.mode\}-\$\{modelPanel\.memberIds\.join\(","\)\}`\}/);
-  assert.match(source, /setModelPanel\(null\);\s*\n\s*\}, \[selected, canControlTeam\]\);/, "selected 变化时关闭面板");
+  assert.match(source, /setModelPanel\(null\);\s*\n\s*\}, \[selected, canControlTeam, teamIdentity\]\);/, "selected 变化时关闭面板");
 });
 
 // d5-3（v2 判真·高危）：生命周期组件无 key——A 团队开着回收确认框切到 B，确认会 POST
@@ -49,7 +49,7 @@ test("d5-2：换模型面板按 mode+成员集重挂载，切团队时关闭", a
 // 重挂载 + onDone 已接（携带团队名与动作）。
 test("d5-3：生命周期组件按团队重挂载，onDone 已接线", async () => {
   const source = await read("./AgentTeamsView.tsx");
-  assert.match(source, /<TeamLifecycleActions\b[\s\S]*?key=\{selected\}/);
+  assert.match(source, /<TeamLifecycleActions\b[\s\S]*?key=\{teamIdentity\}/);
   assert.match(source, /onDone=\{handleLifecycleDone\}/);
   assert.match(source, /const handleLifecycleDone = useCallback\(\(doneTeam: string, action: string\)/);
   const lifecycle = await read("./TeamLifecycleActions.tsx");
@@ -268,4 +268,14 @@ test("回放钉住最新帧也只读：派发、换模型、生命周期与运�
   assert.match(source, /disabled=\{!canControlTeam \|\| snapshot\.members\.length === 0\}/);
   assert.match(source, /className="agent-teams-member-model"\s*disabled=\{!canControlTeam\}/);
   assert.match(source, /readOnly=\{!canControlTeam\}/);
+});
+
+
+test("Replay and stale snapshots cover the attention/member commands without changing admin placement", async () => {
+  const source = await read("./AgentTeamsView.tsx");
+  assert.match(source, /<AgentTeamsNeedsYou[\s\S]*?isLive=\{canControlTeam\}/);
+  assert.match(source, /<AgentTeamsMemberInspector[\s\S]*?isLive=\{canControlTeam\}/);
+  assert.match(source, /<AgentTeamsNeedsYou[\s\S]*?onActionDone=\{refreshAfterAction\}/);
+  assert.match(source, /<AgentTeamsMemberInspector[\s\S]*?onActionDone=\{refreshAfterAction\}/);
+  assert.match(source, /if \(teamIdentity && refreshScope\.current === teamIdentity\)/);
 });

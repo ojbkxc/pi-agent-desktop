@@ -268,7 +268,8 @@ export async function readTicketsRevision(teamName: string): Promise<number> {
   }
 }
 
-async function bumpTicketsRevision(teamName: string): Promise<number> {
+/** Only call under withTicketsListLock; desktop dispatch reserves before ticket write. */
+export async function bumpTicketsRevision(teamName: string): Promise<number> {
   const next = (await readTicketsRevision(teamName)) + 1;
   await writeAtomicFile(revisionPath(teamName), `${next}\n`);
   return next;

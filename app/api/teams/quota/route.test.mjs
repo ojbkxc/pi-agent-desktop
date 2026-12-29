@@ -131,3 +131,15 @@ test("PUT：被 env 顶掉时如实 warning（saved 是落盘值，quota 是生�
   const stored = JSON.parse(await readFile(settingsPath, "utf8"));
   assert.equal(stored.teamQuota.perTeamLimit, 24);
 });
+
+test("GET shows unknown used capacity rather than zero on invalid team records", async (t) => {
+  await setup(t);
+  const team = join(process.env.PI_TEAM_DIR, "broken");
+  await mkdir(team);
+  await writeFile(join(team, "config.json"), "{broken");
+  const response = await route.GET();
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.globalWorkers, null);
+  assert.equal(body.quota.globalLimit, 64);
+});

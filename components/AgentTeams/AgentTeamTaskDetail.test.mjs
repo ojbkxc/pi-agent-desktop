@@ -164,14 +164,16 @@ test("无主票降级为 Unassigned（而不是留空或崩）", () => {
   assert.doesNotMatch(html, />impl</);
 });
 
-test("票已从快照消失时整块返回 null", () => {
+test("票已从快照消失时仍保留可关闭抽屉与真实提示", () => {
   const html = render({
     snapshot: snapshot({ tickets: [ticket("t1")] }),
     ticketId: "ghost",
     onClose: () => {},
     onSelectMember: () => {},
   });
-  assert.equal(html, "");
+  assert.match(html, /data-task-id="ghost"/);
+  assert.match(html, /Task is not present in this snapshot/);
+  assert.match(html, /<button[^>]+aria-label=/);
 });
 
 test("未传 onSelectMember 时负责人按钮禁用", () => {
@@ -265,9 +267,35 @@ test("焦点归还：记录打开前的 activeElement，关闭时仅在焦点仍
   assert.match(source, /openerRef\.current = .*document\.activeElement/s, "打开前记录 opener");
   assert.match(source, /asideRef\.current\?\.focus\(\{ preventScroll: true \}\)/, "打开时聚焦自身");
   // 归还条件与 focusModalPanel 同口径：焦点仍在抽屉内 / 落到 body / 丢失才归还。
-  assert.match(source, /asideRef\.current\.contains\(active\)/, "焦点在抽屉内才归还");
+  assert.match(source, /openedAside\?\.contains\(active\)/, "焦点在抽屉内才归还");
   assert.match(source, /active === document\.body/, "焦点落到 body 才归还");
   assert.match(source, /opener\.isConnected/, "opener 已卸载就不抢焦点");
   // 非模态：不得加焦点陷阱（不能引入 useModalDismiss）。
   assert.doesNotMatch(source, /useModalDismiss/, "抽屉是非模态，不要焦点陷阱");
+});
+test("长期任务描述受视口高度限制，关闭按钮留在滚动区外", () => {
+  const html = render({
+    snapshot: snapshot({ tickets: [ticket("long", { description: "long ".repeat(1000) })] }),
+    ticketId: "long", onClose: () => {},
+  });
+  assert.match(html, /max-height:calc\(100dvh - 32px\)/);
+  assert.match(html, /data-task-detail-body="true"[^>]*overflow-y:auto;min-height:0/);
+  assert.ok(html.indexOf("✕") < html.indexOf("data-task-detail-body"));
+});
+
+test("悬空依赖不能把抽屉导航到不存在的任务", () => {
+  const html = render({
+    snapshot: snapshot({ tickets: [ticket("t1", { dependencies: ["not-loaded", "t2"] }), ticket("t2")] }),
+    ticketId: "t1", onClose: () => {}, onSelectTicket: () => {},
+  });
+  assert.match(html, /data-jump-ticket="not-loaded"[^>]*disabled=""[^>]*Task is not present in this snapshot/);
+  assert.match(html, /data-jump-ticket="t2"[^>]*aria-label="Open #t2"/);
+});
+
+test("缺失的负责人保留真实 id，而不是打开空白成员检查器", () => {
+  const html = render({
+    snapshot: snapshot({ tickets: [ticket("t1", { ownerId: "ghost-member" })] }),
+    ticketId: "t1", onClose: () => {}, onSelectMember: () => {},
+  });
+  assert.match(html, /<button[^>]+disabled=""[^>]*title="Member is not present in this snapshot\."[^>]*>ghost-member · Not in snapshot/);
 });

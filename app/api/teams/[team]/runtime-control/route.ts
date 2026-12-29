@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getLifecycle, resolveTeamHost } from "@/lib/team-engine";
+import { getLifecycle, peekLifecycle, resolveTeamHost } from "@/lib/team-engine";
 import { enqueueTeamMutation, teamDirFor } from "@/lib/agent-teams-swimlane-store";
 import { readLifecycleSnapshot } from "@/lib/agent-teams-team-actions";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -29,12 +29,21 @@ export const dynamic = "force-dynamic";
 
 const deps: RuntimeControlDeps = {
   readTeamState: (teamDirName) => readTeamStateForRuntime(teamDirName, teamDirFor),
-  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor),
+  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
   resolveLead: (teamDirName) => import("@/lib/agent-teams-swimlane-store").then((m) => m.resolveTeamLeadSession(teamDirName)),
   async release(rawTeamName, memberName) {
-    // 实例由 pause 前的状态保证存在（团队跑过才有 lifecycle 条目）；getLifecycle 幂等。
-    const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
-    return await lifecycle.release(memberName, { tombstone: false });
+    // Never create an empty registry instance in a stop path.
+    const lifecycle = peekLifecycle(rawTeamName);
+    if (!lifecycle?.release) throw new Error("团队生命周期实例不可用，无法确认暂停");
+    return await lifecycle.release(memberName, { tombstone: false, strictStop: true });
+  },
+  async probeRunning(sessionId) {
+    const { getRpcSession } = await import("@/lib/rpc-manager");
+    return getRpcSession(sessionId)?.isRunning() ?? false;
+  },
+  async probeAlive(sessionId) {
+    const { getRpcSession } = await import("@/lib/rpc-manager");
+    return getRpcSession(sessionId)?.isAlive() ?? false;
   },
   async ensureLive(rawTeamName, memberName) {
     const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
@@ -63,7 +72,7 @@ export async function GET(
     if (error instanceof RuntimeControlError) {
       return NextResponse.json({ error: error.message }, { status: error.status, headers });
     }
-    throw error;
+    return NextResponse.json({ error: "无法确认团队生命周期记录，请检查后刷新" }, { status: 500, headers });
   }
 }
 

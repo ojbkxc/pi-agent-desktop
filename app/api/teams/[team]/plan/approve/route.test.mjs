@@ -17,6 +17,7 @@ const DELIVER_STUB = `
 export async function defaultDeliver(sessionId, message) {
   globalThis.__deliverCalls = globalThis.__deliverCalls || [];
   globalThis.__deliverCalls.push({ sessionId, message });
+  await globalThis.__duringDelivery?.();
   return globalThis.__deliverResult ?? { ok: true };
 }
 `;
@@ -73,7 +74,7 @@ async function setup(t, { plan = BASE_PLAN } = {}) {
   process.env.PI_TEAM_DIR = root;
   globalThis.__deliverCalls = [];
   delete globalThis.__deliverResult;
-  t.after(() => { delete globalThis.__duringLeadLookup; });
+  t.after(() => { delete globalThis.__duringLeadLookup; delete globalThis.__duringDelivery; });
   t.after(async () => {
     if (previousDir === undefined) delete process.env.PI_TEAM_DIR;
     else process.env.PI_TEAM_DIR = previousDir;
@@ -277,4 +278,64 @@ test("if the plan changes during lead lookup the stale prompt never leaves", asy
   assert.equal(response.status, 409);
   assert.match((await response.json()).reason, /plan changed/);
   assert.equal(globalThis.__deliverCalls.length, 0);
+});
+
+test("two concurrent approval POSTs admit one delivery, and retry sees recorded receipt", async (t) => {
+  await setup(t);
+  let release, started;
+  const entered = new Promise((resolve) => { started = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  globalThis.__duringDelivery = async () => { started(); await gate; };
+  const first = approve(IDENTITY);
+  await Promise.race([entered, first.then(async (response) => { throw new Error("delivery did not start: " + JSON.stringify(await response.json())); })]);
+  try {
+    const duplicate = await approve(IDENTITY);
+    assert.equal(duplicate.status, 409);
+    assert.equal((await duplicate.json()).approvalDelivery, "pending");
+  } finally {
+    release();
+  }
+  assert.equal((await first).status, 200);
+  const retry = await approve(IDENTITY);
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).approvalDelivery, "delivered");
+  assert.equal(globalThis.__deliverCalls.length, 1);
+});
+
+test("ambiguous failure persists and prevents re-delivery after reload", async (t) => {
+  await setup(t);
+  globalThis.__deliverResult = { ok: false, reason: "connection disappeared" };
+  assert.equal((await approve(IDENTITY)).status, 502);
+  const reopenedRoute = await jiti.import("./route.ts");
+  const duplicate = await reopenedRoute.POST(
+    new Request("http://localhost/api/teams/demo/plan/approve", {
+      method: "POST", headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(IDENTITY),
+    }), { params: Promise.resolve({ team: "demo" }) },
+  );
+  assert.equal(duplicate.status, 409);
+  assert.equal((await duplicate.json()).approvalDelivery, "unknown");
+  assert.equal(globalThis.__deliverCalls.length, 1);
+});
+
+test("pending admission surviving restart and corrupted record never authorize replay", async (t) => {
+  const { dir } = await setup(t);
+  const { admitApproval } = await jiti.import("@/lib/agent-teams-plan-approval.ts");
+  const { readdir } = await import("node:fs/promises");
+  const admitted = await admitApproval("demo", IDENTITY, "s-lead", "desktop-approve-p-1-r3");
+  assert.equal(admitted.admitted, true);
+  assert.equal((await approve(IDENTITY)).status, 409);
+  const file = (await readdir(dir)).find((entry) => entry.startsWith("desktop-approval-"));
+  await writeFile(join(dir, file), "{bad");
+  const response = await approve(IDENTITY);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).approvalDelivery, "unreadable");
+  assert.equal(globalThis.__deliverCalls.length, 0);
+});
+
+test("new reviewed revision has independent admission", async (t) => {
+  const { dir } = await setup(t);
+  assert.equal((await approve(IDENTITY)).status, 200);
+  await writeFile(join(dir, "plan.json"), JSON.stringify({ ...BASE_PLAN, revision: 4 }));
+  assert.equal((await approve({ ...IDENTITY, expectedRevision: 4 })).status, 200);
+  assert.equal(globalThis.__deliverCalls.length, 2);
 });

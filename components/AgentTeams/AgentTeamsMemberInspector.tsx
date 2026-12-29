@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
 import { AppSelect } from "@/components/AppSelect";
@@ -176,6 +176,7 @@ export function AgentTeamsMemberInspector({
   onActionDone,
 }: AgentTeamsMemberInspectorProps) {
   const { t, locale } = useI18n();
+  const mutationPending = useRef(false);
   const [reviving, setReviving] = useState(false);
   const [reviveFeedback, setReviveFeedback] = useState<string | null>(null);
   const [directMode, setDirectMode] = useState<"followup" | "steer" | "interrupt">("followup");
@@ -296,16 +297,19 @@ export function AgentTeamsMemberInspector({
         ? t("teams.inspector.status.errorHint")
         : undefined;
 
-  const canControlLive = Boolean(teamName && isLive && !isLead);
+  const canControlLive = Boolean(teamName && teamName === snapshot.team.id && isLive && !isLead
+    && member.name !== "*" && member.name !== "@idle");
   const canRevive = canControlLive && (member.circuitBroken || workState === "stopped" || workState === "error");
 
   const handleRevive = async () => {
-    if (!teamName) return;
+    if (!canRevive || !teamName || mutationPending.current) return;
+    mutationPending.current = true;
     setReviving(true);
     setReviveFeedback(null);
     try {
       const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/members`, {
         method: "POST",
+        signal: AbortSignal.timeout(20_000),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           action: "revive",
@@ -314,42 +318,53 @@ export function AgentTeamsMemberInspector({
         }),
       });
       const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; results?: Array<{ reason?: string }> }
+        | { ok?: boolean; team?: string; action?: string; error?: string; results?: Array<{ name?: string; status?: string; reason?: string }> }
         | null;
-      if (!response.ok || payload?.ok === false) {
-        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? `HTTP ${response.status}`;
+      if (!response.ok || payload?.ok !== true || payload.team !== teamName || payload.action !== "revive"
+        || payload.results?.length !== 1 || payload.results[0]?.name !== member.name || payload.results[0]?.status !== "revived") {
+        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? t("teams.inspector.receiptUnconfirmed");
         throw new Error(reason);
       }
       setReviveFeedback(t(member.circuitBroken ? "teams.inspector.resetDone" : "teams.inspector.reviveDone"));
       onActionDone?.();
     } catch (error) {
-      setReviveFeedback(error instanceof Error ? error.message : String(error));
+      setReviveFeedback(error instanceof Error && (error.name === "TimeoutError" || error.name === "TypeError")
+        ? t("teams.inspector.receiptUnconfirmed") : error instanceof Error ? error.message : String(error));
     } finally {
+      mutationPending.current = false;
       setReviving(false);
     }
   };
 
   const handleSendDirect = async () => {
     const text = directText.trim();
-    if (!teamName || !text) return;
+    if (!canControlLive || !teamName || !text || mutationPending.current) return;
+    mutationPending.current = true;
     setDirectSending(true);
     setDirectFeedback(null);
     try {
       const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/message`, {
         method: "POST",
+        signal: AbortSignal.timeout(20_000),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ to: member.name, text, mode: directMode }),
       });
       const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; modeUsed?: string; outcome?: string; fallbackReason?: string; error?: string }
+        | { ok?: boolean; to?: string; modeRequested?: string; modeUsed?: string; outcome?: string; fallbackReason?: string; stopWarning?: string; error?: string; targets?: Array<{ to?: string; outcome?: string; error?: string }> }
         | null;
-      if (!response.ok || payload?.ok === false) {
-        throw new Error(payload?.error ?? `HTTP ${response.status}`);
+      if (!response.ok || payload?.ok !== true || payload.to !== member.name || payload.modeRequested !== directMode
+        || !["followup", "steer", "interrupt"].includes(payload.modeUsed ?? "")
+        || !["injected", "woken", "revived", "buffered", "steered"].includes(payload.outcome ?? "")
+        || (payload.targets !== undefined && (!Array.isArray(payload.targets) || payload.targets.length !== 1
+          || payload.targets[0]?.to !== member.name || payload.targets[0]?.outcome !== payload.outcome
+          || Boolean(payload.targets[0]?.error)))) {
+        throw new Error(payload?.error ?? t("teams.inspector.receiptUnconfirmed"));
       }
       setDirectText("");
       const modeUsed = payload?.modeUsed ?? directMode;
       const outcome = payload?.outcome ?? "sent";
-      const suffix = payload?.fallbackReason ? ` (${payload.fallbackReason})` : "";
+      const warning = payload?.fallbackReason ?? payload?.stopWarning;
+      const suffix = warning ? ` (${warning})` : "";
       setDirectFeedback({
         ok: true,
         text: `${t("teams.inspector.direct.sent", { mode: modeUsed, outcome })}${suffix}`,
@@ -358,9 +373,11 @@ export function AgentTeamsMemberInspector({
     } catch (error) {
       setDirectFeedback({
         ok: false,
-        text: error instanceof Error ? error.message : String(error),
+        text: error instanceof Error && (error.name === "TimeoutError" || error.name === "TypeError")
+          ? t("teams.inspector.receiptUnconfirmed") : error instanceof Error ? error.message : String(error),
       });
     } finally {
+      mutationPending.current = false;
       setDirectSending(false);
     }
   };
@@ -468,7 +485,7 @@ export function AgentTeamsMemberInspector({
                   type="button"
                   className="agent-teams-timeline-button agent-teams-timeline-button--primary"
                   data-testid="agent-teams-member-revive"
-                  disabled={reviving}
+                  disabled={reviving || directSending}
                   onClick={() => void handleRevive()}
                 >
                   {member.circuitBroken ? t("teams.inspector.resetCircuit") : t("teams.inspector.revive")}
@@ -675,7 +692,7 @@ export function AgentTeamsMemberInspector({
               type="button"
               className="agent-teams-timeline-button agent-teams-timeline-button--primary"
               data-testid="agent-teams-member-send"
-              disabled={directSending || !directText.trim()}
+              disabled={directSending || reviving || !directText.trim()}
               onClick={() => void handleSendDirect()}
             >
               {directSending ? t("teams.inspector.direct.sending") : t("teams.inspector.direct.send")}

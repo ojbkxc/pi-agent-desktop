@@ -101,7 +101,7 @@ const deps: TeamActionDeps = {
     // 实例可能在初始探测后消失；绝不使用 get-or-create，只用零副作用的 peekLifecycle。
     const lifecycle = peekLifecycle(rawTeamName);
     if (!lifecycle?.release) throw new Error("团队生命周期实例已变化，无法确认停止");
-    return await lifecycle.release(memberName, { tombstone: false });
+    return await lifecycle.release(memberName, { tombstone: false, strictStop: true });
   },
   async removeTeamDir(teamDirName) {
     // 先写墓碑阻断并发工单延迟写入重建空目录（U4），再删除团队目录。

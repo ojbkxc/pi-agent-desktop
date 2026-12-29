@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -115,4 +115,59 @@ test("损坏的运行时记录经 GET/POST 返回结构化冲突，不覆盖记�
   }), params("demo"));
   assert.equal(post.status, 409);
   assert.match((await post.json()).error, /runtime-control.json/);
+});
+
+test("member POST 在队列中真实保存并拒绝旧 revision，不发生重复入队死锁", { timeout: 10000 }, async (t) => {
+  const { dir } = await setup(t);
+  const configPath = join(dir, "config.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.leadSessionId = "sess-lead";
+  delete config.members[1].sessionId;
+  await writeFile(configPath, JSON.stringify(config));
+  await writeFile(join(dir, "runtime-control.json"), JSON.stringify({
+    schemaVersion: 1, teamName: "demo", leadSessionId: "sess-lead", incarnationId: "inc-1",
+    revision: 2, epoch: 1, status: "paused", ownerId: "session:sess-lead", updatedAt: 1, pausedAt: 1,
+  }));
+  const post = (expectedRevision, modelId) => memberRoute.POST(new Request("http://x/api/teams/demo/runtime-control/member", {
+    method: "POST", headers: { "content-type": "application/json", Host: "localhost" },
+    body: JSON.stringify({ leadSessionId: "sess-lead", incarnationId: "inc-1", agentId: "m-impl",
+      providerId: "p", modelId, expectedRevision }),
+  }), params("demo"));
+  const result = await post(2, "new-model");
+  assert.equal(result.status, 200, JSON.stringify(await result.clone().json()));
+  const view = await result.json();
+  assert.equal(view.revision, 3);
+  assert.equal(view.members.find((member) => member.agentId === "m-impl").modelId, "new-model");
+  const stale = await post(2, "wrong-model");
+  assert.equal(stale.status, 409);
+  assert.equal(JSON.parse(await readFile(configPath, "utf8")).members[1].model, "new-model");
+});
+
+test("内建引擎暂停：缺失宿主不创建空实例，strictStop 的真实失败不可标 paused", { timeout: 10000 }, async (t) => {
+  const { dir } = await setup(t);
+  const configPath = join(dir, "config.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.leadSessionId = "sess-lead";
+  await writeFile(configPath, JSON.stringify(config));
+  const engine = await jiti.import("@/lib/team-engine/index.ts");
+  t.after(() => engine.dropLifecycle("demo"));
+  const pause = () => controlRoute.POST(new Request("http://x/api/teams/demo/runtime-control", {
+    method: "POST", headers: { "content-type": "application/json", Host: "localhost" },
+    body: JSON.stringify({ action: "pause", leadSessionId: "sess-lead", incarnationId: "inc-1" }),
+  }), params("demo"));
+  const missing = await pause();
+  assert.equal(missing.status, 200);
+  assert.equal((await missing.json()).status, "partial");
+  assert.equal(engine.peekLifecycle("demo"), undefined);
+  const host = engine.createNoopHost();
+  let stopCalls = 0;
+  host.stop = async () => { stopCalls += 1; throw new Error("worker transport disconnected unexpectedly"); };
+  const lifecycle = engine.getLifecycle("demo", host);
+  await lifecycle.adopt("impl", { sessionId: "sess-impl", status: "running" });
+  const failed = await pause();
+  assert.equal(failed.status, 200);
+  const view = await failed.json();
+  assert.equal(view.status, "partial");
+  assert.match(view.memberErrors["sess-impl"], /transport disconnected/);
+  assert.equal(stopCalls, 1);
 });

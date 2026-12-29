@@ -1939,6 +1939,9 @@
     "components/AgentTeams/AgentTeamsNeedsYou.tsx",
     "components/AgentTeams/TeamApprovalModeSettings.tsx",
     "docs/adr/0007-independent-team-control.md",
+    "docs/adr/0008-owned-workbench-rust-boundary.md",
+    "lib/agent-teams-plan-approval.ts",
+    "e2e/team-task-detail.mjs",
     "e2e/team-replay-controls.mjs",
     "e2e/team-workload-evidence.mjs",
     "lib/pi-team-host.test.mjs"

@@ -28,7 +28,7 @@ import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as lockfile from "proper-lockfile";
 import { mergeRosterMembers, readPlanRosterMembers, type RosterMember } from "./agent-teams-roster";
-import { mutateTeamConfigFile } from "./agent-teams-swimlane-store";
+import { enqueueTeamMutation, withTeamConfigLock } from "./agent-teams-swimlane-store";
 
 /** 运行时控件三态（cc-haha teamRuntimeControlStatusSchema 的桌面子集）。 */
 export type RuntimeControlStatus = "running" | "paused" | "partial";
@@ -113,13 +113,16 @@ export interface RuntimeControlDeps {
     members: RosterMember[];
   } | null>;
   /** 按目录名读 lifecycle.json 成员条目（缺文件返回空表）。status 宽读（磁盘容错）。 */
-  readLifecycle: (teamDirName: string) => Promise<Record<string, { status?: unknown; sessionId?: unknown; lastError?: unknown }>>;
+  readLifecycle: (teamDirName: string) => Promise<Record<string, { status?: unknown; sessionId?: unknown; lastError?: unknown; generation?: unknown }>>;
   /** 真实 lead 会话 id（config → desktop-lead 标记 → 成员会话反推）；无证据返回 null。 */
   resolveLead: (teamDirName: string) => Promise<string | null>;
   /** 逐成员 release(tombstone:false)：返回操作后的回执（status/generation/sessionId）。 */
-  release: (rawTeamName: string, memberName: string) => Promise<{ status: string; generation?: number; sessionId?: string }>;
+  release: (rawTeamName: string, memberName: string) => Promise<{ name?: string; status: string; generation?: number; sessionId?: string }>;
   /** 逐成员 ensureLive（pi-team 唯一 revive 编排）：返回复活后的会话。 */
   ensureLive: (rawTeamName: string, memberName: string) => Promise<{ sessionId?: string }>;
+  /** Independent in-process session evidence, not the lifecycle ledger. */
+  probeRunning: (sessionId: string) => Promise<boolean>;
+  probeAlive: (sessionId: string) => Promise<boolean>;
 }
 
 /** lifecycle 条目的宽读形态（memberViewStatus 只认四态字符串，其余按 waiting）。 */
@@ -203,7 +206,7 @@ async function readRecord(teamDir: string): Promise<RuntimeControlRecord | null>
 export function buildView(
   record: RuntimeControlRecord | null,
   state: { rawName: string; incarnationId: string; members: RosterMember[] },
-  lifecycle: Record<string, { status?: unknown; sessionId?: unknown; lastError?: unknown }>,
+  lifecycle: Record<string, { status?: unknown; sessionId?: unknown; lastError?: unknown; generation?: unknown }>,
   resolvedLead: string | null,
   now: number = Date.now(),
 ): RuntimeControlView {
@@ -257,6 +260,10 @@ export async function readRuntimeControlView(
     deps.readLifecycle(teamDirName),
     deps.resolveLead(teamDirName),
   ]);
+  if (record && (record.teamName !== state.rawName || record.incarnationId !== state.incarnationId
+    || record.leadSessionId !== resolvedLead)) {
+    throw new RuntimeControlError("团队运行时记录身份已变化或无法确认，请刷新后核对", 409);
+  }
   return buildView(record, state, lifecycle, resolvedLead);
 }
 
@@ -276,7 +283,12 @@ export async function readTeamStateForRuntime(
     const name = typeof record.name === "string" ? record.name : "";
     if (!agentId || !name) continue;
     const sessionId = typeof record.sessionId === "string" && record.sessionId ? record.sessionId : undefined;
-    rosterMembers.push(sessionId ? { agentId, name, sessionId } : { agentId, name });
+    const runtime = {
+      ...(typeof record.providerId === "string" ? { providerId: record.providerId } : {}),
+      ...(typeof record.model === "string" ? { modelId: record.model } : {}),
+      ...(typeof record.effortLevel === "string" ? { effortLevel: record.effortLevel } : {}),
+    };
+    rosterMembers.push({ agentId, name, ...(sessionId ? { sessionId } : {}), runtime });
   }
   const plan = await readPlanRosterMembers(teamDir);
   const planFull = await readJson<{ incarnationId?: unknown }>(join(teamDir, "plan.json"));
@@ -320,6 +332,21 @@ function assertIdentity(record: RuntimeControlRecord | null, identity: RuntimeCo
   }
 }
 
+async function assertCurrentIdentity(
+  teamDirName: string,
+  state: { rawName: string; incarnationId: string },
+  deps: RuntimeControlDeps,
+  identity: RuntimeControlIdentity,
+  record: RuntimeControlRecord | null,
+): Promise<void> {
+  assertIdentity(record, identity);
+  const lead = await deps.resolveLead(teamDirName);
+  if (state.incarnationId !== identity.incarnationId || lead !== identity.leadSessionId
+    || (record && record.teamName !== state.rawName)) {
+    throw new RuntimeControlError("团队身份已变化或无法确认，请刷新后重试", 409);
+  }
+}
+
 /** 下一个 revision：无 sidecar 时视图虚拟 revision=1（running 起点），首写落 2。 */
 function nextRevision(record: RuntimeControlRecord | null): number {
   return (record?.revision ?? 1) + 1;
@@ -337,9 +364,7 @@ export async function pauseTeamRuntime(
   identity: RuntimeControlIdentity,
 ): Promise<RuntimeControlView> {
   const teamDir = dirFor(teamDirName);
-  const state = await deps.readTeamState(teamDirName);
-  if (!state) throw new RuntimeControlError("团队不存在", 404);
-  if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
+  if (!await deps.readTeamState(teamDirName)) throw new RuntimeControlError("团队不存在", 404);
 
   const release = await lockfile.lock(join(teamDir, "runtime-control.json"), {
     lockfilePath: `${join(teamDir, "runtime-control.json")}.lock`,
@@ -348,25 +373,38 @@ export async function pauseTeamRuntime(
   });
   try {
     const record = await readRecord(teamDir);
-    assertIdentity(record, identity);
+    const state = await deps.readTeamState(teamDirName);
+    if (!state) throw new RuntimeControlError("团队不存在", 404);
+    if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
+    await assertCurrentIdentity(teamDirName, state, deps, identity, record);
     if (record?.status === "paused") throw new RuntimeControlError("团队已暂停，无需再暂停", 409);
 
     const lifecycle = await deps.readLifecycle(teamDirName);
     // lead 成员（合并名册首位 = config members[0]，pi-team team_create 恒置 lead）不 release。
     const leadName = state.members[0]?.name ?? "";
     const memberErrors: Record<string, string> = {};
-    for (const member of state.members) {
+    const names = new Set(state.members.map((member) => member.name));
+    const workers = [...state.members, ...Object.keys(lifecycle).filter((name) => !names.has(name))
+      .map((name): RosterMember => ({ name, agentId: name }))];
+    for (const member of workers) {
       if (!member.name || member.name === leadName) continue;
       const entry = lifecycle[member.name];
       const sessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (member.sessionId ?? "");
+      if (sessionId === identity.leadSessionId) continue;
       if (!sessionId) continue; // 从未派发：没有可停的会话
       try {
+        const beforeGeneration = entry?.generation;
         const receipt = await deps.release(state.rawName, member.name);
-        if (receipt.status !== "parked") {
-          memberErrors[sessionId] = `成员「${member.name}」停止回执异常（status=${receipt.status}）`;
+        if (receipt.name !== member.name || receipt.status !== "parked"
+          || (receipt.sessionId && receipt.sessionId !== sessionId)
+          || (typeof beforeGeneration === "number" && !(typeof receipt.generation === "number" && receipt.generation > beforeGeneration))) {
+          throw new Error(`成员「${member.name}」停止回执身份或代数异常（status=${receipt.status}）`);
+        }
+        if (await deps.probeRunning(sessionId)) {
+          throw new Error(`成员「${member.name}」停止后仍在运行，无法确认暂停`);
         }
       } catch (error) {
-        memberErrors[sessionId] = error instanceof Error ? error.message : String(error);
+        memberErrors[sessionId || member.name] = error instanceof Error ? error.message : String(error);
       }
     }
 
@@ -391,7 +429,7 @@ export async function pauseTeamRuntime(
       ...(record?.resume ? { resume: record.resume } : {}),
     };
     await writeRecordWithRetry(teamDir, next);
-    return buildView(next, state, lifecycle, null, now);
+    return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
   } finally {
     await release().catch(() => undefined);
   }
@@ -410,9 +448,7 @@ export async function resumeTeamRuntime(
   requestId: string,
 ): Promise<RuntimeControlView> {
   const teamDir = dirFor(teamDirName);
-  const state = await deps.readTeamState(teamDirName);
-  if (!state) throw new RuntimeControlError("团队不存在", 404);
-  if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
+  if (!await deps.readTeamState(teamDirName)) throw new RuntimeControlError("团队不存在", 404);
 
   const release = await lockfile.lock(join(teamDir, "runtime-control.json"), {
     lockfilePath: `${join(teamDir, "runtime-control.json")}.lock`,
@@ -421,7 +457,10 @@ export async function resumeTeamRuntime(
   });
   try {
     const record = await readRecord(teamDir);
-    assertIdentity(record, identity);
+    const state = await deps.readTeamState(teamDirName);
+    if (!state) throw new RuntimeControlError("团队不存在", 404);
+    if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
+    await assertCurrentIdentity(teamDirName, state, deps, identity, record);
     if (!record || record.status === "running") {
       throw new RuntimeControlError("团队未在暂停状态，无需恢复", 409);
     }
@@ -435,14 +474,27 @@ export async function resumeTeamRuntime(
       if (!member.name || member.name === leadName) continue;
       const entry = lifecycle[member.name];
       const sessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (member.sessionId ?? "");
+      if (sessionId === identity.leadSessionId) continue;
       if (sessionId) eligibleSessionIds.push(sessionId);
-      if (!entry || (entry.status !== "parked" && entry.status !== "aborted")) continue; // 在跑/等活：无需复活
       try {
+        if (!entry || (entry.status !== "parked" && entry.status !== "aborted")) {
+          if (sessionId && (!entry || (entry.status !== "idle" && entry.status !== "running") || !await deps.probeAlive(sessionId))) {
+            throw new Error(`成员「${member.name}」缺少可确认的活动会话`);
+          }
+          continue;
+        }
+        const beforeGeneration = entry.generation;
         const live = await deps.ensureLive(state.rawName, member.name);
-        if (live.sessionId) startedSessionIds.push(live.sessionId);
-        else memberErrors[sessionId] = `成员「${member.name}」复活未返回会话`;
+        const current = (await deps.readLifecycle(teamDirName))[member.name];
+        if (!live.sessionId || current?.sessionId !== live.sessionId
+          || (current.status !== "idle" && current.status !== "running")
+          || (typeof beforeGeneration === "number" && !(typeof current.generation === "number" && current.generation > beforeGeneration))
+          || !await deps.probeAlive(live.sessionId)) {
+          throw new Error(`成员「${member.name}」复活回执未获会话运行时确认`);
+        }
+        startedSessionIds.push(live.sessionId);
       } catch (error) {
-        memberErrors[sessionId] = error instanceof Error ? error.message : String(error);
+        memberErrors[sessionId || member.name] = error instanceof Error ? error.message : String(error);
       }
     }
 
@@ -473,7 +525,7 @@ export async function resumeTeamRuntime(
       },
     };
     await writeRecordWithRetry(teamDir, next);
-    return buildView(next, state, lifecycle, null, now);
+    return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
   } finally {
     await release().catch(() => undefined);
   }
@@ -502,19 +554,19 @@ export async function updateMemberRuntime(
   identity: RuntimeControlIdentity,
   options: UpdateMemberRuntimeOptions,
 ): Promise<RuntimeControlView> {
-  const teamDir = dirFor(teamDirName);
-  const state = await deps.readTeamState(teamDirName);
-  if (!state) throw new RuntimeControlError("团队不存在", 404);
-  if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
+  return enqueueTeamMutation(`team:${dirFor(teamDirName)}`, () =>
+    updateMemberRuntimeInQueue(teamDirName, dirFor, deps, identity, options));
+}
 
-  const target = state.members.find((member) => member.agentId === options.agentId);
-  if (!target) throw new RuntimeControlError(`成员 ${options.agentId} 不在团队名册中`, 400);
-  const lifecycle = await deps.readLifecycle(teamDirName);
-  const entry = lifecycle[target.name];
-  const memberSessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (target.sessionId ?? "");
-  if (options.sessionId && options.sessionId !== memberSessionId) {
-    throw new RuntimeControlError(`成员「${target.name}」的会话已变化（期望 ${options.sessionId}，实际 ${memberSessionId || "无"}）`, 409);
-  }
+async function updateMemberRuntimeInQueue(
+  teamDirName: string,
+  dirFor: (name: string) => string,
+  deps: RuntimeControlDeps,
+  identity: RuntimeControlIdentity,
+  options: UpdateMemberRuntimeOptions,
+): Promise<RuntimeControlView> {
+  const teamDir = dirFor(teamDirName);
+  if (!await deps.readTeamState(teamDirName)) throw new RuntimeControlError("团队不存在", 404);
 
   const release = await lockfile.lock(join(teamDir, "runtime-control.json"), {
     lockfilePath: `${join(teamDir, "runtime-control.json")}.lock`,
@@ -523,39 +575,56 @@ export async function updateMemberRuntime(
   });
   try {
     const record = await readRecord(teamDir);
-    assertIdentity(record, identity);
+    const state = await deps.readTeamState(teamDirName);
+    if (!state) throw new RuntimeControlError("团队不存在", 404);
+    if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
+    await assertCurrentIdentity(teamDirName, state, deps, identity, record);
     if (!record || record.status !== "paused") {
       // paused 才可改（partial 也不行：cc-haha 同款——先再暂停一次收敛到 paused）。
       throw new RuntimeControlError("只有暂停状态可以修改成员运行时（先暂停团队）", 409);
     }
 
+    if (options.expectedRevision !== undefined && options.expectedRevision !== record.revision) {
+      throw new RuntimeControlError("团队运行时版本已变化，请刷新后重试", 409);
+    }
+
+    const target = state.members.find((member) => member.agentId === options.agentId);
+    if (!target) throw new RuntimeControlError(`成员 ${options.agentId} 不在团队名册中`, 400);
+    const lifecycle = await deps.readLifecycle(teamDirName);
+    const entry = lifecycle[target.name];
+    const memberSessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (target.sessionId ?? "");
+    if (options.sessionId && options.sessionId !== memberSessionId) {
+      throw new RuntimeControlError(`成员「${target.name}」的会话已变化（期望 ${options.sessionId}，实际 ${memberSessionId || "无"}）`, 409);
+    }
+
+    if (memberSessionId && await deps.probeRunning(memberSessionId)) {
+      throw new RuntimeControlError("成员会话仍在运行，不能修改运行时", 409);
+    }
     // 写 config（锁内重读最新）：成员在 config 里直接改，plan 独有成员补写进名册
     // （与 applyTeamMemberModelChanges 的「阶段二」同口径，幂等由 agentId 命中保证）。
-    await mutateTeamConfigFile(teamDir, {
-      unreadableError: "config.json 在保存成员运行时不可读，未写盘",
-      mutate: (config) => {
-        const rawMembers = config.members;
-        if (!Array.isArray(rawMembers)) throw new Error("config.json 在保存成员运行时不可读，未写盘");
-        let member = rawMembers.find(
-          (item): item is Record<string, unknown> =>
-            !!item && typeof item === "object" && (item as { agentId?: unknown }).agentId === options.agentId,
-        );
-        if (!member) {
-          member = {
-            agentId: options.agentId,
-            name: target.name,
-            joinedAt: typeof config.createdAt === "number" ? config.createdAt : 0,
-            cwd: "",
-          };
-          rawMembers.push(member);
-        }
-        member.model = options.modelId;
-        member.providerId = options.providerId;
-        if (options.effortLevel) member.effortLevel = options.effortLevel;
-        else delete member.effortLevel;
-        return { value: undefined, next: config };
-      },
-    });
+    // Already inside the team queue, so take only the config file lock.
+    await withTeamConfigLock(teamDir, (config) => {
+      const rawMembers = config.members;
+      if (!Array.isArray(rawMembers)) throw new Error("config.json 在保存成员运行时不可读，未写盘");
+      let member = rawMembers.find(
+        (item): item is Record<string, unknown> =>
+          !!item && typeof item === "object" && (item as { agentId?: unknown }).agentId === options.agentId,
+      );
+      if (!member) {
+        member = {
+          agentId: options.agentId,
+          name: target.name,
+          joinedAt: typeof config.createdAt === "number" ? config.createdAt : 0,
+          cwd: "",
+        };
+        rawMembers.push(member);
+      }
+      member.model = options.modelId;
+      member.providerId = options.providerId;
+      if (options.effortLevel) member.effortLevel = options.effortLevel;
+      else delete member.effortLevel;
+      return { value: undefined, next: config };
+    }, "config.json 在保存成员运行时不可读，未写盘");
 
     const now = Date.now();
     const nextRecord: RuntimeControlRecord = {
@@ -572,7 +641,9 @@ export async function updateMemberRuntime(
       ...(record?.resume ? { resume: record.resume } : {}),
     };
     await writeRecordWithRetry(teamDir, nextRecord);
-    return buildView(nextRecord, state, lifecycle, null, now);
+    const updated = await deps.readTeamState(teamDirName);
+    if (!updated) throw new RuntimeControlError("成员设置已写入，但无法读取最新团队状态", 500);
+    return buildView(nextRecord, updated, await deps.readLifecycle(teamDirName), null, now);
   } finally {
     await release().catch(() => undefined);
   }

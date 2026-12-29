@@ -177,8 +177,8 @@ export function deriveTeamWorkload(input: {
   // 复核补：globalWorkers ≥ globalLimit 同样不发）。
   if (
     unmetBacklog > 0
-    && input.quota.rosterWorkers < input.quota.perTeamLimit
-    && input.quota.globalWorkers < input.quota.globalLimit
+    && (input.quota.perTeamLimit <= 0 || input.quota.rosterWorkers < input.quota.perTeamLimit)
+    && (input.quota.globalLimit <= 0 || input.quota.globalWorkers < input.quota.globalLimit)
   ) {
     const toMember = takeIdle();
     suggestions.push({
@@ -187,7 +187,7 @@ export function deriveTeamWorkload(input: {
       ...(toMember ? { toMember } : {}),
       reason:
         `还有 ${unmetBacklog} 张工单缺人且团队无空闲成员` +
-        `（每团队配额还剩 ${input.quota.perTeamLimit - input.quota.rosterWorkers} 名，全局已用 ${input.quota.globalWorkers}/${input.quota.globalLimit}）。`,
+        `（每团队配额还剩 ${input.quota.perTeamLimit <= 0 ? "不限" : input.quota.perTeamLimit - input.quota.rosterWorkers} 名，全局已用 ${input.quota.globalWorkers}/${input.quota.globalLimit <= 0 ? "不限" : input.quota.globalLimit}）。`,
     });
   }
 

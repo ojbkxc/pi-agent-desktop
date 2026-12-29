@@ -689,3 +689,21 @@ test("acceptPlan：同世系里更小的 revision 被忽略（轮询不能回退
   assert.equal(acceptPlan(null, PLAN), PLAN);
   assert.equal(acceptPlan(newer, { ...newer, revision: 6 }).revision, 6, "更高 revision 照收");
 });
+
+test("duplicate approval delivery 409 shows receipt reason, not an editing conflict", async (t) => {
+  const env = installDeferredEnv();
+  t.after(restoreEnv);
+  const h = mount(useTeamPlan, "demo", 0);
+  h.flush();
+  await flush();
+  env.pending[0].resolve(mkResponse(200, { plan: PLAN }));
+  await flush();
+  const approving = h.current.approve();
+  await flush();
+  env.pending[env.pending.length - 1].resolve(
+    mkResponse(409, { ok: false, approvalDelivery: "pending", reason: "delivery uncertain" }),
+  );
+  await approving;
+  assert.equal(h.current.approveError, "delivery uncertain");
+  assert.equal(h.current.conflict, false);
+});

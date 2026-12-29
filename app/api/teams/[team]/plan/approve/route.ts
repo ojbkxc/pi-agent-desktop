@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { admitApproval } from "@/lib/agent-teams-plan-approval";
 import { readTeamPlanView } from "@/lib/agent-teams-plan-store";
 import { buildUserApprovalPrompt, checkPlanIdentity, desktopApprovalRequestId, isApproveDisabled } from "@/lib/agent-teams-plan";
 import { resolveTeamLeadSession, UNKNOWN_LEAD_SESSION } from "@/lib/agent-teams-swimlane-store";
@@ -14,7 +15,7 @@ export const dynamic = "force-dynamic";
  * launch.status=pending），而 launch 要 TeamHost 逐个 spawn 子会话——桌面都没有这两样能力。
  * 自写盘会漏掉 approvedSnapshot，`isTeamExecutionApproved()` 判定 false，团队起不来。
  *
- * 所以这里只做一件事：把批准指令**投递给 lead 会话**（复用兜底提醒同一条投递链路，lead
+ * 所以这里先记录独占投递意图，再把批准指令**投递给 lead 会话**（复用兜底提醒同一条投递链路，lead
  * 不在会先 revive），由 lead 用 team_plan 分两步执行 approve → launch。幂等键由 planId +
  * revision 确定性生成（上游 A8：同 requestId 会先于 revision/state 校验直接 committed=false，
  * 随机 id 会导致重复批准）。
@@ -28,7 +29,7 @@ export const dynamic = "force-dynamic";
  *   投递目标仍是本机的 lead 会话（与远程用户发一条聊天消息等价）。
  *
  * body: { planId, sessionId, incarnationId, expectedRevision, requestId? }
- * 返回: { ok, requestId, reason? }（投递失败不静默：ok=false + reason，HTTP 502）
+ * 返回: { ok, requestId, approvalDelivery?, reason? }。未知投递不自动重发；plan.json 不被修改。
  */
 interface ApproveBody {
   planId?: unknown;
@@ -133,16 +134,49 @@ export async function POST(
   if (!current.members.length || isApproveDisabled(current)) {
     return NextResponse.json({ ok: false, reason: "计划缺少成员、成员名无效或任务未分配，请修正后再批准。" }, { status: 409 });
   }
-  const prompt = buildUserApprovalPrompt(current);
-  const result = await defaultDeliver(deliverTo, prompt);
+  const identity = { planId, sessionId, incarnationId, expectedRevision };
+  let admission: Awaited<ReturnType<typeof admitApproval>>;
+  try {
+    admission = await admitApproval(team, identity, deliverTo, requestId);
+  } catch {
+    return NextResponse.json({ ok: false, requestId, reason: "无法持久化批准意图；没有投递，请检查团队目录。" }, { status: 503 });
+  }
+  if (!admission.admitted) {
+    const reason = admission.state === "delivered"
+      ? "该版本的批准已投递，尚不代表计划已执行。请查看负责人会话和实际计划状态，不会重复投递。"
+      : admission.state === "not-delivered"
+        ? "该版本审批前计划已发生变化，未投递。请刷新并重新审阅当前计划。"
+        : "该版本存在批准记录，尚无法确认投递结果。请查看负责人会话与计划状态；不会自动重发。如确认需要重新批准，请重新提交计划供用户审阅。";
+    return NextResponse.json({ ok: false, requestId, approvalDelivery: admission.state, reason }, { status: 409 });
+  }
+  // Admission required an asynchronous disk write; reject an obsolete review
+  // again before delivering. A later change is still possible outside this
+  // desktop boundary, so the prompt constrains the reviewed revision as well.
+  const latest = await readTeamPlanView(team);
+  if (!latest || !checkPlanIdentity(latest, identity).ok || latest.state !== "review_pending" || isApproveDisabled(latest)) {
+    await admission.finish("not-delivered").catch(() => undefined);
+    return NextResponse.json({ ok: false, requestId, reason: "plan changed; refresh before approving" }, { status: 409 });
+  }
+  const prompt = buildUserApprovalPrompt(latest);
+  let result: Awaited<ReturnType<typeof defaultDeliver>>;
+  try {
+    result = await defaultDeliver(deliverTo, prompt);
+  } catch {
+    result = { ok: false, reason: "投递异常" };
+  }
+  try {
+    await admission.finish(result.ok ? "delivered" : "unknown");
+  } catch {
+    return NextResponse.json({ ok: false, requestId, reason: "投递回执无法保存；结果待确认，请查看负责人会话，勿重复批准。" }, { status: 502 });
+  }
   if (!result.ok) {
     return NextResponse.json(
-      { ok: false, requestId, reason: result.reason ?? "delivery failed" },
+      { ok: false, requestId, approvalDelivery: "unknown", reason: `${result.reason ?? "delivery failed"}；请检查负责人会话与计划状态，不会自动重发。` },
       { status: 502 },
     );
   }
   // 回一份投递后立刻读到的计划视图：客户端据此省掉「等下一轮 2s 轮询才发现状态变了」。
   // 读失败不影响投递本身——批准已经送达，这里只是让界面早一点知道。
   const after = await readTeamPlanView(team).catch(() => null);
-  return NextResponse.json({ ok: true, requestId, plan: after ?? undefined });
+  return NextResponse.json({ ok: true, requestId, approvalDelivery: "delivered", plan: after ?? undefined });
 }
