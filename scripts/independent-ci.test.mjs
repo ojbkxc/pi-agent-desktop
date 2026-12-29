@@ -111,7 +111,7 @@ test("native smoke runs real isolated Tauri development launch, not packaging or
 
 test("clean source inventory is a read-only independent gate, never a release action", () => {
   const { config } = workflow("independent-checks");
-  assert.deepEqual(commandList(config.jobs["source-inputs"]), ["node scripts/independent-release-inventory.mjs"]);
+  assert.deepEqual(commandList(config.jobs["source-inputs"]), ["node scripts/independent-release-inventory.mjs", "node scripts/independent-release-review.mjs"]);
 });
 
 test("license evidence uses locked public dependencies and publishes evidence only as a CI artifact", () => {

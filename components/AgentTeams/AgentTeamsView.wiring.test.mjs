@@ -219,7 +219,11 @@ test("T8 焦点管理：打开面板焦点进入容器，关闭归还", async ()
   assert.match(source, /const topPanelKey = selectedMember\s*\? `member:\$\{selectedMember\.id\}`/);
   assert.match(source, /const origin = panelFocusRef\.current\.origin;/);
   assert.match(source, /origin\.focus\(\{ preventScroll: true \}\)/);
-  assert.match(source, /target\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(source, /target\.focus\(\{ preventScroll: true \}\)/);
+  // The deferred docking focus is a fallback, not an override of a control
+  // that a user already focused before the browser frame was delivered.
+  assert.match(source, /target\.contains\(active\)/);
+  assert.match(source, /active !== activeBeforeFrame/);
   assert.match(source, /ref=\{rightDockRef\}\s*\n\s*tabIndex=\{-1\}/);
 });
 

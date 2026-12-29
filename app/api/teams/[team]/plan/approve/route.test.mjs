@@ -82,7 +82,10 @@ async function setup(t, { plan = BASE_PLAN } = {}) {
   });
   const dir = join(root, sanitizeTeamName("demo"));
   await mkdir(dir, { recursive: true });
-  if (plan !== null) await writeFile(join(dir, "plan.json"), JSON.stringify(plan));
+  if (plan !== null) {
+    await writeFile(join(dir,"plan.json"),JSON.stringify(plan));
+    await writeFile(join(dir,"config.json"),JSON.stringify({name:"demo",createdAt:1,leadSessionId:plan.sessionId,members:[{name:"team-lead",agentId:"lead",sessionId:plan.sessionId}]}));
+  }
   return { dir };
 }
 
@@ -338,4 +341,12 @@ test("new reviewed revision has independent admission", async (t) => {
   await writeFile(join(dir, "plan.json"), JSON.stringify({ ...BASE_PLAN, revision: 4 }));
   assert.equal((await approve({ ...IDENTITY, expectedRevision: 4 })).status, 200);
   assert.equal(globalThis.__deliverCalls.length, 2);
+});
+
+ test("missing current team config denies approval before durable admission or delivery",async t=>{
+  const {dir}=await setup(t);
+  await rm(join(dir,"config.json"));
+  const response=await approve(IDENTITY);
+  assert.equal(response.status,409);
+  assert.equal(globalThis.__deliverCalls.length,0);
 });

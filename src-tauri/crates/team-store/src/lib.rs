@@ -365,3 +365,6 @@ pub mod baseline_v2_receipt;
 
 /// Fixed-path synthetic owned V2 journal adapter.
 pub mod owned_v2;
+
+/// Pure synthetic V2 plan candidate ingress; no store or worker authority.
+pub mod baseline_v2_ingress;

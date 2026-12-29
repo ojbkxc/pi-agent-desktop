@@ -37,7 +37,10 @@ async function verifyAutoLead(teamName:string,sessionId:string):Promise<boolean>
 export interface DeliveryResult {
   ok: boolean;
   reason?: string;
+  /** Gate refusal before prompt dispatch, not a consumed retry. */
+  blocked?: boolean;
 }
+import { ScheduledExecutionBlocked,withScheduledSessionEffect,resolveScheduledSessionScope,canContinueScheduledSession } from "./team-engine/scheduledSessionScope";
 
 export type NotifyKind = "nudged" | "needs-human" | "exhausted";
 
@@ -81,34 +84,68 @@ const nudgeKey = (action: UnattendedAction): string =>
  * 导出供 B3 计划卡的「用户手动批准」动作复用：批准同样不写盘、只投递 prompt 给 lead，
  * 由 lead 用 team_plan 工具执行（桌面无法自己 launch）。
  */
-export async function defaultDeliver(sessionId: string, message: string,teamName?:string): Promise<DeliveryResult> {
-  try {
-    if(!teamName)return {ok:false,reason:"缺少已核对的团队投递身份"};
-    const verify=async()=>{
-      await assertTeamExecutionAllowed(teamName,"auto-prompt",{sessionId});
-      if(!await verifyAutoLead(teamName,sessionId))throw Error("负责人身份或运行时状态已变化，未投递");
-    };
+type PromptSession={isAlive():boolean;isRunning():boolean;send(command:Record<string,unknown>):Promise<unknown>};
+export interface ScheduledPromptDeps {
+  getSession(sessionId:string):PromptSession|undefined;
+  resolvePath(sessionId:string):Promise<string|null>;
+  openSession(sessionId:string,path:string):Promise<PromptSession>;
+}
+async function realPromptDeps():Promise<ScheduledPromptDeps>{
+  const {getRpcSession,startRpcSession}=await import("./rpc-manager");
+  const {resolveSessionPath}=await import("./session-reader");
+  return {
+    getSession:getRpcSession,resolvePath:resolveSessionPath,
+    openSession:async(sessionId,path)=>(await startRpcSession(sessionId,path,undefined,{})).session,
+  };
+}
+async function deliverVerifiedPrompt(sessionId:string,message:string,verify:()=>Promise<void>,supplied?:ScheduledPromptDeps,runEffect:<T>(effect:()=>Promise<T>)=>Promise<T>=(effect)=>effect()):Promise<DeliveryResult>{
+  try{
     await verify();
-    const { getRpcSession, startRpcSession } = await import("./rpc-manager");
-    const existing = getRpcSession(sessionId);
-    if (existing?.isAlive()) {
-      if (existing.isRunning()) return { ok: false, reason: "lead 会话正在运行，跳过以免打断" };
+    const deps=supplied??await realPromptDeps();
+    const existing=deps.getSession(sessionId);
+    if(existing?.isAlive()){
+      if(existing.isRunning())return {ok:false,reason:"目标会话正在运行，跳过以免打断"};
       await verify();
-      if(getRpcSession(sessionId)!==existing||!existing.isAlive()||existing.isRunning())return {ok:false,reason:"负责人会话已变化"};
-      await existing.send({ type: "prompt", message });
-      return { ok: true };
+      if(deps.getSession(sessionId)!==existing||!existing.isAlive()||existing.isRunning())return {ok:false,reason:"目标会话已变化"};
+      await runEffect(async()=>{
+        if(deps.getSession(sessionId)!==existing||!existing.isAlive()||existing.isRunning())throw new ScheduledExecutionBlocked();
+        return existing.send({type:"prompt",message});
+      });
+      return {ok:true};
     }
-    const { resolveSessionPath } = await import("./session-reader");
-    const filePath = await resolveSessionPath(sessionId);
-    if (!filePath) return { ok: false, reason: "找不到 lead 会话文件（可能已被删除）" };
+    const path=await deps.resolvePath(sessionId);
+    if(!path)return {ok:false,reason:"找不到目标会话文件（可能已被删除）"};
     await verify();
-    const { session } = await startRpcSession(sessionId, filePath, undefined, {});
+    const concurrent=deps.getSession(sessionId);
+    const session=concurrent?.isAlive()?concurrent:await runEffect(()=>deps.openSession(sessionId,path));
     await verify();
-    await session.send({ type: "prompt", message });
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
-  }
+    if(!session.isAlive()||session.isRunning()||deps.getSession(sessionId)!==session)return {ok:false,reason:"目标会话已变化"};
+    await runEffect(async()=>{
+      if(deps.getSession(sessionId)!==session||!session.isAlive()||session.isRunning())throw new ScheduledExecutionBlocked();
+      return session.send({type:"prompt",message});
+    });
+    return {ok:true};
+  }catch(error){return {ok:false,reason:error instanceof Error?error.message:String(error),...(error instanceof ScheduledExecutionBlocked?{blocked:true}:{})};}
+}
+
+/** Team-specific approvals/nudges must carry the real team scope. */
+export async function defaultDeliver(sessionId:string,message:string,teamName?:string):Promise<DeliveryResult>{
+  if(!teamName)return {ok:false,reason:"缺少已核对的团队投递身份"};
+  const scope=await resolveScheduledSessionScope(sessionId);
+  if(scope.kind!=="team"||!scope.lead||scope.teamName!==teamName)return {ok:false,blocked:true,reason:"负责人团队身份未确认"};
+  return deliverVerifiedPrompt(sessionId,message,async()=>{
+    await assertTeamExecutionAllowed(teamName,"auto-prompt",{sessionId});
+    if(!await verifyAutoLead(teamName,sessionId))throw new ScheduledExecutionBlocked();
+  },undefined,effect=>withScheduledSessionEffect(sessionId,scope,effect));
+}
+
+/** Ordinary Goal continuation has its own explicit entry; it cannot bypass
+ * a team gate just because the original caller omitted teamName. */
+export async function deliverScheduledSessionPrompt(sessionId:string,message:string,deps?:ScheduledPromptDeps):Promise<DeliveryResult>{
+  const scope=await resolveScheduledSessionScope(sessionId);
+  return deliverVerifiedPrompt(sessionId,message,async()=>{
+    if(!await canContinueScheduledSession(sessionId,scope))throw new ScheduledExecutionBlocked();
+  },deps,effect=>withScheduledSessionEffect(sessionId,scope,effect));
 }
 
 async function defaultNotify(event: NotifyEvent): Promise<void> {

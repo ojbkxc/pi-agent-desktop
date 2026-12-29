@@ -19,6 +19,20 @@ import {
   type OutageSessionLike,
 } from "./scheduler";
 import type { OutageRecord } from "./types";
+import { resolveScheduledSessionScope,withScheduledSessionEffect,ScheduledExecutionBlocked } from "../team-engine/scheduledSessionScope";
+function scopedSession(sessionId:string,session:OutageSessionLike):OutageSessionLike{
+  return {
+    isAlive:()=>session.isAlive?.()??true,
+    isRunning:()=>session.isRunning?.()??false,
+    async send(command){
+      const scope=await resolveScheduledSessionScope(sessionId);
+      return withScheduledSessionEffect(sessionId,scope,()=>{
+        if(!session.isAlive?.()||session.isRunning?.())throw new ScheduledExecutionBlocked();
+        return session.send(command);
+      });
+    },
+  };
+}
 
 /** 记录里保存的会话文件路径优先；没有就按 id 解析。 */
 async function resolveRecordSessionFile(
@@ -36,6 +50,10 @@ async function resolveRecordSessionFile(
 export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {}): OutageSchedulerDeps {
   return {
     now: () => Date.now(),
+    async allowResume(sessionId){
+      const {resolveScheduledSessionScope,canContinueScheduledSession}=await import("../team-engine/scheduledSessionScope");
+      return canContinueScheduledSession(sessionId,await resolveScheduledSessionScope(sessionId));
+    },
     getSession(sessionId) {
       // Lazy so instrumentation can start without loading the session stack.
       const registry = (globalThis as unknown as {
@@ -43,7 +61,7 @@ export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {
       }).__piSessions;
       const session = registry?.get(sessionId);
       if (!session || !session.isAlive()) return undefined;
-      return session as unknown as OutageSessionLike;
+      return scopedSession(sessionId,session as unknown as OutageSessionLike);
     },
     async openSession(record) {
       const [{ startRpcSession }, sessionReader] = await Promise.all([
@@ -54,12 +72,11 @@ export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {
       if (!filePath) {
         throw new Error(`Session file not found for ${record.sessionId}`);
       }
-      const { session } = await startRpcSession(record.sessionId, filePath, record.cwd ?? undefined, {
-        allowInitialModelFallback: true,
-        // 无人值守续跑：没人能点确认，与 autofix 同口径。
-        skipToolApproval: true,
-      });
-      return session as unknown as OutageSessionLike;
+      const scope=await resolveScheduledSessionScope(record.sessionId);
+      const {session}=await withScheduledSessionEffect(record.sessionId,scope,()=>startRpcSession(record.sessionId,filePath,record.cwd??undefined,{
+        allowInitialModelFallback:true,skipToolApproval:true,
+      }));
+      return scopedSession(record.sessionId,session as unknown as OutageSessionLike);
     },
     probe(record) {
       return buildOutageProbe(record);

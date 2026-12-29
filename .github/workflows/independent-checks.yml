@@ -159,6 +159,8 @@ jobs:
           node-version: 22.19.0
       - name: Inventory clean independent source inputs and license evidence
         run: node scripts/independent-release-inventory.mjs
+      - name: Record publication review gaps and platform gates (never authorizes release)
+        run: node scripts/independent-release-review.mjs
 
   license-evidence:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')

@@ -18,6 +18,8 @@ import type { MemberRunHandle, MemberRunStatus, TeamHost } from "./team-engine";
 import { isLeanMode } from "./lean-mode";
 import { randomUUID } from "node:crypto";
 import { assertTeamExecutionAllowed,teamExecutionDecision } from "./team-engine/teamExecutionGate";
+import { withTeamExecutionReservation } from "./team-engine/teamExecutionReservations";
+import { getTeamDir } from "./team-engine/teamHelpers";
 import type { SubagentController } from "./subagent-runtime";
 import type { SubagentExecution, StartSubagentRequest } from "./subagent-extension";
 import type { SubagentRunInfo } from "./subagents";
@@ -164,24 +166,25 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
           ? { lean: true }
           : { loadSkills: true, loadExtensions: true }),
       };
-      if(request.teamName)await assertTeamExecutionAllowed(request.teamName,"start",{name:request.agentName??request.name});
-      return attach(await controller.extensionRuntime.start(startRequest), { teamName: request.teamName, agentName: request.agentName });
+      const effect=()=>controller.extensionRuntime.start(startRequest);
+      const exec=request.teamName?await withTeamExecutionReservation(getTeamDir(request.teamName),
+        ()=>assertTeamExecutionAllowed(request.teamName!,"start",{name:request.agentName??request.name}),effect):await effect();
+      return attach(exec,{teamName:request.teamName,agentName:request.agentName});
     },
     async revive(request) {
       const parentContext = requireContext();
       const task = request.task ?? "继续你之前的任务，并把结果回报给团队。";
-      if(request.teamName)await assertTeamExecutionAllowed(request.teamName,"revive",{name:request.agentName??request.name,sessionId:request.sessionId});
-      return attach(
-        await controller.extensionRuntime.resume({
+      const effect=()=>controller.extensionRuntime.resume({
           parentContext,
           parentToolCallId: `pi-team:${request.name ?? request.sessionId}`,
           sessionId: request.sessionId,
           task,
           description: request.description ?? request.name ?? "复活成员",
           runInBackground: true,
-        }),
-        { teamName: request.teamName, agentName: request.agentName ?? request.name },
-      );
+        });
+      const exec=request.teamName?await withTeamExecutionReservation(getTeamDir(request.teamName),
+        ()=>assertTeamExecutionAllowed(request.teamName!,"revive",{name:request.agentName??request.name,sessionId:request.sessionId}),effect):await effect();
+      return attach(exec,{teamName:request.teamName,agentName:request.agentName??request.name});
     },
     async get(sessionId) {
       const run = await controller.get(sessionId);
@@ -201,11 +204,13 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
       const session = getHostSessions()?.get(sessionId);
       if (!session?.isAlive?.() || !session.inner?.sendCustomMessage) return false;
       // 活跃会话（running 或 idle）都能接：running 时按 followUp 入队，idle 时直接触发新一轮。
-      await session.inner.sendCustomMessage(
-        { customType: "pi-team:message", content: text, display: true },
-        { deliverAs: "followUp", triggerTurn: true },
-      );
-      return true;
+      const effect=async()=>{
+        if(getHostSessions()?.get(sessionId)!==session||!session.isAlive?.()||!session.inner?.sendCustomMessage)return false;
+        await session.inner.sendCustomMessage({customType:"pi-team:message",content:text,display:true},{deliverAs:"followUp",triggerTurn:true});
+        return true;
+      };
+      return teamName?withTeamExecutionReservation(getTeamDir(teamName),
+        ()=>assertTeamExecutionAllowed(teamName,"wake",{name:agentName,sessionId}),effect):effect();
     },
     onFinish(listener) {
       listeners.add(listener);

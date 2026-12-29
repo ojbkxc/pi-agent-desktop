@@ -32,6 +32,7 @@ pub enum StorageError {
     CorruptMarker,
     PathChanged,
     ReadOnly,
+    WriterBusy,
     Unavailable,
 }
 impl fmt::Display for StorageError {
@@ -49,6 +50,7 @@ impl fmt::Display for StorageError {
             Self::CorruptMarker => "corrupt_marker",
             Self::PathChanged => "path_changed",
             Self::ReadOnly => "read_only",
+            Self::WriterBusy => "writer_busy",
             Self::Unavailable => "unavailable",
         })
     }
@@ -413,6 +415,7 @@ mod unix {
     pub struct OwnedProfile {
         scope: Arc<ProfileScope>,
         allow_create: bool,
+        allow_resume: bool,
     }
     impl OwnedProfile {
         fn admit(
@@ -454,6 +457,7 @@ mod unix {
             Ok(Self {
                 scope,
                 allow_create,
+                allow_resume: false,
             })
         }
 
@@ -479,6 +483,32 @@ mod unix {
             opted_in: bool,
         ) -> Result<Self, StorageError> {
             Self::admit(root, profile_id, opted_in, false, true)
+        }
+        /// Explicit trusted existing-writer admission; cannot create a team.
+        /// Linux local filesystems only, no client paths or implicit recovery.
+        pub fn open_for_resume(
+            root: &Path,
+            profile_id: &str,
+            opted_in: bool,
+        ) -> Result<Self, StorageError> {
+            if !opted_in {
+                return Err(StorageError::OptInRequired);
+            }
+            if !cfg!(target_os = "linux") {
+                return Err(StorageError::UnsupportedPlatform);
+            }
+            let mut profile = Self::admit(root, profile_id, true, false, false)?;
+            profile.allow_resume = true;
+            Ok(profile)
+        }
+        pub(crate) fn resume_v2_team(
+            &self,
+            identity: &TeamIdentity,
+        ) -> Result<OwnedTeam, StorageError> {
+            if !self.allow_resume {
+                return Err(StorageError::ReadOnly);
+            }
+            self.open_v2_team(identity)
         }
         pub fn create_team(&self, identity: &TeamIdentity) -> Result<OwnedTeam, StorageError> {
             if !self.allow_create {
@@ -576,6 +606,37 @@ mod unix {
         _file: File,
     }
     impl V2DatabasePin {
+        /// Linux flock is tied to this descriptor's open file description,
+        /// independent of SQLite's POSIX byte-range locks. Never unlink a
+        /// lockfile, expire a live owner or explicitly unlock a shared fd.
+        #[cfg(target_os = "linux")]
+        pub(crate) fn acquire_writer_lease(&self) -> Result<(), StorageError> {
+            // Linux flock semantics can differ on network filesystems.
+            // Restrict the prototype to known local filesystem families.
+            let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: live descriptor and writable statfs storage.
+            if unsafe { libc::fstatfs(self._file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+                return Err(StorageError::Unavailable);
+            }
+            // SAFETY: fstatfs succeeded. Cast through u32 for 32-bit Linux.
+            let kind = unsafe { stat.assume_init() }.f_type as u32;
+            if !matches!(
+                kind,
+                0xef53 | 0x58465342 | 0x9123683e | 0x01021994 | 0x794c7630
+            ) {
+                return Err(StorageError::UnsupportedPlatform);
+            }
+            // SAFETY: the pinned DB descriptor remains owned for the lifetime
+            // of this capability. LOCK_NB means we never wait on another owner.
+            if unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(());
+            }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK) {
+                Err(StorageError::WriterBusy)
+            } else {
+                Err(StorageError::Unavailable)
+            }
+        }
         pub(crate) fn matches(&self, metadata: &Metadata) -> bool {
             same(&self.metadata, metadata)
         }
@@ -750,6 +811,37 @@ mod unix {
             }
             Ok(())
         }
+        /// Resume only clean, independently inspectable rollback journals.
+        /// Hot journals or any unexpected sidecar require explicit recovery
+        /// outside this prototype; never delete or replay them automatically.
+        pub(crate) fn require_clean_v2_sidecars(&self) -> Result<(), StorageError> {
+            self.checked_directory()?;
+            for filename in [
+                "owned-v2.sqlite3-journal",
+                "owned-v2.sqlite3-wal",
+                "owned-v2.sqlite3-shm",
+            ] {
+                let component = name(OsStr::new(filename))?;
+                let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+                // SAFETY: valid anchored directory, C string, and writable stat.
+                if unsafe {
+                    libc::fstatat(
+                        self.dir.file.as_raw_fd(),
+                        component.as_ptr(),
+                        stat.as_mut_ptr(),
+                        libc::AT_SYMLINK_NOFOLLOW,
+                    )
+                } == 0
+                {
+                    return Err(StorageError::Incomplete);
+                }
+                if std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT) {
+                    return Err(StorageError::Unavailable);
+                }
+            }
+            self.checked_directory()?;
+            Ok(())
+        }
         pub(crate) fn v2_database_path(&self) -> Result<PathBuf, StorageError> {
             Ok(self.checked_directory()?.join(V2_DATABASE))
         }
@@ -789,6 +881,9 @@ mod unsupported {
             denied(opted_in)
         }
         pub fn open_for_create(_: &Path, _: &str, opted_in: bool) -> Result<Self, StorageError> {
+            denied(opted_in)
+        }
+        pub fn open_for_resume(_: &Path, _: &str, opted_in: bool) -> Result<Self, StorageError> {
             denied(opted_in)
         }
         pub fn create_team(&self, _: &TeamIdentity) -> Result<OwnedTeam, StorageError> {

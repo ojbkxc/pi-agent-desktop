@@ -6,7 +6,8 @@ import {
 import { admitApproval } from "./agent-teams-plan-approval";
 import { buildUserApprovalPrompt, checkPlanIdentity, desktopApprovalRequestId, isApproveDisabled } from "./agent-teams-plan";
 import { readTeamPlanView } from "./agent-teams-plan-store";
-import { findTeamBySession, resolveTeamLeadSession, UNKNOWN_LEAD_SESSION } from "./agent-teams-swimlane-store";
+import { findTeamBySession, resolveTeamLeadSession, readTeamConfigSnapshot, UNKNOWN_LEAD_SESSION } from "./agent-teams-swimlane-store";
+import { teamExecutionDecision } from "./team-engine/teamExecutionGate";
 import { defaultDeliver, type DeliveryResult } from "./agent-teams-unattended-runtime";
 
 /**
@@ -69,6 +70,10 @@ export async function autoApproveTeamPlanForSession(input: {
   // A child's scheduled marker cannot authorize a different session's plan.
   if (!deliverTo || deliverTo !== input.sessionId) return { approved: false, reason: "lead-mismatch" };
 
+  const config=await readTeamConfigSnapshot(team,true).catch(()=>null);
+  if(!config?.rawName)return {approved:false,reason:"team-scope-unavailable"};
+  const allowed=await teamExecutionDecision(config.rawName,"auto-prompt",{sessionId:deliverTo});
+  if(!allowed.allowed)return {approved:false,reason:"team-runtime-blocked"};
   const requestId = desktopApprovalRequestId(plan);
   const current = await readTeamPlanView(team);
   if (!current || !checkPlanIdentity(current, identity).ok || current.state !== "review_pending" || isApproveDisabled(current)) {
@@ -88,7 +93,11 @@ export async function autoApproveTeamPlanForSession(input: {
     await admission.finish("not-delivered").catch(() => undefined);
     return { approved: false, reason: "plan-changed-or-disabled" };
   }
-  const deliver = input.deliver ?? defaultDeliver;
+  if(!(await teamExecutionDecision(config.rawName,"auto-prompt",{sessionId:deliverTo})).allowed){
+    await admission.finish("not-delivered").catch(()=>undefined);
+    return {approved:false,reason:"team-runtime-blocked"};
+  }
+  const deliver = input.deliver ?? ((sessionId:string,message:string)=>defaultDeliver(sessionId,message,config.rawName));
   let result: DeliveryResult;
   try {
     result = await deliver(deliverTo, buildUserApprovalPrompt(latest, "autopilot"));

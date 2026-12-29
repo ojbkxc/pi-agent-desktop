@@ -389,9 +389,9 @@ descriptor-safe implementation is yet claimed.
   an adapter must independently use exclusive database creation. This is a
   directory ownership admission boundary, not a general storage sandbox:
   a returned path must not be exposed to clients or used with arbitrary
-  filenames. Same-user malicious replacement/ABA after path handoff and
-  independent existing-writer reacquisition are not covered. Existing
-  teams deliberately cannot acquire a writer here.
+  filenames. Same-user malicious replacement/ABA after path handoff is not
+  covered. Existing teams cannot acquire the fresh-write capability here;
+  the separate V2 adapter below supports explicitly scoped Linux resume.
 
 Tests use only runner-created temporary profiles with synthetic IDs. They
 exercise fresh creation and normal restart/read-only evidence, actual
@@ -399,7 +399,7 @@ read-only SQLite fixture inspection, distinct case IDs, unchanged legacy
 sentinel and database/marker bytes, explicit opt-in, collisions including
 concurrent contenders, wrong scope/invalid IDs, incomplete markers,
 symlink hops and marker files, hardlinked markers, and ordinary path/marker
-replacement. No real profile, OS-wide writer lock, power-loss recovery,
+replacement. No real profile, power-loss recovery,
 packaging, production migration or live model execution is claimed.
 
 The existing native command rehearsal uses this capability on Unix: its
@@ -426,8 +426,8 @@ profile, namespace, team directory and reserved DB, so an ordinary copied
 same-genesis replacement is rejected even on read-only reopen. This prevents accidental substitution of a same-genesis
 database between core creation and adapter admission.
 
-There is no read-write reopen, arbitrary path, model/worker call, production
-writer or migration. `OwnedV2Reader::open` requires explicit opt-in, a verified
+There is no default or client-controlled read-write reopen, arbitrary path,
+model/worker call, production writer or migration. `OwnedV2Reader::open` requires explicit opt-in, a verified
 profile capability and externally pinned full plan; checks the independently
 stored plan pin and actual V2 SQLite header/schema/genesis/event replay.
 `inspect_receipt` uses the same pre/post scope checks around the single
@@ -442,6 +442,33 @@ fault or changed scope), the writer is invalidated and reports
 rejections from an unchanged scope retain their actual error. No automatic
 retry is performed. A new reader reopens only read-only, never acquiring a
 write capability.
+
+**Explicit clean restart (Linux local synthetic profiles only).** All Linux
+fresh V2 adapter writers acquire nonblocking exclusive `flock` on the pinned
+database inode before SQLite initialization. The descriptor is held until after
+the connection closes; readers neither acquire nor release this lease. No
+separate mutable lockfile, timeout-based ownership theft or PID reuse heuristic.
+The prototype accepts known local Linux filesystem families (ext, XFS, Btrfs,
+tmpfs, overlay); unknown/network filesystem types fail closed. This is
+cooperative ownership for V2 adapters, not a security boundary against
+arbitrary processes opening the raw SQLite path.
+
+A trusted caller must separately use `OwnedProfile::open_for_resume` (explicit
+opt-in, no new team creation) and `OwnedV2Writer::resume` with the full genesis,
+independently reviewed revision and head SHA-256. Wrong scope/plan/checkpoint
+is denied, and an active owner returns `writer_busy` immediately. After
+acquisition the reader verifies the complete existing journal, the writer
+opens the same pinned inode, and another complete snapshot must match that
+checkpoint. No new event is submitted automatically. A dropped/uncertain
+receipt requires explicit fresh reconciliation, not reuse of a stale head.
+Any existing journal/WAL/SHM sidecar is rejected without repair/removal,
+including a hot rollback journal after mid-transaction process loss; that
+case needs a distinct reviewed recovery mechanism. Non-Linux resume fails
+closed; existing Unix fresh-only rehearsal behavior is unchanged. A real
+subprocess test holds a lease, rejects another process, commits and exits
+without destructors, then proves the old checkpoint cannot reopen before
+a fresh replay and exact command-ID deduplication. This does not demonstrate
+power-loss recovery, network filesystem locking, or hostile ABA protection.
 
 This deliberately uses the bundled SQLite path-based VFS under a trusted
 private owned directory, not a new custom VFS or OS sandbox. The checked

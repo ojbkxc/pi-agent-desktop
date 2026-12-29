@@ -69,7 +69,7 @@ export interface ModelFallbackDecisionInput {
 export type ModelFallbackDecision =
   | { action: "switch"; candidate: ModelCandidate; reason: "provider-outage" }
   /** 不是 provider 故障：代码错误、用户停手之类，绝不能换模型。 */
-  | { action: "skip"; reason: "not-provider-failure" }
+  | { action: "skip"; reason: "not-provider-failure" | "team-runtime-blocked" }
   /** 次数用尽：交回团队，由 lead 决定重派/换人。 */
   | { action: "exhausted"; attempts: number }
   /** 没有可用候选（全被排除或全无凭据）。 */

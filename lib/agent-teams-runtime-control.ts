@@ -28,6 +28,7 @@ import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as lockfile from "proper-lockfile";
 import { isRuntimeRecord } from "./team-engine/runtimeControlRecord";
+import { drainTeamExecutionReservations } from "./team-engine/teamExecutionReservations";
 export { isRuntimeRecord } from "./team-engine/runtimeControlRecord";
 import { mergeRosterMembers, readPlanRosterMembers, type RosterMember } from "./agent-teams-roster";
 import { enqueueTeamMutation, withTeamConfigLock } from "./agent-teams-swimlane-store";
@@ -429,6 +430,9 @@ export async function pauseTeamRuntime(
       };
       await writeRecordWithRetry(teamDir,closing,verify);
       record=closing;
+      await verify();
+      const drain=await drainTeamExecutionReservations(teamDir,1500);
+      if(!drain.drained)memberErrors["team-admission"]=`暂停时尚有未确认的准入操作（在途 ${drain.pending}，结果不确定 ${drain.uncertain}），请核对。`;
       await verify();
       try {
         const result=await deps.abortLead!(identity.leadSessionId,verify);

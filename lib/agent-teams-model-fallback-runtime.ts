@@ -45,8 +45,10 @@ export interface TeamModelFallbackRuntimeDeps {
   hasAuth: (candidate: ModelCandidate) => Promise<boolean>;
   /** 对存活会话投 set_model；返回是否真的切成功。 */
   switchModel: (sessionId: string, candidate: ModelCandidate) => Promise<boolean>;
+  allowExecution?: (teamName:string,sessionId:string)=>Promise<boolean>;
   /** 换完后让成员继续干（投一条续跑提示）。 */
   resume: (sessionId: string, candidate: ModelCandidate) => Promise<void>;
+  resumeGuarded?: (sessionId:string,candidate:ModelCandidate,beforeSend:()=>void)=>Promise<void>;
   /** 把该会话的 outage 记录摘掉，防 scheduler 双驱动。 */
   detachOutage: (sessionId: string) => void;
   /** 无候选/触顶时提醒 lead（排除该成员会话自身；解不出 lead 就不投）。 */
@@ -82,6 +84,8 @@ export async function maybeSwitchTeamMemberModel(
 
     const teamName = await deps.findTeam(input.sessionId);
     if (!teamName) return skip({ action: "skip", reason: "not-provider-failure" });
+    const allowed=()=>deps.allowExecution?deps.allowExecution(teamName,input.sessionId):Promise.resolve(true);
+    if(!await allowed())return skip({action:"skip",reason:"team-runtime-blocked"});
 
     // lead 不是「执行中的成员」：不自动换它的模型（也不给它发「向 lead 回报」的提示）。
     // 解不出 lead、或注入的实现缺位时按「不是 lead」放行 —— 名册命中 + 成员的
@@ -102,7 +106,7 @@ export async function maybeSwitchTeamMemberModel(
     // **防横跳（第二道闸）**：刚刚以 provider 故障失败的模型进「已试」清单。没有它，
     // 「A 挂 → 换 B → B 也挂」时决策会把 A 当候选又切回去（current=B 只排 B），
     // 在几个坏模型之间来回横跳、每次烧一整轮上下文。
-    markModelFallbackFailed(input.sessionId, current);
+    // Do not consume fallback evidence before the current runtime gate is rechecked.
 
     // 凭据查询是异步的；先把在名册里出现过的候选并行问一遍，再交给同步决策。
     const authCache = new Map<string, boolean>();
@@ -116,6 +120,8 @@ export async function maybeSwitchTeamMemberModel(
       }
     }));
 
+    if(!await allowed())return skip({action:"skip",reason:"team-runtime-blocked"});
+    markModelFallbackFailed(input.sessionId,current);
     const decision = decideModelFallback({
       sessionId: input.sessionId,
       errorText: input.errorText,
@@ -141,6 +147,7 @@ export async function maybeSwitchTeamMemberModel(
       return skip(decision);
     }
 
+    if(!await allowed())return skip({action:"skip",reason:"team-runtime-blocked"});
     const switched = await deps.switchModel(input.sessionId, decision.candidate);
     if (!switched) {
       deps.log(`团队模型切换投递失败（${decision.candidate.providerId}/${decision.candidate.modelId}），保持原状`);
@@ -149,17 +156,21 @@ export async function maybeSwitchTeamMemberModel(
 
     // 换成功才计一次「切换」；投递失败说明模型没换，计上会白吃上限。
     recordModelFallbackAttempt(input.sessionId);
+    if(!await allowed()){
+      deps.log("模型已切换，但团队已暂停；保留 outage 记录，未发续跑");
+      return skip({action:"skip",reason:"team-runtime-blocked"});
+    }
     // 成功换过一次 ⇒ 清掉「已提醒 lead」标记（下一段故障重新算），不清「已试」清单
     // —— 那些模型确实失败过。
     deps.clearSessionState(input.sessionId);
     // **先摘 outage 再续跑**：续跑会立刻触发新 turn，若 scheduler 的 tick 恰好落在
     // 这中间，就会给同一个会话再塞一条续跑提示。
-    try {
-      deps.detachOutage(input.sessionId);
-    } catch (error) {
-      deps.log(`摘除 outage 记录失败：${error instanceof Error ? error.message : error}`);
-    }
-    await deps.resume(input.sessionId, decision.candidate);
+    const detach = () => {
+      try { deps.detachOutage(input.sessionId); }
+      catch (error) { deps.log(`摘除 outage 记录失败：${error instanceof Error ? error.message : error}`); }
+    };
+    if(deps.resumeGuarded) await deps.resumeGuarded(input.sessionId,decision.candidate,detach);
+    else { detach(); await deps.resume(input.sessionId,decision.candidate); }
     deps.log(
       `成员 ${input.sessionId} 的模型不可用，已切到 ${decision.candidate.providerId}/${decision.candidate.modelId} 并续跑`,
     );
@@ -214,12 +225,33 @@ function nudgedSessions(): Map<string, number> {
 
 /** 生产默认实现：所有重模块惰性 import，避免把团队/模型栈拖进启动路径。 */
 export async function buildDefaultTeamModelFallbackDeps(): Promise<TeamModelFallbackRuntimeDeps> {
-  const { findTeamBySession, teamDirFor, resolveTeamLeadSession } = await import("./agent-teams-swimlane-store");
+  const { findTeamBySession, teamDirFor, resolveTeamLeadSession,readTeamConfigSnapshot } = await import("./agent-teams-swimlane-store");
+  const {resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect}=await import("./team-engine/scheduledSessionScope");
+  const {sanitizeName}=await import("./team-engine/teamHelpers");
+  const canAct=async(team:string,sessionId:string)=>{
+    const scope=await resolveScheduledSessionScope(sessionId);
+    return scope.kind==="team"&&!scope.lead&&sanitizeName(scope.teamName)===sanitizeName(team)&&await canContinueScheduledSession(sessionId,scope);
+  };
   const { readMergedRoster } = await import("./agent-teams-roster");
   const { getRpcSession } = await import("./rpc-manager");
 
+  const guardedResume=async(sessionId:string,candidate:ModelCandidate,beforeSend:()=>void)=>{
+    const wrapper=getRpcSession(sessionId);
+    if(!wrapper?.isAlive())throw Error("成员会话不可用");
+    const team=await findTeamBySession(sessionId);
+    if(!team||!await canAct(team,sessionId)||getRpcSession(sessionId)!==wrapper)throw Error("团队续跑准入已变化");
+    const message=`[${candidate.providerId}/${candidate.modelId}] ${MODEL_FALLBACK_RESUME_PROMPT}`;
+    const scope=await resolveScheduledSessionScope(sessionId);
+    if(scope.kind!=="team"||scope.lead||sanitizeName(scope.teamName)!==sanitizeName(team))throw Error("团队续跑准入已变化");
+    await withScheduledSessionEffect(sessionId,scope,()=>{
+      if(getRpcSession(sessionId)!==wrapper||!wrapper.isAlive())throw Error("成员会话已变化");
+      beforeSend();
+      return wrapper.send({type:"prompt",message,streamingBehavior:"followUp"});
+    });
+  };
   return {
     findTeam: (sessionId) => findTeamBySession(sessionId),
+    allowExecution:canAct,
     leadSessionId: (teamName) => resolveTeamLeadSession(teamName).catch(() => null),
     readRoster: async (teamName) => {
       try {
@@ -269,20 +301,22 @@ export async function buildDefaultTeamModelFallbackDeps(): Promise<TeamModelFall
     switchModel: async (sessionId, candidate) => {
       const wrapper = getRpcSession(sessionId);
       if (!wrapper?.isAlive()) return false;
+      const team=await findTeamBySession(sessionId);
+      if(!team||!await canAct(team,sessionId)||getRpcSession(sessionId)!==wrapper)return false;
       try {
-        await wrapper.send({ type: "set_model", provider: candidate.providerId, modelId: candidate.modelId });
+        const scope=await resolveScheduledSessionScope(sessionId);
+        if(scope.kind!=="team"||scope.lead||sanitizeName(scope.teamName)!==sanitizeName(team))return false;
+        await withScheduledSessionEffect(sessionId,scope,()=>{
+          if(getRpcSession(sessionId)!==wrapper||!wrapper.isAlive())throw Error("成员会话已变化");
+          return wrapper.send({type:"set_model",provider:candidate.providerId,modelId:candidate.modelId});
+        });
         return true;
       } catch {
         return false;
       }
     },
-    resume: async (sessionId, candidate) => {
-      const wrapper = getRpcSession(sessionId);
-      if (!wrapper?.isAlive()) return;
-      // 续跑提示里写明换到了哪：模型自己知道上下文没变，别因「我换了」而重头检查一遍。
-      const message = `[${candidate.providerId}/${candidate.modelId}] ${MODEL_FALLBACK_RESUME_PROMPT}`;
-      await wrapper.send({ type: "prompt", message, streamingBehavior: "followUp" });
-    },
+    resume:(sessionId,candidate)=>guardedResume(sessionId,candidate,()=>{}),
+    resumeGuarded:guardedResume,
     detachOutage: (sessionId) => {
       // 删掉记录：outage 只认磁盘记录，没有记录就不会再驱动这个会话。
       // （scope 字段无法"标记跳过"而不改状态机，删除是最直接的断开方式。）
@@ -296,7 +330,9 @@ export async function buildDefaultTeamModelFallbackDeps(): Promise<TeamModelFall
       const lead = await resolveTeamLeadSession(teamName).catch(() => null);
       // 解不出 lead、或该会话自己就是 lead：不投，避免给 lead 塞一轮自我对话。
       if (!lead || lead === memberSessionId) return;
-      const result = await defaultDeliver(lead, message);
+      const config=await readTeamConfigSnapshot(teamName,true);
+      if(!config?.rawName)throw Error("无法核对团队身份");
+      const result = await defaultDeliver(lead, message,config.rawName);
       if (!result.ok) throw new Error(result.reason ?? "delivery failed");
     },
     leadNudged: (sessionId) => nudgedSessions().has(sessionId),

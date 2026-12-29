@@ -354,3 +354,219 @@ fn concurrent_fresh_creation_one_writer_and_read_snapshots_no_partial_batches() 
     ));
     assert_eq!(fs::read(&db).unwrap(), before);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn resume_requires_exact_checkpoint_and_exclusive_owner_and_clean_journal() {
+    let s = Scratch::new();
+    let profile = s.profile();
+    let g = genesis();
+    let mut writer = OwnedV2Writer::create(&profile, g.clone(), true).unwrap();
+    let read = OwnedV2Reader::open(&profile, g.clone(), true).unwrap();
+    let initial = read.inspect_receipt().unwrap();
+    let resume = OwnedProfile::open_for_resume(&s.root, "profile", true).unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(
+            &resume,
+            g.clone(),
+            initial.revision,
+            &initial.head_sha256,
+            true
+        ),
+        Err(AdapterError::Storage(StorageError::WriterBusy))
+    ));
+    assert!(matches!(
+        OwnedV2Writer::create(&resume, g.clone(), true),
+        Err(AdapterError::Storage(StorageError::ReadOnly))
+    ));
+    let commands = applied_steps();
+    writer.apply(commands[0].clone()).unwrap();
+    drop(writer);
+    let current = read.inspect_receipt().unwrap();
+    assert_eq!(current.revision, 1);
+    let before = fs::read(s.db()).unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(
+            &profile,
+            g.clone(),
+            current.revision,
+            &current.head_sha256,
+            true
+        ),
+        Err(AdapterError::Storage(StorageError::ReadOnly))
+    ));
+    assert!(matches!(
+        OwnedV2Writer::resume(
+            &resume,
+            g.clone(),
+            current.revision,
+            &current.head_sha256,
+            false
+        ),
+        Err(AdapterError::Storage(StorageError::OptInRequired))
+    ));
+    for (revision, head) in [
+        (initial.revision, initial.head_sha256.as_str()),
+        (current.revision, initial.head_sha256.as_str()),
+    ] {
+        assert!(matches!(
+            OwnedV2Writer::resume(&resume, g.clone(), revision, head, true),
+            Err(AdapterError::CheckpointMismatch)
+        ));
+    }
+    let journal = s.team_dir().join("owned-v2.sqlite3-journal");
+    fs::write(&journal, b"do not repair").unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(
+            &resume,
+            g.clone(),
+            current.revision,
+            &current.head_sha256,
+            true
+        ),
+        Err(AdapterError::Storage(StorageError::Incomplete))
+    ));
+    assert_eq!(fs::read(&journal).unwrap(), b"do not repair");
+    fs::remove_file(journal).unwrap();
+    assert_eq!(fs::read(s.db()).unwrap(), before);
+    let mut resumed = OwnedV2Writer::resume(
+        &resume,
+        g.clone(),
+        current.revision,
+        &current.head_sha256,
+        true,
+    )
+    .unwrap();
+    assert!(matches!(
+        resumed.apply(commands[0].clone()),
+        Ok(Outcome::Duplicate { .. })
+    ));
+    assert_eq!(read.inspect().unwrap().revision(), 1);
+    resumed.apply(commands[1].clone()).unwrap();
+    drop(resumed);
+    assert_eq!(read.inspect().unwrap().revision(), 2);
+}
+
+// The test binary doubles as a fresh process to prove kernel-held ownership,
+// including process::exit without running the Rust lease/SQLite destructors.
+#[cfg(target_os = "linux")]
+#[test]
+fn lease_child_process() {
+    let Some(root) = std::env::var_os("PI_TEST_LEASE_CHILD_ROOT") else {
+        return;
+    };
+    let mode = std::env::var("PI_TEST_LEASE_CHILD_MODE").unwrap();
+    let g = genesis();
+    let profile = OwnedProfile::open_for_resume(Path::new(&root), "profile", true).unwrap();
+    let receipt = OwnedV2Reader::open(&profile, g.clone(), true)
+        .unwrap()
+        .inspect_receipt()
+        .unwrap();
+    let resumed = OwnedV2Writer::resume(&profile, g, receipt.revision, &receipt.head_sha256, true);
+    if mode == "busy" {
+        assert!(matches!(
+            resumed,
+            Err(AdapterError::Storage(StorageError::WriterBusy))
+        ));
+    } else {
+        assert_eq!(mode, "commit_then_exit");
+        let mut resumed = resumed.unwrap();
+        assert!(matches!(
+            resumed.apply(applied_steps()[0].clone()),
+            Ok(Outcome::Applied(_))
+        ));
+        // Simulate acknowledged commit followed by abrupt process loss.
+        std::process::exit(0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lease_is_cross_process_and_crash_after_commit_requires_fresh_checkpoint() {
+    let s = Scratch::new();
+    let g = genesis();
+    let profile = s.profile();
+    let writer = OwnedV2Writer::create(&profile, g.clone(), true).unwrap();
+    let reader = OwnedV2Reader::open(&profile, g.clone(), true).unwrap();
+    let initial = reader.inspect_receipt().unwrap();
+    let run = |mode| {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lease_child_process", "--nocapture"])
+            .env("PI_TEST_LEASE_CHILD_ROOT", &s.root)
+            .env("PI_TEST_LEASE_CHILD_MODE", mode)
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+    };
+    run("busy");
+    drop(writer);
+    run("commit_then_exit");
+    let profile = OwnedProfile::open_for_resume(&s.root, "profile", true).unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(
+            &profile,
+            g.clone(),
+            initial.revision,
+            &initial.head_sha256,
+            true
+        ),
+        Err(AdapterError::CheckpointMismatch)
+    ));
+    let current = reader.inspect_receipt().unwrap();
+    assert_eq!(current.revision, 1);
+    let mut recovered =
+        OwnedV2Writer::resume(&profile, g, current.revision, &current.head_sha256, true).unwrap();
+    assert!(matches!(
+        recovered.apply(applied_steps()[0].clone()),
+        Ok(Outcome::Duplicate { .. })
+    ));
+    assert_eq!(reader.inspect().unwrap().revision(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reopen_rejects_wrong_plan_copied_inode_and_corruption_without_writes() {
+    let s = Scratch::new();
+    let g = genesis();
+    let profile = s.profile();
+    drop(OwnedV2Writer::create(&profile, g.clone(), true).unwrap());
+    let resume = OwnedProfile::open_for_resume(&s.root, "profile", true).unwrap();
+    let initial = OwnedV2Reader::open(&resume, g.clone(), true)
+        .unwrap()
+        .inspect_receipt()
+        .unwrap();
+    let mut wrong = g.plan().clone();
+    wrong.max_concurrent_tasks = 1;
+    let wrong = Genesis::new(wrong.clone(), &plan_sha256(&wrong).unwrap()).unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(&resume, wrong, initial.revision, &initial.head_sha256, true),
+        Err(AdapterError::Storage(StorageError::IdentityMismatch))
+    ));
+    let db = s.db();
+    let original = s.base.join("original.sqlite3");
+    fs::rename(&db, &original).unwrap();
+    fs::copy(&original, &db).unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(
+            &resume,
+            g.clone(),
+            initial.revision,
+            &initial.head_sha256,
+            true
+        ),
+        Err(AdapterError::Storage(StorageError::IdentityMismatch))
+    ));
+    fs::remove_file(&db).unwrap();
+    fs::rename(&original, &db).unwrap();
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute("UPDATE v2_genesis SET head_sha256=?1", [&"a".repeat(64)])
+            .unwrap();
+    }
+    let corrupted = fs::read(&db).unwrap();
+    assert!(matches!(
+        OwnedV2Writer::resume(&resume, g, initial.revision, &initial.head_sha256, true),
+        Err(AdapterError::Journal(StoreErrorV2::CorruptLog))
+    ));
+    assert_eq!(fs::read(&db).unwrap(), corrupted);
+}

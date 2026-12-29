@@ -533,3 +533,52 @@ stale/forged receipts, false authority, process-local result provenance,
 and timeout/cancellation. Actual Tauri smoke execution is separately
 verified by the native lane; no production UI mount, real tasks or user
 files are accessed by this consumer.
+
+### Synthetic V2 plan candidate ingress
+
+The new `baseline_v2_ingress` (Rust) and `baseline-v2-ingress.ts` are pure
+data transformations, separate from the signed legacy staging verifier,
+V1 admission and owned V2 writer. The versioned compact JSON
+`synthetic-v2-plan-ingress` v2 is explicitly fixture-only. The caller
+provides independent expected fixture, legacy-shaped source team/incarnation
+and source revision, fresh V2 target team/incarnation/initial revision and
+concurrency, and exact input SHA-256. The source/target must use the two
+separate synthetic namespaces; an expected pin cannot authorize arbitrary
+real IDs. The byte digest proves only equality to supplied synthetic input,
+not source authenticity, quiescence, ownership or completeness.
+
+An explicit source roster proposes lead/worker/reviewer roles; source tasks
+specify owner IDs and dependency IDs and a historical `pending` or
+`completed` label. No role, owner, runtime observation, acceptance, attempt
+or result is inferred. Additional fields (including runtime/acceptance) and
+unknown or in-flight legacy statuses fail closed. Opaque, bounded source IDs
+are retained in auditable mappings and sorted by UTF-16 code units for
+cross-language determinism; target members and tasks map into new V2 fixture
+IDs, without loosening the V2 domain identity guard. Missing/duplicate
+members/tasks/owners/dependencies and cycles are rejected by the mapping
+and unchanged V2 validation. Input ≤2 MiB, at most 256 members, 1,024 tasks,
+8,192 dependency edges; a malformed or mismatched input returns a blocked
+report with no partial candidate.
+
+A valid `synthetic-v2-plan-candidate` report has status
+`draft-for-review`, complete immutable plan and its canonical SHA-256,
+source-to-target role/owner/task/dependency mappings, differences and
+explicit blockers. A legacy completion label produces a
+`legacy_completion_not_transferred` difference; every proposed task is
+**pending** in the fresh V2 domain (revision 0, zero occupied slots). The
+source revision never becomes a native execution revision. A matching
+candidate is not ready to import or execute: both authority flags are
+always false and explicit approval and source/destination verification are
+still required. No accepted event, command envelope, result, host evidence
+or migration writer is generated.
+
+The independent exact-candidate re-verifiers recompute from the originally
+pinned input and compare canonical output bytes (≤4 MiB); edited plan,
+digest, mapping, status or authority claims fail. Shared fixture
+`synthetic-v2-plan-ingress.json` independently fixes input and candidate
+bytes including astral/BMP source IDs, the complete plan and digest. Tests
+exercise native `Team::new` with **all tasks pending**, stable plan digest
+under source array reorder, missing/duplicate/cyclic edges/roles, wrong
+generation, unexpected runtime fields, ambiguous JSON and bounds. This is
+a synthetic preparation contract only: no real legacy metadata ingestion,
+storage creation, production migration, IPC or worker launch is provided.

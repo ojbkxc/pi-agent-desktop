@@ -17,6 +17,8 @@ pub enum AdapterError {
     WriteOutcomeUnknown,
     /// Previously admitted writer capability has been invalidated.
     WriterInvalidated,
+    /// Explicit recovery checkpoint no longer matches the durable journal.
+    CheckpointMismatch,
 }
 impl From<StorageError> for AdapterError {
     fn from(error: StorageError) -> Self {
@@ -35,6 +37,7 @@ impl fmt::Display for AdapterError {
             Self::Journal(error) => write!(f, "owned journal: {error}"),
             Self::WriteOutcomeUnknown => f.write_str("write_outcome_unknown"),
             Self::WriterInvalidated => f.write_str("writer_invalidated"),
+            Self::CheckpointMismatch => f.write_str("checkpoint_mismatch"),
         }
     }
 }
@@ -95,11 +98,12 @@ mod unix {
         }
     }
 
-    /// Newly created, explicitly synthetic V2 journal admission. There is no
-    /// read-write reopen; this type cannot be constructed from a client path.
+    /// Explicitly synthetic V2 journal admission. Linux writers hold an
+    /// exclusive pinned DB lease; no construction from a client path.
     pub struct OwnedV2Writer {
-        scope: Scope,
+        // SQLite connection closes before scope releases its pinned lease.
         store: Option<TeamStoreV2>,
+        scope: Scope,
     }
     impl OwnedV2Writer {
         pub fn create(
@@ -122,6 +126,8 @@ mod unix {
             // that exact inode in a durable scope marker before SQLite opens.
             let reserved = team.reserve_v2_database()?;
             let database = team.pin_v2_database()?;
+            #[cfg(target_os = "linux")]
+            database.acquire_writer_lease()?;
             let reserved_metadata = reserved.metadata().map_err(|_| StorageError::Unavailable)?;
             if !database.matches(&reserved_metadata) {
                 return Err(StorageError::PathChanged.into());
@@ -154,6 +160,61 @@ mod unix {
                 scope,
                 store: Some(store),
             })
+        }
+
+        /// Explicit resume of a clean existing Linux-local synthetic journal.
+        /// Caller must supply a separately reviewed, exact committed checkpoint.
+        /// No recovery/retry of pending external effects or arbitrary path.
+        pub fn resume(
+            profile: &OwnedProfile,
+            genesis: Genesis,
+            expected_revision: u64,
+            expected_head_sha256: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
+            require_synthetic(&genesis, opted_in)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (profile, expected_revision, expected_head_sha256);
+                return Err(StorageError::UnsupportedPlatform.into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let team = profile.resume_v2_team(&identity(&genesis))?;
+                let database = team.pin_v2_database()?;
+                database.acquire_writer_lease()?;
+                let pin = team.open_v2_plan_pin(genesis.plan_sha256(), &database)?;
+                let scope = Scope {
+                    team,
+                    pin,
+                    database,
+                    genesis,
+                };
+                scope.team.require_clean_v2_sidecars()?;
+                let receipt = scope.read(crate::baseline_v2_store::inspect_receipt)?;
+                if receipt.revision != expected_revision
+                    || receipt.head_sha256 != expected_head_sha256
+                {
+                    return Err(AdapterError::CheckpointMismatch);
+                }
+                scope.team.require_clean_v2_sidecars()?;
+                let path = scope.checked()?;
+                let store = TeamStoreV2::open(&path, scope.genesis.clone())?;
+                if !scope.database.matches(store.original_file_metadata()) {
+                    return Err(StorageError::PathChanged.into());
+                }
+                // Recheck exact evidence after opening the actual writer.
+                let receipt = scope.read(crate::baseline_v2_store::inspect_receipt)?;
+                if receipt.revision != expected_revision
+                    || receipt.head_sha256 != expected_head_sha256
+                {
+                    return Err(AdapterError::CheckpointMismatch);
+                }
+                Ok(Self {
+                    store: Some(store),
+                    scope,
+                })
+            }
         }
 
         /// Trusted synthetic envelopes only, never worker execution. Any
@@ -371,6 +432,15 @@ mod unsupported {
     }
     impl OwnedV2Writer {
         pub fn create(_: &OwnedProfile, _: Genesis, opted_in: bool) -> Result<Self, AdapterError> {
+            denied(opted_in)
+        }
+        pub fn resume(
+            _: &OwnedProfile,
+            _: Genesis,
+            _: u64,
+            _: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
             denied(opted_in)
         }
         pub fn apply_batch(&mut self, _: Vec<Envelope>) -> Result<Vec<Outcome>, AdapterError> {

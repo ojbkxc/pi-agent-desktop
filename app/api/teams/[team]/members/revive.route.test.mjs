@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -230,24 +230,29 @@ test("active lifecycle snapshot without a matching host receipt is unknown, not 
   assert.deepEqual(f.host.calls.revive,[]);
   assert.deepEqual(f.host.calls.start,[]);
 });
-for(const boundary of [3,6]) {
-  test(`scope guard rechecks after temp write at ${boundary===3?"admission":"receipt"} rename`,async t=>{
+for(const phase of ["admission","receipt"]) {
+  test(`scope guard rechecks after temp write at ${phase} rename`,async t=>{
     const f=await fixture(t);
     const lifecycle=engine.getLifecycle(team,f.host);
     const entry=await lifecycle.get("qa");
     const replacement={version:1,members:{qa:{name:"qa",status:"running",sessionId:"replacement",generation:1,updatedAt:2}}};
-    let checks=0;
+    let observed=false;
     await assert.rejects(lifecycle.ensureLive("qa",{resetCircuit:true,scope:{
       expectedSessionId:entry.sessionId,expectedGeneration:entry.generation,expectedStatus:entry.status,
       async assertCurrent(){
-        if(++checks===boundary){ // initial, admission pre-write+rename, pre-host, commit pre-write+rename
-          await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(replacement));
-          throw Error("replacement before rename");
-        }
+        const files=(await readdir(f.dir)).filter(name=>name.startsWith("lifecycle.json.")&&name.endsWith(".tmp"));
+        if(files.length===0)return;
+        const expectedHostCalls=phase==="admission"?0:1;
+        if(f.host.calls.revive.length!==expectedHostCalls)return;
+        const temp=JSON.parse(await readFile(join(f.dir,files[0]),"utf8"));
+        assert.equal(!!temp.members.qa.scopedReviveIntent,phase==="admission");
+        observed=true;
+        await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(replacement));
+        throw Error("replacement before rename");
       },
-    }}),error=>error.code===(boundary===3?"team_scope_changed":"revive_outcome_uncertain"));
-    assert.equal(checks,boundary);
-    assert.equal(f.host.calls.revive.length,boundary===3?0:1);
+    }}),error=>error.code===(phase==="admission"?"team_scope_changed":"revive_outcome_uncertain"));
+    assert.equal(observed,true,"guard must observe an actual prepared temporary file before rename");
+    assert.equal(f.host.calls.revive.length,phase==="admission"?0:1);
     assert.deepEqual(await readLife(f.dir),replacement);
     assert.deepEqual(f.host.calls.start,[]);
   });

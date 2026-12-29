@@ -43,9 +43,31 @@ function snapshot(seq,healthy=false,failure="Fixture failure",incarnation="first
 let browser;
 try {
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
- for(const width of [1280,384,320])for(const colorScheme of ["light","dark"]){
+ const widths=[1280,384,320].filter(width=>!process.env.E2E_MEMBER_REMOVE_WIDTH||String(width)===process.env.E2E_MEMBER_REMOVE_WIDTH);
+ const schemes=["light","dark"].filter(scheme=>!process.env.E2E_MEMBER_REMOVE_THEME||scheme===process.env.E2E_MEMBER_REMOVE_THEME);
+ const repeats=Number(process.env.E2E_MEMBER_REMOVE_REPEATS||1);
+ assert.ok(widths.length&&schemes.length&&Number.isSafeInteger(repeats)&&repeats>=1&&repeats<=5,"invalid local repeat selection");
+ for(let repeat=0;repeat<repeats;repeat++)for(const width of widths)for(const colorScheme of schemes){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=384,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
+  await page.addInitScript(()=>{
+   // Deterministically reproduce a slow browser frame on inspector open.
+   // Only this isolated fixture delays rAF while the inspector is mounted.
+   const request=window.requestAnimationFrame.bind(window),cancel=window.cancelAnimationFrame.bind(window);
+   const held=new Map();let id=0;
+   window.__holdInspectorFrames=false;
+   window.__heldInspectorFrames=()=>held.size;
+   window.requestAnimationFrame=callback=>{
+    if(!window.__holdInspectorFrames||!document.querySelector('[data-testid="agent-teams-member-inspector"]'))return request(callback);
+    const key=--id;held.set(key,callback);return key;
+   };
+   window.cancelAnimationFrame=key=>{if(!held.delete(key))cancel(key);};
+   window.__releaseInspectorFrames=()=>{
+    window.__holdInspectorFrames=false;const pending=[...held.values()];held.clear();
+    for(const cb of pending)cb(performance.now());
+   };
+  });
+
   page.setDefaultTimeout(12_000);
   const writes=[],errors=[];let seq=0,incarnation="red",leadSessionId="leader-session",ack=false,healthy=false,reads=0;
   page.on("pageerror",e=>errors.push(e.message));
@@ -111,7 +133,21 @@ try {
    await page.getByRole("button",{name:"Back to live",exact:true}).click();
    incarnation="second";ack=true;
    await page.waitForFunction(()=>document.querySelector('[data-attention-kind="circuit_broken"] button[aria-disabled]')?.getAttribute("aria-disabled")==="false");
-   await open();await remove.focus();await page.keyboard.press("Enter");await confirm.focus();await page.keyboard.press("Enter");
+   // Wait for the actual new incarnation, not just a visible reused row or
+   // a stale action state. Delay the focus frame until Remove already owns
+   // focus, then verify that the frame cannot override that intentional focus.
+   await page.evaluate(()=>window.__holdInspectorFrames=true);
+   await open();
+   await page.waitForFunction(()=>document.querySelector('[data-testid="agent-teams-member-inspector"]')?.dataset.teamIncarnationId==="second",null,{polling:100});
+   assert.equal(await remove.getAttribute("aria-disabled"),"false");
+   await page.waitForFunction(()=>window.__heldInspectorFrames()>0,null,{polling:100});
+   await remove.focus();
+   assert.equal(await remove.evaluate(el=>document.activeElement===el),true);
+   await page.evaluate(()=>window.__releaseInspectorFrames());
+   assert.equal(await remove.evaluate(el=>document.activeElement===el),true,"late panel focus must not steal Remove focus");
+   await page.keyboard.press("Enter");await confirm.waitFor();
+   assert.equal(writes.length,1,"opening confirmation must not issue mutation");
+   await confirm.focus();await page.keyboard.press("Enter");
    await inspector.getByText("Removal of QA confirmed by server.",{exact:false}).waitFor();assert.equal(writes.length,2);
    assert.equal(writes[1].body.identity.incarnationId,"second");
    assert.equal(await remove.getAttribute("aria-disabled"),"true");

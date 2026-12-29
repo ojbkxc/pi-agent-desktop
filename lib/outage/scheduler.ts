@@ -54,6 +54,8 @@ export interface OutageSchedulerDeps {
   getSession(sessionId: string): OutageSessionLike | undefined;
   /** 重新打开会话（重启接续 / wrapper 已驱逐）。返回可 send 的 wrapper。 */
   openSession(record: OutageRecord): Promise<OutageSessionLike>;
+  /** Live scheduler may defer paused/ambiguous team sessions without spending attempts. */
+  allowResume?(sessionId:string):Promise<boolean>;
   /** 轻量探针（该 provider 的 1-token 请求或模型列表）。true = 已恢复。 */
   probe(record: OutageRecord): Promise<boolean>;
   /** 会话最后一条 user 消息的 entry id；读不到返回 null。 */
@@ -67,6 +69,7 @@ export type OutageTickOutcome =
   | "skipped-other-process"
   | "skipped-not-due"
   | "skipped-busy"
+  | "skipped-team-runtime"
   /**
    * scope="autofix" / "campaign" 的记录只是预算/退避账本：驱动者是各自的 sweep（它们还要跑
    * 验证命令并推进轮次），通用调度器绝不能自己去续跑那个会话，否则会双驱动。
@@ -146,6 +149,8 @@ async function handleRecord(
   }
 
   if (!isOutageDue(record, now)) return { sessionId, outcome: "skipped-not-due" };
+  const permitted=async()=>!deps.allowResume||await deps.allowResume(sessionId);
+  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
 
   // 防抢跑：用户中途发了新消息 ⇒ 记录作废。
   const lastUser = await deps.lastUserMessageId(sessionId);
@@ -167,6 +172,7 @@ async function handleRecord(
     } catch {
       available = false;
     }
+    if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
     if (!available) {
       // 探针失败也算一次尝试（避免无限探针）；真到顶就 expired。
       const advanced = advanceOutageBudget(record, now);
@@ -181,10 +187,12 @@ async function handleRecord(
 
   // 续跑：优先复用活跃 wrapper；不在内存就按记录重开（重启接续）。
   // openSession 抛错也按一次失败尝试记账（会话文件没了不是上游恢复的证据）。
+  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
   let session: OutageSessionLike;
   try {
     session = live ?? (await deps.openSession(record));
   } catch (error) {
+    if(error instanceof Error && error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
     const advanced = advanceOutageBudget(record, now);
     const detail = error instanceof Error ? error.message : String(error);
     if (advanced.expired) {
@@ -194,6 +202,7 @@ async function handleRecord(
     updateOutageRecord(sessionId, () => ({ ...advanced.record, lastAttemptAt: now, lastError: detail }), deps.agentDir);
     return { sessionId, outcome: "resume-error", detail };
   }
+  if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
   const message = chooseResumeMessage(record, {
     now,
     promptPersisted: record.resume.promptPersisted === true || Boolean(lastUser),
@@ -213,6 +222,7 @@ async function handleRecord(
       streamingBehavior: "followUp",
     });
   } catch (error) {
+    if(error instanceof Error && error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
     const advanced = advanceOutageBudget(record, now);
     const detail = error instanceof Error ? error.message : String(error);
     if (advanced.expired) {

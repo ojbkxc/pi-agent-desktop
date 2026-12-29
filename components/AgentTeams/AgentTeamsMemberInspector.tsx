@@ -205,7 +205,11 @@ export function AgentTeamsMemberInspector({
     }
   }, [removeConfirmation, confirmRemove]);
   useEffect(() => {
-    if (confirmRemove) removeCancel.current?.focus();
+    // Prefer the safe cancel action when entering confirmation, but a fast
+    // user may already have intentionally focused a different control.
+    if (confirmRemove && (document.activeElement === removeOpener.current || document.activeElement === document.body)) {
+      removeCancel.current?.focus();
+    }
   }, [confirmRemove]);
 
   // 角色本地化：无词条回退原文（与 AgentTeamsView 同款，绝不把 key 渲染到界面）。
@@ -408,6 +412,7 @@ export function AgentTeamsMemberInspector({
       className="agent-teams-inspector"
       data-testid="agent-teams-member-inspector"
       data-member-id={member.id}
+      data-team-incarnation-id={snapshot.team.incarnationId}
       data-member-state={member.status}
       aria-label={t("teams.inspector.heading")}
       style={{

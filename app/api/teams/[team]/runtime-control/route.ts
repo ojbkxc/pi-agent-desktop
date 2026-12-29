@@ -5,7 +5,6 @@ import { enqueueTeamMutation, teamDirFor, verifyTeamMemberOperationScope } from 
 import { readLifecycleSnapshot } from "@/lib/agent-teams-team-actions";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
-  newResumeRequestId,
   pauseTeamRuntime,
   readRuntimeControlView,
   readTeamStateForRuntime,
@@ -128,7 +127,7 @@ export async function POST(
       return NextResponse.json({error:"恢复需携带已审阅的运行时版本及请求 ID"},{status:400});
     }
     const view = await enqueueTeamMutation(`team:${teamDirFor(teamDirName)}`, async () => {
-      if (action==="resume" && !scopedResume) return resumeTeamRuntime(teamDirName,teamDirFor,deps,identity,newResumeRequestId());
+      if (action==="resume" && !scopedResume) throw new RuntimeControlError("恢复需要明确的团队版本和请求身份，请刷新工作台。",409);
       if (action==="pause" && !scopedPause) return pauseTeamRuntime(teamDirName,teamDirFor,deps,identity);
       let planId:string;
       try { planId=await verifyTeamMemberOperationScope(teamDirName,identity); }

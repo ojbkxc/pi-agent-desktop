@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { load } from "js-yaml";
+import { createIndependentReleaseReview } from "./independent-release-review.mjs";
+import { createIndependentInventory } from "./independent-release-inventory.mjs";
+import { confirmedWindowsRefusal, windowsRefusalTest, windowsCompilerEnvironment } from "./independent-windows-v2-refusal.mjs";
+
+const source = { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
+const inventory = createIndependentInventory({ source });
+const run = { runId: "123", attempt: "1" };
+const stdout = `running 1 test\r\ntest ${windowsRefusalTest} ... ok\r\r\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.01s\r\n`;
+
+test("source publication review never treats source hashes or structurally ready identity as authorization", () => {
+  const report = createIndependentReleaseReview({ inventory, identity: { configurationStatus: "ready" } });
+  assert.equal(report.sourceStatus, "review-inputs-recorded");
+  assert.equal(report.publicIdentityConfigurationStatus, "ready");
+  assert.equal(report.openSourcePublicationStatus, "blocked");
+  assert.equal(report.releaseStatus, "blocked");
+  assert.equal(report.licenseStatus, "unverified");
+  const windows = report.platforms.find(row => row.platform === "windows-x64");
+  assert.equal(windows.nativeV2Policy, "unsupported-platform-no-fallback");
+  assert.ok(windows.required.includes("secure-non-unix-storage-design-and-tests-before-enabling-v2"));
+  assert.ok(report.platforms.every(row => row.developmentEvidence === "exact-candidate-ci-required" && row.installerStatus === "unverified" && row.releaseStatus === "blocked"));
+  assert.ok(report.sourcePublicationGates.some(row => row.id.includes("Opensky") && row.state === "review-required"));
+  assert.ok(report.sourcePublicationGates.some(row => row.id.includes("Node-npm") && row.state === "assembled-payload-required"));
+});
+
+test("Windows receipt requires real platform and exactly one successful refusal; zero tests is not success", () => {
+  const input = { platform: "win32", exitCode: 0, stdout, inventory, run };
+  // Normalize the fixture to the actual harness line endings.
+  input.stdout = stdout.replace(/\r\r\n/g, "\r\n");
+  const receipt = confirmedWindowsRefusal(input);
+  assert.equal(receipt.nativeV2Supported, false);
+  assert.equal(receipt.desktopVerified, false);
+  assert.equal(receipt.pathFallback, false);
+  assert.equal(receipt.releaseStatus, "blocked");
+  assert.throws(() => confirmedWindowsRefusal({ ...input, platform: "linux" }));
+  assert.throws(() => confirmedWindowsRefusal({ ...input, exitCode: 1 }));
+  assert.throws(() => confirmedWindowsRefusal({ ...input, stdout: "running 0 tests\ntest result: ok. 0 passed; 0 failed" }));
+  assert.throws(() => confirmedWindowsRefusal({ ...input, stdout: input.stdout + "\nrunning 1 test\n" }));
+  assert.deepEqual(windowsCompilerEnvironment({ PATH: "compiler path", TAURI_SIGNING_PRIVATE_KEY: "private", OPENAI_API_KEY: "private", SystemRoot: "windows" }), { PATH: "compiler path", SystemRoot: "windows" });
+});
+
+test("independent Windows refusal CI tests locked store on actual Windows, publishes receipt not an app", () => {
+  const workflow = load(readFileSync(new URL("../.github/workflows/independent-domain.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs["windows-v2-refusal"];
+  assert.equal(job["runs-on"], "windows-latest");
+  assert.deepEqual(job.steps.flatMap(step => step.run ? [step.run] : []), ["cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked", "node scripts/independent-windows-v2-refusal.mjs"]);
+  const artifact = job.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(artifact.with["if-no-files-found"], "error");
+  assert.match(artifact.with.path, /independent-windows-v2-refusal\.json$/);
+});
+
+test("source review preserves platform-local evidence bytes while parsing CRLF Cargo inputs", () => {
+  const normalized = createIndependentInventory({ source, read: path => {
+    const data = readFileSync(new URL(`../${path}`, import.meta.url));
+    return /Cargo\.(toml|lock)$/.test(path) ? Buffer.from(data.toString("utf8").replace(/\r?\n/g, "\r\n")) : data;
+  } });
+  assert.equal(normalized.sourceStatus, "recorded");
+  assert.ok(normalized.declaredProjectLicenses.every(row => row.declaration === "MIT"));
+  assert.notEqual(normalized.inputs.find(row => row.path === "src-tauri/Cargo.lock").sha256, inventory.inputs.find(row => row.path === "src-tauri/Cargo.lock").sha256);
+});

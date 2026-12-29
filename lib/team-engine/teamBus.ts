@@ -25,6 +25,8 @@ import {
 } from "./constants";
 import type { MemberRunHandle, TeamHost } from "./teamHost";
 import { teamExecutionDecision } from "./teamExecutionGate";
+import { getTeamDir } from "./teamHelpers";
+import { withTeamExecutionReservation } from "./teamExecutionReservations";
 import type { MemberLifecycleEntry, MemberLifecycleStatus } from "./teamLifecycle";
 
 export type DeliveryOutcome = "injected" | "woken" | "revived" | "buffered" | "failed";
@@ -318,6 +320,13 @@ export class TeamBus {
       await guard.assertCurrent(phase);
       if (this.#disposed) throw Error("Team bus was retired");
     };
+    const teamName = this.#ctx.teamName();
+    if (!teamName) throw Error("Guarded delivery requires a team identity");
+    const reserve = <T>(effect: () => Promise<T> | T) =>
+      withTeamExecutionReservation(getTeamDir(teamName), async () => {
+        await verify("effect");
+        if (this.#ctx.teamName() !== teamName) throw Error("Team bus identity changed");
+      }, effect);
     await verify("effect");
     const messageId = createMailboxMessageId();
     const mark = { ts: Date.now(), seq: ++this.#seq };
@@ -331,9 +340,13 @@ export class TeamBus {
     // Compatible legacy callers may still inject into a waiter, only after
     // the team/name scope has been checked on this exact bus instance.
     if (!guard.strictTarget) {
-      const waiter = this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress });
-      if (waiter) {
+      const injected = await reserve(() => {
+        const waiter = this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress });
+        if (!waiter) return false;
         waiter.resolve({ id:messageId, from:options.from, body:options.body, summary:options.summary, ts:mark.ts });
+        return true;
+      });
+      if (injected) {
         record();
         return { to:options.to, messageId, outcome:"injected" };
       }
@@ -342,7 +355,7 @@ export class TeamBus {
       id: messageId, from:options.from, text:options.body, summary:options.summary,
       timestamp:new Date(mark.ts).toISOString(),read:false,
     };
-    const persisted = await writeToMailbox(options.to,message,this.#ctx.teamName(),{assertCurrent:()=>verify("effect")});
+    const persisted = await reserve(() => writeToMailbox(options.to,message,teamName,{assertCurrent:()=>verify("effect")}));
     if (!persisted) {
       // Guarded writeToMailbox throws on unknown IO; false is only definite
       // rejection from the inbox capacity gate.
@@ -352,10 +365,10 @@ export class TeamBus {
     let entry = await this.#ctx.lifecycle().get(options.to);
     let revived = false;
     if (!guard.strictTarget && entry && (entry.status === "parked" || entry.status === "aborted")) {
-      await verify("effect");
-      const result = await this.#revive(options.to);
+      // A legacy revival rejection may have started a worker; unlike the
+      // best-effort ordinary send path, keep guarded assignment uncertain.
+      entry = await reserve(() => this.#ctx.lifecycle().ensureLive(options.to));
       await verify("receipt");
-      entry = result.entry ?? undefined;
       revived = !!entry;
     }
     const confirmedSession = entry?.sessionId;
@@ -369,7 +382,7 @@ export class TeamBus {
     await verify("effect");
     // Never flush other unread messages after an asynchronous same-name team
     // replacement. Deliver only our own persisted message to the checked ID.
-    const woke = await this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages([message]),teamName:this.#ctx.teamName(),agentName:options.to});
+    const woke = await reserve(() => this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages([message]),teamName,agentName:options.to}));
     await verify("receipt");
     if (!woke) {
       record();

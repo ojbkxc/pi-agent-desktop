@@ -323,3 +323,40 @@ test("previous definite inbox rejection cannot be manually retried while paused"
   assert.equal((await readSidecar(f)).records[0].assignmentId,before.records[0].assignmentId);
   assert.equal(host.calls.wake.length,1);
 });
+
+test("guarded assignment host wake participates in bounded same-team drain; late failure stays uncertain",async t=>{
+  const {drainTeamExecutionReservations}=await jiti.import("@/lib/team-engine/teamExecutionReservations.ts");
+  const host=fakeHost(),entered=Promise.withResolvers(),release=Promise.withResolvers();
+  host.wake=async req=>{
+    host.calls.wake.push(req);
+    if(req.sessionId==="worker-scope-alpha-1"){entered.resolve();await release.promise;}
+    return true;
+  };
+  const root=await setup(t,host),f=await create(root,teams[0]),other=await create(root,teams[1]);
+  const pending=post(f);
+  try{
+    await Promise.race([entered.promise,pending.then(res=>{throw Error("early assignment response "+res.status);})]);
+    // Fixture simulates the durable close step of the runtime controller.
+    // The real HTTP assignment route and built-in bus/host boundary are used.
+    await writeRuntime(f,runtimeRecord(f,"partial",1));
+    assert.deepEqual(await drainTeamExecutionReservations(f.dir,5),{drained:false,pending:1,uncertain:0});
+    assert.deepEqual(await drainTeamExecutionReservations(other.dir,0),{drained:true,pending:0,uncertain:0});
+    const parallel=await post(other);
+    assert.equal(parallel.status,200);
+    assert.equal((await parallel.json()).delivery.outcome,"woken");
+    const drain=drainTeamExecutionReservations(f.dir,1000);
+    release.reject(Error("faux host transport result unknown"));
+    assert.deepEqual(await drain,{drained:false,pending:0,uncertain:1});
+    const response=await pending;
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,"assignment_delivery_uncertain");
+    assert.equal((await readSidecar(f)).records[0].outcome,"pending-send");
+    assert.equal((await readMailbox("alice",f.team)).length,1);
+    await writeRuntime(f,runtimeRecord(f,"running",2));
+    const replay=await post(f);
+    assert.equal(replay.status,409);
+    assert.equal((await replay.json()).code,"assignment_delivery_uncertain");
+    assert.deepEqual(host.calls.wake.map(call=>call.sessionId),["worker-scope-alpha-1","worker-scope-beta-1"]);
+    assert.deepEqual(await drainTeamExecutionReservations(f.dir,0),{drained:true,pending:0,uncertain:0});
+  }finally{release.resolve();await pending.catch(()=>{});}
+});

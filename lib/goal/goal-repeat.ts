@@ -199,9 +199,10 @@ export async function buildDefaultGoalRepeatDeps(): Promise<Omit<GoalRepeatSched
       // 这里先自己判，把「忙」如实报上去，让 tick 回滚 nextRunAt。
       const live = getRpcSession(state.sessionId);
       if (live?.isAlive() && live.isRunning()) return "busy";
-      const { defaultDeliver } = await import("../agent-teams-unattended-runtime");
-      const result = await defaultDeliver(state.sessionId, GOAL_CONTINUE_PROMPT_FOR_REPEAT);
+      const { deliverScheduledSessionPrompt } = await import("../agent-teams-unattended-runtime");
+      const result = await deliverScheduledSessionPrompt(state.sessionId, GOAL_CONTINUE_PROMPT_FOR_REPEAT);
       if (result.ok) return "delivered";
+      if (result.blocked) return "busy"; // paused/unknown team: preserve scheduled round without model call
       // defaultDeliver 的「正在运行」也走 ok:false；再判一次，避免把忙算成失败。
       const again = getRpcSession(state.sessionId);
       return again?.isAlive() && again.isRunning() ? "busy" : "failed";

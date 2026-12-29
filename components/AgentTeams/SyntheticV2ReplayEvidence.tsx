@@ -157,7 +157,7 @@ function VerifiedReceipt({ view }: { view: Ready }) {
 /** Standalone development disclosure. Only the local native-probe consumer
  * can create a trusted selection. Never invokes native IPC, starts a team,
  * reads a real session, or mounts itself in the production workbench. */
-export function SyntheticV2ReplayEvidence({ receiptResult, checking = false }: { receiptResult: unknown | null; checking?: boolean }) {
+export function SyntheticV2ReplayEvidence({ receiptResult, checking = false, embedded = false }: { receiptResult: unknown | null; checking?: boolean; embedded?: boolean }) {
   const { t } = useI18n();
   const titleId = useId();
   const view = useMemo(() => selectNativeV2ReceiptView(receiptResult), [receiptResult]);
@@ -165,7 +165,7 @@ export function SyntheticV2ReplayEvidence({ receiptResult, checking = false }: {
     <section className="synthetic-v2-evidence" aria-labelledby={titleId} data-testid="synthetic-v2-replay-evidence">
       <header className="v2-header">
         <h2 id={titleId}>{t("teams.syntheticReplay.heading")}</h2>
-        <span className="v2-pill">{t("teams.syntheticReplay.synthetic")}</span>
+        {!embedded && <span className="v2-pill">{t("teams.syntheticReplay.synthetic")}</span>}
       </header>
       <p className="v2-notice">{t("teams.syntheticReplay.notice")}</p>
       {checking ? <p className="v2-unavailable" role="status">{t("teams.syntheticReplay.loading")}</p>

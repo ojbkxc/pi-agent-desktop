@@ -17980,3 +17980,42 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .synthetic-v2-evidence .v2-grid, .synthetic-v2-evidence .v2-definition { grid-template-columns: minmax(0,1fr); }
   .synthetic-v2-evidence .v2-actions button, .synthetic-v2-evidence summary { min-height: 44px; }
 }
+
+/* Explicit developer-only fixed synthetic rehearsal. No shared production
+   team selectors are changed by this isolated surface. */
+.synthetic-v2-probe {
+  color: var(--text);
+  background: var(--bg);
+  border: var(--hairline) solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.synthetic-v2-probe > * + * { margin-top: 14px; }
+.synthetic-v2-probe h2, .synthetic-v2-probe p { margin-block: 0; }
+.synthetic-v2-probe > .v2-probe-note, .synthetic-v2-probe > .v2-probe-status { margin-top: 12px; line-height: 1.55; font-size: var(--fs-small); }
+.synthetic-v2-probe > .v2-probe-note { color: var(--text-muted); }
+.synthetic-v2-probe > .v2-probe-status[role="alert"] { color: var(--warning); }
+.synthetic-v2-probe .v2-probe-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.synthetic-v2-probe .v2-probe-header h2 { font-size: 18px; line-height: 1.35; }
+.synthetic-v2-probe .v2-probe-badge { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 999px; border: var(--hairline) solid var(--border); font-size: var(--fs-caption); color: var(--text-muted); }
+.synthetic-v2-probe .v2-probe-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.synthetic-v2-probe .v2-probe-actions > button { max-width: 100%; white-space: normal; min-height: 36px; }
+.synthetic-v2-probe .v2-probe-actions > button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.synthetic-v2-probe .v2-probe-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+@media (max-width: 640px) {
+  .synthetic-v2-probe { padding: 12px; }
+  .synthetic-v2-probe .v2-probe-actions > button { min-height: 44px; }
+}
+
+/* An embedded evidence disclosure shares the developer panel's existing
+   surface and marker, keeping the task cards readable on a narrow phone. */
+.synthetic-v2-probe > .synthetic-v2-evidence {
+  border: 0;
+  border-top: var(--hairline) solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  padding: 14px 0 0;
+}

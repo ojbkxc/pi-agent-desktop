@@ -413,3 +413,50 @@ proof, mismatched fixed input hashes, or any claim of a packaged/signed payload.
 Successful source receipts still mean development evidence only; the final brand,
 release identity, independent signing/feed and actual multi-platform installers
 remain blocked and unverified. The compatible release workflow remains separate.
+
+#### Source publication review and platform-specific negative acceptance
+
+`node scripts/independent-release-review.mjs` is a source-only, machine-readable
+preflight. It records the exact committed notice/source hashes and the publication
+review gates; it remains explicitly `openSourcePublicationStatus: blocked`,
+`licenseStatus: unverified`, and `releaseStatus: blocked` even if owner-supplied
+public identity configuration is structurally valid. It does not resolve licenses
+or determine ownership, modify brand/source credits, access keys, open a new
+repository or authorize publication. The required source review includes retaining
+original upstream copyright/history, confirming adapted and vendored provenance
+(including Opensky, Kero, Markdown/font/icon sources, the owned team engine and
+optional skill assets), reviewing third-party direct/transitive license obligations,
+and checking actual platform-distributed npm/Node/SDK/WASM/native payload terms.
+An explicit authorized source-publication/credential review remains required before
+making any repository public; no unrelated personal history or data is accessed by
+this preflight. Brand/name/repository/independent signing decisions remain pending
+owner approval. Source notice hashes are evidence, not legal approval.
+
+Platform gates are separate from the verified Linux x64 candidate receipts:
+
+- Linux x64: current smoke-only native V2 may be tested by exact-candidate CI;
+  final assembled runtime, licensing, install/coexistence and signed update remain
+  unverified. Linux ARM64 requires a real ARM64 native runtime acceptance, not an
+  x64 result or cross-compile substituted for launch.
+- macOS ARM64 and x64: the source has a Unix V2 branch, **not** verified native
+  macOS operation. Require matching physical/platform runner architectures,
+  actual WebView/runtime probes, helper and bundle/notice identity, signed and
+  notarized install/coexistence and independent updater tests.
+- Windows x64: native V2 is **unsupported**, with no path-based fallback. The new
+  independent `windows-v2-refusal` Rust CI job runs on an actual Windows runner,
+  fetches locked store dependencies and invokes the exact non-Unix unit test
+  `native_probe::v2_probe_tests::unsupported_platform_has_no_v2_store_fallback`.
+  A zero-test Cargo invocation or failure cannot produce a positive receipt; the
+  script requires exactly one actual successful test and a clean exact source
+  anchor. It uploads JSON only with `nativeV2Supported: false`,
+  `desktopVerified: false`, `pathFallback: false`. A passing Windows Rust negative
+  test does not prove a Tauri desktop launch, Windows installer, or support for
+  the independent V2 capability. A future Windows desktop must deny unsupported
+  V2 without degraded safety; real secure non-Unix storage and platform tests
+  are prerequisites if support is later authorized. Legacy/compatible Windows
+  functionality and release remain separate, untouched by this gate.
+
+Exact-candidate development receipts do not authorize distribution on any platform;
+no compatible platform build, runner or signing evidence is used to mark review
+complete. The source-review report's success means only its committed review inputs
+were present. It does not certify an open-source or installer release.

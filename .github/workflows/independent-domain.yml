@@ -69,3 +69,28 @@ jobs:
           fi
           jq -e '.schemaVersion == 1 and .ok == false and (.error.code | type == "string")' "$tmp/rejected.json"
           cat "$tmp/fixture.json"
+
+  windows-v2-refusal:
+    # A real non-Unix negative Rust test only, not a Windows desktop/V2 launch.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
+      - name: Execute exact non-Unix V2 refusal without path fallback
+        run: node scripts/independent-windows-v2-refusal.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-v2-refusal
+          path: ${{ runner.temp }}/independent-windows-v2-refusal.json
+          if-no-files-found: error
+          retention-days: 14

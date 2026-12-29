@@ -462,11 +462,18 @@ export function AgentTeamsView({
     }
     // 面板在本轮渲染里刚挂载，等一帧再聚焦。
     if (typeof window === "undefined") return;
+    const activeBeforeFrame = doc?.activeElement;
     const frame = window.requestAnimationFrame(() => {
       const target = topPanelKey === "ticket"
         ? rootRef.current?.querySelector<HTMLElement>(".agent-teams-task-detail")
         : rightDockRef.current;
-      target?.focus({ preventScroll: true });
+      const active = doc?.activeElement;
+      // A fast keyboard/touch action may already have focused a control in
+      // the new panel while this deferred frame was waiting. Do not steal it
+      // (or another intentional focus change outside the panel).
+      if (!target || (active && target.contains(active))) return;
+      if (active && active !== doc?.body && active !== activeBeforeFrame && active !== panelFocusRef.current.origin) return;
+      target.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(frame);
   }, [topPanelKey]);
