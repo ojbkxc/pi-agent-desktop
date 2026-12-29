@@ -73,3 +73,49 @@ test("a draft plan contributes nobody (not dispatched yet)", async () => {
   const body = await response.json();
   assert.equal(body.quota.rosterWorkers, 2, "alice + bob only; the draft plan's zoe does not occupy quota");
 });
+
+test("an incomplete ticket snapshot never advertises idle capacity; a repaired snapshot is usable", async () => {
+  const team = "workload-evidence";
+  const dir = seedTeam(team);
+  const tickets = join(dir, "tickets");
+  const get = () => GET(new Request("http://localhost/"), { params: Promise.resolve({ team }) });
+  const checkBlocked = async () => {
+    const response = await get();
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    const body = await response.json();
+    assert.equal(body.code, "workload_snapshot_unavailable");
+    assert.equal(body.members, undefined);
+    assert.equal(body.suggestions, undefined);
+  };
+  // ENOTDIR is not evidence of zero tickets.
+  writeFileSync(tickets, "invalid directory");
+  await checkBlocked();
+  rmSync(tickets);
+  mkdirSync(tickets);
+  const open = { teamName: "demo", id: "backlog", status: "open", assignments: [] };
+  writeFileSync(join(tickets, "backlog.json"), JSON.stringify(open));
+  const path = join(tickets, "busy.json");
+  const assignment = { id: "a1", assignee: "alice", status: "running", updatedAt: 1 };
+  const busy = { ...open, id: "busy", assignments: [assignment] };
+  for (const invalid of [
+    "{",
+    JSON.stringify({ ...busy, id: "backlog" }),
+    JSON.stringify({ ...busy, teamName: "other" }),
+    JSON.stringify({ ...busy, status: "unknown" }),
+    JSON.stringify({ ...busy, assignments: undefined }),
+    JSON.stringify({ ...busy, assignments: [null] }),
+    JSON.stringify({ ...busy, assignments: [{ ...assignment, status: "future" }] }),
+    JSON.stringify({ ...busy, assignments: [assignment, assignment] }),
+  ]) {
+    writeFileSync(path, invalid);
+    await checkBlocked();
+  }
+  writeFileSync(path, JSON.stringify(busy));
+  writeFileSync(join(tickets, "busy.dispatch.json"), "{"); // dispatch receipts are not assignment evidence
+  const response = await get();
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.members.find((m) => m.name === "alice").state, "running");
+  assert.equal(body.suggestions.find((s) => s.kind === "assign").toMember, "bob");
+});

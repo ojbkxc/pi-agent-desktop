@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
-import { resolveTeamHost } from "pi-team";
 import {
   dispatchAssignment,
   dispatchViaBus,
@@ -110,30 +109,16 @@ export async function POST(
     memberNames: config.members.map((member) => member.name),
     roster: async () => {
       // 团队消失/损坏 => 返回 null（核心侧如实失败，**不回退旧快照后照常派发**——
-      // lead 复核：过期名册派发会把活派给已删成员造成孤儿）。带 members（含 sessionId）
-      // 供投递段取新鲜会话 id——入队前 config 可能过期（lead 退回②）。
+      // lead 复核：过期名册派发会把活派给已删成员造成孤儿）。
       const fresh = await readTeamConfigSnapshot(teamDirName);
       return fresh
-        ? { names: fresh.members.map((member) => member.name), members: fresh.members.map((member) => ({ name: member.name, ...(member.sessionId ? { sessionId: member.sessionId } : {}) })) }
+        ? { names: fresh.members.map((member) => member.name) }
         : null;
     },
     now: () => Date.now(),
     uuid: () => randomUUID(),
     send: (to: string, bodyText: string, summary: string) =>
       dispatchViaBus(teamDirName, rawTeamName, to, bodyText, summary),
-    wake: async (sessionId: string, text: string) => {
-      try {
-        const host = resolveTeamHost();
-        await host.wake({ sessionId, text });
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    memberSessionId: (memberName: string) => {
-      const member = config.members.find((item) => item.name === memberName);
-      return member?.sessionId;
-    },
   };
 
   try {

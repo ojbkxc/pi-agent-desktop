@@ -220,13 +220,18 @@ export const teamRuntimeControl: TeamRuntimeControlState = {
           return getEntry(key).view;
         }
         if (!response.ok) {
-          if (response.status === 404) update(key, (entry) => ({ ...entry, view: null }));
-          throw new Error(`读取运行时状态失败（HTTP ${response.status}）`);
+          const data = await response.json().catch(() => null);
+          throw new Error(typeof data?.error === "string" ? data.error : `读取运行时状态失败（HTTP ${response.status}）`);
         }
         const view = (await response.json()) as RuntimeControlView;
+        if (storeEpoch !== storeGeneration() || generation !== (generations().get(key) ?? 0)) {
+          return getEntry(key).view;
+        }
         return accept(scope, view);
       } catch (error) {
         if (storeEpoch !== storeGeneration() || generation !== (generations().get(key) ?? 0)) return null;
+        // A failed read cannot authorize actions from a stale (possibly paused) view.
+        update(key, (entry) => ({ ...entry, view: null }));
         fail(key, error);
         return null;
       } finally {

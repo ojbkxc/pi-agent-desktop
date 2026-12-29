@@ -24,12 +24,24 @@ export async function defaultDeliver(sessionId, message) {
 const stubDir = await mkdtemp(join(tmpdir(), "pi-plan-deliver-"));
 const stubPath = join(stubDir, "deliver-stub.ts");
 await writeFile(stubPath, DELIVER_STUB);
+const leadLookupStub = join(stubDir, "lead-lookup-stub.ts");
+const realStore = JSON.stringify(join(process.cwd(), "lib/agent-teams-swimlane-store.ts"));
+await writeFile(leadLookupStub, `
+  import { resolveTeamLeadSession as resolveLead } from ${realStore};
+  export * from ${realStore};
+  export async function resolveTeamLeadSession(team) {
+    const id = await resolveLead(team);
+    await globalThis.__duringLeadLookup?.();
+    return id;
+  }
+`);
 after(() => rm(stubDir, { recursive: true, force: true }));
 
 // 具体 specifier 放在 "@" 之前，避免前缀别名抢先命中。
 const jiti = createJiti(import.meta.url, {
   alias: {
     "@/lib/agent-teams-unattended-runtime": stubPath,
+    "@/lib/agent-teams-swimlane-store": leadLookupStub,
     "@": process.cwd(),
   },
   interopDefault: true,
@@ -61,6 +73,7 @@ async function setup(t, { plan = BASE_PLAN } = {}) {
   process.env.PI_TEAM_DIR = root;
   globalThis.__deliverCalls = [];
   delete globalThis.__deliverResult;
+  t.after(() => { delete globalThis.__duringLeadLookup; });
   t.after(async () => {
     if (previousDir === undefined) delete process.env.PI_TEAM_DIR;
     else process.env.PI_TEAM_DIR = previousDir;
@@ -228,11 +241,40 @@ test("plan.sessionId 是占位 'unknown-session' → 投给反推出的真实 le
   assert.equal(globalThis.__deliverCalls[0].sessionId, "real-lead", "不能投给占位值");
 });
 
-test("反推不出真实 lead → 回落 plan.sessionId（不静默丢批准）", async (t) => {
+test("反推不出真实 lead → 明确阻塞，不给占位会话投递", async (t) => {
   const { dir } = await setup(t, { plan: UNKNOWN_PLAN });
   await writeTeamWithPlaceholderLead(dir, { withMemberSession: false });
   globalThis.__deliverResult = { ok: true };
   const res = await approve(UNKNOWN_IDENTITY);
-  assert.equal(res.status, 200);
-  assert.equal(globalThis.__deliverCalls[0].sessionId, "unknown-session");
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).reason, /无法确认/);
+  assert.equal(globalThis.__deliverCalls.length, 0);
+});
+
+test("different concrete lead cannot receive another session's approval", async (t) => {
+  const { dir } = await setup(t);
+  await writeFile(join(dir, "config.json"), JSON.stringify({ name: "demo", leadSessionId: "different-lead", members: [] }));
+  const response = await approve(IDENTITY);
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).reason, /不一致/);
+  assert.equal(globalThis.__deliverCalls.length, 0);
+});
+
+test("invalid or empty roster cannot be approved even through a direct POST", async (t) => {
+  const { dir } = await setup(t);
+  for (const patch of [{ members: [], tasks: [] }, { tasks: [{ ...BASE_PLAN.tasks[0], ownerId: "missing" }] }]) {
+    await writeFile(join(dir, "plan.json"), JSON.stringify({ ...BASE_PLAN, ...patch }));
+    assert.equal((await approve(IDENTITY)).status, 409);
+  }
+  assert.equal((await approve(null)).status, 400);
+  assert.equal(globalThis.__deliverCalls.length, 0);
+});
+
+test("if the plan changes during lead lookup the stale prompt never leaves", async (t) => {
+  const { dir } = await setup(t);
+  globalThis.__duringLeadLookup = () => writeFile(join(dir, "plan.json"), JSON.stringify({ ...BASE_PLAN, revision: 4 }));
+  const response = await approve(IDENTITY);
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).reason, /plan changed/);
+  assert.equal(globalThis.__deliverCalls.length, 0);
 });

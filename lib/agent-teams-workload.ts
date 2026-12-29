@@ -74,8 +74,7 @@ function isUnended(status: string): boolean {
  * 推荐为接收者：建议的接收者从 `idleNames` 取，见下）。
  *
  * `idleNames`：可作接收者的名册名（route 传入时排除 lead），确定性顺序。
- * `globalCandidatesExhausted` 由 quota 侧判断：rosterWorkers ≥ perTeamLimit 时，
- * 即使有 idle 也无法再接（配额满），建议转为 add-member。
+ * 配额约束新增成员，不妨碍向既有空闲成员派活。配额以 config ∪ 已派发 plan 为准。
  */
 export function deriveTeamWorkload(input: {
   memberNames: readonly string[];
@@ -178,7 +177,7 @@ export function deriveTeamWorkload(input: {
   // 复核补：globalWorkers ≥ globalLimit 同样不发）。
   if (
     unmetBacklog > 0
-    && memberNames.length < input.quota.perTeamLimit
+    && input.quota.rosterWorkers < input.quota.perTeamLimit
     && input.quota.globalWorkers < input.quota.globalLimit
   ) {
     const toMember = takeIdle();
@@ -188,7 +187,7 @@ export function deriveTeamWorkload(input: {
       ...(toMember ? { toMember } : {}),
       reason:
         `还有 ${unmetBacklog} 张工单缺人且团队无空闲成员` +
-        `（每团队配额还剩 ${input.quota.perTeamLimit - memberNames.length} 名，全局已用 ${input.quota.globalWorkers}/${input.quota.globalLimit}）。`,
+        `（每团队配额还剩 ${input.quota.perTeamLimit - input.quota.rosterWorkers} 名，全局已用 ${input.quota.globalWorkers}/${input.quota.globalLimit}）。`,
     });
   }
 

@@ -100,3 +100,19 @@ test("member 路由：必填缺失 ⇒ 400（不触发生命周期）", async (t
   assert.equal(response.status, 400);
   assert.match(await response.json().then((d) => d.error), /必填/);
 });
+
+test("损坏的运行时记录经 GET/POST 返回结构化冲突，不覆盖记录", async (t) => {
+  const { dir } = await setup(t);
+  await writeFile(join(dir, "runtime-control.json"), "{");
+  const url = "http://x/api/teams/demo/runtime-control";
+  const get = await controlRoute.GET(new Request(url), params("demo"));
+  assert.equal(get.status, 409);
+  assert.match((await get.json()).error, /runtime-control.json/);
+  assert.equal(get.headers.get("Cache-Control"), "no-store");
+  const post = await controlRoute.POST(new Request(url, {
+    method: "POST", headers: { "content-type": "application/json", Host: "localhost" },
+    body: JSON.stringify({ action: "pause", leadSessionId: "sess-lead", incarnationId: "inc-1" }),
+  }), params("demo"));
+  assert.equal(post.status, 409);
+  assert.match((await post.json()).error, /runtime-control.json/);
+});

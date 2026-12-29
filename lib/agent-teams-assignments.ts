@@ -17,10 +17,8 @@
  *
  * 幂等边界（如实，不宣称 exactly-once）：两段临界区——段一（归属变更 + sidecar 记
  * outcome="pending-send"）出锁；段二（短票锁）只回写对应 clientRequestId 的 outcome，
- * 不触碰 assignment 业务字段。崩溃于「已 send 未回写」⇒ sidecar 停在 pending-send ⇒
- * 同 clientRequestId 重试会重新 send 一次（可能重复一条邮箱消息）——warnings 明示。
- * 重发只在既有 assignment 仍为 pending 时放行；running（已领取执行）/ended/cancelled
- * 一律 409——投递失败不代表成员没收到，盲目重发会重复投递。
+ * 不触碰 assignment 业务字段。pending-send 可能是在途，也可能是崩溃后回执缺失：
+ * 两者都须人工核对，不能凭 pending 归属重投。只有总线明确拒投且仍 pending 才能手动重试。
  */
 
 import { randomUUID } from "node:crypto";
@@ -113,21 +111,52 @@ function ticketPaths(teamDir: string, ticketId: string): { ticket: string; lock:
 }
 
 async function readTicketFile(path: string): Promise<Record<string, unknown> | null> {
-  try {
-    return JSON.parse(await readFile(path, "utf8")) as Record<string, unknown>;
-  } catch {
-    return null;
+  let text: string;
+  try { text = await readFile(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
   }
+  try {
+    const ticket = JSON.parse(text);
+    if (ticket && typeof ticket === "object" && !Array.isArray(ticket)) return ticket;
+  } catch { /* malformed files are not missing tickets */ }
+  throw new AssignmentConflictError("工单记录损坏，未派发。");
 }
 
-async function readSidecar(path: string): Promise<DispatchSidecar> {
+const busOutcomes = new Set(["injected", "woken", "revived", "buffered", "failed"]);
+
+async function readSidecar(path: string, ticketId: string): Promise<DispatchSidecar> {
+  let text: string;
   try {
-    const parsed = JSON.parse(await readFile(path, "utf8")) as DispatchSidecar;
-    return Array.isArray(parsed.records) ? { records: parsed.records } : { records: [] };
-  } catch {
-    return { records: [] };
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { records: [] };
+    throw error;
   }
+  const invalid = () => new AssignmentConflictError("工单的调度记录损坏或不一致。请核对记录后再派发。");
+  let data: DispatchSidecar;
+  try { data = JSON.parse(text); } catch { throw invalid(); }
+  if (!Array.isArray(data?.records)) throw invalid();
+  const ids = new Set<string>();
+  for (const r of data.records) {
+    if (!r || typeof r !== "object" || typeof r.clientRequestId !== "string" || !r.clientRequestId ||
+        ids.has(r.clientRequestId) || r.ticketId !== ticketId ||
+        typeof r.assignmentId !== "string" || !r.assignmentId ||
+        typeof r.toMember !== "string" || !r.toMember || typeof r.note !== "string" ||
+        !(r.action === "assign" && r.replacedAssignmentId === "" && r.expectedUpdatedAt === null ||
+          r.action === "reassign" && typeof r.replacedAssignmentId === "string" && r.replacedAssignmentId &&
+            Number.isFinite(r.expectedUpdatedAt)) ||
+        !(r.outcome === "pending-send" || busOutcomes.has(r.outcome)) ||
+        (r.error !== undefined && typeof r.error !== "string")) throw invalid();
+    ids.add(r.clientRequestId);
+  }
+  return data;
 }
+
+const uncertain = () => new AssignmentConflictError(
+  "工单归属已登记，投递在途或结果未知；请核对接手成员的收件箱与工单状态，不会自动重发。",
+);
 
 async function writeSidecar(path: string, sidecar: DispatchSidecar): Promise<void> {
   const temp = `${path}.${randomUUID()}.tmp`;
@@ -176,7 +205,7 @@ export interface DispatchAssignmentDeps {
    * 票锁内重读名册（route 注入 readTeamConfigSnapshot）。返回 null = 团队消失/损坏
    * => 派发中止（**不回退快照**）；未注入（纯单测）才回退 memberNames。
    */
-  roster?(deps: { teamDir: string; rawTeamName: string }): Promise<{ names: readonly string[]; members?: Array<{ name: string; sessionId?: string }> } | null>;
+  roster?(deps: { teamDir: string; rawTeamName: string }): Promise<{ names: readonly string[] } | null>;
   now(): number;
   uuid(): string;
   /**
@@ -184,10 +213,6 @@ export interface DispatchAssignmentDeps {
    * 返回 receipt.outcome（injected/woken/revived/buffered/failed）。
    */
   send(to: string, body: string, summary: string): Promise<{ outcome: string; error?: string }>;
-  /** wake 兜底（revived/buffered 时 best-effort；A9 残余窗口如实）。 */
-  wake(sessionId: string, text: string): Promise<boolean>;
-  /** 新 assignment 的接手人的会话（投递兜底用；取不到返回 undefined）。 */
-  memberSessionId?(memberName: string): string | undefined;
 }
 
 export interface DispatchAssignmentInput {
@@ -221,18 +246,18 @@ interface TicketAssignmentView {
 
 function assignmentViews(ticket: Record<string, unknown>): TicketAssignmentView[] {
   const assignments = ticket.assignments;
-  if (!Array.isArray(assignments)) return [];
-  return assignments.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
+  const invalid = () => new AssignmentConflictError("工单归属记录损坏或不一致，未派发。");
+  if (!Array.isArray(assignments)) throw invalid();
+  const ids = new Set<string>();
+  return assignments.map((item) => {
+    if (!item || typeof item !== "object") throw invalid();
     const raw = item as Record<string, unknown>;
-    if (typeof raw.id !== "string" || typeof raw.assignee !== "string" || typeof raw.status !== "string") return [];
-    return [{
-      id: raw.id,
-      assignee: raw.assignee,
-      status: raw.status,
-      updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : 0,
-      raw,
-    }];
+    if (typeof raw.id !== "string" || !raw.id || ids.has(raw.id) ||
+        typeof raw.assignee !== "string" || !raw.assignee ||
+        (raw.status !== "pending" && raw.status !== "running" && raw.status !== "ended") ||
+        typeof raw.updatedAt !== "number" || !Number.isFinite(raw.updatedAt)) throw invalid();
+    ids.add(raw.id);
+    return { id: raw.id, assignee: raw.assignee, status: raw.status, updatedAt: raw.updatedAt, raw };
   });
 }
 
@@ -264,6 +289,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     const paths = ticketPaths(deps.teamDir, input.ticketId);
     const ticket = await readTicketFile(paths.ticket);
     if (!ticket) throw new AssignmentNotFoundError(`工单 ${input.ticketId} 不存在`);
+    if (ticket.id !== input.ticketId) throw new AssignmentConflictError("工单标识与文件不一致，未派发。");
     if (ticket.teamName !== deps.rawTeamName) {
       throw new AssignmentConflictError(`工单 ${input.ticketId} 不属于团队「${deps.rawTeamName}」`);
     }
@@ -275,14 +301,12 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     // null（团队消失/损坏）=> 中止派发**——回退过期快照会把活派给已删成员造成孤儿；
     // 仅「未注入 roster（纯单测）」才回退 memberNames 快照。
     let currentNames: readonly string[];
-    let rosterMembers: Array<{ name: string; sessionId?: string }> | null = null;
     if (deps.roster) {
       const fresh = await deps.roster({ teamDir: deps.teamDir, rawTeamName: deps.rawTeamName });
       if (!fresh) {
         throw new AssignmentNotFoundError(`团队「${deps.rawTeamName}」的名册已不可读（可能已被移除），中止派发`);
       }
       currentNames = fresh.names;
-      rosterMembers = fresh.members ?? null;
     } else {
       currentNames = deps.memberNames;
     }
@@ -290,7 +314,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       throw new AssignmentNotFoundError(`接手成员「${toMember}」不在团队名册中`);
     }
 
-    const sidecar = await readSidecar(paths.sidecar);
+    const sidecar = await readSidecar(paths.sidecar, input.ticketId);
     const mine = sidecar.records.find((record) => record.clientRequestId === clientRequestId);
     if (mine) {
       // 同 clientRequestId 重试：指纹精确全等（含规范化 note 与 expectedUpdatedAt）。
@@ -306,21 +330,21 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
           `clientRequestId "${clientRequestId}" 已用于同票的另一次调度（参数不同）。请换一个新的 clientRequestId。`,
         );
       }
-      if (mine.outcome !== "failed" && mine.outcome !== "pending-send") {
+      const existing = assignmentViews(ticket).find((view) => view.id === mine.assignmentId);
+      if (!existing || existing.assignee !== mine.toMember) {
+        throw new AssignmentConflictError("调度记录与工单归属不一致，请人工核对。");
+      }
+      if (mine.outcome === "pending-send") throw uncertain();
+      if (mine.outcome !== "failed") {
         // 已确认交付：不重新 send（防邮箱重复文本），返回既有 assignment。
-        const existing = assignmentViews(ticket).find((view) => view.id === mine.assignmentId);
-        if (!existing) throw new AssignmentNotFoundError("调度记录存在，但对应的 assignment 已不在票上");
         return {
           kind: "skip" as const,
           subject: ticketSubject(ticket),
           assignment: { id: existing.id, assignee: existing.assignee, status: existing.status, updatedAt: existing.updatedAt },
           outcome: mine.outcome,
-          rosterMembers,
         };
       }
-      // pending-send（崩溃残留）或 failed：保留既有 assignment，重发投递（不新建）。
-      const existing = assignmentViews(ticket).find((view) => view.id === mine.assignmentId);
-      if (!existing) throw new AssignmentNotFoundError("调度记录存在，但对应的 assignment 已不在票上");
+      // 仅总线明确拒投时允许手工重试。
       // 重发前校验状态（对齐改派段的口径）：投递失败不代表成员没收到——崩溃窗口里
       // 邮箱可能已落盘并被领取执行。status 已不是 pending 时重发会造成重复投递：
       // running = 已领取在执行，ended/cancelled = 已完成，均拒绝。
@@ -332,12 +356,15 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       if (existing.status !== "pending") {
         throw new AssignmentConflictError(`该派活已结束（${existing.status}），无需重发`);
       }
+      // 在释放票锁之前为本次重试占位；其他进程不能同时消费同一失败回执。
+      mine.outcome = "pending-send";
+      delete mine.error;
+      await writeSidecar(paths.sidecar, sidecar);
       return {
         kind: "resend" as const,
         subject: ticketSubject(ticket),
         assignment: { id: existing.id, assignee: existing.assignee, status: existing.status, updatedAt: existing.updatedAt },
         record: mine,
-        rosterMembers,
       };
     }
 
@@ -345,6 +372,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       const views = assignmentViews(ticket);
       const target = views.find((view) => view.id === input.assignmentId);
       if (!target) throw new AssignmentNotFoundError(`assignment ${input.assignmentId} 不在工单 ${input.ticketId} 上`);
+      if (sidecar.records.some((r) => r.assignmentId === target.id && r.outcome === "pending-send")) throw uncertain();
       if (target.status === "running") {
         throw new AssignmentConflictError(
           `旧派活正在执行（running），改派会造成双主。请先等它完成或停止成员「${target.assignee}」的当前执行，再改派。`,
@@ -397,7 +425,6 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         kind: "dispatch" as const,
         subject: ticketSubject(ticket),
         assignment: { id: assignmentId, assignee: toMember, status: "pending", updatedAt: now },
-        rosterMembers,
       };
     }
 
@@ -433,7 +460,6 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       kind: "dispatch" as const,
       subject: ticketSubject(ticket),
       assignment: { id: assignmentId, assignee: toMember, status: "pending", updatedAt: now },
-      rosterMembers,
     };
   });
 
@@ -455,51 +481,32 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   let delivery: { outcome: string; error?: string };
   try {
     delivery = await deps.send(toMember, body, subject);
-  } catch (error) {
-    // send 抛错（deps 不应抛，但防御）：sidecar 留在 pending-send（既定崩溃边界），
-    // route 以 500 上报、客户端同 clientRequestId 重试恢复（pending-send ⇒ 重发）。
-    // **不宣称 exactly-once**：此时消息可能已落邮箱。
-    delivery = { outcome: "pending-send", error: error instanceof Error ? error.message : String(error) };
+  } catch {
+    // A thrown send may have persisted the message. Keep the durable pending marker.
+    throw uncertain();
   }
-  let outcome = delivery.outcome;
+  if (!delivery || !busOutcomes.has(delivery.outcome)) throw uncertain();
+  const outcome = delivery.outcome;
 
-  // revived/buffered ⇒ wake 兜底（best-effort；A9 残余窗口如实——wake 失败被总线吞掉）。
-  // sessionId 优先取票锁内新读的 roster（lead 退回③：入队前 config 可能过期——
-  // 排队期间成员复活换了会话，旧 sessionId 唤不醒）。
-  // fresh.members 存在但未命中 toMember ⇒ 不回退旧 sessionId（成员已不在名册 =
-  // 派发应已失败；此处是防御——回退旧会话会唤醒已删成员的残骸会话）。
-  const freshMember = staged.rosterMembers?.find((member) => member.name === toMember);
-  const wakeSessionId = staged.rosterMembers
-    ? freshMember?.sessionId
-    : deps.memberSessionId?.(toMember);
-  if ((outcome === "revived" || outcome === "buffered") && wakeSessionId) {
-    const sessionId = wakeSessionId;
-    if (sessionId) {
-      const woke = await deps.wake(sessionId, body).catch(() => false);
-      if (!woke) warnings.push("邮箱投递已落盘，但即时唤醒未成功；成员空闲后仍会从邮箱取到该工单（上游 A9 残余窗口）。");
-    }
+  // Only the bus may inject a mailbox message and claim its read marker. A revived
+  // or buffered receipt already means the message has been persisted; direct host
+  // wake(body) here would leave that same message unread and deliver it twice.
+  // Revived means ensureLive ran, not that the new session consumed this message.
+  if (outcome === "buffered") {
+    warnings.push("邮件已落盘，等待成员恢复后读取；未确认即时执行。");
   }
 
   // 段二：短票锁回写 outcome（只改 sidecar 对应记录，不触碰 assignment 业务字段）。
-  // send 抛错（outcome=pending-send）时同样回写——记录如实停在 pending-send。
   await withTicketLock(deps.teamDir, input.ticketId, async () => {
     const paths = ticketPaths(deps.teamDir, input.ticketId);
-    const sidecar = await readSidecar(paths.sidecar);
+    const sidecar = await readSidecar(paths.sidecar, input.ticketId);
     const record = sidecar.records.find((item) => item.clientRequestId === clientRequestId);
-    if (record) {
-      record.outcome = outcome;
-      if (delivery.error) record.error = delivery.error;
-      await writeSidecar(paths.sidecar, sidecar);
-    }
+    if (!record || record.outcome !== "pending-send" || record.assignmentId !== staged.assignment.id ||
+        record.toMember !== toMember) throw uncertain();
+    record.outcome = outcome;
+    if (delivery.error) record.error = delivery.error;
+    await writeSidecar(paths.sidecar, sidecar);
   });
-
-  if (outcome === "pending-send") {
-    // 投递结果未知：如实在响应里降级为 failed + 指引重试（同 clientRequestId 恢复）。
-    outcome = "failed";
-    warnings.push(
-      `投递结果未知${delivery.error ? `（${delivery.error}）` : ""}：归属已落盘，请用同一 clientRequestId 重试以确认或重发投递。`,
-    );
-  }
 
   return {
     ok: true,
@@ -548,5 +555,6 @@ export async function dispatchViaBus(
     members: () => Promise.resolve(memberNames),
   });
   const receipt = await bus.send({ from: "human", to, body, summary });
+  if (receipt.to !== to || !receipt.messageId || receipt.targets !== undefined) throw uncertain();
   return { outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) };
 }

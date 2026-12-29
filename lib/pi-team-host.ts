@@ -80,6 +80,10 @@ export interface SubagentTeamHostOptions {
 export function createSubagentTeamHost(controller: SubagentController, options: SubagentTeamHostOptions): TeamHost {
   const listeners = new Set<(handle: MemberRunHandle) => void>();
 
+  // Pi reuses a session ID across revivals. A late receipt belongs only to the
+  // execution that registered it, never to the replacement turn.
+  const currentExecutions = new Map<string, symbol>();
+
   const emitFinish = (run: SubagentRunInfo): void => {
     const handle = toHandle(run);
     for (const listener of listeners) {
@@ -93,8 +97,18 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
 
   /** 订阅一次运行的完成；返回本次运行的首个句柄。 */
   const attach = (exec: SubagentExecution): MemberRunHandle => {
-    exec.completion.then(emitFinish, (error: unknown) => {
-      emitFinish({
+    const { sessionId } = exec.run;
+    const token = Symbol();
+    currentExecutions.set(sessionId, token);
+    const finish = (run: SubagentRunInfo): void => {
+      if (currentExecutions.get(sessionId) !== token) return;
+      currentExecutions.delete(sessionId);
+      // Never attribute a different session's result to this worker.
+      if (run.sessionId !== sessionId) return;
+      emitFinish(run);
+    };
+    exec.completion.then(finish, (error: unknown) => {
+      finish({
         ...exec.run,
         status: "failed",
         completedAt: new Date().toISOString(),

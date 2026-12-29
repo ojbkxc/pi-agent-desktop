@@ -41,7 +41,7 @@ test("无人值守兜底设置面被挂上（含 manualNeeds 清除入口）", a
 test("d5-2：换模型面板按 mode+成员集重挂载，切团队时关闭", async () => {
   const source = await read("./AgentTeamsView.tsx");
   assert.match(source, /key=\{`\$\{modelPanel\.mode\}-\$\{modelPanel\.memberIds\.join\(","\)\}`\}/);
-  assert.match(source, /setModelPanel\(null\);\s*\n\s*\}, \[selected\]\);/, "selected 变化时关闭面板");
+  assert.match(source, /setModelPanel\(null\);\s*\n\s*\}, \[selected, canControlTeam\]\);/, "selected 变化时关闭面板");
 });
 
 // d5-3（v2 判真·高危）：生命周期组件无 key——A 团队开着回收确认框切到 B，确认会 POST
@@ -244,7 +244,7 @@ test("T8 接线：运行时控件拿到 onAbort=onAbortLead 与 onEditMembers（
   assert.match(source, /onEditMembers\?: \(\) => void;/);
   assert.match(source, /onAbortLead,\s*\n\s*onEditMembers,\s*\n\s*\}\: Props/);
   assert.match(source, /<AgentTeamsRuntimeControls\b[\s\S]*?onAbort=\{onAbortLead\}[\s\S]*?onEditMembers=\{onEditMembers\}/);
-  assert.match(source, /readOnly=\{!timeline\.isLive\}/);
+  assert.match(source, /readOnly=\{!canControlTeam\}/);
 });
 
 test("T8 接线：CommunicationFeed 与编队带共用同一条飞线，并收到画布聚焦票", async () => {
@@ -258,3 +258,14 @@ test("T8 接线：CommunicationFeed 与编队带共用同一条飞线，并收�
   assert.match(source, /const \[focusedTicketId, setFocusedTicketId\] = useState<string \| null>\(null\)/);
 });
 
+
+test("回放钉住最新帧也只读：派发、换模型、生命周期与运行时共享同一门禁", async () => {
+  const source = await read("./AgentTeamsView.tsx");
+  assert.match(source, /canControlTeam = Boolean\(selected && snapshot\?\.team\.id === selected\s*&& !timeline\.isReplaying && timeline\.isLive && !failed && !loading\)/);
+  assert.match(source, /\{canControlTeam && selected && \(\s*<DispatchPanel/);
+  assert.match(source, /\{canControlTeam && selected && \(\s*<section[^>]*teams\.lifecycle\.heading/);
+  assert.match(source, /\{canControlTeam && modelPanel && selected && \(\s*<TeamMemberModelPanel/);
+  assert.match(source, /disabled=\{!canControlTeam \|\| snapshot\.members\.length === 0\}/);
+  assert.match(source, /className="agent-teams-member-model"\s*disabled=\{!canControlTeam\}/);
+  assert.match(source, /readOnly=\{!canControlTeam\}/);
+});

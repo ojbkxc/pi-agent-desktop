@@ -152,13 +152,51 @@ async function readJson<T>(path: string): Promise<T | null> {
   }
 }
 
-/** 读 sidecar（缺失/损坏 ⇒ null；损坏如实上抛由调用方决定——读路径一律容错）。 */
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCounter(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function nonempty(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isRuntimeRecord(raw: unknown): raw is RuntimeControlRecord {
+  if (!isObject(raw) || raw.schemaVersion !== 1 || !nonempty(raw.teamName)
+    || !nonempty(raw.incarnationId) || !nonempty(raw.leadSessionId)
+    || raw.ownerId !== `session:${raw.leadSessionId}`
+    || !isCounter(raw.revision) || raw.revision < 1 || !isCounter(raw.epoch) || !isCounter(raw.updatedAt)
+    || (raw.status !== "running" && raw.status !== "paused" && raw.status !== "partial")
+    || (raw.pausedAt !== undefined && !isCounter(raw.pausedAt))
+    || (raw.error !== undefined && typeof raw.error !== "string")
+    || (raw.memberErrors !== undefined && (!isObject(raw.memberErrors)
+      || !Object.values(raw.memberErrors).every((value) => typeof value === "string")))) return false;
+  const resume = raw.resume;
+  return resume === undefined || (isObject(resume) && nonempty(resume.requestId)
+    && isCounter(resume.epoch) && resume.epoch <= raw.epoch && isCounter(resume.createdAt)
+    && Array.isArray(resume.eligibleSessionIds) && resume.eligibleSessionIds.every(nonempty)
+    && Array.isArray(resume.startedSessionIds) && resume.startedSessionIds.every(nonempty));
+}
+
+/** Only absence is an uninitialized runtime. Never overwrite unreadable or unknown-version state. */
 async function readRecord(teamDir: string): Promise<RuntimeControlRecord | null> {
-  const raw = await readJson<RuntimeControlRecord>(join(teamDir, "runtime-control.json"));
-  if (!raw || typeof raw !== "object") return null;
-  const status = raw.status;
-  if (status !== "running" && status !== "paused" && status !== "partial") return null;
-  return raw;
+  let content: string;
+  try {
+    content = await readFile(join(teamDir, "runtime-control.json"), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new RuntimeControlError("无法读取团队运行时记录，请检查文件与权限", 500);
+  }
+  try {
+    const record: unknown = JSON.parse(content);
+    if (isRuntimeRecord(record)) return record;
+  } catch {
+    // Do not expose file contents; the caller gets the same actionable error as for invalid schema.
+  }
+  throw new RuntimeControlError("团队运行时记录损坏或版本不受支持，请检查 runtime-control.json 后刷新", 409);
 }
 
 /** 视图：record（缺省 running）+ 合并名册 + lifecycle 条目。leadSessionId 缺省用真实解析值。 */

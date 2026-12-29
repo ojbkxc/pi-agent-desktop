@@ -812,8 +812,18 @@ export async function tryReserveTeamWorkerSlot(options: {
 }): Promise<QuotaSlotDecision> {
   const withLock = options.withLock ?? withQuotaLock;
   return withLock(async () => {
-    const used = await options.readTotal();
-    const inflight = quotaInflightCount();
+    // Grants serialize under this lock, but a completing spawn publishes its
+    // roster row and releases its reservation outside the lock. Sampling disk
+    // first, then inflight, can miss the worker in BOTH snapshots. A count
+    // from before each disk read keeps the handoff covered.
+    let inflight = quotaInflightCount();
+    let used = await options.readTotal();
+    if (options.globalLimit > 0 && used + inflight >= options.globalLimit && quotaInflightCount() < inflight) {
+      // A reservation ended during the scan (possibly a failed spawn). One
+      // fresh sample avoids a spurious "full"; do not loop on a busy roster.
+      inflight = quotaInflightCount();
+      used = await options.readTotal();
+    }
     // `globalLimit <= 0` 表示不限（操作者要「别拦我」）。判据必须显式写 `> 0`：
     // 少了它，0 会让 `used + inflight >= 0` 恒真，把每一次派发都拒掉。
     if (options.globalLimit > 0 && used + inflight >= options.globalLimit) {
@@ -821,7 +831,7 @@ export async function tryReserveTeamWorkerSlot(options: {
     }
     const reservationId = randomUUID();
     quotaInflight().add(reservationId);
-    return { granted: true, used, inflight: inflight + 1, limit: options.globalLimit, reservationId };
+    return { granted: true, used, inflight: quotaInflightCount(), limit: options.globalLimit, reservationId };
   });
 }
 

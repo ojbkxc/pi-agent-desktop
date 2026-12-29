@@ -54,11 +54,17 @@ export async function GET(
   { params }: { params: Promise<{ team: string }> },
 ) {
   const { team } = await params;
-  const view = await readRuntimeControlView(decodeURIComponent(team), teamDirFor, deps);
-  if (!view) {
-    return NextResponse.json({ error: "团队不存在" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  const headers = { "Cache-Control": "no-store" };
+  try {
+    const view = await readRuntimeControlView(decodeURIComponent(team), teamDirFor, deps);
+    return view ? NextResponse.json(view, { headers })
+      : NextResponse.json({ error: "团队不存在" }, { status: 404, headers });
+  } catch (error) {
+    if (error instanceof RuntimeControlError) {
+      return NextResponse.json({ error: error.message }, { status: error.status, headers });
+    }
+    throw error;
   }
-  return NextResponse.json(view, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(

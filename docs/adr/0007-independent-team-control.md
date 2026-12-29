@@ -56,3 +56,16 @@ production readiness or full upstream decoupling until those gates pass.
 - Keep desktop theme and interaction tokens consistent across panels, honor
   reduced-motion preferences, and avoid adding parallel UI entry points for
   the same action.
+
+## Second implementation round
+
+- Manual assignment admission distinguishes confirmed rejection from unknown delivery;
+  unknown receipts require reconciliation rather than replay. Mailbox injection and
+  acknowledgement remain owned by the bus, not a second direct wake path.
+- Approval delivery rechecks the plan identity, revision and the lead; a host
+  completion receipt belongs to its current execution token, not to a reused
+  session ID. Neither is a cross-process exactly-once guarantee.
+- Runtime controls and dispatch recommendations fail closed on unreadable durable
+  records. Replay (even the newest pinned frame) has read-only controls; stale
+  team data cannot authorize live actions. The E2E fixture covers desktop and
+  narrow viewport interaction without sending live model requests.

@@ -165,9 +165,13 @@ export function AgentTeamsRuntimeControls({ team, onAbort, readOnly = false, onE
   const view = entry?.view ?? null;
   const pauseRequested = entry?.pauseRequested ?? false;
   const resuming = entry?.operation === "resume";
-  if (!view && !entry?.loading && !entry?.error) return null;
+  if (!view) {
+    return entry?.error
+      ? <p style={S.error} role="alert" data-testid="runtime-errors">{entry.error}</p>
+      : null;
+  }
 
-  const state = statePresentation(view ?? ({ status: "running" } as RuntimeControlView), pauseRequested, resuming);
+  const state = statePresentation(view, pauseRequested, resuming);
   const canPause = !pauseRequested && !resuming && view?.status !== "paused";
   const canResume = view !== null
     && (view.status === "paused" || view.status === "partial")
