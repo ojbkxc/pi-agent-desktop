@@ -2,14 +2,19 @@
  * means verified absence from the team inventory, not an omitted teamName.
  * Corrupt/ambiguous inventory fails closed. */
 import { readdir, lstat, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { getTeamsDir } from "./constants";
 import { sanitizeName } from "./teamHelpers";
 import { teamExecutionDecision } from "./teamExecutionGate";
+import { isRuntimeRecord } from "./runtimeControlRecord";
 export type ScheduledSessionScope=
   |{kind:"ordinary"}
   |{kind:"unknown"}
-  |{kind:"team";teamName:string;lead:boolean;memberName?:string};
+  |{kind:"team";teamName:string;lead:boolean;memberName?:string;memberId?:string;memberGeneration:number|null;
+    sessionId:string;leadSessionId:string;incarnationId:string;directoryIdentity:string;
+    planId:string|null;planIncarnationId:string|null;planRevision:number|null;
+    runtimeRevision:number|null;runtimeEpoch:number|null;runtimeIncarnationId:string|null};
 
 async function readEvidence(path:string):Promise<Record<string,unknown>|null>{
   try{
@@ -34,6 +39,8 @@ export async function resolveScheduledSessionScope(sessionId:string):Promise<Sch
       if(!entry.isDirectory())continue;
       if(sanitizeName(entry.name)!==entry.name)return {kind:"unknown"};
       const dir=join(root,entry.name);
+      const directory=await lstat(dir);
+      if(!directory.isDirectory()||directory.isSymbolicLink())return {kind:"unknown"};
       const [config,life,plan,marker,runtime]=await Promise.all(["config.json","lifecycle.json","plan.json","desktop-lead.json","runtime-control.json"].map(file=>readEvidence(join(dir,file))));
       if(!config){if(life||plan||marker||runtime)return {kind:"unknown"};continue;}
       if(typeof config.name!=="string"||!config.name||sanitizeName(config.name)!==entry.name||!Array.isArray(config.members))return {kind:"unknown"};
@@ -57,13 +64,43 @@ export async function resolveScheduledSessionScope(sessionId:string):Promise<Sch
         const lead=await resolveTeamLeadSession(entry.name);
         if(lead)leads.add(lead);
       }
-      if(leads.size>1)return {kind:"unknown"};
-      if(leads.has(sessionId)){
+      // An unresolved team lead is not proof of ordinary-chat ownership.
+      // A missing marker on a legacy/unbound team must be repaired before
+      // unattended execution, rather than treating its real lead as ordinary.
+      if(leads.size!==1||knownSessionNames.size>1)return {kind:"unknown"};
+      const leadSessionId=[...leads][0],isLead=leadSessionId===sessionId;
+      if(!isLead&&knownSessionNames.size===0)continue;
+      if(typeof config.createdAt!=="number"||!Number.isFinite(config.createdAt)||
+        (config.leadSessionId!==undefined&&typeof config.leadSessionId!=="string")||
+        (runtime&&!isRuntimeRecord(runtime)))return {kind:"unknown"};
+      const incarnationId=createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId??"",config.createdAt])).digest("hex");
+      const control=isRuntimeRecord(runtime)?runtime:null;
+      if(typeof plan?.incarnationId==="string" && plan.incarnationId!==incarnationId)return {kind:"unknown"};
+      if(control&&(control.teamName!==config.name||control.leadSessionId!==leadSessionId||
+        (control.incarnationId!==incarnationId&&(plan!==null||control.incarnationId!==entry.name))))return {kind:"unknown"};
+      const currentDir=await lstat(dir);
+      if(!currentDir.isDirectory()||currentDir.isSymbolicLink()||currentDir.dev!==directory.dev||currentDir.ino!==directory.ino||
+        JSON.stringify(await readEvidence(join(dir,"config.json")))!==JSON.stringify(config))return {kind:"unknown"};
+      const base={kind:"team" as const,teamName:config.name,sessionId,leadSessionId,incarnationId,
+        directoryIdentity:`${directory.dev}:${directory.ino}`,
+        planId:typeof plan?.planId==="string"?plan.planId:null,
+        planIncarnationId:typeof plan?.incarnationId==="string"?plan.incarnationId:null,
+        planRevision:typeof plan?.revision==="number"&&Number.isSafeInteger(plan.revision)?plan.revision:null,
+        runtimeRevision:control?.revision??null,runtimeEpoch:control?.epoch??null,runtimeIncarnationId:control?.incarnationId??null};
+      if(isLead){
         if([...knownSessionNames].some(name=>name!=="team-lead" && name!==members[0]?.name))return {kind:"unknown"};
-        matches.push({kind:"team",teamName:config.name,lead:true});
-      } else if(knownSessionNames.size===1){
-        matches.push({kind:"team",teamName:config.name,lead:false,memberName:[...knownSessionNames][0]});
-      } else if(knownSessionNames.size>1)return {kind:"unknown"};
+        matches.push({...base,lead:true,memberGeneration:null});
+      }else{
+        const memberName=[...knownSessionNames][0];
+        const known=members.find(item=>item.name===memberName);
+        const proposed=Array.isArray(plan?.members)?plan.members.filter(item=>item&&typeof item==="object"&&item.name===memberName):[];
+        if(proposed.length>1)return {kind:"unknown"};
+        const memberId=typeof known?.agentId==="string"&&known.agentId?known.agentId:typeof proposed[0]?.id==="string"?proposed[0].id:"";
+        const row=table&&typeof table==="object"?(table as Record<string,unknown>)[memberName] as Record<string,unknown>|undefined:undefined;
+        if(!memberId || (row&&(row.sessionId!==sessionId||typeof row.generation!=="number"||!Number.isSafeInteger(row.generation)||row.generation<0)) ||
+          (!row&&known?.sessionId!==sessionId))return {kind:"unknown"};
+        matches.push({...base,lead:false,memberName,memberId,memberGeneration:row?Number(row.generation):null});
+      }
     }
     return matches.length===1?matches[0]:matches.length===0?{kind:"ordinary"}:{kind:"unknown"};
   }catch{return {kind:"unknown"};}

@@ -19,15 +19,20 @@ import {
   type OutageSessionLike,
 } from "./scheduler";
 import type { OutageRecord } from "./types";
-import { resolveScheduledSessionScope,withScheduledSessionEffect,ScheduledExecutionBlocked } from "../team-engine/scheduledSessionScope";
-function scopedSession(sessionId:string,session:OutageSessionLike):OutageSessionLike{
+import { resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect,ScheduledExecutionBlocked,type ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
+function liveRegistry(){
+  return (globalThis as unknown as {__piSessions?:Map<string,OutageSessionLike>}).__piSessions;
+}
+function scopedSession(sessionId:string,session:OutageSessionLike,scopePromise:Promise<ScheduledSessionScope>):OutageSessionLike{
+  const current=()=>liveRegistry()?.get(sessionId)===session;
   return {
-    isAlive:()=>session.isAlive?.()??true,
-    isRunning:()=>session.isRunning?.()??false,
+    isAlive:()=>current()&&(session.isAlive?.()??true),
+    isRunning:()=>current()&&(session.isRunning?.()??false),
     async send(command){
-      const scope=await resolveScheduledSessionScope(sessionId);
+      // Never reclassify an old operation using a replacement team's identity.
+      const scope=await scopePromise;
       return withScheduledSessionEffect(sessionId,scope,()=>{
-        if(!session.isAlive?.()||session.isRunning?.())throw new ScheduledExecutionBlocked();
+        if(!current()||!session.isAlive?.()||session.isRunning?.())throw new ScheduledExecutionBlocked();
         return session.send(command);
       });
     },
@@ -50,20 +55,18 @@ async function resolveRecordSessionFile(
 export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {}): OutageSchedulerDeps {
   return {
     now: () => Date.now(),
-    async allowResume(sessionId){
-      const {resolveScheduledSessionScope,canContinueScheduledSession}=await import("../team-engine/scheduledSessionScope");
-      return canContinueScheduledSession(sessionId,await resolveScheduledSessionScope(sessionId));
+    async prepareResume(sessionId){
+      const scope=await resolveScheduledSessionScope(sessionId);
+      return {scope,allow:()=>canContinueScheduledSession(sessionId,scope)};
     },
-    getSession(sessionId) {
+    getSession(sessionId,admission) {
       // Lazy so instrumentation can start without loading the session stack.
-      const registry = (globalThis as unknown as {
-        __piSessions?: Map<string, { isAlive(): boolean; isRunning(): boolean; send(cmd: Record<string, unknown>): Promise<unknown> }>;
-      }).__piSessions;
-      const session = registry?.get(sessionId);
-      if (!session || !session.isAlive()) return undefined;
-      return scopedSession(sessionId,session as unknown as OutageSessionLike);
+      const session=liveRegistry()?.get(sessionId);
+      if(!session?.isAlive?.())return undefined;
+      return scopedSession(sessionId,session,admission?Promise.resolve(admission.scope):resolveScheduledSessionScope(sessionId));
     },
-    async openSession(record) {
+    async openSession(record,admission) {
+      const scope=admission?.scope??await resolveScheduledSessionScope(record.sessionId);
       const [{ startRpcSession }, sessionReader] = await Promise.all([
         import("../rpc-manager"),
         import("../session-reader"),
@@ -72,11 +75,14 @@ export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {
       if (!filePath) {
         throw new Error(`Session file not found for ${record.sessionId}`);
       }
-      const scope=await resolveScheduledSessionScope(record.sessionId);
-      const {session}=await withScheduledSessionEffect(record.sessionId,scope,()=>startRpcSession(record.sessionId,filePath,record.cwd??undefined,{
-        allowInitialModelFallback:true,skipToolApproval:true,
-      }));
-      return scopedSession(record.sessionId,session as unknown as OutageSessionLike);
+      const {session}=await withScheduledSessionEffect(record.sessionId,scope,()=>{
+        if(liveRegistry()?.get(record.sessionId)?.isAlive?.())throw new ScheduledExecutionBlocked();
+        return startRpcSession(record.sessionId,filePath,record.cwd??undefined,{
+          allowInitialModelFallback:true,skipToolApproval:true,
+        });
+      });
+      if(liveRegistry()?.get(record.sessionId)!==session)throw new ScheduledExecutionBlocked();
+      return scopedSession(record.sessionId,session as unknown as OutageSessionLike,Promise.resolve(scope));
     },
     probe(record) {
       return buildOutageProbe(record);

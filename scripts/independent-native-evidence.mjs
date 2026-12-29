@@ -14,6 +14,7 @@ export const nativeEvidenceInputs = [
   "scripts/independent-native-smoke.mjs",
   "scripts/independent-native-evidence.mjs",
   "src-tauri/tauri.independent.dev.conf.json",
+  "src-tauri/src/lib.rs", "src-tauri/capabilities/independent-team-v2-command-probe.json", "src-tauri/permissions/independent-team-v2-command-probe.toml",
   "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
   "src-tauri/crates/team-store/Cargo.toml", "src-tauri/crates/team-store/Cargo.lock",
   "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
@@ -21,7 +22,7 @@ export const nativeEvidenceInputs = [
 ].sort();
 export const nativeSmokeChecks = [
   "identity-retry", "no-early-webview-navigation", "desktop-instance-lock-owned", "projection-validation-v1", "owned-query-v1-synthetic",
-  "owned-command-v1-synthetic", "owned-command-v2-synthetic", "denied-autostart", "clean-process-group-exit", "temporary-state-removed",
+  "owned-command-v1-synthetic", "owned-command-v2-synthetic", "native-v2-capability-allow-deny-scope", "native-v2-capability-no-opt-in-denied", "denied-autostart", "clean-process-group-exit", "temporary-state-removed",
 ].sort();
 export const nativeProbeFeatures = ["independent-query-probe", "independent-v2-probe"];
 export function nativeInputEvidence(inputs) {
@@ -49,22 +50,22 @@ export async function hashNativeSmokeBinary(binary) {
   return hash.digest("hex");
 }
 
-export function nativeSmokeEvidence({ v2Verified, binarySha256, inventory, run, platform, architecture }) {
-  if (platform !== "linux" || !["x64", "arm64"].includes(architecture) || v2Verified !== true || !sha.test(binarySha256)
+export function nativeSmokeEvidence({ v2Verified, capabilityVerified, binarySha256, inventory, run, platform, architecture }) {
+  if (platform !== "linux" || !["x64", "arm64"].includes(architecture) || v2Verified !== true || capabilityVerified !== true || !sha.test(binarySha256)
     || inventory?.sourceStatus !== "recorded" || inventory.source?.status !== "clean" || !run) throw new Error("native smoke evidence prerequisites failed");
   return { schemaVersion: 1, scope: "verified-linux-native-development-webview-not-installer", source: inventory.source, candidateRun: run,
     platform, architecture, identifier: "com.ojbkxc.pi-agent-independent-dev", buildFeatures: nativeProbeFeatures, binarySha256,
-    evidenceInputs: nativeInputEvidence(inventory.inputs), checks: nativeSmokeChecks, v2Verified: true,
+    evidenceInputs: nativeInputEvidence(inventory.inputs), checks: nativeSmokeChecks, v2Verified: true, capabilityVerified: true,
     releaseStatus: "blocked", licenseStatus: "unverified", packagedPayloadVerified: false, signedVerified: false };
 }
 
-export async function writeNativeSmokeEvidence({ v2Verified, binarySha256 }) {
+export async function writeNativeSmokeEvidence({ v2Verified, capabilityVerified, binarySha256 }) {
   // Local native smoke may be exercised outside CI; no release artifact is
   // implied or emitted. CI must produce a positive receipt only after cleanup.
   if (process.env.GITHUB_ACTIONS !== "true") return;
   if (!process.env.RUNNER_TEMP) throw new Error("native smoke evidence requires isolated runner temp");
-  const receipt = nativeSmokeEvidence({ v2Verified, binarySha256, inventory: createIndependentInventory(), run: candidateRun(), platform: process.platform, architecture: process.arch });
+  const receipt = nativeSmokeEvidence({ v2Verified, capabilityVerified, binarySha256, inventory: createIndependentInventory(), run: candidateRun(), platform: process.platform, architecture: process.arch });
   const bytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
   await writeFile(join(process.env.RUNNER_TEMP, "independent-native-smoke-evidence.json"), bytes, { flag: "wx" });
-  console.log(JSON.stringify({ scope: receipt.scope, nativeReceiptSha256: createHash("sha256").update(bytes).digest("hex"), v2Verified: true, releaseStatus: "blocked" }));
+  console.log(JSON.stringify({ scope: receipt.scope, nativeReceiptSha256: createHash("sha256").update(bytes).digest("hex"), v2Verified: true, capabilityVerified: true, releaseStatus: "blocked" }));
 }

@@ -582,3 +582,64 @@ under source array reorder, missing/duplicate/cyclic edges/roles, wrong
 generation, unexpected runtime fields, ambiguous JSON and bounds. This is
 a synthetic preparation contract only: no real legacy metadata ingestion,
 storage creation, production migration, IPC or worker launch is provided.
+
+### Signed synthetic reviewed-plan snapshot (not execution approval)
+
+`baseline_v2_review` and `baseline-v2-review.ts` add a pure review evidence
+contract on top of the exact synthetic candidate ingress. A caller first
+supplies the independently pinned ingress and complete candidate bytes
+(re-derived, not trusted from a UI flag), then an explicit compact
+`synthetic-v2-plan-review-decision` schema 2 statement. It contains the
+fixture, full source/target scope and revisions, input/candidate/plan
+SHA-256 pins, dedicated synthetic plan-reviewer/evidence/request IDs,
+review revision, and exactly one decision: `approve_draft`,
+`reject_draft`, or `changes_requested`. Review revision is **not** the
+native execution revision. Unknown fields, guessed runtime results, and
+substituted or stale decisions fail closed.
+
+An independently supplied expected review context pins the reviewer,
+evidence/request IDs, review revision, exact decision SHA-256 and raw
+Ed25519 public key. Rust's ring and TS Web Crypto verify the signature
+on the domain-separated bytes
+`pi-team-v2-reviewed-plan-decision\0` + canonical decision JSON. The key
+or expected pins must never be taken from a decision being checked. The
+decision digest pin distinguishes even two valid, conflicting synthetic
+signatures for the same reviewer/request/revision. This verifies a
+statement **against the supplied synthetic key**, not that a real human
+signed it, that the key is authorized to approve production, or that a
+fresh decision is the latest unless the expected context is trusted.
+The test fixture contains only an ephemeral synthetic public key and
+signatures (private key discarded); it is not a trusted production key.
+
+An affirmative correctly bound signature yields immutable
+`reviewed-draft` snapshot evidence: complete candidate, candidate hash,
+signed statement, statement hash, public key hash, signature and all
+original migration blockers plus an explicit synthetic-review blocker.
+A verified negative decision returns a blocked report with its verified
+statement; missing, malformed, unauthorized-by-supplied-context or invalid
+signatures return blocked without a candidate or purported reviewer
+evidence. In-process TS reports are deeply frozen. Exact snapshot
+re-verification re-derives the complete canonical output from the pinned
+input, candidate, explicit decision and expected context, refusing any
+edited evidence or authority claim. Inputs/decision/snapshot are bounded
+(4 MiB candidate, 8 KiB decision, 5 MiB snapshot).
+
+Every report, including a matched affirmative signature, explicitly has
+`humanIdentityAuthenticated: false`, `productionApprovalAuthorized: false`,
+`importAuthorized: false`, `executionAuthorized: false` and still requires
+user confirmation. A draft's historical completion label remains a
+difference; native `Team::new` is revision 0, every task pending and no
+occupied slots. There is no real approval writer, event, scheduler, task
+admission, legacy migration, UI self-approval or IPC. Actual production
+approval would require a separately authenticated human and trusted
+persisted review-session/revision authority, explicit source/destination
+validation and a distinct task execution authorization boundary.
+
+Shared `synthetic-v2-reviewed-plan.json` pins exact Rust/TS report bytes
+for independently signed synthetic affirmative, negative and changes
+decisions. Tests cover signature/key tampering, stale and contradictory
+signed decisions, wrong scope/revisions/pins, forged control fields,
+invalid candidates, modified snapshots and pending-only initialization.
+Ed25519 verification uses lock-pinned ring 0.17.14 (already present in
+the desktop resolver) and Web Crypto; no external signing service or
+real user identity is accessed.

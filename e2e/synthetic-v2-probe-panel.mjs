@@ -16,20 +16,26 @@ import {createRoot} from "react-dom/client";
 import {I18nProvider,useI18n} from "./hooks/useI18n";
 import {SyntheticV2ProbePanel,SyntheticV2ProbePanelWithContext} from "./components/AgentTeams/SyntheticV2ProbePanel";
 import {queryNativeV2ReceiptWithContext,NATIVE_V2_PROBE_ROOT} from "./lib/team-contract/native-v2-probe";
+import {queryNativeV2ProbeCapabilityWithContext} from "./lib/team-contract/native-v2-capability";
 const fixture=${JSON.stringify(fixture)};
-window.__calls=[];window.__releases={};
+window.__calls=[];window.__preflights=[];window.__releases={};
 const validEnv={independentDevelopment:true,nativeBridgePresent:true,href:NATIVE_V2_PROBE_ROOT};
 function cap(id,overrides={}){
  return {schemaVersion:1,kind:"native-independent-v2-rehearsal-capability",edition:"independent-dev",root:NATIVE_V2_PROBE_ROOT,
   feature:"independent-v2-probe",queryFeature:true,queryOptIn:true,v2OptIn:true,isolatedRunner:true,
-  instanceId:"fixture-instance-0001",capabilityId:"fixture-capability-"+id,...overrides};
+  instanceId:"a".repeat(64),capabilityId:Array.from(id).map(c=>c.charCodeAt(0).toString(16).padStart(2,"0")).join("").padEnd(64,"0"),...overrides};
 }
 function Fixture(){
  const {setLocale}=useI18n();window.setFixtureLocale=setLocale;
  const [capability,setCapability]=useState(null),[environment,setEnvironment]=useState(validEnv);
  const mode=useRef("valid");
  window.setMode=value=>{mode.current=value;};
- window.setCapability=(id,overrides)=>setCapability(id===null?null:cap(id,overrides));
+ const issue=(raw,options={})=>queryNativeV2ProbeCapabilityWithContext({...validEnv,invoke:async(command,{requestId})=>{
+   window.__preflights.push({command,requestId});
+   return {status:"verified",requestId,capability:raw};
+ }},options);
+ window.setCapability=async(id,overrides)=>setCapability(id===null?null:await issue(cap(id,overrides)));
+ const preflight=options=>capability?issue(JSON.parse(JSON.stringify(capability)),options):Promise.resolve(null);
  window.setEnvironment=overrides=>setEnvironment({...validEnv,...overrides});
  const query=options=>{
    const selectedMode=mode.current;
@@ -49,7 +55,7 @@ function Fixture(){
  return <main style={{maxWidth:1100,margin:"0 auto",padding:"12px",minWidth:0}}>
    <p data-testid="fixture-banner" style={{fontSize:12,marginBottom:10}}>Isolated browser fixture — caller capability and native bridge are simulated. No real native host invocation.</p>
    <div data-testid="ordinary-wrapper"><SyntheticV2ProbePanel capability={cap("denied")}/></div>
-   <SyntheticV2ProbePanelWithContext capability={capability} getEnvironment={()=>environment} query={query}/>
+   <SyntheticV2ProbePanelWithContext capability={capability} getEnvironment={()=>environment} preflight={preflight} query={query}/>
  </main>;
 }
 createRoot(document.getElementById("root")).render(<I18nProvider><Fixture/></I18nProvider>);
@@ -166,6 +172,8 @@ try {
     assert.equal(call.request.incarnationId,fixture.plan.incarnationId);
    }
    assert.equal(await page.getByTestId("ordinary-wrapper").locator('[data-testid="synthetic-v2-probe-panel"]').count(),0);
+   const reads=await page.evaluate(()=>window.__preflights);
+   assert.ok(reads.length>all.length);assert.ok(reads.every(read=>read.command==="preflight_independent_team_v2_probe"&&/^cap-/.test(read.requestId)));
    assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
    console.log(`${width}/${colorScheme}: gated, one-shot, cancel/timeout, scope replacement, exact receipt, three locales, focus and zero real writes`);
   }finally{await page.close();}

@@ -43,6 +43,7 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "scripts/independent-release-review.mjs", "scripts/independent-windows-v2-refusal.mjs",
   "src-tauri/crates/team-store/src/native_probe.rs", "src-tauri/crates/team-store/src/owned_storage.rs", "src-tauri/crates/team-store/src/owned_v2.rs",
   "scripts/independent-native-smoke.mjs", "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
+  "src-tauri/src/lib.rs", "src-tauri/capabilities/independent-team-v2-command-probe.json", "src-tauri/permissions/independent-team-v2-command-probe.toml",
   "tests/fixtures/synthetic-team-plan-v2.json", "tests/fixtures/synthetic-v2-replay-receipts.json",
   "tests/fixtures/team-events-v1.json",
 ].sort();

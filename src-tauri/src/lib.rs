@@ -96,6 +96,51 @@ async fn command_independent_team_v2_probe(
     run_independent_team_probe(webview, serialized, IndependentProbeKind::CommandV2).await
 }
 
+/// Read-only host preflight for the synthetic V2 disclosure. This is not an
+/// execution authorization or a capability token. Each request rechecks the
+/// same independent host gates as the actual V2 rehearsal. Linux only: no
+/// unverified platform may advertise a native diagnosis capability.
+#[tauri::command]
+fn preflight_independent_team_v2_probe(
+    webview: tauri::WebviewWindow,
+    request_id: String,
+) -> serde_json::Value {
+    if request_id.is_empty()
+        || request_id.len() > 64
+        || !request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return serde_json::json!({"status":"rejected","code":"invalid_request_id"});
+    }
+    #[cfg(all(target_os = "linux", feature = "independent-v2-probe"))]
+    {
+        if independent_probe_authorized(&webview, IndependentProbeKind::CommandV2) {
+            // Independent random instance/capability labels. Never reuse the
+            // desktop API token or the server's private launch identity.
+            static IDS: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+            if let Some((instance_id, capability_id)) = IDS.get_or_init(|| {
+                let instance = generate_random_hex().ok()?;
+                let capability = generate_random_hex().ok()?;
+                (instance != capability).then_some((instance, capability))
+            }) {
+                return serde_json::json!({
+                    "status":"verified", "requestId":request_id,
+                    "capability": {
+                        "schemaVersion":1, "kind":"native-independent-v2-rehearsal-capability",
+                        "edition":"independent-dev", "root":"http://127.0.0.1:30142/",
+                        "feature":"independent-v2-probe", "queryFeature":true, "queryOptIn":true,
+                        "v2OptIn":true, "isolatedRunner":true,
+                        "instanceId":instance_id, "capabilityId":capability_id
+                    }
+                });
+            }
+        }
+    }
+    let _ = webview;
+    serde_json::json!({"status":"unsupported","requestId":request_id})
+}
+
 #[derive(Clone, Copy)]
 enum IndependentProbeKind {
     Query,
@@ -118,28 +163,7 @@ async fn run_independent_team_probe(
                 IN_FLIGHT.store(false, Ordering::Release);
             }
         }
-        let authorized = INDEPENDENT_DEV
-            && !cfg!(feature = "custom-protocol")
-            && webview.app_handle().config().identifier == INDEPENDENT_DEV_IDENTIFIER
-            && webview.label() == WINDOW_LABEL
-            && webview.url().is_ok_and(|url| {
-                url.scheme() == "http"
-                    && url.host_str() == Some("127.0.0.1")
-                    && url.port() == Some(30142)
-                    && url.path() == "/"
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-            && independent_runtime_configured()
-            && env::var("PI_INDEPENDENT_QUERY_PROBE").as_deref() == Ok("1")
-            && independent_probe_temp_root();
-        if !authorized
-            || matches!(kind, IndependentProbeKind::CommandV2)
-                && (!cfg!(feature = "independent-v2-probe")
-                    || env::var("PI_INDEPENDENT_V2_PROBE").as_deref() != Ok("1"))
-        {
+        if !independent_probe_authorized(&webview, kind) {
             return serde_json::json!({"status":"unsupported"});
         }
         if serialized.len() > team_store::query::MAX_QUERY_BYTES {
@@ -180,6 +204,36 @@ async fn run_independent_team_probe(
         let _ = (webview, serialized, kind);
         serde_json::json!({"status":"unsupported"})
     }
+}
+
+// One authoritative host gate for both the synthetic preflight and the
+// rehearsal itself. Preflight never bypasses the actual command's fresh check.
+#[cfg(feature = "independent-query-probe")]
+fn independent_probe_authorized(
+    webview: &tauri::WebviewWindow,
+    kind: IndependentProbeKind,
+) -> bool {
+    let authorized = INDEPENDENT_DEV
+        && !cfg!(feature = "custom-protocol")
+        && webview.app_handle().config().identifier == INDEPENDENT_DEV_IDENTIFIER
+        && webview.label() == WINDOW_LABEL
+        && webview.url().is_ok_and(|url| {
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port() == Some(30142)
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+        && independent_runtime_configured()
+        && env::var("PI_INDEPENDENT_QUERY_PROBE").as_deref() == Ok("1")
+        && independent_probe_temp_root();
+    authorized
+        && (!matches!(kind, IndependentProbeKind::CommandV2)
+            || (cfg!(feature = "independent-v2-probe")
+                && env::var("PI_INDEPENDENT_V2_PROBE").as_deref() == Ok("1")))
 }
 
 #[cfg(feature = "independent-query-probe")]
@@ -1683,7 +1737,8 @@ fn start_development_server(
                 if Instant::now() >= deadline {
                     return Err(io::Error::other(
                         "Independent development server identity could not be verified",
-                    ).into());
+                    )
+                    .into());
                 }
                 thread::sleep(Duration::from_millis(100));
             }
@@ -1866,9 +1921,14 @@ fn spawn_focus_monitor(app: AppHandle) {
 fn independent_launch_identity_configured() -> bool {
     let valid_hex = |value: &str| {
         value.len() == 64
-            && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     };
-    match (env::var(DESKTOP_API_TOKEN_ENV), env::var(DESKTOP_INSTANCE_ID_ENV)) {
+    match (
+        env::var(DESKTOP_API_TOKEN_ENV),
+        env::var(DESKTOP_INSTANCE_ID_ENV),
+    ) {
         (Ok(token), Ok(instance)) => valid_hex(&token) && valid_hex(&instance) && token != instance,
         _ => false,
     }
@@ -1879,7 +1939,8 @@ fn independent_runtime_configured() -> bool {
         return false;
     };
     if !root.is_absolute()
-        || root.file_name().and_then(|name| name.to_str()) != Some(".pi-agent-independent-development")
+        || root.file_name().and_then(|name| name.to_str())
+            != Some(".pi-agent-independent-development")
     {
         return false;
     }
@@ -1901,7 +1962,8 @@ pub fn run() {
     // A direct invocation with the wrong build/config pairing cannot attach to
     // the other edition's lock, data, server or signed updater.
     if independent_identifier != INDEPENDENT_DEV
-        || (INDEPENDENT_DEV && (cfg!(feature = "custom-protocol") || !independent_runtime_configured()))
+        || (INDEPENDENT_DEV
+            && (cfg!(feature = "custom-protocol") || !independent_runtime_configured()))
     {
         eprintln!("Independent development build/config mismatch or packaging blocked");
         std::process::exit(1);
@@ -2010,7 +2072,8 @@ pub fn run() {
             validate_independent_team_projection,
             query_independent_team_probe,
             command_independent_team_probe,
-            command_independent_team_v2_probe
+            command_independent_team_v2_probe,
+            preflight_independent_team_v2_probe
         ])
         .setup(move |app| {
             desktop_log(

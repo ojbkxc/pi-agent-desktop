@@ -10,7 +10,7 @@ import { nativeEvidenceInputs, nativeSmokeEvidence, nativeSmokeChecks, nativePro
 
 const sha256 = "a".repeat(64);
 function options() {
-  return { v2Verified: true, binarySha256: sha256, platform: "linux", architecture: "x64", run: { runId: "123", attempt: "1" },
+  return { v2Verified: true, capabilityVerified: true, binarySha256: sha256, platform: "linux", architecture: "x64", run: { runId: "123", attempt: "1" },
     inventory: { sourceStatus: "recorded", source: { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) }, inputs: nativeEvidenceInputs.map(path => ({ path, bytes: 1, sha256 })) } };
 }
 
@@ -26,6 +26,7 @@ test("native receipt is Linux-only, binds exact fixed input digests, and cannot 
   assert.throws(() => nativeSmokeEvidence({ ...options(), platform: "darwin" }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), platform: "win32" }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), v2Verified: false }));
+  assert.throws(() => nativeSmokeEvidence({ ...options(), capabilityVerified: false }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), binarySha256: "fake" }));
   const absent = options(); absent.inventory.inputs.pop();
   assert.throws(() => nativeSmokeEvidence(absent), /fixed input evidence missing/);

@@ -63,11 +63,53 @@ export const expectedV2Receipt = {
   oversize: { status: "rejected", code: "frame_too_large" },
 };
 const MAX_V2_SMOKE_RECEIPT_BYTES = 16 * 1024;
+const MAX_CAPABILITY_RECEIPT_BYTES = 4096;
+const capabilityFields = {
+  schemaVersion: 1, kind: "native-independent-v2-rehearsal-capability", edition: "independent-dev",
+  root: "http://127.0.0.1:30142/", feature: "independent-v2-probe", queryFeature: true, queryOptIn: true, v2OptIn: true, isolatedRunner: true,
+};
+export function verifyCapabilityReceipt(receipt, token, instance) {
+  const first = receipt?.first?.capability;
+  assert.match(first?.instanceId, /^[a-f0-9]{64}$/);
+  assert.match(first?.capabilityId, /^[a-f0-9]{64}$/);
+  assert.equal(new Set([first.instanceId, first.capabilityId, token, instance]).size, 4, "opaque capability identity must not expose the launch token/instance");
+  const capability = { ...capabilityFields, instanceId: first.instanceId, capabilityId: first.capabilityId };
+  assert.deepEqual(receipt, {
+    first: { status: "verified", requestId: "cap-first", capability },
+    repeated: { status: "verified", requestId: "cap-repeat", capability },
+    invalid: { status: "rejected", code: "invalid_request_id" },
+    path: { status: "unsupported", requestId: "cap-path" },
+    query: { status: "unsupported", requestId: "cap-query" },
+    fragment: { status: "unsupported", requestId: "cap-fragment" },
+    restored: { status: "verified", requestId: "cap-restored", capability },
+  });
+}
 const pageScript = `
 (async () => {
   // This is the same native invoke bridge used by @tauri-apps/api/core.
   const invoke = (command, args = {}) => window.__TAURI_INTERNALS__.invoke(command, args);
   const token = await invoke("get_desktop_api_token");
+  const preflight = (requestId) => invoke("preflight_independent_team_v2_probe", { requestId });
+  const first = await preflight("cap-first");
+  const repeated = await preflight("cap-repeat");
+  const invalidCapability = await preflight("bad / request");
+  // Real WebView same-origin navigation state, not a caller-supplied scope
+  // field. A capability must disappear off the exact native root, and return
+  // the same opaque process-bound identity only when the root is restored.
+  const scope = async (url, requestId) => {
+    history.replaceState(null, "", url);
+    await new Promise(resolve => setTimeout(resolve, 75));
+    return preflight(requestId);
+  };
+  const pathCapability = await scope("/smoke-off-root", "cap-path");
+  const queryCapability = await scope("/?smoke=1", "cap-query");
+  const fragmentCapability = await scope("/#smoke", "cap-fragment");
+  const restored = await scope("/", "cap-restored");
+  const capabilityResponse = await fetch("/smoke-capability-result", {
+    method: "POST", headers: { "content-type": "application/json", "x-pi-desktop-token": token },
+    body: JSON.stringify({ first, repeated, invalid: invalidCapability, path: pathCapability, query: queryCapability, fragment: fragmentCapability, restored }),
+  });
+  if (!capabilityResponse.ok) throw new Error("Native capability receipt rejected");
   const valid = await invoke("validate_independent_team_projection", { serialized: ${JSON.stringify(projection)} });
   const invalid = await invoke("validate_independent_team_projection", { serialized: "{}" });
   // The native smoke-only command executes the actual bounded reader over a
@@ -126,6 +168,20 @@ const pageScript = `
 });
 `;
 
+const optoutPageScript = `
+(async () => {
+  const invoke = (command, args = {}) => window.__TAURI_INTERNALS__.invoke(command, args);
+  const token = await invoke("get_desktop_api_token");
+  const capability = await invoke("preflight_independent_team_v2_probe", { requestId: "cap-no-opt-in" });
+  const command = await invoke("command_independent_team_v2_probe", { serialized: ${JSON.stringify(JSON.stringify(v2Request))} });
+  const response = await fetch("/smoke-optout-result", { method: "POST", headers: { "content-type": "application/json", "x-pi-desktop-token": token }, body: JSON.stringify({ capability, command }) });
+  if (!response.ok) throw new Error("Native opt-out receipt rejected");
+  await invoke("app_ready", { reason: "independent-native-smoke-optout" });
+  await invoke("quit_app");
+})().catch(() => { document.body.textContent = "Native opt-out smoke failed"; });
+`;
+export const expectedOptoutReceipt = { capability: { status: "unsupported", requestId: "cap-no-opt-in" }, command: { status: "unsupported" } };
+
 const page = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Native smoke fixture</title><body>Native smoke fixture<script src="/smoke.js"></script></body></html>';
 export const expectedReceipt = {
   valid: { status: "valid" },
@@ -141,11 +197,11 @@ export const expectedReceipt = {
 /** Test server uses the real native identity contract. The first two answers
  * are deliberately not valid identities; a WebView navigation before a
  * verified answer is a failure, even if a later request would succeed. */
-export function createSmokeFixture({ token, instance, verifyNativeLock = async () => {} }) {
+export function createSmokeFixture({ token, instance, verifyNativeLock = async () => {}, optout = false }) {
   assert.match(token, /^[a-f0-9]{64}$/);
   assert.match(instance, /^[a-f0-9]{64}$/);
   assert.notEqual(token, instance);
-  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, v2Receipt: false, receiptInFlight: false, badNavigation: false };
+  const state = { probes: 0, confirmed: false, pageLoaded: false, receipt: false, commandReceipt: false, v2Receipt: false, capabilityReceipt: false, optoutReceipt: false, receiptInFlight: false, badNavigation: false };
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (req.method === "GET" && req.url === "/api/desktop/identity") {
@@ -172,16 +228,18 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'");
       if (req.url === "/smoke.js") {
         res.setHeader("content-type", "application/javascript");
-        return res.end(pageScript);
+        return res.end(optout ? optoutPageScript : pageScript);
       }
       state.pageLoaded = true;
       res.setHeader("content-type", "text/html; charset=utf-8");
       return res.end(page);
     }
-    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result" || req.url === "/smoke-v2-result")) {
+    if (req.method === "POST" && (req.url === "/smoke-result" || req.url === "/smoke-command-result" || req.url === "/smoke-v2-result" || req.url === "/smoke-capability-result" || req.url === "/smoke-optout-result")) {
       const command = req.url === "/smoke-command-result";
       const v2 = req.url === "/smoke-v2-result";
-      const forbidden = command ? state.commandReceipt : v2 ? state.v2Receipt || !state.commandReceipt : state.receipt || !state.commandReceipt || !state.v2Receipt;
+      const capability = req.url === "/smoke-capability-result";
+      const optoutResult = req.url === "/smoke-optout-result";
+      const forbidden = optout !== optoutResult || (optout ? state.optoutReceipt : capability ? state.capabilityReceipt : command ? state.commandReceipt || !state.capabilityReceipt : v2 ? state.v2Receipt || !state.commandReceipt : state.receipt || !state.commandReceipt || !state.v2Receipt || !state.capabilityReceipt);
       if (!state.confirmed || !state.pageLoaded || state.receiptInFlight || forbidden || req.headers["x-pi-desktop-token"] !== token) {
         res.writeHead(403);
         return res.end();
@@ -192,10 +250,13 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       try {
         for await (const chunk of req) {
           bytes += chunk.length;
-          if (bytes > (v2 ? MAX_V2_SMOKE_RECEIPT_BYTES : 1024)) throw new Error("oversize");
+          if (bytes > (capability ? MAX_CAPABILITY_RECEIPT_BYTES : v2 ? MAX_V2_SMOKE_RECEIPT_BYTES : 1024)) throw new Error("oversize");
           chunks.push(chunk);
         }
-        assert.deepEqual(JSON.parse(Buffer.concat(chunks).toString("utf8")), command ? expectedCommandReceipt : v2 ? expectedV2Receipt : expectedReceipt);
+        const receipt = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (optoutResult) assert.deepEqual(receipt, expectedOptoutReceipt);
+        else if (capability) verifyCapabilityReceipt(receipt, token, instance);
+        else assert.deepEqual(receipt, command ? expectedCommandReceipt : v2 ? expectedV2Receipt : expectedReceipt);
         await verifyNativeLock();
       } catch {
         res.writeHead(400);
@@ -203,7 +264,9 @@ export function createSmokeFixture({ token, instance, verifyNativeLock = async (
       } finally {
         state.receiptInFlight = false;
       }
-      if (command) state.commandReceipt = true;
+      if (optoutResult) state.optoutReceipt = true;
+      else if (capability) state.capabilityReceipt = true;
+      else if (command) state.commandReceipt = true;
       else if (v2) state.v2Receipt = true;
       else state.receipt = true;
       res.writeHead(204);
@@ -312,7 +375,7 @@ async function smoke() {
     const fixture = createSmokeFixture({ ...launch, verifyNativeLock: async () => {
       assert.equal((await readFile(lock, "utf8")).trim(), String(app?.pid));
       const entries = await readdir(join(env.PI_AGENT_HOME, "tmp"));
-      assert.equal(entries.some((name) => name.startsWith("pi-native-query-probe-")), false, "synthetic query stores must be cleaned before receipt");
+      assert.equal(entries.some((name) => name.startsWith("pi-native-query-probe-") || name.startsWith("pi-native-v2-probe-")), false, "synthetic query/V2 stores must be cleaned before receipt");
     } });
     server = fixture.server;
     await new Promise((resolveListen, reject) => {
@@ -343,10 +406,41 @@ async function smoke() {
     assert.ok(fixture.state.probes >= 3, "native handshake must retry mismatches");
     assert.equal(fixture.state.badNavigation, false, "WebView must not connect before valid handshake");
     assert.equal(fixture.state.pageLoaded, true);
+    assert.equal(fixture.state.capabilityReceipt, true, "actual native preflight allow/deny/scope receipt required");
     assert.equal(fixture.state.commandReceipt, true, "actual native actor receipt required");
     assert.equal(fixture.state.v2Receipt, true, "actual native V2 owned-journal receipt required");
     assert.equal(fixture.state.receipt, true, "actual native IPC receipt required");
     await assert.rejects(access(lock), { code: "ENOENT" }, "native exit must release its independent instance lock");
+    await waitForGroupExit(app.pid);
+    groupActive = false;
+    clearTimeout(timeout);
+    // Same actual built binary, fresh launch identity and no V2 opt-in. This
+    // negative real WebView must refuse both capability and command at root,
+    // independently of the positive launch's path/query/fragment checks.
+    server.closeAllConnections();
+    await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
+    const optoutLaunch = { token: randomBytes(32).toString("hex"), instance: randomBytes(32).toString("hex") };
+    const denied = createSmokeFixture({ ...optoutLaunch, optout: true, verifyNativeLock: async () => {
+      assert.equal((await readFile(lock, "utf8")).trim(), String(app?.pid));
+      const entries = await readdir(join(env.PI_AGENT_HOME, "tmp"));
+      assert.equal(entries.some(name => name.startsWith("pi-native-query-probe-") || name.startsWith("pi-native-v2-probe-")), false);
+    } });
+    server = denied.server;
+    await new Promise((done, reject) => { server.once("error", reject); server.listen(independentPort, "127.0.0.1", done); });
+    const optoutRuntime = independentEnvironment(process.env, root, { server: true, launch: optoutLaunch });
+    optoutRuntime.PI_INDEPENDENT_QUERY_PROBE = "1";
+    assert.equal(optoutRuntime.PI_INDEPENDENT_V2_PROBE, undefined);
+    for (const key of ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]) if (process.env[key]) optoutRuntime[key] = process.env[key];
+    app = spawn(binary, [], { cwd: root, env: optoutRuntime, stdio: ["ignore", "inherit", "inherit"], detached: true });
+    groupActive = !!app.pid;
+    appExit = waitForExit(app);
+    const deniedExit = await Promise.race([appExit, new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("Native opt-out smoke timed out")), 120_000); })]);
+    assert.deepEqual(deniedExit, { code: 0, signal: null });
+    assert.ok(denied.state.probes >= 3);
+    assert.equal(denied.state.badNavigation, false);
+    assert.equal(denied.state.optoutReceipt, true, "actual missing-opt-in native denial required");
+    assert.equal(denied.state.v2Receipt, false);
+    await assert.rejects(access(lock), { code: "ENOENT" });
     await waitForGroupExit(app.pid);
     groupActive = false;
   } catch (error) {
@@ -384,8 +478,8 @@ async function smoke() {
     }
   }
   if (failure) throw failure;
-  await writeNativeSmokeEvidence({v2Verified:true, binarySha256});
-  console.log("Independent native smoke: verified identity retry, WebView V1/V2 IPC evidence, denied autostart, clean exit and cleaned temporary state");
+  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, binarySha256});
+  console.log("Independent native smoke: verified identity retry, WebView V1/V2 IPC and capability scope evidence, denied autostart, clean exit and cleaned temporary state");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

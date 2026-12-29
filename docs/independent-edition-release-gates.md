@@ -460,3 +460,44 @@ Exact-candidate development receipts do not authorize distribution on any platfo
 no compatible platform build, runner or signing evidence is used to mark review
 complete. The source-review report's success means only its committed review inputs
 were present. It does not certify an open-source or installer release.
+
+#### Host-verified native capability preflight (Linux smoke only)
+
+The independent Tauri command `preflight_independent_team_v2_probe` accepts only
+`{requestId}` (1–64 ASCII alphanumerics, `_` or `-`). A valid allowed request returns
+an exact correlated `status: verified` envelope with the host capability: schema 1,
+kind `native-independent-v2-rehearsal-capability`, edition `independent-dev`, exact
+root `http://127.0.0.1:30142/`, probe feature and opt-in flags, isolated-runner proof,
+and two stable process-lifetime independent random opaque 64-hex labels. These are
+not the server launch instance/token, credentials or an execution grant. No native
+path or other user/host secret is returned. Denied valid IDs echo only `status:
+unsupported` and that request ID; malformed IDs get `invalid_request_id` without
+raw echo. The host preflight rechecks the **same** V2 probe gate: independent build
+and app identifier, disabled custom protocol, main WebView, exact origin/root with
+no path/query/fragment/userinfo changes, verified runtime/launch identity and
+isolated temp root, query and V2 feature and both explicit runtime opt-ins. This
+preflight is deliberately Linux-only; no production or other platform capability
+is implied. The actual V2 command independently rechecks its own host gate and
+retains the existing fixed synthetic request contract; the capability labels
+cannot authorize another command or turn this into a live writer.
+
+The real native smoke must now verify a separate token-bound capability receipt
+before the original *unchanged* V1/V2 receipts: correlation, stable opaque labels,
+invalid request rejection, denial after real WebView same-origin path/query/hash
+scope changes, and restored-root identity. A second actual process of the very
+same built binary is launched with a fresh synthetic launch identity and no V2
+runtime opt-in: both capability preflight and actual V2 command must return
+unsupported even at the valid root. Both launches must have clean native process
+group exit and released instance locks; all synthetic state is removed before
+emitting the native CI receipt. The fourth same-run candidate artifact now requires
+this verified capability boundary in addition to V1/V2 native evidence. These
+are development-only tests, not an installer or live team scheduler. The
+compatible desktop ACL/config, ordinary launcher and signed publisher are unchanged.
+
+The first real Windows refusal gate ran on Windows but returned a nonzero generic
+wrapper failure; the previous log did not establish the inner cause or prove V2
+refusal. Subsequent runs record only bounded structured compiler error codes and
+source basenames/line numbers, test counters and phase (no raw compiler output,
+private absolute paths or credentials). The exact one-test requirement remains
+unchanged. Windows V2 remains unsupported and cannot be marked tested until the
+actual negative test succeeds.

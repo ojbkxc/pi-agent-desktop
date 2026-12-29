@@ -527,3 +527,47 @@ and removed temporary state are required before the CI evidence helper
 records the actual binary SHA-256 and native smoke receipt. Standalone
 Rust checks the exact same canonical receipt from actual SQLite journal
 operations; only native CI proves the Tauri IPC path.
+
+### Bounded owned V2 writer actor (Linux local synthetic only)
+
+`owned_v2_actor::Writer` consumes a trusted `OwnedProfile` and validated
+`Genesis`, on a dedicated single owner thread. Startup returns a client only
+after real create/exclusive lease or exact clean `resume` (reviewed revision
+and head SHA-256) succeeds. A failed/lost startup is not evidence that no
+profile/team files were created; do not auto-delete or repeat initialization.
+Other Linux adapter writers are excluded by the
+existing inode lease; unsupported platforms fail closed. This is the same
+cooperative lease boundary, not a new production scheduler, approval authority,
+raw-path API, or OS security sandbox.
+
+- 1..=64 queue batches plus one in service; each batch 1..=64 typed envelopes.
+  Typed Vec allocation is capped at 64, each string length and allocation at
+  128 bytes (covers V2 maximum namespaced IDs). Admission does **not** predict
+  domain success. `try_submit` returns exact unadmitted inputs on full/closed
+  or malformed-size admission, never waits for new queue space and never
+  retries automatically.
+- One admitted batch becomes one real atomic adapter transaction. Each
+  successful receipt contains actual ordered `Applied`/exact `Duplicate`
+  values after commit and post-scope validation; revision CAS and domain
+  rules remain authoritative. Valid domain rejection rolls back the batch.
+- `wait_timeout` and disconnected acknowledgements return **Unknown**. A
+  dropped receiver never cancels an accepted transaction. A terminal
+  ambiguous write (including SQLite busy/IO) or invalidated scope closes
+  admission; already queued, unattempted batches receive explicit
+  `NotAttempted`. Distinguish that from the in-flight ambiguous transaction.
+  No automatic restart or retry. Abnormal shutdown returns a terminal error.
+- Normal shutdown atomically closes all cloned clients, drains admitted FIFO
+  transactions, joins the owner, then releases SQLite/lease. Dropping the
+  owner also joins; this may wait for the bounded backlog. A panic leaves
+  unanswered admitted receipts Unknown, not proof of rollback.
+- Reconciliation uses the independent pinned reader and explicit reviewed
+  checkpoint; reopening does not itself submit any envelopes. Exact command
+  ID deduplication remains available only in the same scope/plan/journal.
+
+Tests with actual temporary SQLite databases cover concurrent duplicate
+admissions, atomic rollback on stale revision, active lease and stale
+checkpoint denial, bounded backpressure, timed-out reply with later commit,
+SQLite writer-lock timeout triggering fail-closed queue drain, ordinary
+path replacement and shutdown racing producers. No real user profile,
+worker, model, dispatch, external side effect, production writer or IPC is
+opened by this module or its tests.

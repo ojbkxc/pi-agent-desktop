@@ -30,7 +30,7 @@ export function verifyCandidateReceipts({ source, run, attribution, runtime, tra
       if (!sameCandidateRun(receipt.candidateRun, run)) return invalid("candidate-run-mismatch");
     }
     if (native.platform !== "linux" || native.platform !== runtime.platform || native.architecture !== runtime.architecture
-      || native.identifier !== "com.ojbkxc.pi-agent-independent-dev" || native.v2Verified !== true || native.packagedPayloadVerified !== false || native.signedVerified !== false
+      || native.identifier !== "com.ojbkxc.pi-agent-independent-dev" || native.v2Verified !== true || native.capabilityVerified !== true || native.packagedPayloadVerified !== false || native.signedVerified !== false
       || !sha.test(native.binarySha256) || JSON.stringify(native.buildFeatures) !== JSON.stringify(nativeProbeFeatures)
       || JSON.stringify(native.checks) !== JSON.stringify(nativeSmokeChecks) || JSON.stringify(native.evidenceInputs) !== JSON.stringify(nativeInputs)) return invalid("native-smoke-evidence-mismatch");
     if (runtime.reproductionStatus !== "verified-two-source-stages" || runtime.recipe !== "actual-desktop-runtime-inputs") return invalid("runtime-reproduction-not-verified");
@@ -91,7 +91,7 @@ export function verifyCandidateReceipts({ source, run, attribution, runtime, tra
     return { schemaVersion: 1, evidenceStatus: "verified-same-run-development-receipts", source, runId: run.runId,
       producerAttempts: expected.map(([receipt, scope]) => ({ scope, attempt: receipt.candidateRun.attempt })), platform: runtime.platform, architecture: runtime.architecture,
       runtimeFiles: runtime.files.length, runtimeBytes: runtime.bytes, traceFiles: trace.files.length, traceBytes: trace.bytes,
-      nativeV2Verified: true, nativeBinarySha256: native.binarySha256,
+      nativeV2Verified: true, nativeCapabilityVerified: true, nativeBinarySha256: native.binarySha256,
       nodeLicenseObserved: attribution.runtime?.node?.status === "local-runtime-license-observed" && attribution.runtime.node.notices?.length > 0,
       releaseStatus: "blocked", licenseStatus: "unverified", requiredBeforeRelease: ["owner-approved-identity-and-brand-rights", "assembled-platform-payload-and-installer-inspected", "complete-license-and-notice-audit", "separate-signed-update-feed-and-publication", "true-install-and-updater-acceptance"] };
   } catch { return invalid("malformed-candidate-receipt"); }

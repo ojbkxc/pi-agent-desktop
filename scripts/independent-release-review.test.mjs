@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { load } from "js-yaml";
 import { createIndependentReleaseReview } from "./independent-release-review.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
-import { confirmedWindowsRefusal, windowsRefusalTest, windowsCompilerEnvironment } from "./independent-windows-v2-refusal.mjs";
+import { confirmedWindowsRefusal, windowsRefusalTest, windowsCompilerEnvironment, windowsRefusalDiagnostics } from "./independent-windows-v2-refusal.mjs";
 
 const source = { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
 const inventory = createIndependentInventory({ source });
@@ -60,4 +60,15 @@ test("source review preserves platform-local evidence bytes while parsing CRLF C
   assert.equal(normalized.sourceStatus, "recorded");
   assert.ok(normalized.declaredProjectLicenses.every(row => row.declaration === "MIT"));
   assert.notEqual(normalized.inputs.find(row => row.path === "src-tauri/Cargo.lock").sha256, inventory.inputs.find(row => row.path === "src-tauri/Cargo.lock").sha256);
+});
+
+
+test("Windows refusal failure diagnostics classify safe structured compiler errors without raw text or path", () => {
+  const output = JSON.stringify({ reason: "compiler-message", message: { level: "error", code: { code: "E0425" }, message: "private-shaped-canary", spans: [{ is_primary: true, file_name: "C:\\users\\fixture\\native_probe.rs", line_start: 42 }] } });
+  const result = windowsRefusalDiagnostics({ status: 101, stdout: output, stderr: "link.exe private-shaped-canary" }, inventory);
+  assert.deepEqual(result.compilerErrors, [{ code: "E0425", spans: [{ file: "native_probe.rs", line: 42 }] }]);
+  assert.equal(result.phase, "cargo-execution");
+  assert.equal(result.errorCategory, "possible-msvc-linker");
+  assert.doesNotMatch(JSON.stringify(result), /private-shaped-canary|users/);
+  assert.equal(windowsRefusalDiagnostics({ status: 0, stdout: "running 0 tests" }, inventory).phase, "exact-test-receipt");
 });

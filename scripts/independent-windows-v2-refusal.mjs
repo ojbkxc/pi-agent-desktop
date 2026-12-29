@@ -28,18 +28,50 @@ export function confirmedWindowsRefusal({ platform, exitCode, stdout, inventory,
     nativeV2Supported: false, releaseStatus: "blocked", licenseStatus: "unverified", evidenceInputs };
 }
 
-const compilerKeys = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "VSINSTALLDIR", "VCINSTALLDIR", "VCTOOLSINSTALLDIR", "WINDOWSSDKDIR", "WINDOWSSDKVERSION", "INCLUDE", "LIB", "LIBPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA", "APPDATA"]);
+const compilerKeys = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "VSINSTALLDIR", "VCINSTALLDIR", "VCTOOLSINSTALLDIR", "WINDOWSSDKDIR", "WINDOWSSDKVERSION", "INCLUDE", "LIB", "LIBPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "VSCMD_VER", "VSCMD_ARG_HOST_ARCH", "VSCMD_ARG_TGT_ARCH", "WINDOWSLIBPATH", "UNIVERSALCRTSDKDIR", "UCRTVERSION", "VCTOOLSREDISTDIR", "MSBUILD_EXE_PATH", "CARGO_REGISTRIES_CRATES_IO_PROTOCOL"]);
 export function windowsCompilerEnvironment(env = process.env) {
   return Object.fromEntries(Object.keys(env).filter(key => compilerKeys.has(key.toUpperCase())).map(key => [key, env[key]]));
 }
 
+// Keep enough bounded, structured information to distinguish a compiler/linker
+// blocker, an exact-test mismatch and a source gate failure. Do not emit raw
+// compiler text, environment values, absolute paths or arbitrary Cargo output.
+export function windowsRefusalDiagnostics(test, inventory) {
+  const stdout = typeof test?.stdout === "string" ? test.stdout : "";
+  const stderr = typeof test?.stderr === "string" ? test.stderr : "";
+  const errors = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const json = JSON.parse(line), message = json.message;
+      if (json.reason !== "compiler-message" || message?.level !== "error") continue;
+      const code = /^E[0-9]{4}$/.test(message.code?.code) ? message.code.code : "compiler-error";
+      const spans = (message.spans || []).filter(span => span.is_primary).slice(0, 3).flatMap(span => {
+        const file = String(span.file_name || "").replaceAll("\\", "/").split("/").at(-1);
+        return /^[a-zA-Z0-9_]{1,80}\.rs$/.test(file) && Number.isSafeInteger(span.line_start) && span.line_start > 0 ? [{ file, line: span.line_start }] : [];
+      });
+      if (errors.length < 12) errors.push({ code, spans });
+    } catch { /* not a Cargo compiler message */ }
+  }
+  const errorCategory = /linker|link\.exe|LNK[0-9]{4}|MSVC|cl\.exe/i.test(stderr) ? "possible-msvc-linker" : /offline mode|no matching package/i.test(stderr) ? "possible-offline-dependency" : "unclassified";
+  const lines = stdout.split(/\r?\n/);
+  return { phase: test?.status !== 0 ? "cargo-execution" : inventory?.sourceStatus !== "recorded" ? "source-inventory" : "exact-test-receipt",
+    exitCode: Number.isInteger(test?.status) ? test.status : null,
+    spawnError: ["ENOENT", "EACCES", "ENOBUFS", "ETIMEDOUT"].includes(test?.error?.code) ? test.error.code : null,
+    compilerErrors: errors, errorCategory, sourceStatus: ["recorded", "unverified", "invalid"].includes(inventory?.sourceStatus) ? inventory.sourceStatus : "unavailable",
+    runningOne: lines.filter(line => line === "running 1 test").length, exactTestPassed: lines.filter(line => line === `test ${windowsRefusalTest} ... ok`).length,
+    exactSummaryPassed: lines.filter(line => /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in /.test(line)).length };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let test, inventory;
   try {
     if (process.argv.length !== 2 || process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("actual Windows CI runner required");
-    const test = spawnSync("cargo", ["test", "--manifest-path", "src-tauri/crates/team-store/Cargo.toml", "--lib", "--locked", "--offline", windowsRefusalTest, "--", "--exact"],
+    test = spawnSync("cargo", ["test", "--manifest-path", "src-tauri/crates/team-store/Cargo.toml", "--lib", "--locked", "--offline", "--message-format=json", windowsRefusalTest, "--", "--exact"],
       { cwd: root, encoding: "utf8", env: { ...windowsCompilerEnvironment(), CARGO_TERM_COLOR: "never" }, maxBuffer: 4 * 1024 * 1024 });
-    const receipt = confirmedWindowsRefusal({ platform: process.platform, exitCode: test.status, stdout: test.stdout, inventory: createIndependentInventory(), run: candidateRun() });
+    inventory = createIndependentInventory();
+    const receipt = confirmedWindowsRefusal({ platform: process.platform, exitCode: test.status, stdout: test.stdout, inventory, run: candidateRun() });
     writeFileSync(join(process.env.RUNNER_TEMP, "independent-windows-v2-refusal.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });
     console.log(JSON.stringify(receipt));
-  } catch { console.error("Windows V2 refusal test not verified (not a Windows desktop launch)"); process.exitCode = 1; }
+  } catch { console.error(JSON.stringify({ status: "windows-v2-refusal-not-verified", ...windowsRefusalDiagnostics(test, inventory), desktopVerified: false })); process.exitCode = 1; }
 }

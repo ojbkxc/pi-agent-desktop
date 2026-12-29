@@ -2,3 +2,8 @@
 identifier = "allow-command-independent-team-v2-probe"
 description = "Exercise only the compiled synthetic V2 fixture in a new runner-owned private store; no caller paths, plans, commands or user data."
 commands.allow = ["command_independent_team_v2_probe"]
+
+[[permission]]
+identifier = "allow-preflight-independent-team-v2-probe"
+description = "Read-only Linux synthetic V2 rehearsal eligibility; no paths, secrets or execution grant."
+commands.allow = ["preflight_independent_team_v2_probe"]

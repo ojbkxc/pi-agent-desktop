@@ -368,3 +368,9 @@ pub mod owned_v2;
 
 /// Pure synthetic V2 plan candidate ingress; no store or worker authority.
 pub mod baseline_v2_ingress;
+
+/// Bounded exclusive synthetic V2 owned-writer actor.
+pub mod owned_v2_actor;
+
+/// Signed synthetic review evidence; never a production approval.
+pub mod baseline_v2_review;

@@ -2,11 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt, expectedV2Receipt } from "./independent-native-smoke.mjs";
+import { createSmokeFixture, removeSmokeRoot, expectedReceipt, expectedCommandReceipt, expectedV2Receipt, verifyCapabilityReceipt, expectedOptoutReceipt } from "./independent-native-smoke.mjs";
 
 const token = "a".repeat(64);
 const instance = "b".repeat(64);
 const validReceipt = expectedReceipt;
+const capability = { schemaVersion: 1, kind: "native-independent-v2-rehearsal-capability", edition: "independent-dev", root: "http://127.0.0.1:30142/", feature: "independent-v2-probe", queryFeature: true, queryOptIn: true, v2OptIn: true, isolatedRunner: true, instanceId: "c".repeat(64), capabilityId: "d".repeat(64) };
+const capabilityReceipt = {
+  first: { status: "verified", requestId: "cap-first", capability },
+  repeated: { status: "verified", requestId: "cap-repeat", capability },
+  invalid: { status: "rejected", code: "invalid_request_id" },
+  path: { status: "unsupported", requestId: "cap-path" },
+  query: { status: "unsupported", requestId: "cap-query" },
+  fragment: { status: "unsupported", requestId: "cap-fragment" },
+  restored: { status: "verified", requestId: "cap-restored", capability },
+};
+
 
 async function start(t, overrides = {}) {
   const fixture = createSmokeFixture({ token, instance, ...overrides });
@@ -53,6 +64,7 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   assert.equal(state.receipt, false);
   const script = await (await fetch(`${base}/smoke.js`)).text();
   assert.match(script, /window\.__TAURI_INTERNALS__\.invoke/);
+  assert.match(script, /preflight_independent_team_v2_probe/);
   assert.match(script, /validate_independent_team_projection/);
   assert.match(script, /query_independent_team_probe/);
   assert.match(script, /command_independent_team_probe/);
@@ -62,6 +74,12 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   assert.equal((await submit(validReceipt, "wrong")).status, 403);
   assert.equal((await submit(validReceipt)).status, 403, "cannot finish before exact actor receipt");
   assert.equal((await submit(expectedCommandReceipt, "wrong", "smoke-command-result")).status, 403);
+  assert.equal((await submit(expectedCommandReceipt, token, "smoke-command-result")).status, 403, "must first verify actual capability scope proof");
+  assert.equal((await submit(capabilityReceipt, "wrong", "smoke-capability-result")).status, 403);
+  assert.equal((await submit({ ...capabilityReceipt, path: { status: "verified" } }, token, "smoke-capability-result")).status, 400);
+  assert.equal((await submit(capabilityReceipt, token, "smoke-capability-result")).status, 204);
+  assert.equal(state.capabilityReceipt, true);
+  assert.equal((await submit(capabilityReceipt, token, "smoke-capability-result")).status, 403);
   assert.equal((await submit({ ...expectedCommandReceipt, result: { status:"reply", frame: {status:"ok"} } }, token, "smoke-command-result")).status, 400);
   assert.equal(state.commandReceipt,false);
   assert.equal(Buffer.byteLength(JSON.stringify(expectedCommandReceipt)) < 1024,true,"existing separate receipt byte cap");
@@ -95,9 +113,9 @@ test("native smoke fixture refuses even valid IPC results when native lock evide
   const { base, state } = await start(t, { verifyNativeLock: async () => { throw new Error("missing lock"); } });
   for (let i = 0; i < 3; i++) await fetch(`${base}/api/desktop/identity`);
   await fetch(base);
-  const result = await fetch(`${base}/smoke-command-result`, {
+  const result = await fetch(`${base}/smoke-capability-result`, {
     method: "POST", headers: { "x-pi-desktop-token": token, "content-type": "application/json" },
-    body: JSON.stringify(expectedCommandReceipt),
+    body: JSON.stringify(capabilityReceipt),
   });
   assert.equal(result.status, 400);
   assert.equal(state.commandReceipt,false);
@@ -176,7 +194,7 @@ test("V2 probe requires separate feature, capability, marker and full canonical 
   assert.ok(independent.app.security.capabilities.includes(capability.identifier));
   assert.deepEqual(capability.windows, ["main"]);
   assert.deepEqual(capability.remote.urls, ["http://127.0.0.1:30142/*"]);
-  assert.deepEqual(capability.permissions, ["allow-command-independent-team-v2-probe"]);
+  assert.deepEqual(capability.permissions, ["allow-command-independent-team-v2-probe", "allow-preflight-independent-team-v2-probe"]);
   assert.match(await source("src-tauri/permissions/independent-team-v2-command-probe.toml"), /commands\.allow = \["command_independent_team_v2_probe"\]/);
   assert.match(await source("src-tauri/Cargo.toml"), /independent-v2-probe = \["independent-query-probe"\]/);
   const rust = await source("src-tauri/src/lib.rs");
@@ -195,5 +213,37 @@ test("V2 probe requires separate feature, capability, marker and full canonical 
   const harness = await source("scripts/independent-native-smoke.mjs");
   assert.match(harness,/runtime\.PI_INDEPENDENT_V2_PROBE = "1"/);
   assert.match(harness,/fixture\.state\.v2Receipt, true/);
-  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, binarySha256})"));
+  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, binarySha256})"));
+});
+
+
+test("preflight shares actual V2 host authorization, capability correlation, opaque stable IDs and exact scope proof", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const rust = await readFile(new URL("../src-tauri/src/lib.rs", import.meta.url), "utf8");
+  assert.match(rust, /fn preflight_independent_team_v2_probe/);
+  assert.match(rust, /cfg\(all\(target_os = "linux", feature = "independent-v2-probe"\)\)/);
+  assert.match(rust, /independent_probe_authorized\(&webview, IndependentProbeKind::CommandV2\)/);
+  assert.match(rust, /if !independent_probe_authorized\(&webview, kind\)/);
+  assert.match(rust, /OnceLock<Option<\(String, String\)>>/);
+  assert.match(rust, /invalid_request_id/);
+  verifyCapabilityReceipt(capabilityReceipt, token, instance);
+  assert.throws(() => verifyCapabilityReceipt({ ...capabilityReceipt, repeated: { ...capabilityReceipt.repeated, capability: { ...capability, capabilityId: "e".repeat(64) } } }, token, instance));
+  assert.throws(() => verifyCapabilityReceipt({ ...capabilityReceipt, first: { ...capabilityReceipt.first, capability: { ...capability, instanceId: token } } }, token, instance));
+});
+
+
+test("opt-out smoke fixture only accepts exact native capability and command denial", async t => {
+  const { base, state } = await start(t, { optout: true });
+  for (let i = 0; i < 3; i++) await fetch(`${base}/api/desktop/identity`);
+  await fetch(base);
+  const script = await (await fetch(`${base}/smoke.js`)).text();
+  assert.match(script, /preflight_independent_team_v2_probe/);
+  assert.match(script, /smoke-optout-result/);
+  const submit = (body, path = "smoke-optout-result") => fetch(`${base}/${path}`, { method: "POST", headers: { "x-pi-desktop-token":token, "content-type":"application/json" }, body:JSON.stringify(body) });
+  assert.equal((await submit(capabilityReceipt, "smoke-capability-result")).status, 403);
+  assert.equal((await submit({ ...expectedOptoutReceipt, capability: { status:"verified" } })).status, 400);
+  assert.equal((await submit(expectedOptoutReceipt)).status, 204);
+  assert.equal(state.optoutReceipt, true);
+  assert.equal(state.v2Receipt, false);
+  assert.equal((await submit(expectedOptoutReceipt)).status, 403);
 });

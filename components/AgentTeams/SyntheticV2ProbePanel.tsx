@@ -2,9 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { isIndependentDevelopment } from "@/lib/edition-mode";
 import {
-  NATIVE_V2_PROBE_ROOT,
   queryNativeV2Receipt,
   selectNativeV2ReceiptView,
   type NativeV2ProbeOptions,
@@ -12,75 +10,18 @@ import {
 } from "@/lib/team-contract/native-v2-probe";
 import { SyntheticV2ReplayEvidence } from "./SyntheticV2ReplayEvidence";
 
-/** The future native preflight must verify *all* host-side gates and issue a
- * fresh, instance-bound capability. Browser flags, CI results and presence
- * of the invocation bridge cannot serve as that proof. No such preflight
- * currently exists; this component has no production mount or producer.
- *
- * This shape only validates the caller's already-verified capability; it
- * is not an attestation, and cannot authorize IPC or replace native gates.
- */
-export type VerifiedSyntheticV2ProbeCapability = Readonly<{
-  schemaVersion: 1;
-  kind: "native-independent-v2-rehearsal-capability";
-  edition: "independent-dev";
-  root: typeof NATIVE_V2_PROBE_ROOT;
-  feature: "independent-v2-probe";
-  queryFeature: true;
-  queryOptIn: true;
-  v2OptIn: true;
-  isolatedRunner: true;
-  instanceId: string;
-  capabilityId: string;
-}>;
-
-export type SyntheticV2ProbeEnvironment = Readonly<{
-  independentDevelopment: boolean;
-  nativeBridgePresent: boolean;
-  href: string;
-}>;
-
-function exactCapability(input: unknown): VerifiedSyntheticV2ProbeCapability | null {
-  const keys = ["schemaVersion", "kind", "edition", "root", "feature", "queryFeature", "queryOptIn", "v2OptIn", "isolatedRunner", "instanceId", "capabilityId"] as const;
-  if (!input || typeof input !== "object" || Array.isArray(input) || Reflect.ownKeys(input).length !== keys.length) return null;
-  const fields: Record<string, unknown> = {};
-  for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(input, key);
-    if (!descriptor || !Object.hasOwn(descriptor, "value")) return null;
-    fields[key] = descriptor.value;
-  }
-  const id = (value: unknown): value is string => typeof value === "string" && /^[a-zA-Z0-9_-]{16,128}$/u.test(value);
-  if (fields.schemaVersion !== 1 || fields.kind !== "native-independent-v2-rehearsal-capability"
-    || fields.edition !== "independent-dev" || fields.root !== NATIVE_V2_PROBE_ROOT || fields.feature !== "independent-v2-probe"
-    || fields.queryFeature !== true || fields.queryOptIn !== true || fields.v2OptIn !== true || fields.isolatedRunner !== true
-    || !id(fields.instanceId) || !id(fields.capabilityId)) return null;
-  return fields as unknown as VerifiedSyntheticV2ProbeCapability;
-}
-
-/** Deny by default, including test fixtures. No other origin, edition or
- * partial/boolean capability may expose a rehearsal action. */
-export function syntheticV2ProbeScope(
-  capability: unknown,
-  environment: SyntheticV2ProbeEnvironment,
-): string | null {
-  if (environment.independentDevelopment !== true || environment.nativeBridgePresent !== true || environment.href !== NATIVE_V2_PROBE_ROOT) return null;
-  try {
-    const verified = exactCapability(capability);
-    return verified ? JSON.stringify([verified.instanceId, verified.capabilityId, verified.root]) : null;
-  } catch { return null; }
-}
-
-function currentNativeEnvironment(): SyntheticV2ProbeEnvironment {
-  if (typeof window === "undefined") return { independentDevelopment: false, nativeBridgePresent: false, href: "" };
-  const bridge = (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__;
-  return {
-    independentDevelopment: isIndependentDevelopment(),
-    nativeBridgePresent: typeof bridge?.invoke === "function",
-    href: window.location.href,
-  };
-}
+import {
+  currentNativeV2Environment,
+  queryNativeV2ProbeCapability,
+  syntheticV2ProbeScope,
+  type SyntheticV2ProbeEnvironment,
+  type NativeV2CapabilityOptions,
+  type VerifiedSyntheticV2ProbeCapability,
+} from "@/lib/team-contract/native-v2-capability";
+export { syntheticV2ProbeScope } from "@/lib/team-contract/native-v2-capability";
 
 type Probe = (options: NativeV2ProbeOptions) => Promise<NativeV2ProbeResult>;
+type Preflight = (options: NativeV2CapabilityOptions) => Promise<VerifiedSyntheticV2ProbeCapability | null>;
 type Phase = "idle" | "checking" | "finished" | "cancelled" | "unavailable" | "spent";
 
 // Bounded, process-local single-use ledger. A remounted disclosure or a second
@@ -93,8 +34,9 @@ function alreadySpent(scope: string): boolean {
   return spentScopes.has(scope) || spentScopes.size >= MAX_SPENT_CAPABILITIES;
 }
 
-function AuthorizedProbePanel({ scope, readCurrentScope, query }: {
-  scope: string; readCurrentScope: () => string | null; query: Probe;
+function AuthorizedProbePanel({ scope, readCurrentScope, matchesScope, preflight, query, onCapabilityLost }: {
+  scope: string; readCurrentScope: () => string | null; matchesScope: (candidate: unknown) => boolean;
+  preflight: Preflight; query: Probe; onCapabilityLost?: () => void;
 }) {
   const { t } = useI18n();
   const titleId = useId();
@@ -103,6 +45,7 @@ function AuthorizedProbePanel({ scope, readCurrentScope, query }: {
   const controller = useRef<AbortController | null>(null);
   const generation = useRef(0);
   const [phase, setPhase] = useState<Phase>(() => alreadySpent(scope) ? "spent" : "idle");
+  const [revoked, setRevoked] = useState(false);
   const [result, setResult] = useState<NativeV2ProbeResult | null>(null);
 
   useEffect(() => () => {
@@ -137,12 +80,29 @@ function AuthorizedProbePanel({ scope, readCurrentScope, query }: {
     const epoch = ++generation.current;
     setResult(null);
     setPhase("checking");
+    const current = () => !operation.signal.aborted && epoch === generation.current && readCurrentScope() === scope;
+    const revoke = () => {
+      if (!current()) return;
+      setResult(null);
+      setRevoked(true);
+      onCapabilityLost?.();
+    };
+    const checkCapability = async () => {
+      try { return await preflight({ signal: operation.signal }); } catch { return null; }
+    };
     try {
+      // Recheck the exact native capability immediately before execution.
+      const before = await checkCapability();
+      if (!current()) return;
+      if (!matchesScope(before)) { revoke(); return; }
       const reply = await query({ signal: operation.signal });
-      if (operation.signal.aborted || epoch !== generation.current || readCurrentScope() !== scope) return;
-      // Preserve the exact consumer-issued object; do not reconstruct or
-      // convert it to JSON. A forged ready-shaped reply is never shown.
+      if (!current()) return;
       const selected = selectNativeV2ReceiptView(reply);
+      // A receipt is evidence only after a fresh, matching read-only native
+      // preflight. Revocation, timeout or instance replacement masks it.
+      const after = await checkCapability();
+      if (!current()) return;
+      if (!matchesScope(after)) { revoke(); return; }
       setResult(reply);
       finishFocus();
       setPhase(selected.status === "ready" ? "finished" : "unavailable");
@@ -163,6 +123,7 @@ function AuthorizedProbePanel({ scope, readCurrentScope, query }: {
         : phase === "unavailable" ? "teams.syntheticProbe.unavailable"
           : phase === "spent" ? "teams.syntheticProbe.spent" : "teams.syntheticProbe.idle";
 
+  if (revoked) return null;
   return <section className="synthetic-v2-probe" aria-labelledby={titleId} data-testid="synthetic-v2-probe-panel">
     <header className="v2-probe-header">
       <h2 id={titleId}>{t("teams.syntheticProbe.heading")}</h2>
@@ -191,24 +152,28 @@ function AuthorizedProbePanel({ scope, readCurrentScope, query }: {
 
 /** Shared gate and lifecycle, with an injectable local fixture context
  * only for isolated tests. Nothing is invoked on mount or by polling. */
-export function SyntheticV2ProbePanelWithContext({ capability, getEnvironment, query }: {
+export function SyntheticV2ProbePanelWithContext({ capability, getEnvironment, preflight, query, onCapabilityLost }: {
   capability?: unknown;
   getEnvironment: () => SyntheticV2ProbeEnvironment;
+  preflight: Preflight;
   query: Probe;
+  onCapabilityLost?: () => void;
 }) {
   const latest = useRef({ capability, getEnvironment });
   latest.current = { capability, getEnvironment };
-  const readCurrentScope = () => {
-    try { return syntheticV2ProbeScope(latest.current.capability, latest.current.getEnvironment()); }
+  const candidateScope = (candidate: unknown) => {
+    try { return syntheticV2ProbeScope(candidate, latest.current.getEnvironment()); }
     catch { return null; }
   };
+  const readCurrentScope = () => candidateScope(latest.current.capability);
   const scope = readCurrentScope();
-  return scope ? <AuthorizedProbePanel key={scope} scope={scope} readCurrentScope={readCurrentScope} query={query} /> : null;
+  return scope ? <AuthorizedProbePanel key={scope} scope={scope} readCurrentScope={readCurrentScope}
+    matchesScope={candidate => candidateScope(candidate) === scope} preflight={preflight} query={query} onCapabilityLost={onCapabilityLost} /> : null;
 }
 
-/** Future developer-only native entry. The trusted preflight must be
- * supplied explicitly; no ordinary team page can enable it today. */
-export function SyntheticV2ProbePanel({ capability }: { capability?: unknown }) {
+/** Real developer-only panel. Only consumer-issued capability provenance
+ * can mount it; both preflight and actual probe retain native gates. */
+export function SyntheticV2ProbePanel({ capability, onCapabilityLost }: { capability?: unknown; onCapabilityLost?: () => void }) {
   const [, refreshEnvironment] = useState(0);
   useEffect(() => {
     const refresh = () => refreshEnvironment(n => n + 1);
@@ -221,6 +186,6 @@ export function SyntheticV2ProbePanel({ capability }: { capability?: unknown }) 
       window.removeEventListener("pagehide", refresh);
     };
   }, []);
-  return <SyntheticV2ProbePanelWithContext capability={capability}
-    getEnvironment={currentNativeEnvironment} query={queryNativeV2Receipt} />;
+  return <SyntheticV2ProbePanelWithContext capability={capability} onCapabilityLost={onCapabilityLost}
+    getEnvironment={currentNativeV2Environment} preflight={queryNativeV2ProbeCapability} query={queryNativeV2Receipt} />;
 }

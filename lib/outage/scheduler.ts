@@ -45,15 +45,19 @@ export interface OutageSessionLike {
   send(command: Record<string, unknown>): Promise<unknown>;
 }
 
+import type { ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
+export interface OutageResumeAdmission {scope:ScheduledSessionScope;allow():Promise<boolean>}
+
 export interface OutageSchedulerDeps {
   now(): number;
   /**
    * 按会话 id 取活跃 wrapper。返回 undefined 表示会话不在内存里（被 idle 驱逐
    * 或进程重启过），由 `resume` 负责重开。
    */
-  getSession(sessionId: string): OutageSessionLike | undefined;
+  getSession(sessionId: string,admission?:OutageResumeAdmission): OutageSessionLike | undefined;
   /** 重新打开会话（重启接续 / wrapper 已驱逐）。返回可 send 的 wrapper。 */
-  openSession(record: OutageRecord): Promise<OutageSessionLike>;
+  openSession(record: OutageRecord,admission?:OutageResumeAdmission): Promise<OutageSessionLike>;
+  prepareResume?(sessionId:string):Promise<OutageResumeAdmission>;
   /** Live scheduler may defer paused/ambiguous team sessions without spending attempts. */
   allowResume?(sessionId:string):Promise<boolean>;
   /** 轻量探针（该 provider 的 1-token 请求或模型列表）。true = 已恢复。 */
@@ -149,7 +153,8 @@ async function handleRecord(
   }
 
   if (!isOutageDue(record, now)) return { sessionId, outcome: "skipped-not-due" };
-  const permitted=async()=>!deps.allowResume||await deps.allowResume(sessionId);
+  const admission=await deps.prepareResume?.(sessionId);
+  const permitted=async()=>admission?await admission.allow():!deps.allowResume||await deps.allowResume(sessionId);
   if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
 
   // 防抢跑：用户中途发了新消息 ⇒ 记录作废。
@@ -160,7 +165,7 @@ async function handleRecord(
   }
 
   // 会话正在跑（用户自己刚发了消息且 preflight 已接受）：跳过，下一 tick 再看。
-  const live = deps.getSession(sessionId);
+  const live = deps.getSession(sessionId,admission);
   if (live?.isRunning?.()) return { sessionId, outcome: "skipped-busy" };
 
   // 两段式探测：前 3 次直接续跑；之后先探针。
@@ -190,7 +195,7 @@ async function handleRecord(
   if(!await permitted())return {sessionId,outcome:"skipped-team-runtime"};
   let session: OutageSessionLike;
   try {
-    session = live ?? (await deps.openSession(record));
+    session = live ?? (await deps.openSession(record,admission));
   } catch (error) {
     if(error instanceof Error && error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
     const advanced = advanceOutageBudget(record, now);
