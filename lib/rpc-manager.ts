@@ -30,6 +30,7 @@ import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trus
 import { notifySessionEvent } from "./web-push";
 import { notifySessionStopped } from "./attention-push";
 import { cancelOutageOnStop, isSessionWaitingForProvider, onAgentRunSettled } from "./outage/rpc-hook";
+import { ScheduledExecutionBlocked, ScheduledPromptOutcomeUncertain, type ScheduledPromptGuard } from "./team-engine/scheduledPromptGuard";
 import type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
@@ -531,6 +532,9 @@ export class AgentSessionWrapper {
   private extensionWidgetGenerations = new Map<string, number>();
   private extensionWidgetsResetting = false;
   private pendingPromptCount = 0;
+  // Internal abort on revoked SDK start must not erase a replacement outage.
+  private revokedScheduledPromptStart = false;
+  private settledCustodyEpoch = 0;
   // Prompts waiting for the running compaction to finish (ParkedPrompt above).
   private parkedDuringCompaction: ParkedPrompt[] = [];
   private pendingPromptPreview: { text: string; timestamp: number } | null = null;
@@ -916,6 +920,7 @@ export class AgentSessionWrapper {
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
       if (event.type === "agent_start") {
+        this.settledCustodyEpoch++;
         this.agentRunNeedsCompletion = true;
         this.runStartedAt ??= Date.now();
         this.lastRunAborted = false;
@@ -969,11 +974,15 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
           // follow_up、从不 abort，所以能走到这里的 aborted 只会是用户 Stop（或 scheduled runner
           // 自身超时，那是另一条 session）。best-effort：坏记录不能拦住停止。
           try {
-            cancelOutageOnStop(this.sessionId);
+            if(!this.revokedScheduledPromptStart)cancelOutageOnStop(this.sessionId);
           } catch {
             // A broken outage record must not stop the session from settling.
           }
         }
+        this.revokedScheduledPromptStart=false;
+        const settledOutcome=this.lastRunOutcome;
+        const settledEpoch=++this.settledCustodyEpoch;
+        const currentSettlement=()=>this.settledCustodyEpoch===settledEpoch;
         this.composerQueue.wake();
         this.notifyAgentRunCompleteIfIdle();
         // Provider 中断自愈：只写一条挂起记录，重活交给 scheduler 异步做。挂在这里而不是
@@ -985,14 +994,15 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
         // 钩子（否则两套驱动同时往一个会话灌消息、重复烧 token）。
         void (async () => {
           try {
-            if (this.lastRunOutcome.status === "failed" && event.aborted !== true) {
+            if (settledOutcome.status === "failed" && event.aborted !== true) {
               const { maybeSwitchTeamMemberModel, buildDefaultTeamModelFallbackDeps } =
                 await import("./agent-teams-model-fallback-runtime");
+              if(!currentSettlement())return;
               const result = await maybeSwitchTeamMemberModel(
-                await buildDefaultTeamModelFallbackDeps(),
-                { sessionId: this.sessionId, errorText: this.lastRunOutcome.error ?? "" },
+                await buildDefaultTeamModelFallbackDeps(currentSettlement),
+                { sessionId: this.sessionId, errorText: settledOutcome.error ?? "" },
               );
-              if (result.switched) return;
+              if (result.switched||result.resumeUncertain) return;
             }
           } catch (error) {
             // 换模型任何失败都不能影响下面的 outage 兜底。
@@ -1001,9 +1011,10 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
               error instanceof Error ? error.message : error,
             );
           }
+          if(!currentSettlement())return;
           await onAgentRunSettled({
             sessionId: this.sessionId,
-            outcome: this.lastRunOutcome,
+            outcome: settledOutcome,
             aborted: event.aborted === true,
             sessionFile: this.sessionFile || null,
             cwd: this.cwd,
@@ -1851,8 +1862,19 @@ this.emit(this.promptDoneEvent());
     }
   }
 
-  async send(command: Record<string, unknown>): Promise<unknown> {
+  /** Internal entry. Automated prompts must not park or queue behind another run. */
+  async sendScheduledPrompt(command:Record<string,unknown>,guard:ScheduledPromptGuard):Promise<unknown>{
+    if(command.type!=="prompt")throw new ScheduledExecutionBlocked();
+    return this.send(command,guard);
+  }
+
+  async send(command: Record<string, unknown>, scheduledGuard?:ScheduledPromptGuard): Promise<unknown> {
     const type = command.type as string;
+    if(scheduledGuard){
+      if(type!=="prompt")throw new ScheduledExecutionBlocked();
+      await scheduledGuard.verify();
+      scheduledGuard.assertCurrent();
+    }
     // A status read (the chat's reconciliation, every few seconds while it runs) would hide the
     // last command that did something; it never resets the idle timer either.
     if (type !== "get_state") {
@@ -1915,6 +1937,11 @@ this.emit(this.promptDoneEvent());
         // this submission starts a run or joins its streaming queue.
         const releaseAdmission = await this.acquirePromptAdmission();
         try {
+          if(scheduledGuard){
+            await scheduledGuard.verify();
+            scheduledGuard.assertCurrent();
+            if(!this.isAlive()||this.isRunning())throw new ScheduledExecutionBlocked();
+          }
           if (this.inner.isBashRunning) {
             throw new Error("Cannot send a prompt while a shell command is running");
           }
@@ -1927,13 +1954,15 @@ this.emit(this.promptDoneEvent());
             this.extensionUiAbortController = new AbortController();
           }
           const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-          const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
+          const streamingBehavior = scheduledGuard?undefined:command.streamingBehavior as "steer" | "followUp" | undefined;
           let preflightAccepted = false;
           let preflightSettled = false;
           let promptSettled = false;
           // A prompt parked behind compaction is answered with `{ queued: true }`:
           // the message is not a sent one yet.
           let parked = false;
+          let revokedAtSdkStart=false;
+          let scheduledWithoutAck=false;
 // `handled` means an extension command / skill ran in place and **no agent
           // run started**; `queued` and `started` both begin (or join) a run.
           // Treating every disposition as a run made a `/command` report a finished
@@ -2023,6 +2052,11 @@ this.emit(this.promptDoneEvent());
           if (!streamingBehavior) this.lastRunAborted = false;
           let prompt: Promise<void>;
           try {
+            if(scheduledGuard){
+              await scheduledGuard.verify();
+              scheduledGuard.assertCurrent();
+              if(!this.isAlive()||this.inner.isStreaming||this.inner.isCompacting||this.inner.isBashRunning||this.inner.isIdle===false||this.pendingPromptCount>1)throw new ScheduledExecutionBlocked();
+            }
             prompt = this.inner.prompt(command.message as string, {
               ...(promptImages?.length ? { images: promptImages } : {}),
               ...(streamingBehavior ? { streamingBehavior } : {}),
@@ -2030,13 +2064,36 @@ this.emit(this.promptDoneEvent());
               // input. Use the SDK's option to suppress /extension dispatch and
               // skill/template expansion, including outbox deliveries. Plain
               // commands retain the SDK default; input hooks still run normally.
-              ...(splitAttachedFiles(command.message as string).files.length > 0 ? { expandPromptTemplates: false } : {}),
+              ...(scheduledGuard||splitAttachedFiles(command.message as string).files.length > 0 ? { expandPromptTemplates: false } : {}),
               source: "rpc",
               // Match pi's RPC contract: acknowledge only after synchronous prompt
               // validation and extension preflight have accepted the submission.
               // Every disposition (handled, queued, started) is an acceptance; a
               // rejected prompt never calls this and rejects `prompt` instead.
-              preflightResult: (disposition) => acceptPreflight(disposition),
+              preflightResult: (disposition) => {
+                if(scheduledGuard){
+                  if(disposition!=="started"){
+                    // A plugin-handled or unexpected queued input is not the
+                    // requested idle start; effects may already have occurred.
+                    scheduledWithoutAck=true;
+                    rejectPreflight(new ScheduledPromptOutcomeUncertain());
+                    return;
+                  }
+                  try{if(scheduledWithoutAck)throw new ScheduledExecutionBlocked();scheduledGuard.assertCurrent();scheduledGuard.commitStart?.();}
+                  catch{
+                    // Pinned SDK calls this before agent.prompt(). Request its
+                    // own abort before agent_start; never throw through callback
+                    // (SDK cleanup starts later), nor claim a successful send.
+                    revokedAtSdkStart=true;
+                    this.revokedScheduledPromptStart=true;
+                    this.lastRunAborted=true;
+                    rejectPreflight(new ScheduledPromptOutcomeUncertain());
+                    try{void this.inner.abort().catch(()=>{});}catch{/* no definite acceptance or provider cancellation */}
+                    return;
+                  }
+                }
+                acceptPreflight(disposition);
+              },
             });
           } catch (error) {
             finishPrompt();
@@ -2046,10 +2103,14 @@ this.emit(this.promptDoneEvent());
           void prompt.then(async () => {
             // Compatibility fallback if a future SDK resolves without invoking
             // the internal callback. This waits for the run, but never acks early.
-            acceptPreflight();
+            if(scheduledGuard&&!preflightSettled){
+              scheduledWithoutAck=true;
+              rejectPreflight(new ScheduledPromptOutcomeUncertain());
+            }else if(!revokedAtSdkStart&&!scheduledWithoutAck)acceptPreflight();
             const continuation = this.waitForCompactionContinuation();
             if (continuation) await continuation;
             finishPrompt();
+            if(revokedAtSdkStart)this.revokedScheduledPromptStart=false;
             if (!streamingBehavior) this.emit(this.promptDoneEvent());
           }, (error) => {
             // pi's SDK refuses prompts while a manual compaction runs. Park the
@@ -2058,7 +2119,7 @@ this.emit(this.promptDoneEvent());
             // still runs: the SDK executes commands before it refuses. The parked
             // prompt keeps this admission's count outstanding until it settles,
             // so the wrapper cannot idle out from under it.
-            if (!preflightAccepted && isCompactionInProgressError(error)) {
+            if (!scheduledGuard && !preflightAccepted && isCompactionInProgressError(error)) {
               this.parkDuringCompaction({
                 message: command.message as string,
                 images: promptImages,
@@ -2071,8 +2132,9 @@ this.emit(this.promptDoneEvent());
               if (!this.inner.isCompacting) this.flushParkedPrompts();
               return;
             }
-            rejectPreflight(error);
+            rejectPreflight(scheduledGuard&&!preflightAccepted&&isCompactionInProgressError(error)?new ScheduledExecutionBlocked():error);
             finishPrompt();
+            if(revokedAtSdkStart)this.revokedScheduledPromptStart=false;
             invalidateSessionListCache();
             // A preflight rejection is returned by the POST itself. Only an
             // unexpected failure after acceptance needs the asynchronous event.
@@ -2103,6 +2165,7 @@ this.emit(this.promptDoneEvent());
         return null;
 
       case "abort": {
+        this.revokedScheduledPromptStart=false;
         const preserveQueued = command.preserveQueued === true;
         if (preserveQueued) {
           // Team workbench is not the lead's composer. It must never recall

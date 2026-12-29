@@ -2,12 +2,15 @@
  * means verified absence from the team inventory, not an omitted teamName.
  * Corrupt/ambiguous inventory fails closed. */
 import { readdir, lstat, readFile } from "node:fs/promises";
+import { lstatSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { getTeamsDir } from "./constants";
 import { sanitizeName } from "./teamHelpers";
 import { teamExecutionDecision } from "./teamExecutionGate";
 import { isRuntimeRecord } from "./runtimeControlRecord";
+import { ScheduledExecutionBlocked } from "./scheduledPromptGuard";
+export { ScheduledExecutionBlocked } from "./scheduledPromptGuard";
 export type ScheduledSessionScope=
   |{kind:"ordinary"}
   |{kind:"unknown"}
@@ -112,9 +115,62 @@ export async function canContinueScheduledSession(sessionId:string,scope:Schedul
   return (await teamExecutionDecision(scope.teamName,scope.lead?"auto-prompt":"auto-member",{sessionId,name:scope.memberName},undefined,scope)).allowed;
 }
 
-export class ScheduledExecutionBlocked extends Error {
-  constructor(){super("目标会话团队身份或运行时状态未确认，未投递");this.name="ScheduledExecutionBlocked";}
+/** Late synchronous fence for an already verified team scope. The complete
+ * inventory/ordinary classification must still run asynchronously before the
+ * SDK call. This prevents a revoked team/epoch from passing its start ack. */
+export function assertScheduledTeamFence(scope:ScheduledSessionScope):void{
+  if(scope.kind==="unknown")throw new ScheduledExecutionBlocked();
+  if(scope.kind==="ordinary")return;
+  try{
+    const dir=join(getTeamsDir(),sanitizeName(scope.teamName));
+    const directory=lstatSync(dir);
+    if(!directory.isDirectory()||directory.isSymbolicLink()||`${directory.dev}:${directory.ino}`!==scope.directoryIdentity)throw new ScheduledExecutionBlocked();
+    const read=(name:string):Record<string,unknown>|null=>{
+      const path=join(dir,name);
+      try{
+        const stat=lstatSync(path);
+        if(!stat.isFile()||stat.isSymbolicLink()||stat.size>1024*1024)throw new ScheduledExecutionBlocked();
+        const object:unknown=JSON.parse(readFileSync(path,"utf8"));
+        if(!object||typeof object!=="object"||Array.isArray(object))throw new ScheduledExecutionBlocked();
+        return object as Record<string,unknown>;
+      }catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return null;throw error;}
+    };
+    const config=read("config.json"),plan=read("plan.json"),runtime=read("runtime-control.json"),marker=read("desktop-lead.json"),life=read("lifecycle.json");
+    if(!config||config.name!==scope.teamName||!Array.isArray(config.members)||
+      createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId??"",config.createdAt])).digest("hex")!==scope.incarnationId)throw new ScheduledExecutionBlocked();
+    try{lstatSync(join(dir,"runtime-control.json.lock"));throw new ScheduledExecutionBlocked();}
+    catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+    const str=(value:unknown)=>typeof value==="string"?value:null;
+    const rev=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)?value:null;
+    if(str(plan?.planId)!==scope.planId||str(plan?.incarnationId)!==scope.planIncarnationId||rev(plan?.revision)!==scope.planRevision||
+      (runtime!==null&&(!isRuntimeRecord(runtime)||runtime.status!=="running")))throw new ScheduledExecutionBlocked();
+    const control=isRuntimeRecord(runtime)?runtime:null;
+    if((control?.revision??null)!==scope.runtimeRevision||(control?.epoch??null)!==scope.runtimeEpoch||
+      (control?.incarnationId??null)!==scope.runtimeIncarnationId)throw new ScheduledExecutionBlocked();
+    const leads=new Set([config.leadSessionId,marker?.leadSessionId,plan?.sessionId,control?.leadSessionId]
+      .filter((v):v is string=>typeof v==="string"&&!!v&&v!=="unknown-session"));
+    // A fallback-only legacy lead cannot be proven in a synchronous ack;
+    // retain the async gate but fail closed rather than substitute identity.
+    if(leads.size!==1||!leads.has(scope.leadSessionId))throw new ScheduledExecutionBlocked();
+    const members=config.members;
+    const table=life?.members;
+    if(life&&(!table||typeof table!=="object"||Array.isArray(table)))throw new ScheduledExecutionBlocked();
+    if(scope.lead){
+      if(scope.sessionId!==scope.leadSessionId)throw new ScheduledExecutionBlocked();
+    }else{
+      if(!scope.memberName||scope.sessionId===scope.leadSessionId)throw new ScheduledExecutionBlocked();
+      const found=members.filter(item=>item&&typeof item==="object"&&item.name===scope.memberName);
+      const planned=Array.isArray(plan?.members)?plan.members.filter(item=>item&&typeof item==="object"&&item.name===scope.memberName):[];
+      if(found.length>1||planned.length>1)throw new ScheduledExecutionBlocked();
+      const member=found[0],id=typeof member?.agentId==="string"&&member.agentId?member.agentId:planned[0]?.id;
+      const row=table&&typeof table==="object"?(table as Record<string,unknown>)[scope.memberName] as Record<string,unknown>|undefined:undefined;
+      if(id!==scope.memberId||(row?row.name!==scope.memberName||row.sessionId!==scope.sessionId||rev(row.generation)!==scope.memberGeneration:member?.sessionId!==scope.sessionId||scope.memberGeneration!==null))throw new ScheduledExecutionBlocked();
+    }
+    const end=lstatSync(dir);
+    if(!end.isDirectory()||end.isSymbolicLink()||end.dev!==directory.dev||end.ino!==directory.ino)throw new ScheduledExecutionBlocked();
+  }catch{throw new ScheduledExecutionBlocked();}
 }
+
 export async function withScheduledSessionEffect<T>(sessionId:string,scope:ScheduledSessionScope,effect:()=>Promise<T>|T):Promise<T>{
   const verify=async()=>{if(!await canContinueScheduledSession(sessionId,scope))throw new ScheduledExecutionBlocked();};
   if(scope.kind!=="team"){await verify();return effect();}

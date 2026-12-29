@@ -1,0 +1,110 @@
+/** Receipts-only preassembly consistency check. Only attribution bytes and
+ * committed project source blobs can be independently read back here. The
+ * actual Node/Next/native payload files were deliberately not uploaded. */
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { sameCandidateRun } from "./independent-evidence-run.mjs";
+import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
+
+const root=fileURLToPath(new URL("../",import.meta.url));
+const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
+const sha=/^[a-f0-9]{64}$/;
+const commit=/^[a-f0-9]{40,64}$/;
+const compare=(a,b)=>a<b?-1:a>b?1:0;
+const forbidden=/^(?:\.git|\.pi|\.npmrc|\.netrc|\.ssh|\.aws|\.env(?:\..*)?|\.credentials|credentials\.json|auth\.json)$/i;
+const safePath=path=>typeof path==="string"&&path.length<=4096&&path.split("/").every(part=>part&&part!=="."&&part!==".."&&!/[\\\p{Cc}]/u.test(part)&&!forbidden.test(part));
+const invalid=code=>({schemaVersion:1,status:"invalid-preassembly-evidence",scope:"preassembly-gaps-not-payload",code,payloadVerified:false,installerVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"});
+const ordinary=row=>row&&sha.test(row.sha256)&&Number.isSafeInteger(row.bytes)&&row.bytes>=0;
+const sameBytes=(a,b)=>ordinary(a)&&ordinary(b)&&a.sha256===b.sha256&&a.bytes===b.bytes;
+const summarize=rows=>({files:rows.length,bytes:rows.reduce((n,r)=>n+r.bytes,0),inventorySha256:digest(Buffer.from(JSON.stringify(rows)))});
+const keys=["attribution","native","runtime","trace"];
+
+// Resolve receipt names only through the committed tree's own ordinary-file
+// blob IDs. No receipt-selected path is opened in the checkout/filesystem.
+// Git receives no user config, credentials, raw path or shell evaluation.
+export function createCommittedBlobReader(source){
+  if(source?.status!=="clean"||!commit.test(source.commitSha)||!commit.test(source.treeSha))throw new Error("unavailable committed tree");
+  const git=(args,maxBuffer=16*1024*1024)=>spawnSync("git",["-c","core.fsmonitor=false",...args],{cwd:root,env:sourceGitEnvironment(),encoding:"buffer",maxBuffer});
+  const tree=git(["ls-tree","-r","-z",source.treeSha]);
+  if(tree.status!==0)throw new Error("unavailable committed tree");
+  const paths=new Map();
+  for(const row of tree.stdout.toString("utf8").split("\0").filter(Boolean)){
+    const match=/^(100644|100755) blob ([a-f0-9]{40,64})\t(.+)$/.exec(row);
+    if(match&&safePath(match[3]))paths.set(match[3],match[2]);
+  }
+  let count=0,total=0;
+  return path=>{
+    const object=paths.get(path);
+    if(!object||++count>1024)throw new Error("not a bounded committed ordinary source");
+    const result=git(["cat-file","blob",object]);
+    if(result.status!==0)throw new Error("unavailable committed blob");
+    total+=result.stdout.length;
+    if(total>128*1024*1024)throw new Error("committed source bytes exceed bound");
+    return result.stdout;
+  };
+}
+
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,readCommitted }){
+  try{
+    if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
+      ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
+    for(const receipt of [attribution,runtime,trace,native]){
+      if(!isDeepStrictEqual(receipt.source??receipt.sourceAudit?.source,candidate.source)||!sameCandidateRun(receipt.candidateRun,run)||receipt.releaseStatus!=="blocked"||receipt.licenseStatus!=="unverified")return invalid("mixed-preassembly-receipts");
+    }
+    if(!isDeepStrictEqual(runtime.runtime,attribution.runtime))return invalid("runtime-distribution-evidence-mismatch");
+    if(verifiedAttribution?.artifactStatus!=="verified-source-candidate"||verifiedAttribution.manifestSha256!==receiptSha256.attribution||!isDeepStrictEqual(verifiedAttribution.source,candidate.source)
+      ||verifiedAttribution.textFiles!==attribution.files.length||verifiedAttribution.totalBytes!==attribution.files.reduce((n,f)=>n+f.bytes,0)||verifiedAttribution.textFiles<1)return invalid("attribution-byte-proof-missing");
+    const runtimeBySource=new Map(), runtimeByDestination=new Map();
+    for(const row of runtime.files){
+      if(!safePath(row.path)||!safePath(row.sourcePath)||!ordinary(row.original)||!ordinary(row.staged))return invalid("invalid-runtime-plan-input");
+      const previous=runtimeBySource.get(row.sourcePath);
+      if(previous&&!sameBytes(previous.original,row.original))return invalid("contradictory-runtime-source-hashes");
+      runtimeBySource.set(row.sourcePath,row);runtimeByDestination.set(row.path,row);
+    }
+    const shared=[],tracked=[],collisions=[];
+    for(const row of trace.files){
+      if(!safePath(row.path)||(row.sourcePath!==null&&!safePath(row.sourcePath))||!ordinary(row))return invalid("invalid-trace-plan-input");
+      if(row.origin==="locked-local-package-copy"){
+        const original=runtimeBySource.get(row.sourcePath);
+        if(original){
+          if(!sameBytes(original.original,row))return invalid("shared-locked-source-byte-mismatch");
+          shared.push({sourcePath:row.sourcePath,bytes:row.bytes,sha256:row.sha256,stagedTransform:original.transform});
+        }
+      }
+      if(row.origin==="tracked-project-source-copy"){
+        const bytes=readCommitted(row.sourcePath);
+        if(!Buffer.isBuffer(bytes)||bytes.length!==row.bytes||digest(bytes)!==row.sha256)return invalid("committed-source-blob-mismatch");
+        tracked.push({sourcePath:row.sourcePath,bytes:row.bytes,sha256:row.sha256});
+      }
+      const overlap=runtimeByDestination.get(`resources/server/${row.path}`);
+      if(overlap&&overlap.sourcePath!==row.sourcePath){
+        // Different locked source paths may land at the same future output
+        // path (stageCompletePackage/hoisting). No override choice is inferred.
+        collisions.push({destination:overlap.path,traceSource:row.sourcePath,runtimeSource:overlap.sourcePath,traceSha256:row.sha256,runtimeOriginalSha256:overlap.original.sha256,
+          classification:sameBytes(overlap.original,row)?"distinct-source-same-bytes":"unresolved-assembly-order"});
+      }
+    }
+    if(shared.length<1)return invalid("shared-locked-source-evidence-missing");
+    shared.sort((a,b)=>compare(a.sourcePath,b.sourcePath));tracked.sort((a,b)=>compare(a.sourcePath,b.sourcePath));collisions.sort((a,b)=>compare(a.destination,b.destination));
+    const node=runtimeByDestination.get("resources/node/node"),server=trace.files.find(row=>row.path==="server.js");
+    if(!node||!server||!sha.test(native.binarySha256)||native.binarySha256!==candidate.nativeBinarySha256||native.packagedPayloadVerified!==false||native.signedVerified!==false)return invalid("essential-payload-receipt-missing");
+    return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
+      producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
+      components:{
+        runtime:{transport:"receipt-only",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
+        standalone:{transport:"receipt-only",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:false},
+        native:{transport:"receipt-only",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:false},
+        attribution:{transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
+      },
+      relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},
+        sameDistributionMetadata:true},
+      requiredMissingPayload:[
+        "actual-runtime-and-Node-binary-byte-readback","actual-standalone-output-byte-readback","actual-native-binary-without-probe-features-and-linked-library-audit",
+        "independent-assembly-order-overlay-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","static-public-assets-and-builtin-optional-skills-integration",
+        "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
+        "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],
+      payloadVerified:false,installerVerified:false,signingVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  }catch{return invalid("unreadable-preassembly-proof");}
+}

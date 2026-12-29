@@ -39,8 +39,9 @@ export interface DeliveryResult {
   reason?: string;
   /** Gate refusal before prompt dispatch, not a consumed retry. */
   blocked?: boolean;
+  uncertain?: boolean;
 }
-import { ScheduledExecutionBlocked,withScheduledSessionEffect,resolveScheduledSessionScope,canContinueScheduledSession } from "./team-engine/scheduledSessionScope";
+import { ScheduledExecutionBlocked,withScheduledSessionEffect,resolveScheduledSessionScope,canContinueScheduledSession,assertScheduledTeamFence } from "./team-engine/scheduledSessionScope";
 
 export type NotifyKind = "nudged" | "needs-human" | "exhausted";
 
@@ -84,7 +85,8 @@ const nudgeKey = (action: UnattendedAction): string =>
  * 导出供 B3 计划卡的「用户手动批准」动作复用：批准同样不写盘、只投递 prompt 给 lead，
  * 由 lead 用 team_plan 工具执行（桌面无法自己 launch）。
  */
-type PromptSession={isAlive():boolean;isRunning():boolean;send(command:Record<string,unknown>):Promise<unknown>};
+import { ScheduledPromptOutcomeUncertain, type ScheduledPromptGuard } from "./team-engine/scheduledPromptGuard";
+type PromptSession={isAlive():boolean;isRunning():boolean;send(command:Record<string,unknown>):Promise<unknown>;sendScheduledPrompt?(command:Record<string,unknown>,guard:ScheduledPromptGuard):Promise<unknown>};
 export interface ScheduledPromptDeps {
   getSession(sessionId:string):PromptSession|undefined;
   resolvePath(sessionId:string):Promise<string|null>;
@@ -98,10 +100,19 @@ async function realPromptDeps():Promise<ScheduledPromptDeps>{
     openSession:async(sessionId,path)=>(await startRpcSession(sessionId,path,undefined,{})).session,
   };
 }
-async function deliverVerifiedPrompt(sessionId:string,message:string,verify:()=>Promise<void>,supplied?:ScheduledPromptDeps,runEffect:<T>(effect:()=>Promise<T>)=>Promise<T>=(effect)=>effect()):Promise<DeliveryResult>{
+async function deliverVerifiedPrompt(sessionId:string,message:string,verify:()=>Promise<void>,supplied?:ScheduledPromptDeps,runEffect:<T>(effect:()=>Promise<T>)=>Promise<T>=(effect)=>effect(),assertCurrent:()=>void=()=>{}):Promise<DeliveryResult>{
   try{
     await verify();
     const deps=supplied??await realPromptDeps();
+    const submit=(session:PromptSession)=>{
+      const assert=()=>{assertCurrent();if(deps.getSession(sessionId)!==session||!session.isAlive())throw new ScheduledExecutionBlocked();};
+      const guarded:ScheduledPromptGuard={assertCurrent:assert,async verify(){assert();await verify();assert();}};
+      // Real wrappers must implement the late gate; only injected unit fakes may
+      // use the old send seam, never an old hot-reloaded production wrapper.
+      if(session.sendScheduledPrompt)return session.sendScheduledPrompt({type:"prompt",message},guarded);
+      if(!supplied)throw new ScheduledExecutionBlocked();
+      assert();return session.send({type:"prompt",message});
+    };
     const existing=deps.getSession(sessionId);
     if(existing?.isAlive()){
       if(existing.isRunning())return {ok:false,reason:"目标会话正在运行，跳过以免打断"};
@@ -109,7 +120,7 @@ async function deliverVerifiedPrompt(sessionId:string,message:string,verify:()=>
       if(deps.getSession(sessionId)!==existing||!existing.isAlive()||existing.isRunning())return {ok:false,reason:"目标会话已变化"};
       await runEffect(async()=>{
         if(deps.getSession(sessionId)!==existing||!existing.isAlive()||existing.isRunning())throw new ScheduledExecutionBlocked();
-        return existing.send({type:"prompt",message});
+        return submit(existing);
       });
       return {ok:true};
     }
@@ -122,10 +133,10 @@ async function deliverVerifiedPrompt(sessionId:string,message:string,verify:()=>
     if(!session.isAlive()||session.isRunning()||deps.getSession(sessionId)!==session)return {ok:false,reason:"目标会话已变化"};
     await runEffect(async()=>{
       if(deps.getSession(sessionId)!==session||!session.isAlive()||session.isRunning())throw new ScheduledExecutionBlocked();
-      return session.send({type:"prompt",message});
+      return submit(session);
     });
     return {ok:true};
-  }catch(error){return {ok:false,reason:error instanceof Error?error.message:String(error),...(error instanceof ScheduledExecutionBlocked?{blocked:true}:{})};}
+  }catch(error){return {ok:false,reason:error instanceof Error?error.message:String(error),...(error instanceof ScheduledExecutionBlocked?{blocked:true}:error instanceof ScheduledPromptOutcomeUncertain?{uncertain:true}:{})};}
 }
 
 /** Team-specific approvals/nudges must carry the real team scope. */
@@ -136,7 +147,7 @@ export async function defaultDeliver(sessionId:string,message:string,teamName?:s
   return deliverVerifiedPrompt(sessionId,message,async()=>{
     await assertTeamExecutionAllowed(teamName,"auto-prompt",{sessionId});
     if(!await verifyAutoLead(teamName,sessionId))throw new ScheduledExecutionBlocked();
-  },undefined,effect=>withScheduledSessionEffect(sessionId,scope,effect));
+  },undefined,effect=>withScheduledSessionEffect(sessionId,scope,effect),()=>assertScheduledTeamFence(scope));
 }
 
 /** Ordinary Goal continuation has its own explicit entry; it cannot bypass
@@ -148,7 +159,7 @@ export async function deliverScheduledSessionPrompt(sessionId:string,message:str
   },deps,effect=>withScheduledSessionEffect(sessionId,scope,()=>{
     if(!current())throw new ScheduledExecutionBlocked();
     return effect();
-  }));
+  }),()=>{if(!current())throw new ScheduledExecutionBlocked();assertScheduledTeamFence(scope);});
 }
 
 async function defaultNotify(event: NotifyEvent): Promise<void> {

@@ -1,7 +1,7 @@
 /** Same-run candidate evidence contract. Receipts are not signatures, artifact
  * payload bytes (except attribution texts), an SBOM, or permission to release. */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
@@ -9,6 +9,7 @@ import { createLicenseAudit } from "./independent-license-audit.mjs";
 import { verifyIndependentAttribution } from "./independent-attribution-verify.mjs";
 import { candidateRun, sameCandidateRun } from "./independent-evidence-run.mjs";
 import { nativeInputEvidence, nativeSmokeChecks, nativeProbeFeatures } from "./independent-native-evidence.mjs";
+import { createPreassemblyEvidence, createCommittedBlobReader } from "./independent-preassembly-evidence.mjs";
 export { candidateRun };
 
 const sha = /^[a-f0-9]{64}$/;
@@ -121,7 +122,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const inventory = createIndependentInventory();
       result = verifyCandidateReceipts({ source: inventory.source, run: candidateRun(), attribution: a.value, runtime: r.value, trace: t.value, native: n.value, nativeInputs: nativeInputEvidence(inventory.inputs),
         lock: JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")) });
-      if (result.evidenceStatus === "verified-same-run-development-receipts") result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256, native: n.sha256 };
+      if (result.evidenceStatus === "verified-same-run-development-receipts") {
+        result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256, native: n.sha256 };
+        const preassembly = createPreassemblyEvidence({candidate:result,run:candidateRun(),attribution:a.value,runtime:r.value,trace:t.value,native:n.value,verifiedAttribution,
+          receiptSha256:result.receiptSha256,readCommitted:createCommittedBlobReader(inventory.source)});
+        if (preassembly.status !== "verified-preassembly-relationships-payload-unavailable") result = invalid(preassembly.code);
+        else {
+          const bytes=Buffer.from(`${JSON.stringify(preassembly,null,2)}\n`);
+          writeFileSync(resolve(process.env.RUNNER_TEMP,"independent-preassembly-evidence.json"),bytes,{flag:"wx"});
+          result.preassembly={status:preassembly.status,manifestSha256:digest(bytes),relationships:preassembly.relationships,payloadVerified:false};
+        }
+      }
     }
   } catch { result = invalid("unreadable-same-run-evidence"); }
   console.log(JSON.stringify(result));

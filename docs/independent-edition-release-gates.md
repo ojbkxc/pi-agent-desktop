@@ -371,7 +371,22 @@ identities, original-vs-staged hashes and the single allowed SDK manifest rewrit
 It requires the actual standalone own-child identity and compiled independent
 updater refusal; a missing, partial, stale, incompatible, malformed or purported
 release-authorized receipt fails closed. No raw receipt path is used to open a
-source or user file.
+source or user file. The new preassembly relationship receipt independently
+compares the runtime producer's **original** locked-source file hashes against
+the standalone producer's copies (including the allowed SDK manifest rewrite),
+requires identical Node/npm distribution metadata, and checks traced project
+source against ordinary committed Git blob IDs from the exact tree. It records
+distinct-source destination collisions as unresolved assembly-order evidence,
+rather than selecting an overwrite. It also records the actual attribution text
+readback, Node and standalone entry digests, and the native debug probe binary
+digest. Only the attribution texts and committed source blobs are physically
+read back; runtime/standalone/native artifacts are **receipt-only**. The
+`independent-preassembly-gap-evidence` artifact therefore has
+`payloadVerified: false`, `installerVerified: false`, lists exact missing
+static/public/dynamic/npm/native/launcher/scan/notice/brand/signing/installer
+gates, and cannot be mistaken for an actual assembled development payload.
+Conflicting shared original bytes, missing receipt proofs or mixed source/run
+fail the job.
 
 This is a consistency contract for development evidence from the same CI run, not
 an independently signed attestation, complete payload re-download or SBOM: only
@@ -467,6 +482,12 @@ Platform gates are separate from the verified Linux x64 candidate receipts:
   V2 without degraded safety; real secure non-Unix storage and platform tests
   are prerequisites if support is later authorized. Legacy/compatible Windows
   functionality and release remain separate, untouched by this gate.
+  A separate opt-in `windows-owned-fixture` job exercises only a generated
+  local-NTFS directory with file identity, hardlink, leaf reparse, fresh creation,
+  cross-process lease, crash release and cleanup. Its exact ignored integration
+  test must actually execute and emit the completion marker; privilege, NTFS or
+  opt-in failures remain red. This test-only receipt never enables V2 or verifies
+  production storage, desktop launch, installation or release.
 
 Exact-candidate development receipts do not authorize distribution on any platform;
 no compatible platform build, runner or signing evidence is used to mark review

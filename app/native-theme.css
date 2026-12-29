@@ -13126,6 +13126,50 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 
 .agent-teams-comm-panel[data-narrow="true"] { width: 100%; }
+
+.agent-teams-communication-search {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  min-width: 0;
+  margin-top: 8px;
+}
+.agent-teams-communication-search input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: var(--fs-small);
+}
+.agent-teams-communication-search input::placeholder { color: var(--text-muted); }
+.agent-teams-communication-search input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.agent-teams-communication-search input::-webkit-search-cancel-button { display: none; }
+.agent-teams-communication-search > button {
+  flex: none;
+  min-width: 36px;
+  min-height: 36px;
+}
+.agent-teams-communication-search-results {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+  overflow-wrap: anywhere;
+}
+.agent-teams-comm-panel[data-narrow="true"] .agent-teams-communication-search input,
+.agent-teams-comm-panel[data-narrow="true"] .agent-teams-communication-search > button {
+  min-height: 44px;
+}
+.agent-teams-comm-panel[data-narrow="true"] .agent-teams-communication-search > button {
+  min-width: 44px;
+}
 .agent-teams-right-dock--overlay .agent-teams-inspector > header > button {
   min-height: 44px;
 }

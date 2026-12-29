@@ -22,7 +22,8 @@ import {
   type ModelFallbackDecision,
 } from "./agent-teams-model-fallback";
 import { classifyOutageError } from "./outage/classify";
-import { cancelOutageRecord } from "./outage/store";
+import { ScheduledPromptOutcomeUncertain } from "./team-engine/scheduledPromptGuard";
+import { cancelOutageRecord,getOutageRecord,sameOutageRecord,compareAndUpdateOutageRecord } from "./outage/store";
 
 export interface TeamModelFallbackRuntimeDeps {
   /** 找到包含该会话的团队目录名；不属于任何团队返回 null。 */
@@ -63,6 +64,7 @@ export interface TeamModelFallbackRuntimeDeps {
 
 export interface TeamModelFallbackResult {
   switched: boolean;
+  resumeUncertain?:boolean;
   decision: ModelFallbackDecision;
   to?: ModelCandidate;
 }
@@ -177,7 +179,7 @@ export async function maybeSwitchTeamMemberModel(
     return { switched: true, decision, to: decision.candidate };
   } catch (error) {
     deps.log(`自动换模型失败（不影响成员自身错误上报）：${error instanceof Error ? error.message : error}`);
-    return skip({ action: "skip", reason: "not-provider-failure" });
+    return error instanceof ScheduledPromptOutcomeUncertain?{...skip({action:"skip",reason:"not-provider-failure"}),resumeUncertain:true}:skip({ action: "skip", reason: "not-provider-failure" });
   }
 }
 
@@ -224,28 +226,28 @@ function nudgedSessions(): Map<string, number> {
 }
 
 /** 生产默认实现：所有重模块惰性 import，避免把团队/模型栈拖进启动路径。 */
-export async function buildDefaultTeamModelFallbackDeps(): Promise<TeamModelFallbackRuntimeDeps> {
+export async function buildDefaultTeamModelFallbackDeps(currentSettlement:()=>boolean=()=>true): Promise<TeamModelFallbackRuntimeDeps> {
   const { findTeamBySession, teamDirFor, resolveTeamLeadSession,readTeamConfigSnapshot } = await import("./agent-teams-swimlane-store");
-  const {resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect}=await import("./team-engine/scheduledSessionScope");
+  const {resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect,assertScheduledTeamFence,ScheduledExecutionBlocked}=await import("./team-engine/scheduledSessionScope");
   const {sanitizeName}=await import("./team-engine/teamHelpers");
   const { readMergedRoster } = await import("./agent-teams-roster");
   const { getRpcSession } = await import("./rpc-manager");
   // These production deps are instantiated for one settled failure. Preserve
   // its earliest verified generation and wrapper across credential awaits.
-  const admissions=new Map<string,Promise<{scope:Awaited<ReturnType<typeof resolveScheduledSessionScope>>;wrapper:ReturnType<typeof getRpcSession>}>>();
+  const admissions=new Map<string,Promise<{scope:Awaited<ReturnType<typeof resolveScheduledSessionScope>>;wrapper:ReturnType<typeof getRpcSession>;outage:ReturnType<typeof getOutageRecord>}>>();
   const pinned=(sessionId:string)=>{
     let admission=admissions.get(sessionId);
     if(!admission){
-      const wrapper=getRpcSession(sessionId);
-      admission=resolveScheduledSessionScope(sessionId).then(scope=>({scope,wrapper}));
+      const wrapper=getRpcSession(sessionId),outage=getOutageRecord(sessionId);
+      admission=resolveScheduledSessionScope(sessionId).then(scope=>({scope,wrapper,outage}));
       admissions.set(sessionId,admission);
     }
     return admission;
   };
   const canAct=async(team:string,sessionId:string)=>{
     const {scope,wrapper}=await pinned(sessionId);
-    return !!wrapper&&wrapper.isAlive()&&getRpcSession(sessionId)===wrapper&&scope.kind==="team"&&!scope.lead&&
-      sanitizeName(scope.teamName)===sanitizeName(team)&&await canContinueScheduledSession(sessionId,scope);
+    return currentSettlement()&&!!wrapper&&wrapper.isAlive()&&getRpcSession(sessionId)===wrapper&&scope.kind==="team"&&!scope.lead&&
+      sanitizeName(scope.teamName)===sanitizeName(team)&&await canContinueScheduledSession(sessionId,scope)&&currentSettlement();
   };
 
   const guardedResume=async(sessionId:string,candidate:ModelCandidate,beforeSend:()=>void)=>{
@@ -254,13 +256,32 @@ export async function buildDefaultTeamModelFallbackDeps(): Promise<TeamModelFall
     const team=await findTeamBySession(sessionId);
     if(!team||!await canAct(team,sessionId)||getRpcSession(sessionId)!==wrapper)throw Error("团队续跑准入已变化");
     const message=`[${candidate.providerId}/${candidate.modelId}] ${MODEL_FALLBACK_RESUME_PROMPT}`;
-    const {scope,wrapper:reviewed}=await pinned(sessionId);
+    const {scope,wrapper:reviewed,outage}=await pinned(sessionId);
     if(reviewed!==wrapper||scope.kind!=="team"||scope.lead||sanitizeName(scope.teamName)!==sanitizeName(team))throw Error("团队续跑准入已变化");
-    await withScheduledSessionEffect(sessionId,scope,()=>{
-      if(getRpcSession(sessionId)!==wrapper||!wrapper.isAlive())throw Error("成员会话已变化");
-      beforeSend();
-      return wrapper.send({type:"prompt",message,streamingBehavior:"followUp"});
-    });
+    let detached=false;
+    const assertCurrent=()=>{
+      if(!currentSettlement()||getRpcSession(sessionId)!==wrapper||!wrapper.isAlive())throw new ScheduledExecutionBlocked();
+      assertScheduledTeamFence(scope);
+      const current=getOutageRecord(sessionId);
+      if(detached?!!current:outage?!sameOutageRecord(current,outage):!!current)throw new ScheduledExecutionBlocked();
+    };
+    try{
+      await withScheduledSessionEffect(sessionId,scope,()=>{
+        assertCurrent();
+        if(typeof wrapper.sendScheduledPrompt!=="function")throw new ScheduledExecutionBlocked();
+        return wrapper.sendScheduledPrompt({type:"prompt",message},{
+          assertCurrent,
+          async verify(){assertCurrent();if(!await canAct(team,sessionId))throw new ScheduledExecutionBlocked();assertCurrent();},
+          commitStart(){assertCurrent();beforeSend();detached=true;assertCurrent();},
+        });
+      });
+    }catch(error){
+      if(error instanceof ScheduledPromptOutcomeUncertain&&outage?.status==="waiting"){
+        const at=Date.now();
+        compareAndUpdateOutageRecord(outage,current=>({...current,status:"failed",lastError:error.message,updatedAt:at,finishedAt:at}));
+      }
+      throw error;
+    }
   };
   return {
     findTeam: (sessionId) => findTeamBySession(sessionId),
@@ -320,7 +341,7 @@ export async function buildDefaultTeamModelFallbackDeps(): Promise<TeamModelFall
         const {scope,wrapper:reviewed}=await pinned(sessionId);
         if(reviewed!==wrapper||scope.kind!=="team"||scope.lead||sanitizeName(scope.teamName)!==sanitizeName(team))return false;
         await withScheduledSessionEffect(sessionId,scope,()=>{
-          if(getRpcSession(sessionId)!==wrapper||!wrapper.isAlive())throw Error("成员会话已变化");
+          if(!currentSettlement()||getRpcSession(sessionId)!==wrapper||!wrapper.isAlive())throw Error("成员会话已变化");
           return wrapper.send({type:"set_model",provider:candidate.providerId,modelId:candidate.modelId});
         });
         return true;

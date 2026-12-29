@@ -87,3 +87,63 @@ Follow-on actual Windows CI gates, in order:
 Passing the existing Windows refusal test, these synthetic predicates, or
 a successful Windows compile is not evidence of actual Windows storage
 admission, cross-process ownership, crash safety, or user-data migration.
+
+## Round 18: actual Win32 fixture probe (CI still required)
+
+`tests/windows_owned_fixture.rs` now contains a **Windows-only ignored
+integration test**, not a runtime adapter. It is compiled only for Windows
+and invoked by the separate actual Windows fixture CI job:
+
+```powershell
+$env:PI_WINDOWS_OWNED_FIXTURE_TEST = "1"
+cargo test --manifest-path src-tauri/crates/team-store/Cargo.toml --locked --offline --test windows_owned_fixture -- --ignored --exact windows_owned_fixture_real --nocapture
+```
+
+The runner must supply `RUNNER_TEMP`. It creates one fresh uniquely named
+directory below that opt-in root and only fixed synthetic filenames. The
+actual root and fixture handles must report local fixed NTFS by
+`GetVolumeInformationByHandleW`, volume-GUID
+`GetFinalPathNameByHandleW` and `GetDriveTypeW`. It refuses any unconfirmed
+metadata/volume, reparse root leaf, or missing fixture opt-in. It never reads
+legacy stores, HOME discovery, real accounts, SQLite, or model execution.
+The test-only Windows dev-dependency pins existing cached windows-sys
+0.61.2; desktop Cargo.lock resolver is unchanged because dev-dependencies
+of a dependency crate are not in the desktop build graph.
+
+Actual assertions (all required, no privilege-failure-as-skip):
+
+- Exclusive fresh file creation and collision, content retained. Full
+  `FILE_ID_INFO` volume + 128-bit file identity from actual File handles;
+  ordinary directory vs regular single-link file; copied bytes produce a
+  different file ID.
+- Hard-linked alias has the same complete ID with two links and fails the
+  proposed single-link policy. After removal the regular target is unchanged.
+  Actual std Windows symlink within the generated root is opened with
+  `FILE_FLAG_OPEN_REPARSE_POINT` using a metadata-only handle, must show its
+  own ID, reparse attribute/tag, and must not be classified as the ordinary
+  target. Required symlink privilege absent means the CI gate **fails**.
+- Actual share-delete denial while a generated regular file is held, no
+  fallback rename; same ID retained.
+- Dedicated ordinary lease file, synchronous exclusive nonblocking
+  `LockFileEx` range [0,1), actual child process denied with
+  `ERROR_LOCK_VIOLATION`, subsequent child acquires then exits with lock held
+  and no Rust destructors. Parent explicitly verifies the same file ID and
+  observes eventual release within five seconds (bounded test only; no
+  production lease stealing or retry). Child has only a validated generated
+  component and exact expected ID, not a supplied filesystem path.
+- Fixed-name cleanup of the temporary fixture after all native checks; no
+  recursive untrusted-path deletion. A changed fixture identity refuses
+  cleanup. The success marker is emitted only after the checks and removal
+  succeed:
+  `windows-owned-fixture-v1: local-ntfs file-id hardlink reparse-leaf fresh-create lease-cross-process crash-release cleanup verified`.
+
+The test is deliberately *not* a proof of secure handle-relative traversal.
+It uses a trusted test-runner temp root and path-based std operations
+restricted to generated objects; leaf no-follow does not prove ancestor
+containment, DACL custody, alternate stream enumeration, race-proof
+physical root admission, or the secure SQLite VFS. The proposed Windows
+stage-1/2 native adapter remains unimplemented. No support flag, product
+storage interface, or existing Windows native refusal changed. Actual
+Windows execution and compiled test output must be verified from CI;
+Linux build/test only establishes the retained contract/refusal code path,
+not execution or even target compilation of this Windows-only test.

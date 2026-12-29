@@ -7,6 +7,7 @@
  *       （人类优先立即 #flush，否则 #scheduleWake），消息不再滞留邮箱。
  * - 支持群组寻址 `@idle`（向所有 idle/parked 且未熔断的非 lead 成员发送）。
  */
+import { lstat } from "node:fs/promises";
 import {
   readUnreadMessages,
   writeToMailbox,
@@ -115,6 +116,7 @@ export class TeamBus {
   readonly #lastProgress = new Map<string, Map<string, SendMark>>();
   readonly #lastJobReply = new Map<string, Map<string, SendMark>>();
   readonly #pending = new Map<string, PendingDispatch>();
+  readonly #flushes = new Map<string, Promise<"woken"|"buffered"|"uncertain">>();
   readonly #finishListeners = new Set<(handle: MemberRunHandle) => void>();
   #seq = 0;
   #disposed = false;
@@ -283,7 +285,9 @@ export class TeamBus {
         outcome = "revived";
         if (revivedResult.entry.sessionId) {
           if (this.#isHumanPriority(options)) {
-            await this.#flush(options.to, revivedResult.entry.sessionId);
+            const flushed=await this.#flush(options.to,revivedResult.entry.sessionId);
+            if(flushed==="buffered"){outcome="buffered";error="成员已恢复，但消息仍在邮箱等待投递。";}
+            if(flushed==="uncertain")error="成员已收到唤醒请求，邮箱回执待核对。";
           } else {
             this.#scheduleWake(options.to, revivedResult.entry.sessionId);
           }
@@ -294,8 +298,11 @@ export class TeamBus {
       }
     } else if (entry.sessionId) {
       outcome = "woken";
-      if (this.#isHumanPriority(options)) void this.#flush(options.to, entry.sessionId);
-      else this.#scheduleWake(options.to, entry.sessionId);
+      if(this.#isHumanPriority(options)){
+        const flushed=await this.#flush(options.to,entry.sessionId);
+        if(flushed==="buffered"){outcome="buffered";error="消息已落盘，当前未确认唤醒。";}
+        if(flushed==="uncertain")error="已请求唤醒，邮箱回执待核对。";
+      }else this.#scheduleWake(options.to,entry.sessionId);
     } else {
       outcome = "buffered";
       error = `成员 ${options.to} 无活跃会话 ID；消息已落盘，待其恢复后 drain。`;
@@ -525,23 +532,51 @@ export class TeamBus {
     this.#pending.set(to, { firstAt: Date.now(), timer });
   }
 
-  async #flush(to: string, sessionId: string): Promise<void> {
-    const pending = this.#pending.get(to);
-    if (pending) clearTimeout(pending.timer);
+  async #flush(to:string,sessionId:string):Promise<"woken"|"buffered"|"uncertain">{
+    const pending=this.#pending.get(to);
+    if(pending)clearTimeout(pending.timer);
     this.#pending.delete(to);
-    try {
-      if(!(await teamExecutionDecision(this.#ctx.teamName(),"wake",{name:to,sessionId})).allowed)return;
-      const unread = await readUnreadMessages(to, this.#ctx.teamName());
-      if (unread.length === 0) return;
-      const text = formatTeammateMessages(unread);
-      if(!(await teamExecutionDecision(this.#ctx.teamName(),"wake",{name:to,sessionId})).allowed)return;
-      const ok = await this.#ctx.host().wake({ sessionId, text,teamName:this.#ctx.teamName(),agentName:to });
-      if (ok) {
-        await claimMailboxMessages(to, this.#ctx.teamName(), unread);
+    if(this.#disposed)return "buffered";
+    const team=this.#ctx.teamName();
+    if(!team)return "buffered";
+    const dir=getTeamDir(team);
+    const before=await lstat(dir).catch(()=>null);
+    if(!before?.isDirectory()||before.isSymbolicLink()||this.#disposed)return "buffered";
+    const previous=this.#flushes.get(to);
+    const flush=async():Promise<"woken"|"buffered"|"uncertain">=>{
+      const stillCurrent=async()=>{
+        const now=await lstat(dir).catch(()=>null);
+        return !this.#disposed&&this.#ctx.teamName()===team&&!!now?.isDirectory()&&!now.isSymbolicLink()&&
+          now.dev===before.dev&&now.ino===before.ino&&
+          (await teamExecutionDecision(team,"wake",{name:to,sessionId},dir)).allowed&&!this.#disposed;
+      };
+      let accepted=false;
+      try{
+        const prior=await previous;
+        if(!await stillCurrent())return "buffered";
+        const unread=await readUnreadMessages(to,team);
+        if(!unread.length)return prior==="woken"?"woken":"buffered";
+        const text=formatTeammateMessages(unread);
+        if(!await stillCurrent())return "buffered";
+        accepted=await this.#ctx.host().wake({sessionId,text,teamName:team,agentName:to});
+        if(!accepted)return "buffered";
+        if(!await stillCurrent())return "uncertain";
+        const claimed=await claimMailboxMessages(to,team,unread,async()=>{
+          if(!await stillCurrent())throw Error("Team mailbox scope changed");
+        });
+        return claimed?.length===unread.length?"woken":"uncertain";
+      }catch(error){
+        if(process.env.PI_TEAM_DEBUG)console.error(`[team-engine:bus] 合并派发给 ${to} 失败: ${error}`);
+        return accepted?"uncertain":"buffered";
       }
-    } catch (error) {
-      if (process.env.PI_TEAM_DEBUG) console.error(`[team-engine:bus] 合并派发给 ${to} 失败: ${error}`);
-    }
+    };
+    // Serialize the read→wake→claim window for this recipient only. Human
+    // priority callers await it, so the response and cleanup cannot precede
+    // the mailbox's final acknowledged write. Unrelated recipients proceed.
+    const operation=flush();
+    this.#flushes.set(to,operation);
+    try{return await operation;}
+    finally{if(this.#flushes.get(to)===operation)this.#flushes.delete(to);}
   }
 
   async notifyFinished(handle: MemberRunHandle, notify: string[]): Promise<void> {

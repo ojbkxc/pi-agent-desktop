@@ -28,6 +28,8 @@ test("POST /api/teams/[team]/message handles followup, steer fallback, interrupt
   const teamName = "msg-team";
   const steered = [];
   const stopped = [];
+  const wakeEntered=Promise.withResolvers(),wakeRelease=Promise.withResolvers();
+  let wakeCount=0;
   const host = {
     kind: "stub",
     async start() { return { sessionId: "s-new", status: "running" }; },
@@ -35,12 +37,13 @@ test("POST /api/teams/[team]/message handles followup, steer fallback, interrupt
     async get() { return null; },
     async steer(sessionId, text) { steered.push({ sessionId, text }); },
     async stop(sessionId) { stopped.push(sessionId); },
-    async wake() { return true; },
+    async wake() { if(++wakeCount===1){wakeEntered.resolve();await wakeRelease.promise;}return true; },
     onFinish() { return () => {}; },
   };
   const prevHost = engine.getInjectedHost();
   engine.setInjectedHost(host);
   t.after(async () => {
+    wakeRelease.resolve();
     engine.dropLifecycle(teamName);
     engine.dropBus(teamName);
     engine.setInjectedHost(prevHost);
@@ -84,9 +87,15 @@ test("POST /api/teams/[team]/message handles followup, steer fallback, interrupt
   assert.equal(steered.length, 1);
 
   // Interrupt stops then sends followup
-  const intRes = await route.POST(makePost({ to: "alice", text: "stop and pivot", mode: "interrupt" }), {
-    params: Promise.resolve({ team: teamName }),
-  });
+  let responded=false;
+  const interrupt=route.POST(makePost({to:"alice",text:"stop and pivot",mode:"interrupt"}),{
+    params:Promise.resolve({team:teamName}),
+  }).then(response=>{responded=true;return response;});
+  await wakeEntered.promise;
+  await new Promise(resolve=>setImmediate(resolve));
+  try{assert.equal(responded,false,"human response must wait for mailbox wake and claim");}
+  finally{wakeRelease.resolve();}
+  const intRes=await interrupt;
   assert.equal(intRes.status, 200);
   const intJson = await intRes.json();
   assert.equal(intJson.interrupted, true);

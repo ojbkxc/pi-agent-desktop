@@ -44,8 +44,10 @@ export interface OutageSessionLike {
   isAlive?(): boolean;
   isRunning?(): boolean;
   send(command: Record<string, unknown>): Promise<unknown>;
+  sendScheduledPrompt?(command: Record<string, unknown>,guard:ScheduledPromptGuard):Promise<unknown>;
 }
 
+import { ScheduledPromptOutcomeUncertain, type ScheduledPromptGuard } from "../team-engine/scheduledPromptGuard";
 import type { ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
 export interface OutageResumeAdmission {scope:ScheduledSessionScope;allow():Promise<boolean>}
 type StaleOutageOutcome = "cancelled" | "superseded" | "skipped-stale" | "skipped-disabled" | "expired";
@@ -94,6 +96,7 @@ export type OutageTickOutcome =
   | "probe-unavailable"
   | "resumed"
   | "resumed-record-changed"
+  | "resume-outcome-uncertain"
   | "resume-error";
 
 export interface OutageTickAction {
@@ -158,7 +161,7 @@ async function handleRecord(
     if(!result)throw new OutageResumeBlocked(getOutageRecord(sessionId,deps.agentDir)?"skipped-stale":"cancelled");
     return result;
   };
-  const finish=(status:"expired"|"superseded",extra:{lastError?:string}={})=>{
+  const finish=(status:"expired"|"superseded"|"failed",extra:{lastError?:string}={})=>{
     const at=deps.now();
     return update(current=>({...current,status,updatedAt:at,finishedAt:at,...extra}));
   };
@@ -253,6 +256,11 @@ async function handleRecord(
       streamingBehavior: "followUp",
     });
   } catch (error) {
+    if(error instanceof ScheduledPromptOutcomeUncertain){
+      // SDK was entered; do not replay, nor overwrite a replacement/cancelled record.
+      try{finish("failed",{lastError:error.message});}catch(conflict){if(!(conflict instanceof OutageResumeBlocked))throw conflict;}
+      return {sessionId,outcome:"resume-outcome-uncertain",detail:error.message};
+    }
     if(error instanceof OutageResumeBlocked)throw error;
     if(error instanceof Error&&error.name==="ScheduledExecutionBlocked")return {sessionId,outcome:"skipped-team-runtime"};
     await guard.verify();

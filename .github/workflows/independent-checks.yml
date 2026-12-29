@@ -288,3 +288,9 @@ jobs:
           path: ${{ runner.temp }}/independent-candidate-evidence/native
       - name: Verify same-run source, receipt provenance, attribution bytes and blocked release status
         run: node scripts/independent-candidate-evidence.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-preassembly-gap-evidence
+          path: ${{ runner.temp }}/independent-preassembly-evidence.json
+          if-no-files-found: error
+          retention-days: 14

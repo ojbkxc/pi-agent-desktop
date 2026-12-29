@@ -168,4 +168,8 @@ test("candidate readback binds only same-run independent artifacts with required
   assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
+  const manifest=job.steps.find(step=>step.uses?.startsWith("actions/upload-artifact@")).with;
+  assert.equal(manifest.name,"independent-preassembly-gap-evidence");
+  assert.match(manifest.path,/independent-preassembly-evidence\.json$/);
+  assert.equal(manifest["if-no-files-found"],"error");
 });

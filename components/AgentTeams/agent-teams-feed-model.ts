@@ -266,3 +266,28 @@ export function rowDisplayText(
 export function isCompactRow(body: MessageBody, category: FeedCategory): boolean {
   return body.kind !== "text" || category === "system";
 }
+
+
+/** Local search is confined to retained, displayable snapshot content. Do
+ * not index hidden protocol fields or infer a task title from an ambiguous
+ * or contradictory message reference. A match never grants write authority. */
+export function normalizeCommunicationSearch(value: string): string {
+  return value.normalize("NFKC").toLowerCase().trim();
+}
+
+export function communicationSearchTerms(query: string): string[] {
+  return normalizeCommunicationSearch(query).split(/\s+/u).filter(Boolean);
+}
+
+export function communicationSearchText(row: ParsedRow, snapshot: TeamWorkbenchSnapshot, t: TranslationFn): string {
+  const { message, body, category } = row;
+  const ref = resolveMessageTask(message, body, snapshot);
+  const ticket = ref.kind === "linked" ? snapshot.tickets.find(candidate => candidate.id === ref.id) : null;
+  return normalizeCommunicationSearch([
+    t(`teams.communication.${category}`),
+    message.from,
+    message.kind === "broadcast" ? t("teams.communication.everyone") : message.to,
+    rowDisplayText(message, body, category, t),
+    ticket ? `#${ticket.id} ${ticket.subject}` : "",
+  ].join("\n"));
+}

@@ -20,7 +20,7 @@ import {
   type OutageAttemptGuard,
 } from "./scheduler";
 import type { OutageRecord } from "./types";
-import { resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect,ScheduledExecutionBlocked,type ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
+import { resolveScheduledSessionScope,canContinueScheduledSession,withScheduledSessionEffect,ScheduledExecutionBlocked,assertScheduledTeamFence,type ScheduledSessionScope } from "../team-engine/scheduledSessionScope";
 function liveRegistry(){
   return (globalThis as unknown as {__piSessions?:Map<string,OutageSessionLike>}).__piSessions;
 }
@@ -34,11 +34,19 @@ function scopedSession(sessionId:string,session:OutageSessionLike,scopePromise:P
       const scope=await scopePromise;
       await guard?.verify();
       return withScheduledSessionEffect(sessionId,scope,()=>{
-        guard?.assertCurrent();
-        const file=(session as OutageSessionLike&{sessionFile?:string}).sessionFile;
-        if(file&&guard)guard.assertLastUser(scanSessionTail(file).lastUserMessageId);
-        if(!current()||!session.isAlive?.()||session.isRunning?.())throw new ScheduledExecutionBlocked();
-        return session.send(command);
+        const assert=()=>{
+          guard?.assertCurrent();assertScheduledTeamFence(scope);
+          const file=(session as OutageSessionLike&{sessionFile?:string}).sessionFile;
+          if(file&&guard)guard.assertLastUser(scanSessionTail(file).lastUserMessageId);
+          if(!current()||!session.isAlive?.())throw new ScheduledExecutionBlocked();
+        };
+        assert();
+        if(session.isRunning?.()||!session.sendScheduledPrompt)throw new ScheduledExecutionBlocked();
+        return session.sendScheduledPrompt(command,{assertCurrent:assert,async verify(){
+          assert();await guard?.verify();
+          if(!await canContinueScheduledSession(sessionId,scope))throw new ScheduledExecutionBlocked();
+          assert();
+        }});
       });
     },
   };

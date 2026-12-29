@@ -15,6 +15,8 @@ const jiti = createJiti(import.meta.url, {
   tsconfigPaths: true,
 });
 const {
+  communicationSearchTerms,
+  communicationSearchText,
   identityAliases,
   resolveMember,
   resolveMessageTask,
@@ -190,4 +192,23 @@ test("communication task reference requires one matching current ticket and cons
   assert.deepEqual(resolveMessageTask(contradictory,parseMessageBody(contradictory),snap),{kind:"conflict",id:null});
   assert.deepEqual(resolveMessageTask(envelope,parseMessageBody(envelope),{...snap,tickets:[]}),{kind:"missing",id:"T1"});
   assert.deepEqual(resolveMessageTask(envelope,parseMessageBody(envelope),{...snap,tickets:[{id:"T1"},{id:"T1"}]}),{kind:"missing",id:"T1"});
+});
+
+test("retained communication search normalizes Unicode, matches displayed data and exact task titles only", () => {
+  const snap = { ...SNAP, tickets: [{ id: "task", subject: "Deployment review" }, { id: "other", subject: "Other title" }] };
+  const message = msg({ taskId: "task", text: "ＦＩＮＡＬ 交付 résumé" });
+  const row = { message, body: parseMessageBody(message), category: "report" };
+  const terms = communicationSearchTerms("  FINAL  交付 #task deployment worker ");
+  assert.deepEqual(terms, ["final","交付","#task","deployment","worker"]);
+  const text = communicationSearchText(row, snap, t);
+  assert.ok(terms.every(term => text.includes(term)));
+  const ambiguous = { ...snap, tickets: [...snap.tickets, { id:"task",subject:"Second title" }] };
+  assert.ok(!communicationSearchText(row, ambiguous, t).includes("deployment review"));
+  const conflict = msg({ taskId:"task", text: JSON.stringify({ type:"task_assignment", taskId:"other", subject:"Declared subject", hidden:"internal-marker" }) });
+  const conflictRow = { message:conflict, body:parseMessageBody(conflict), category:"assignment" };
+  const conflictSearch=communicationSearchText(conflictRow,snap,t);
+  assert.ok(!conflictSearch.includes("deployment review"));
+  assert.ok(!conflictSearch.includes("other title"));
+  assert.ok(!conflictSearch.includes("internal-marker"));
+  assert.deepEqual(communicationSearchTerms("  "),[]);
 });

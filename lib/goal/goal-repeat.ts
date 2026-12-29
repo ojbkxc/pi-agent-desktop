@@ -206,6 +206,7 @@ export async function buildDefaultGoalRepeatDeps(): Promise<Omit<GoalRepeatSched
       const { deliverScheduledSessionPrompt } = await import("../agent-teams-unattended-runtime");
       const result = await deliverScheduledSessionPrompt(state.sessionId, GOAL_CONTINUE_PROMPT_FOR_REPEAT,undefined,current);
       if (result.ok) return "delivered";
+      if(result.uncertain)return "failed";
       if(!current())return "stale";
       if (result.blocked) return "busy"; // paused/unknown team: preserve scheduled round without model call
       // defaultDeliver 的「正在运行」也走 ok:false；再判一次，避免把忙算成失败。

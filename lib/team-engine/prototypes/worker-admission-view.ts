@@ -42,7 +42,7 @@ function exact(value:unknown,keys:readonly string[]):value is Record<string,unkn
 }
 const id=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=128&&!!value.trim();
 const counter=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>=1;
-function canonicalJson(input:unknown,cap:number):unknown{
+export function canonicalAdmissionJson(input:unknown,cap:number):unknown{
   // Accept serialized bytes only, never invoke a getter/toJSON on caller
   // objects. Reject duplicate keys, alias spellings and noncanonical numbers:
   // the prototype emits exactly JSON.stringify of its validated snapshot.
@@ -66,8 +66,8 @@ function parseQuery(raw:unknown):WorkerAdmissionQuery|null{
  */
 export function classifyWorkerAdmission(snapshotJson:unknown,queryJson:unknown):WorkerAdmissionView{
   try{
-    const snapshot=canonicalJson(snapshotJson,ADMISSION_MAX_BYTES);
-    const query=parseQuery(canonicalJson(queryJson,4096));
+    const snapshot=canonicalAdmissionJson(snapshotJson,ADMISSION_MAX_BYTES);
+    const query=parseQuery(canonicalAdmissionJson(queryJson,4096));
     if(!isAdmissionSnapshot(snapshot)||!query)return {status:"rejected",reason:"invalid_input"};
     if(snapshot.teamId!==query.teamId||snapshot.incarnationId!==query.incarnationId||
         snapshot.epoch!==query.observedEpoch||snapshot.revision!==query.observedRevision)

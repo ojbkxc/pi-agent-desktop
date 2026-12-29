@@ -1,6 +1,7 @@
 "use client";
 
-import { memo, useEffect, useMemo, useState, type CSSProperties, type FocusEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from "react";
+import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "@/components/AppSelect";
 import { MarkdownBody } from "@/components/MarkdownBody";
@@ -11,6 +12,8 @@ import { formatUpdatedTime } from "@/lib/i18n/format";
 import type { Locale } from "@/lib/i18n/types";
 import {
   classifyMessage,
+  communicationSearchTerms,
+  communicationSearchText,
   isCompactRow,
   memberOpenHandler,
   parseMessageBody,
@@ -246,6 +249,16 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
   const { t, locale } = useI18n();
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [taskFilter, setTaskFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const searchTerms = useMemo(() => communicationSearchTerms(search), [search]);
+  const hasSearch = searchTerms.length > 0;
+  const searchKey = searchTerms.join(" ");
+  const clearSearch = () => {
+    searchRef.current?.focus();
+    setSearch("");
+    onFocusTask?.(null);
+  };
 
   const rows = useMemo(
     () => snapshot.messages
@@ -279,16 +292,24 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
     }),
     [rows, effectiveTaskFilter, snapshot],
   );
-  const categoryCounts = useMemo(() => taskRows.reduce<Record<FeedCategory, number>>(
+  // Build normalized display text once per retained snapshot/filter while
+  // search is active, not on every keystroke or for unopened searches.
+  const searchableRows = useMemo(() => hasSearch
+    ? taskRows.map(row => ({ row, text: communicationSearchText(row, snapshot, t) }))
+    : [], [hasSearch, taskRows, snapshot, t]);
+  const searchedRows = useMemo(() => hasSearch
+    ? searchableRows.filter(({ text }) => searchTerms.every(term => text.includes(term))).map(({ row }) => row)
+    : taskRows, [hasSearch, searchableRows, searchTerms, taskRows]);
+  const categoryCounts = useMemo(() => searchedRows.reduce<Record<FeedCategory, number>>(
     (counts, row) => {
       counts[row.category] += 1;
       return counts;
     },
     { assignment: 0, peer: 0, report: 0, system: 0 },
-  ), [taskRows]);
+  ), [searchedRows]);
 
   const filters: Array<{ key: FeedFilter; label: string; count: number }> = [
-    { key: "all", label: t("teams.communication.all"), count: taskRows.length },
+    { key: "all", label: t("teams.communication.all"), count: searchedRows.length },
     { key: "assignment", label: categoryLabel("assignment", t), count: categoryCounts.assignment },
     { key: "peer", label: categoryLabel("peer", t), count: categoryCounts.peer },
     { key: "report", label: categoryLabel("report", t), count: categoryCounts.report },
@@ -296,8 +317,8 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
   ];
 
   const filteredRows = useMemo(
-    () => (filter === "all" ? taskRows : taskRows.filter(({ category }) => category === filter)),
-    [filter, taskRows],
+    () => (filter === "all" ? searchedRows : searchedRows.filter(({ category }) => category === filter)),
+    [filter, searchedRows],
   );
 
   // 等待工作的成员每几秒就重复同一条空闲提示：保留最新一条，把相邻重复折叠成它的重复计数。
@@ -325,7 +346,7 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
     return collapsed;
   }, [filteredRows]);
 
-  const reveal = useProgressiveReveal(visibleRows.length, JSON.stringify([filter, effectiveTaskFilter]));
+  const reveal = useProgressiveReveal(visibleRows.length, JSON.stringify([filter, effectiveTaskFilter, searchKey]));
   // A filter or a replaced snapshot may remove a previously focused row
   // without dispatching blur. Never leave an unrelated task highlighted.
   useEffect(() => {
@@ -334,6 +355,11 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
       return ref.kind === "linked" && ref.id === focusedTicketId;
     })) onFocusTask?.(null);
   }, [focusedTicketId, visibleRows, snapshot, onFocusTask]);
+  // Reset the scroll location only for an intentional query/filter change.
+  // Poll updates alone must not pull a reader away from older results.
+  useEffect(() => {
+    if (reveal.scrollRootRef.current) reveal.scrollRootRef.current.scrollTop = 0;
+  }, [searchKey, filter, effectiveTaskFilter, reveal.scrollRootRef]);
   const mountedRows = visibleRows.slice(0, reveal.limit);
   useTranscriptFind({
     rows: visibleRows,
@@ -365,6 +391,43 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
           </span>
         </div>
 
+        {(rows.length > 0 || search) && (
+          <div className="agent-teams-communication-search">
+            <input
+              ref={searchRef}
+              type="search"
+              data-testid="agent-teams-communication-search"
+              aria-label={t("teams.communication.search")}
+              placeholder={t("teams.communication.search")}
+              value={search}
+              maxLength={256}
+              autoComplete="off"
+              onChange={event => { setSearch(event.target.value); onFocusTask?.(null); }}
+              onKeyDown={event => {
+                if (event.key !== "Escape") return;
+                // IME owns the candidate window; never close the team pane
+                // or stop the active chat on its Escape.
+                if (isImeComposing(event)) { event.stopPropagation(); return; }
+                if (search) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearSearch();
+                }
+              }}
+            />
+            {search && (
+              <button type="button" className="agent-teams-timeline-button"
+                aria-label={t("teams.communication.clearSearch")}
+                data-testid="agent-teams-communication-clear-search"
+                onClick={clearSearch}>×</button>
+            )}
+          </div>
+        )}
+        {hasSearch && (
+          <p className="agent-teams-communication-search-results" role="status" aria-live="polite" data-testid="agent-teams-communication-search-results">
+            {t("teams.communication.searchResults", { count: filteredRows.length })}
+          </p>
+        )}
         {taskReferences.length > 0 && (
           <div className="mt-2 min-w-0">
             <AppSelect
@@ -421,7 +484,7 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, visible = 
             data-testid="agent-teams-empty"
             className="flex min-h-28 items-center justify-center px-6 text-center text-[11px] leading-5 text-[var(--text-dim)]"
           >
-            {t(filter !== "all" || effectiveTaskFilter ? "teams.communication.noMatches" : "teams.communication.empty")}
+            {t(filter !== "all" || effectiveTaskFilter || hasSearch ? "teams.communication.noMatches" : "teams.communication.empty")}
           </div>
         ) : (
           <div data-find-transcript="" className="divide-y divide-[var(--separator)]">

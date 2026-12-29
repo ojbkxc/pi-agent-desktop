@@ -138,9 +138,56 @@ existing short transaction lock (including unbound requests), independently
 of the view. Settled receipts remain readable at capacity. This conservative
 fixture limit is not a benchmark-derived production concurrency setting.
 
+## Operator reconciliation and recovery summary (read-only)
+
+worker-reconciliation.ts compares an exact current journal observation and
+original scoped token against independently acquired canonical receipt bytes
+and an independently pinned SHA-256. It distinguishes absent/invalid proof,
+digest mismatch, old observation epoch/revision, foreign team/incarnation/
+operation/reservation/worker/session/generation, uncertain receipt, conflicting
+receipt ID, and impossibly confirmed receipt against a never-begun intent.
+
+Only an independently correlated receipt matching an already settled durable
+record yields a correlated report. An exact external confirmation against a
+started or unknown journal record yields reconcile-only: it does **not** promote
+the journal to settled, clear unresolved capacity, accept a task result, or allow
+retry. The report includes neither proof contents, raw receipt IDs, evidence IDs,
+nor reservation token. The operator can retrieve the separately pinned proof.
+The digest protects byte integrity/correlation against the supplied independent
+pin; it is not a signature or source-authentication mechanism. Production
+integration would require trusted capture of the actual host/transport receipt,
+durable custody and explicit policy for reconciliation.
+
+worker-recovery-summary.ts groups by exact worker ID + session ID + generation,
+retaining unbound legacy evidence as distinct counts. It reports reserved,
+durable begin, old-epoch unknown, explicit uncertain, confirmed transport
+receipts and never-begun counts, unresolved capacity, and receipt-only progress
+(the denominator includes every intent, not planned tasks). Empty progress is
+null. Pages contain at most 64 exact target rows, deterministically ordered;
+the total counts, capacity, unbound counts and number of target groups are
+present on every page. A changed snapshot epoch/revision rejects pagination
+rather than combining stale pages. No operation/receipt/reservation IDs or
+prompt/output text is included in aggregate rows. This is not actual task
+completion, acceptance, live worker activity or dispatch authorization.
+
+Reference comparison (read-only, no upstream code copied):
+
+- Orca 816325ec9236003c93ab441cb6477c73f08cd2b0:
+  mobile/src/mobile-web-shell/host-bridge/bridge-host-frames.ts lines 6–14
+  distinguishes native handoff from page receipt/consumption; its
+  src/main/bots/skills/bot-worker-turn-skills.ts lines 42–50 and 61–71 fence
+  a delayed callback against session generation. This prototype similarly
+  separates intent/receipt and pins original worker generation, but does
+  not claim Orca's runtime compatibility or reuse its APIs.
+- Pi d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb:
+  packages/coding-agent/src/modes/rpc/rpc-mode.ts lines 324–336 rebinds
+  subscriptions and separately observes agent_settled and stdout backpressure.
+  This reinforces not reading transport receipt as task/agent settlement;
+  the synthetic report does not implement Pi's actual runtime events.
+
 ## Repeatable offline checks
 
-    node --test lib/team-engine/prototypes/durable-admission.test.mjs lib/team-engine/prototypes/worker-admission-view.test.mjs
+    node --test lib/team-engine/prototypes/durable-admission.test.mjs lib/team-engine/prototypes/worker-admission-view.test.mjs lib/team-engine/prototypes/worker-reconciliation.test.mjs
     node lib/team-engine/prototypes/durable-admission.bench.mjs
 
 Tests fork real local Node processes, use temporary directories, simulate
@@ -148,8 +195,9 @@ a transport effect as a fixture-only line append, race duplicate reservations,
 close across a held start, kill only the fixture child after durable begin,
 reject abandoned-lock stealing, race explicit death-proven recovery, reject
 ownerless/stale-review recovery and crash after durable begin, reject
-malformed/foreign state, and verify
-independent teams can progress. The microbenchmark measures complete
+malformed/foreign state, verify
+independent teams can progress, and read a separately fsynced synthetic transport
+receipt from a child before/after journal finish (including child crash). The microbenchmark measures complete
 reserve→begin→finish journal cycles in one process with serial or four
 independent concurrent teams. It excludes host latency and provides only
 small-file local-filesystem evidence, not production throughput.
