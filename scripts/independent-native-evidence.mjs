@@ -1,6 +1,6 @@
 /** Receipt emitted only after the actual Linux WebView smoke verifies all
- * synthetic V1/V2 boundaries and cleans its own runtime. No binary or raw IPC
- * receipts (including launch token/instance) are stored in artifact. */
+ * synthetic V1/V2 boundaries and cleans its own runtime. The exact binary
+ * bytes are a separate bounded development artifact, not raw IPC receipts. */
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, realpath, writeFile } from "node:fs/promises";
@@ -12,14 +12,14 @@ import { candidateRun } from "./independent-evidence-run.mjs";
 const sha = /^[a-f0-9]{64}$/;
 export const nativeEvidenceInputs = [
   "scripts/independent-native-smoke.mjs",
-  "scripts/independent-native-evidence.mjs",
+  "scripts/independent-native-evidence.mjs", "scripts/independent-native-binary.mjs",
   "src-tauri/tauri.independent.dev.conf.json",
   "src-tauri/src/lib.rs", "src-tauri/capabilities/independent-team-v2-command-probe.json", "src-tauri/permissions/independent-team-v2-command-probe.toml",
   "src-tauri/Cargo.toml", "src-tauri/Cargo.lock",
   "src-tauri/crates/team-store/Cargo.toml", "src-tauri/crates/team-store/Cargo.lock",
   "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
   "tests/fixtures/synthetic-team-plan-v2.json", "tests/fixtures/synthetic-v2-replay-receipts.json",
-  "src-tauri/crates/team-store/src/native_v2_session.rs", "tests/fixtures/synthetic-v2-session-replay-receipt.json",
+  "src-tauri/crates/team-store/src/native_v2_session.rs", "src-tauri/crates/team-store/src/native_v2_event_page.rs", "tests/fixtures/synthetic-v2-session-replay-receipt.json",
   "tests/fixtures/synthetic-v2-plan-ingress.json", "tests/fixtures/synthetic-v2-reviewed-plan.json",
   "components/AgentTeams/SyntheticV2SessionProbePanel.tsx", "components/AgentTeams/SyntheticV2DeveloperEntry.tsx", "lib/team-contract/native-v2-session-client.ts", "lib/team-contract/native-v2-session-fixture.ts", "lib/team-contract/baseline-v2-receipt.ts", "lib/team-contract/native-v2-capability.ts", "lib/edition-mode.ts", "hooks/useI18n.tsx", "lib/i18n/locale-plugins.ts",
 ].sort();
@@ -53,21 +53,22 @@ export async function hashNativeSmokeBinary(binary) {
   return hash.digest("hex");
 }
 
-export function nativeSmokeEvidence({ v2Verified, capabilityVerified, sessionUiVerified, binarySha256, inventory, run, platform, architecture }) {
+export function nativeSmokeEvidence({ v2Verified, capabilityVerified, sessionUiVerified, binarySha256, binaryPayload, inventory, run, platform, architecture }) {
   if (platform !== "linux" || !["x64", "arm64"].includes(architecture) || v2Verified !== true || capabilityVerified !== true || sessionUiVerified !== true || !sha.test(binarySha256)
+    || !binaryPayload || !sha.test(binaryPayload.manifestSha256) || binaryPayload.binarySha256!==binarySha256 || !Number.isSafeInteger(binaryPayload.bytes) || binaryPayload.bytes<1 || binaryPayload.bytes>512*1024*1024
     || inventory?.sourceStatus !== "recorded" || inventory.source?.status !== "clean" || !run) throw new Error("native smoke evidence prerequisites failed");
   return { schemaVersion: 1, scope: "verified-linux-native-development-webview-not-installer", source: inventory.source, candidateRun: run,
-    platform, architecture, identifier: "com.ojbkxc.pi-agent-independent-dev", buildFeatures: nativeProbeFeatures, binarySha256,
+    platform, architecture, identifier: "com.ojbkxc.pi-agent-independent-dev", buildFeatures: nativeProbeFeatures, binarySha256, binaryPayload,
     evidenceInputs: nativeInputEvidence(inventory.inputs), checks: nativeSmokeChecks, v2Verified: true, capabilityVerified: true, sessionUiVerified: true,
     releaseStatus: "blocked", licenseStatus: "unverified", packagedPayloadVerified: false, signedVerified: false };
 }
 
-export async function writeNativeSmokeEvidence({ v2Verified, capabilityVerified, sessionUiVerified, binarySha256 }) {
+export async function writeNativeSmokeEvidence({ v2Verified, capabilityVerified, sessionUiVerified, binarySha256, binaryPayload }) {
   // Local native smoke may be exercised outside CI; no release artifact is
   // implied or emitted. CI must produce a positive receipt only after cleanup.
   if (process.env.GITHUB_ACTIONS !== "true") return;
   if (!process.env.RUNNER_TEMP) throw new Error("native smoke evidence requires isolated runner temp");
-  const receipt = nativeSmokeEvidence({ v2Verified, capabilityVerified, sessionUiVerified, binarySha256, inventory: createIndependentInventory(), run: candidateRun(), platform: process.platform, architecture: process.arch });
+  const receipt = nativeSmokeEvidence({ v2Verified, capabilityVerified, sessionUiVerified, binarySha256, binaryPayload, inventory: createIndependentInventory(), run: candidateRun(), platform: process.platform, architecture: process.arch });
   const bytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
   await writeFile(join(process.env.RUNNER_TEMP, "independent-native-smoke-evidence.json"), bytes, { flag: "wx" });
   console.log(JSON.stringify({ scope: receipt.scope, nativeReceiptSha256: createHash("sha256").update(bytes).digest("hex"), v2Verified: true, capabilityVerified: true, sessionUiVerified: true, releaseStatus: "blocked" }));

@@ -84,3 +84,18 @@ test("content-search rows label chats without exposing the hidden workspace path
   );
   assert.match(englishMessages["sidebar.chats"], /Chats/);
 });
+
+
+test("sidebar search projection cannot narrow the app's active project inventory", () => {
+  assert.match(source, /const availableProjectRoots = useMemo\(\(\) =>\s*listAvailableProjectRoots\(allSessions, chatWorkspaceCwd, archivedProjectRoots, pinnedProjects\),\s*\[allSessions, chatWorkspaceCwd, archivedProjectRoots, pinnedProjects\]\)/);
+  assert.match(source, /onProjectsChange\?\.\(availableProjectRoots\);\s*\}, \[availableProjectRoots, onProjectsChange\]\)/);
+  assert.doesNotMatch(source, /onProjectsChange\?\.\(projectRoots\)/);
+});
+
+test("fresh content search scope and manually retried error are distinct", () => {
+  assert.match(searchSource, /!open \|\| !search \? children : <ActiveSessionSearch key=\{search\}/);
+  assert.match(searchSource, /controller\.abort\(\);\s*\};\s*\}, \[search, attempt\]\)/);
+  assert.match(searchSource, /if \(!controller\.signal\.aborted\) setState\(\{ response: data \}\)/);
+  assert.match(searchSource, /\{failed && \(\s*<button[\s\S]*?data-sidebar-search-retry[\s\S]*?setAttempt\(\(current\) => current \+ 1\)/);
+  assert.match(navigation, /"\[data-sidebar-search-result\], \[data-sidebar-search-retry\]"/);
+});

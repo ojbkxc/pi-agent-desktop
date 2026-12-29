@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { getSessionSettings, openSessionManager, resolveSessionPath } from "@/lib/session-reader";
+import { openSessionManager, resolveSessionPath } from "@/lib/session-reader";
+import { asSessionHistoryEntries, getSessionSettings } from "@/lib/session-history-projection";
 import { computeSessionStats, type SessionUsageSummary } from "@/lib/session-stats";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { sideOwnEntries } from "@/lib/side-session";
@@ -57,7 +58,7 @@ async function readSummary(id: string): Promise<SessionUsageSummary | null> {
     cost: stats.cost,
     toolCalls: stats.toolCalls,
     totalActiveMs: computeSessionTotalActiveMs(ownEntries as typeof entries),
-    ...getSessionSettings(entries as unknown as SessionEntry[], leafId),
+    ...getSessionSettings(asSessionHistoryEntries(entries), leafId),
   };
   summaries.set(sm, { entryCount: entries.length, lastEntryId, leafId, summary });
   return summary;

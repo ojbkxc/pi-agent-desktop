@@ -578,11 +578,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/session-manager-access.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/session-reader.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

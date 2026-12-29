@@ -11,6 +11,7 @@ const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const {
   DispatchPanel,
+  validWorkload,
   dispatchBody,
   exactAssignmentTarget,
   assignmentReceiptMatches,
@@ -421,4 +422,14 @@ test("direct member start requires exact scoped receipt; blocked preflight is kn
   const blocked=parseAddMemberReceipts("demo",["new"],{...receipt,code:"team_runtime_blocked",results:[]},identity);
   assert.deepEqual(blocked.missing,["new"]);assert.equal(blocked.knownOmitted,true);
   assert.equal(parseAddMemberReceipts("demo",["new"],{...receipt,code:"team_runtime_blocked"},identity),null);
+});
+
+
+test("dependency-blocked workload must not also recommend staffing or dispatch for that ticket",()=>{
+  const data={members:[],orphans:[],suggestions:[],quota:{perTeamLimit:12,globalLimit:64,rosterWorkers:1,globalWorkers:1},dependencyBlocks:[{ticketId:"x",dependencies:[{dependencyId:"ghost",state:"missing"}]}]};
+  assert.equal(validWorkload(data),true);
+  assert.equal(validWorkload({...data,dependencyBlocks:undefined}),true,"older server absence is supported");
+  assert.equal(validWorkload({...data,suggestions:[{ticketId:"x",kind:"assign",reason:"bad"}]}),false);
+  assert.equal(validWorkload({...data,suggestions:[{ticketId:"x",kind:"add-member",reason:"bad"}]}),false);
+  assert.equal(validWorkload({...data,dependencyBlocks:[{ticketId:"x",dependencies:[]}]}),false);
 });

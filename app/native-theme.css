@@ -18747,6 +18747,12 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+/* At tablet/local split widths, the stats pill is a summary, not a second
+   title. Bound its intrinsic/font-dependent size so the conversation name
+   retains priority; the entire value remains available in tooltip and More. */
+@container conversation-header (min-width: 601px) and (max-width: 900px) {
+  .conversation-workspace-header > .conversation-header-usage { max-width: min(23%, 168px); }
+}
 @container conversation-header (max-width: 600px) {
   /* The full figure remains in the existing More > Session stats item. */
   .conversation-workspace-header > .conversation-header-usage { display: none; }
@@ -18927,3 +18933,45 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 @media (max-width:640px) {
   .agent-teams-direct-member-start button { min-height:44px; }
 }
+
+
+/* A failed message search is not an empty conversation list. Keep its real
+   retry beside the status and reachable by touch and keyboard. */
+.sidebar-content-search-retry {
+  display: flex;
+  width: calc(100% - 16px);
+  margin: 4px 8px 10px;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text);
+  cursor: pointer;
+  font-size: var(--fs-caption);
+}
+.sidebar-content-search-retry:hover { background: var(--bg-hover); }
+.sidebar-content-search-retry:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+@media (max-width: 640px), (hover: none) {
+  .sidebar-content-search-retry { min-height: 44px; }
+}
+
+/* R23 runtime prerequisite evidence, distinct from worker capacity. */
+.agent-teams-runtime-dependency-evidence {
+  margin: 6px 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.agent-teams-runtime-dependency-evidence strong { color: var(--text); }
+.agent-teams-runtime-dependency-evidence ul { padding-inline-start: 18px; margin: 6px 0; }
+.agent-teams-runtime-dependency-evidence p { margin: 6px 0 0; }
+.agent-teams-dispatch-dependency-warning { font-size: var(--fs-caption); color: var(--text-muted); overflow-wrap: anywhere; }

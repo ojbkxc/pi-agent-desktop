@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { chmod,lstat,mkdir,mkdtemp,realpath,rm,writeFile } from "node:fs/promises";
+import { dirname,join } from "node:path";
+import { tmpdir } from "node:os";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly } from "./independent-development-assembly.mjs";
+import { runtimeProbe } from "./independent-standalone-probe.mjs";
+const linux=process.platform==="linux"&&process.arch==="x64";
+const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
+const proof=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
+async function fileProof(path){const h=createHash("sha256");let bytes=0;for await(const b of createReadStream(path)){bytes+=b.length;h.update(b);}return{bytes,sha256:h.digest("hex")};}
+test("fixed combined byte boundary runs actual local Node from relative resource layout against small real HTTP fixture (not actual Next/native launch)",{skip:!linux},async t=>{
+  const scratch=await mkdtemp(join(tmpdir(),"independent-development-assembly-test-"));t.after(()=>rm(scratch,{recursive:true,force:true}));
+  const directory=join(scratch,"candidate"),nativeDirectory=join(scratch,"native"),assetsDirectory=join(scratch,"assets");
+  const serverDir=join(directory,developmentLayout.server);
+  await mkdir(serverDir,{recursive:true});await mkdir(nativeDirectory);await mkdir(assetsDirectory);
+  const put=async(base,path,b)=>{const file=join(base,path);await mkdir(dirname(file),{recursive:true});await writeFile(file,b);};
+  const nativeBytes=Buffer.alloc(96);nativeBytes.set([0x7f,0x45,0x4c,0x46,2,1,1]);nativeBytes.writeUInt16LE(2,16);nativeBytes.writeUInt16LE(62,18);nativeBytes.write("test-only synthetic ELF",64);
+  await put(nativeDirectory,"native-dev-shell",nativeBytes);
+  const executable=await realpath(process.execPath),node=await fileProof(executable);
+  const verifiedNode={source,candidateRun:run,binary:node,actualNodeExecutableVerified:true,offlineBuiltinProbeVerified:true,trustedPinnedDistributionMatched:true,payloadVerified:false,releaseStatus:"blocked"};
+  const verifiedNative={source,candidateRun:run,binary:proof(nativeBytes),identifier:"com.ojbkxc.pi-agent-independent-dev",nativeProbeBytesVerified:true,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false,packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  const server=Buffer.from(`
+    const http=require("node:http"),fs=require("node:fs");
+    http.createServer((req,res)=>{
+      if(req.url==="/api/desktop/identity"){res.writeHead(204,{"x-pi-desktop-instance":process.env.PI_DESKTOP_INSTANCE_ID});res.end();}
+      else if(req.url==="/api/updates?refresh=1"){res.writeHead(403,{"content-type":"application/json"});res.end(JSON.stringify({error:"Independent development has no configured release feed"}));}
+      else if(req.url==="/_next/static/chunks/app.js")res.end(fs.readFileSync(".next-desktop/static/chunks/app.js"));
+      else if(req.url==="/provider-icons.svg")res.end(fs.readFileSync("public/provider-icons.svg"));
+      else {res.writeHead(404);res.end();}
+    }).listen(Number(process.env.PORT),"127.0.0.1");
+  `);
+  const staticBytes=Buffer.from("actual small JS fixture"),publicBytes=Buffer.from("<svg>fixture</svg>");
+  await put(serverDir,"server.js",server);
+  await put(serverDir,".next-desktop/static/chunks/app.js",staticBytes);
+  await put(serverDir,"public/provider-icons.svg",publicBytes);
+  const files=[{destination:"resources/server/.next-desktop/static/chunks/app.js",...proof(staticBytes)},{destination:"resources/server/public/provider-icons.svg",...proof(publicBytes)}];
+  const manifest=Buffer.from(JSON.stringify({files}));await put(assetsDirectory,"manifest.json",manifest);
+  const trace={source,candidateRun:run,files:[{path:"server.js",...proof(server)}],standalonePayload:{manifestSha256:"c".repeat(64)},webAssets:{manifestSha256:proof(manifest).sha256,files:2}};
+  const verifiedAssets={source,partialAssetPayloadVerified:true,manifestSha256:trace.webAssets.manifestSha256};
+  const input={directory,assetsDirectory,trace,source,run,verifiedAssets,verifiedNative,verifiedNode};
+  const {nodePath,nativePath}=await stageDevelopmentExecutables({directory,nativeDirectory,executable,source,run,verifiedNative,verifiedNode});
+  assert.equal((await lstat(nativePath)).mode&0o777,0o600);assert.equal((await lstat(nodePath)).mode&0o777,0o700);
+  const before=await verifyDevelopmentAssembly(input);
+  assert.equal(before.files,5);assert.equal(before.nativeProbeNonExecutable,true);assert.equal(before.payloadVerified,false);
+  const result=await runtimeProbe(serverDir,join(scratch,"isolated"),{executable:nodePath,assetChecks:[{kind:"static",url:"/_next/static/chunks/app.js",...proof(staticBytes)},{kind:"public",url:"/provider-icons.svg",...proof(publicBytes)}]});
+  assert.equal(result.identity,"verified-own-child");assert.equal(result.servedAssets.length,2);
+  assert.deepEqual(await verifyDevelopmentAssembly(input),before);
+  await chmod(nativePath,0o700);
+  await assert.rejects(verifyDevelopmentAssembly(input),/byte-or-mode-mismatch/);
+  await chmod(nativePath,0o600);
+  await put(directory,"resources/server/unexpected.txt","extra");
+  await assert.rejects(verifyDevelopmentAssembly(input),/file-set/);
+  console.log(JSON.stringify({fixture:"actual-local-Node-small-synthetic-server-and-non-executable-synthetic-ELF",files:before.files,bytes:before.bytes,layoutInventorySha256:before.layoutInventorySha256}));
+});

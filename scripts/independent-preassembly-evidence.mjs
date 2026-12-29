@@ -46,7 +46,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedStandalone,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -105,16 +105,26 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||verifiedStandalone.bytes!==trace.bytes||verifiedStandalone.files!==trace.files.length||verifiedStandalone.nodeManifestSha256!==verifiedNodeBinary.manifestSha256||verifiedStandalone.nodeSha256!==verifiedNodeBinary.binary.sha256
       ||verifiedStandalone.staticPublicManifestSha256!==verifiedAssets.manifestSha256||verifiedStandalone.identity!=="verified-own-child"||verifiedStandalone.compiledIndependentUpdate!=="denied-stable-feed"
       ||!Array.isArray(verifiedStandalone.servedAssets)||verifiedStandalone.servedAssets.length!==2||!isDeepStrictEqual(verifiedStandalone.servedAssets.map(x=>x.kind),["static","public"])||verifiedStandalone.servedAssets.some(x=>!ordinary(x)||x.bytes<1))return invalid("actual-standalone-runtime-proof-missing");
+    const assembly=verifiedStandalone.developmentAssembly;
+    if(verifiedNativeBinary?.status!=="verified-actual-native-development-probe-bytes"||verifiedNativeBinary.nativeProbeBytesVerified!==true||verifiedNativeBinary.previousRealWebViewProbeVerified!==true||verifiedNativeBinary.nativeExecutionInAssembly!==false||verifiedNativeBinary.packagedPayloadVerified!==false
+      ||verifiedNativeBinary.signedVerified!==false||verifiedNativeBinary.releaseStatus!=="blocked"||verifiedNativeBinary.licenseStatus!=="unverified"||!isDeepStrictEqual(verifiedNativeBinary.source,candidate.source)||!isDeepStrictEqual(verifiedNativeBinary.candidateRun,native.candidateRun)
+      ||verifiedNativeBinary.manifestSha256!==native.binaryPayload?.manifestSha256||verifiedNativeBinary.binary?.sha256!==native.binarySha256||verifiedNativeBinary.binary?.bytes!==native.binaryPayload?.bytes)return invalid("actual-native-probe-binary-proof-missing");
+    if(assembly?.status!=="verified-partial-development-assembly-byte-boundary"||assembly.verifiedLoopbackStartup!==true||assembly.verifiedUnchangedAfterStartup!==true||assembly.nativeProbeNonExecutable!==true||assembly.nodeOwnerExecutable!==true
+      ||assembly.nativeExecutionInAssembly!==false||assembly.payloadVerified!==false||assembly.installerVerified!==false||assembly.signedVerified!==false||assembly.releaseStatus!=="blocked"||assembly.licenseStatus!=="unverified"
+      ||assembly.identifier!==verifiedNativeBinary.identifier||!isDeepStrictEqual(assembly.source,candidate.source)||!isDeepStrictEqual(assembly.readbackRun,run)||!sha.test(assembly.layoutInventorySha256)||!Number.isSafeInteger(assembly.files)||assembly.files<trace.files.length+2
+      ||!Number.isSafeInteger(assembly.bytes)||assembly.bytes<trace.bytes+verifiedNativeBinary.binary.bytes+verifiedNodeBinary.binary.bytes||assembly.nativeProbeSha256!==native.binarySha256||assembly.nodeSha256!==verifiedNodeBinary.binary.sha256
+      ||assembly.standaloneManifestSha256!==verifiedStandalone.manifestSha256||assembly.staticPublicManifestSha256!==verifiedAssets.manifestSha256)return invalid("actual-partial-development-assembly-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{
         nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
         runtime:{transport:"receipt-only-except-Node-binary",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:false},
         standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets},
-        native:{transport:"receipt-only",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:false},
+        native:{transport:"actual-native-debug-probe-bytes",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:true,manifestSha256:verifiedNativeBinary.manifestSha256,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false},
         staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
         attribution:{transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
       },
+      developmentAssembly:assembly,
       relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},
         sameDistributionMetadata:true},
       requiredMissingPayload:[

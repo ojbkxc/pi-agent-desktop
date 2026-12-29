@@ -211,12 +211,27 @@ mod linux {
     )]
     enum WireCommand {
         Prepare {},
-        Commit { preparation_sha256: String },
+        Commit {
+            preparation_sha256: String,
+        },
         Cancel {},
-        Apply { step: Step, expected_revision: u64 },
+        Apply {
+            step: Step,
+            expected_revision: u64,
+        },
         Inspect {},
+        ReadEvents {
+            snapshot_revision: u64,
+            snapshot_head_sha256: String,
+            after_revision: u64,
+            after_head_sha256: String,
+            limit: usize,
+        },
         Stop {},
-        Resume { revision: u64, head_sha256: String },
+        Resume {
+            revision: u64,
+            head_sha256: String,
+        },
         Shutdown {},
     }
     #[derive(Serialize)]
@@ -790,6 +805,59 @@ mod linux {
                     match self.projection() {
                         Ok(data) => Answer::ok(data),
                         Err(code) => Answer::unknown(code),
+                    }
+                }
+                WireCommand::ReadEvents {
+                    snapshot_revision,
+                    snapshot_head_sha256,
+                    after_revision,
+                    after_head_sha256,
+                    limit,
+                } => {
+                    use crate::native_v2_event_page::{self as pages, PageError};
+                    if !matches!(self.state, State::Running(_) | State::Stopped) {
+                        return (Answer::reject("wrong_state"), false);
+                    }
+                    if pages::validate_cursor(
+                        snapshot_revision,
+                        &snapshot_head_sha256,
+                        after_revision,
+                        &after_head_sha256,
+                        limit,
+                    )
+                    .is_err()
+                    {
+                        return (Answer::reject("invalid_cursor"), false);
+                    }
+                    let replay = match self.replay() {
+                        Ok(replay) => replay,
+                        Err(code) => return (Answer::unknown(code), false),
+                    };
+                    match pages::from_verified_replay(
+                        &replay,
+                        snapshot_revision,
+                        &snapshot_head_sha256,
+                        after_revision,
+                        &after_head_sha256,
+                        limit,
+                    ) {
+                        Ok(serialized) => {
+                            let data = json!({ "pageJson": serialized });
+                            // Check escaped outer JSON size before the pipe
+                            // wrapper adds header fields and request ID.
+                            if serde_json::to_vec(&data)
+                                .is_ok_and(|bytes| bytes.len() <= MAX_REPLY - 512)
+                            {
+                                Answer::ok(data)
+                            } else {
+                                Answer::reject("page_too_large")
+                            }
+                        }
+                        Err(PageError::InvalidCursor) => Answer::reject("invalid_cursor"),
+                        Err(PageError::SnapshotChanged) => Answer::reject("snapshot_changed"),
+                        Err(PageError::CursorMismatch) => Answer::reject("cursor_mismatch"),
+                        Err(PageError::LimitExceeded) => Answer::reject("page_too_large"),
+                        Err(PageError::CorruptReplay) => Answer::unknown("replay_unavailable"),
                     }
                 }
                 WireCommand::Stop {} => {

@@ -75,6 +75,8 @@ export interface WorkloadResponse {
   orphans: WorkloadOrphan[];
   suggestions: DispatchSuggestion[];
   quota: WorkloadQuota;
+  /** Absent on older servers; never infer an empty blocker list in that case. */
+  dependencyBlocks?: Array<{ticketId:string;dependencies:Array<{dependencyId:string;state:"missing"|"open"}>}>;
 }
 
 export function validWorkload(value: unknown): value is WorkloadResponse {
@@ -85,6 +87,13 @@ export function validWorkload(value: unknown): value is WorkloadResponse {
   if(!data.suggestions.every(s=>s&&typeof s.ticketId==="string"&&!!s.ticketId&&
     ["assign","reassign","add-member"].includes(s.kind)&&typeof s.reason==="string"&&
     (s.kind!=="reassign"||(typeof s.assignmentId==="string"&&!!s.assignmentId&&Number.isFinite(s.expectedUpdatedAt)))))return false;
+  if(data.dependencyBlocks!==undefined){
+    if(!Array.isArray(data.dependencyBlocks)||data.dependencyBlocks.some(block=>!block||typeof block.ticketId!=="string"||!block.ticketId
+      ||!Array.isArray(block.dependencies)||block.dependencies.length===0
+      ||block.dependencies.some(dep=>!dep||typeof dep.dependencyId!=="string"||!dep.dependencyId||!["missing","open"].includes(dep.state))))return false;
+    const blocked=new Set(data.dependencyBlocks.map(block=>block.ticketId));
+    if(blocked.size!==data.dependencyBlocks.length||data.suggestions.some(s=>blocked.has(s.ticketId)))return false;
+  }
   return new Set(data.suggestions.map(suggestionRowKey)).size===data.suggestions.length;
 }
 
@@ -892,6 +901,7 @@ export function DispatchPanel({
       workload.quota.globalLimit <= 0 ? Infinity : workload.quota.globalLimit - workload.quota.globalWorkers,
     ))
     : null;
+  const dependencyBlocks = !loadError ? workload?.dependencyBlocks ?? [] : [];
   const memberListBusy = membersPending;
   const anyPending = scopedEvidence.some(record=>record.phase==="pending"&&isEvidenceRunning(record));
 
@@ -1138,6 +1148,11 @@ export function DispatchPanel({
               {record.phase==="conflict"&&<button type="button" className="agent-teams-dispatch-inline" onClick={()=>void refreshConflict(record)}>{t("teams.dispatch.refresh")}</button>}
             </p>
           ))}
+          {dependencyBlocks.length>0 && (
+            <p className="agent-teams-dispatch-dependency-warning" role="status" data-testid="dispatch-dependency-blocks">
+              {t("teams.dispatch.dependencyBlocked",{count:dependencyBlocks.length,names:dependencyBlocks.slice(0,3).map(block=>ticketSubjects?.[block.ticketId]??block.ticketId).join(", ")})}
+            </p>
+          )}
           {/* 加载失败只挂错误条：保留上一份成功快照（见 refresh 的 catch 注释）。 */}
           {loadError && (
             <p className="agent-teams-dispatch-error" role="alert">

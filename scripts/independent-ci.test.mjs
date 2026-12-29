@@ -195,7 +195,7 @@ test("candidate readback binds only same-run independent artifacts with required
   const job = config.jobs["candidate-evidence-readback"];
   assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
   const manifest=job.steps.find(step=>step.uses?.startsWith("actions/upload-artifact@")).with;

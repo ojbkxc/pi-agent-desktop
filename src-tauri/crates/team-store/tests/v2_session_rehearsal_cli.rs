@@ -449,6 +449,78 @@ mod linux {
         scratch.empty();
     }
     #[test]
+    fn cursor_pages_read_actual_committed_events_and_refuse_stale_snapshot() {
+        let scratch = Scratch::create();
+        let mut s = Session::start(&scratch);
+        let plan = scope()["planSha256"].clone();
+        fn cursor(revision: u64, head: &Value, after: u64, prefix: &Value, limit: usize) -> Value {
+            json!({"kind":"read_events","snapshotRevision":revision,"snapshotHeadSha256":head,
+                "afterRevision":after,"afterHeadSha256":prefix,"limit":limit})
+        }
+        fn page(data: Value) -> Value {
+            serde_json::from_str(data["pageJson"].as_str().unwrap()).unwrap()
+        }
+        s.denied(cursor(0, &plan, 0, &plan, 1), "wrong_state");
+        let proof = s.prepare();
+        s.commit(&proof);
+        let initial = page(s.ok(cursor(0, &plan, 0, &plan, 1)));
+        assert_eq!(initial["nextRevision"], 0);
+        assert_eq!(initial["nextHeadSha256"], plan);
+        assert_eq!(initial["events"], json!([]));
+        assert_eq!(initial["hasMore"], false);
+        s.ok(apply("admit_t1", 0));
+        let first = s.ok(json!({"kind":"inspect"}));
+        let first_head = first["headSha256"].clone();
+        let page1 = page(s.ok(cursor(1, &first_head, 0, &plan, 1)));
+        assert_eq!(page1["nextHeadSha256"], first_head);
+        s.ok(apply("report_t1", 1));
+        s.denied(
+            cursor(1, &first_head, 1, &first_head, 1),
+            "snapshot_changed",
+        );
+        s.ok(apply("accept_t1", 2));
+        let snapshot = s.ok(json!({"kind":"inspect"}));
+        let head = snapshot["headSha256"].clone();
+        let snapshot_events = parse(&snapshot)["events"].clone();
+        let req = cursor(3, &head, 0, &plan, 2);
+        let p1 = page(s.ok(req.clone()));
+        assert_eq!(p1["snapshotHeadSha256"], head);
+        assert_eq!(p1["nextRevision"], 2);
+        assert_eq!(p1["hasMore"], true);
+        assert_eq!(
+            p1["events"],
+            json!([snapshot_events[0], snapshot_events[1]])
+        );
+        assert_eq!(p1["executionAuthorized"], false);
+        let p2req = cursor(3, &head, 2, &p1["nextHeadSha256"], 2);
+        let p2 = page(s.ok(p2req.clone()));
+        assert_eq!(p2["events"], json!([snapshot_events[2]]));
+        assert_eq!(p2["nextRevision"], 3);
+        assert_eq!(p2["nextHeadSha256"], head);
+        assert_eq!(p2["hasMore"], false);
+        s.denied(cursor(3, &head, 2, &plan, 1), "cursor_mismatch");
+        s.denied(cursor(3, &head, 4, &head, 1), "invalid_cursor");
+        s.denied(cursor(3, &head, 0, &plan, 0), "invalid_cursor");
+        s.denied(cursor(3, &head, 0, &plan, 9), "invalid_cursor");
+        s.denied(cursor(3, &plan, 0, &plan, 1), "snapshot_changed");
+        let terminal = page(s.ok(cursor(3, &head, 3, &head, 1)));
+        assert_eq!(terminal["events"], json!([]));
+        assert_eq!(terminal["nextRevision"], 3);
+        assert_eq!(s.ok(json!({"kind":"inspect"})), snapshot);
+        assert_eq!(s.ok(json!({"kind":"stop"})), snapshot);
+        assert_eq!(page(s.ok(req.clone())), p1);
+        assert_eq!(
+            s.ok(json!({"kind":"resume","revision":3,"headSha256":head})),
+            snapshot
+        );
+        assert_eq!(page(s.ok(p2req)), p2);
+        assert_eq!(s.ok(apply("accept_t1", 2))["outcome"], "duplicate");
+        assert_eq!(page(s.ok(req)), p1);
+        s.shutdown();
+        scratch.empty();
+    }
+
+    #[test]
     fn native_confirmation_wrong_scope_cancel_and_no_implicit_commit() {
         let scratch = Scratch::create();
         let mut s = Session::start(&scratch);

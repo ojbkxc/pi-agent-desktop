@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { buildSessionContext, resolveSessionPath } from "@/lib/session-reader";
+import { resolveSessionPath } from "@/lib/session-reader";
+import { asSessionHistoryEntries, buildSessionContext } from "@/lib/session-history-projection";
 import { openSessionManagerForRead } from "@/lib/session-manager-access";
 import { formatSessionReference } from "@/lib/session-reference";
 
@@ -13,9 +14,9 @@ export async function GET(
     if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
 
     const sm = openSessionManagerForRead(id, filePath);
-    if (!sm) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    if (!sm || sm.getSessionId() !== id) return NextResponse.json({ error: "Session not found" }, { status: 404 });
 
-    const context = buildSessionContext(sm.getEntries() as never, sm.getLeafId(), {
+    const context = buildSessionContext(asSessionHistoryEntries(sm.getEntries()), sm.getLeafId(), {
       deferThinking: false,
       deferToolResultImages: true,
     });

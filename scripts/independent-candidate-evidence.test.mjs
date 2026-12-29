@@ -22,7 +22,7 @@ function fixture() {
     files: [{ path: "server.js", origin: "next-generated-standalone-entry", sourcePath: null, ...digest }, { path: "node_modules/jiti/index.js", origin: "locked-local-package-copy", sourcePath: "node_modules/jiti/index.js", ...digest }], bytes: 20, scan: { files: 2, prohibited: 0 }, packages: [{ path: "node_modules/jiti", name: "jiti", version: "1.0.0" }] };
   const nativeInputs = nativeEvidenceInputs.map(path => ({ path, ...digest }));
   const native = { ...common, scope: "verified-linux-native-development-webview-not-installer", identifier: "com.ojbkxc.pi-agent-independent-dev", buildFeatures: nativeProbeFeatures,
-    binarySha256: "a".repeat(64), evidenceInputs: nativeInputs, checks: nativeSmokeChecks, v2Verified: true, capabilityVerified: true, sessionUiVerified: true, packagedPayloadVerified: false, signedVerified: false };
+    binarySha256: "a".repeat(64), binaryPayload:{manifestSha256:"b".repeat(64),binarySha256:"a".repeat(64),bytes:128}, evidenceInputs: nativeInputs, checks: nativeSmokeChecks, v2Verified: true, capabilityVerified: true, sessionUiVerified: true, packagedPayloadVerified: false, signedVerified: false };
   return structuredClone({ source, run, attribution, runtime, trace, native, nativeInputs, lock: { packages: { [`node_modules/${sdk}`]: { version: "1.0.0" }, "node_modules/jiti": { version: "1.0.0" } } } });
 }
 
@@ -53,6 +53,7 @@ test("reject stale/cross-run evidence, missing runtime proof, false release clai
     ["native-smoke-evidence-mismatch", x => { x.native.platform = "win32"; }],
     ["native-smoke-evidence-mismatch", x => { x.native.v2Verified = false; }],
     ["native-smoke-evidence-mismatch", x => { x.native.capabilityVerified = false; }],
+    ["native-smoke-evidence-mismatch", x => { delete x.native.binaryPayload; }],
     ["native-smoke-evidence-mismatch", x => { x.native.sessionUiVerified = false; }],
     ["native-smoke-evidence-mismatch", x => { x.native.checks = x.native.checks.slice(1); }],
     ["native-smoke-evidence-mismatch", x => { x.native.evidenceInputs = x.native.evidenceInputs.slice(1); }],

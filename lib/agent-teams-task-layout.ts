@@ -95,14 +95,8 @@ export interface PositionedTeamTask {
   y: number;
 }
 
-/**
- * 一条「指向不存在任务」的依赖边。
- *
- * 典型成因：plan 里的任务被删除/改 id 后，别的任务还指着旧 id；或手写 plan.json 拼错。
- * 现状是 fail-open（缺失依赖视为已解除），于是拼错会被静默放行——任务看起来「可开工」，
- * 实际前置根本没做过。这里只负责**报出来**，不改变 fail-open 语义：
- * 改成 fail-closed 会让一条拼错的依赖永久锁死整条下游链，比静默更坑。
- */
+/** Missing edge in the displayed graph, or runtime dependency without a
+ * corresponding runtime ticket (a same-ID planning task cannot satisfy it). */
 export interface DanglingDependency {
   /** 拥有这条依赖的任务 id。 */
   ticketId: string;
@@ -141,14 +135,33 @@ function compareTicketsForAppend(left: WorkbenchTicket, right: WorkbenchTicket):
   return compareTicketIds(left.id, right.id);
 }
 
-/**
- * 任务状态推导（pi 口径）：
- * ended → completed；有 running 派活 → in_progress；依赖里存在未 ended 的票 →
- * blocked；其余 available。已从任务列表消失的依赖视为已解除（与 cc-haha 一致）。
- *
- * 注意：这是**五态**口径（多了 `assigned`：已派活但派活还没 running）。保留给仍在使用的
- * 调用方（AgentTeamsView）；展示层请改用 getTicketUrgency，它是叠加了失败态的单一真源。
- */
+export type RuntimeDependencyBlocker = {
+  dependencyId: string | null;
+  state: "missing" | "plan_only" | "open" | "unverified";
+};
+/** Exact runtime admission evidence. The combined visual graph can contain
+ * planning-only edges; they are not the ticket engine's dependencies. Legacy
+ * merged frames have no independently known runtime subset, so do not imply
+ * they are ready. Existing running assignments remain visible as running. */
+export function runtimeDependencyBlockers(
+  ticket: WorkbenchTicket, ticketsById: ReadonlyMap<string, WorkbenchTicket>,
+): RuntimeDependencyBlocker[] {
+  if (ticket.source === "plan" || ticket.status === "ended") return [];
+  const runtime = ticket.runtimeDependencies === undefined && ticket.source === "runtime"
+    ? ticket.dependencies : ticket.runtimeDependencies;
+  if (!Array.isArray(runtime) || runtime.some(id => typeof id !== "string" || !id.trim())) {
+    return [{dependencyId:null,state:"unverified"}];
+  }
+  return [...new Set(runtime)].flatMap((dependencyId): RuntimeDependencyBlocker[] => {
+    const dep = ticketsById.get(dependencyId);
+    return !dep ? [{dependencyId,state:"missing"}]
+      : dep.source === "plan" ? [{dependencyId,state:"plan_only"}]
+      : dep.status !== "ended" ? [{dependencyId,state:"open"}] : [];
+  });
+}
+
+/** Runtime readiness mirrors claim/assignment admission; plan-only layouts
+ * retain their legacy planning display. Closure is distinct from acceptance. */
 export function getTeamTaskState(
   ticket: WorkbenchTicket,
   ticketsById: Map<string, WorkbenchTicket>,
@@ -157,7 +170,7 @@ export function getTeamTaskState(
   if (ticket.assignments.some((assignment) => assignment.status === "running")) {
     return "in_progress";
   }
-  const blocked = ticket.dependencies.some((dependencyId) => {
+  const blocked = ticket.source !== "plan" ? runtimeDependencyBlockers(ticket,ticketsById).length > 0 : ticket.dependencies.some((dependencyId) => {
     const dependency = ticketsById.get(dependencyId);
     return dependency !== undefined && dependency.status !== "ended";
   });
@@ -172,7 +185,7 @@ export function getTeamTaskState(
 }
 
 /**
- * 找出所有指向**不存在任务**的依赖边。
+ * 找出缺少显示任务或实际运行时工单的依赖边。
  *
  * 纯函数、确定性输出：先按 (ticketId, dependencyId) 自然序排序，同输入恒同输出。
  * 自依赖不算 dangling（它指向自己，自己是存在的）；那种情况由环检测负责。
@@ -183,7 +196,7 @@ export function getTeamTaskState(
 export function findDanglingDependencies(
   tickets: readonly WorkbenchTicket[],
 ): DanglingDependency[] {
-  const known = new Set(tickets.map((ticket) => ticket.id));
+  const known = new Map(tickets.map((ticket) => [ticket.id,ticket]));
   const dangling: DanglingDependency[] = [];
   for (const ticket of tickets) {
     // 同一条依赖写了两遍（`dependencies` 是上游原样透传的，写入侧没有去重保证）只该报
@@ -191,8 +204,10 @@ export function findDanglingDependencies(
     // 一条边——计数虚高比不报更误导。上层邻接表本来就去重（`[...new Set(...)]`），这里
     // 之前漏了。
     const seen = new Set<string>();
+    const missingRuntime = new Set(runtimeDependencyBlockers(ticket,known)
+      .filter(blocker=>blocker.state==="plan_only").map(blocker=>blocker.dependencyId));
     for (const dependencyId of ticket.dependencies) {
-      if (known.has(dependencyId) || seen.has(dependencyId)) continue;
+      if ((known.has(dependencyId) && !missingRuntime.has(dependencyId)) || seen.has(dependencyId)) continue;
       seen.add(dependencyId);
       dangling.push({ ticketId: ticket.id, dependencyId });
     }

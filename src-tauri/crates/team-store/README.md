@@ -817,3 +817,25 @@ real model or worker, migration permission or production execution.
 The in-process Tauri blocking actor cannot promise a hard SQLite/OS deadline;
 client timeout is absence of verified evidence, not a definite rollback.
 The standalone bounded process/pipe protocol remains separately available.
+
+### Read-only event cursor
+
+The actual synthetic session process now accepts `read_events` during
+running or stopped state. The request pins `snapshotRevision`,
+`snapshotHeadSha256`, `afterRevision`, `afterHeadSha256`, and `limit`
+(1–8). Its page contains the exact scope, requested snapshot and starting
+cursor, canonical contiguous durable events, next revision/prefix hash,
+and `hasMore`. Revision zero's prefix is the pinned plan hash. The
+terminal cursor may return an empty page. No mutation or model/worker call
+takes place. Changed head/revision is `snapshot_changed`; an incorrect
+prefix is `cursor_mismatch`; malformed requests are `invalid_cursor`.
+No automatic refresh or rebasing. Stop/resume and duplicate commands
+preserve the exact cursor on the same unchanged snapshot. The Node
+development bridge compares canonical page bytes with its independently
+verified command history before exposing read-only evidence.
+Each page still performs complete trusted journal replay and validates the
+chain before slicing; 8 events / 8 KiB canonical inner bytes and the
+existing 16 KiB frame cap bound transport/allocation, **not** disk work
+or latency. This is a real synthetic journal read, not a production event
+feed or externally trusted anti-rollback proof. No new Tauri or network
+endpoint and no Windows V2 enablement.

@@ -55,10 +55,14 @@ const text={
  "zh-CN":{chat:"从一个问题开始",project:"从一个目标开始",modeChat:"对话",modeProject:"项目会话",send:"发送"},
  "zh-TW":{chat:"從一個問題開始",project:"從一個目標開始",modeChat:"對話",modeProject:"專案會話",send:"傳送"},
 };
+const widths=[1280,390,320],themes=["light","dark"];
+const widthFilter=process.env.WELCOME_WIDTH,themeFilter=process.env.WELCOME_THEME;
+assert.ok(!widthFilter||widths.includes(Number(widthFilter)),"invalid welcome width");
+assert.ok(!themeFilter||themes.includes(themeFilter),"invalid welcome theme");
 let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
- for(const width of [1280,390,320])for(const colorScheme of ["light","dark"]){
+ for(const width of widths.filter(w=>!widthFilter||w===Number(widthFilter)))for(const colorScheme of themes.filter(t=>!themeFilter||t===themeFilter)){
   const height=width===1280?800:720;
   const page=await browser.newPage({viewport:{width,height},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
@@ -116,14 +120,36 @@ try{
    // lower composer controls outside the hidden scrollport. Test actual
    // keyboard focus and browser scrolling without pressing Send.
    await page.setViewportSize({width,height:320});
-   await textarea.fill(Array.from({length:30},(_,i)=>`unsent line ${i}`).join("\n"));
+   const tallDraft=Array.from({length:30},(_,i)=>`unsent line ${i}`).join("\n");
+   await textarea.fill(tallDraft);
    const send=page.getByRole("button",{name:text.en.send,exact:true});
    await send.waitFor();
    assert.ok(await send.isEnabled());
    const region=page.locator(".chat-window--empty");
    assert.equal(await region.evaluate(el=>getComputedStyle(el).overflowY),"auto");
+   // The bounded editor can now fit entirely within this short viewport.
+   // Verify the tall draft's *actual* inner scrolling and focusable Send,
+   // regardless of whether an outer scrollbar is necessary at 320px height.
+   await page.waitForFunction(draft=>{
+    const el=document.querySelector(".chat-input-textarea");
+    const max=el&&parseFloat(getComputedStyle(el).maxHeight);
+    return el?.value===draft&&Number.isFinite(max)&&el.clientHeight>=Math.min(max,180)-2&&el.scrollHeight>el.clientHeight;
+   },tallDraft,{timeout:5000});
+   assert.ok(await textarea.evaluate(el=>{el.scrollTop=el.scrollHeight;return el.scrollTop>0}),"long draft must remain internally scrollable");
+   await send.focus();
+   await page.waitForFunction(()=>{const e=document.activeElement,r=e?.getBoundingClientRect();return e?.classList.contains("composer-send-button")&&r.top>=0&&r.bottom<=innerHeight});
+   // Exercise the outer scrollport separately where content legitimately
+   // exceeds the remaining keyboard-height region, retaining the original
+   // overflow and scroll-position assertions without forcing fake content.
+   await page.setViewportSize({width,height:160});
+   await page.waitForFunction(()=>innerHeight===160&&document.querySelector(".chat-window--empty")?.clientHeight===160,undefined,{timeout:5000});
+   assert.equal(await textarea.inputValue(),tallDraft);
    assert.ok(await region.evaluate(el=>el.scrollHeight>el.clientHeight),"short empty session must have a usable scrollport");
    assert.ok(await region.evaluate(el=>{el.scrollTop=el.scrollHeight;return el.scrollTop>0}),"overflowed controls must be scrollable");
+   // Give Send a real new focus transition: it was already focused at the
+   // taller height, and focusing an already-active offscreen node need not
+   // ask the browser to scroll it back into view.
+   await textarea.focus();
    await region.evaluate(el=>el.scrollTop=0);
    await send.focus();
    await page.waitForFunction(()=>{const e=document.activeElement,r=e?.getBoundingClientRect();return e?.classList.contains("composer-send-button")&&r.top>=0&&r.bottom<=innerHeight});

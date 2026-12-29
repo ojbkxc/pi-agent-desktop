@@ -459,7 +459,7 @@ complete attribution or signature/update readiness.
 The `candidate-evidence-readback` gate is separate from compatible releases. It
 requires the successful attribution readback, runtime-input staging and actual
 standalone trace/loopback preflight and Linux native smoke jobs, downloads their
-four receipts/attribution artifacts plus the actual standalone, static/public and Node executable artifacts
+four receipts/attribution artifacts plus the actual standalone, static/public, Node executable and native debug-probe binary artifacts
 from the **same run** in a fresh checkout (no cross-run IDs, repositories or
 feeds), and records an evidence receipt only if all agree on the clean exact
 source commit/tree, Linux platform/architecture, Node source identity and run ID.
@@ -482,24 +482,43 @@ distinct-source destination collisions as unresolved assembly-order evidence,
 rather than selecting an overwrite. It also records the actual attribution text
 readback, Node and standalone entry digests, and the native debug probe binary
 digest. Attribution texts, committed source blobs, isolated generated
-static/public assets, the exact Node executable and complete admitted standalone
-trace files are physically read back; the Node executable passes the offline
-built-in probe and the temporary partial Next server passes fixed loopback HTTP
-checks. The **full** SDK/dynamic/npm runtime and native binary artifacts remain
-**receipt-only**. The
+static/public assets, the exact Node executable, complete admitted standalone
+trace files and the real native debug probe binary are physically read back.
+
+The readback now constructs one temporary fixed **development byte layout**:
+resources/server for the verified standalone/static/public bytes,
+resources/node/node for the separately pinned verified Node binary, and
+development-only/native-probe/pi-agent-desktop for the exact earlier exercised
+Tauri debug probe. The Tauri binary is deliberately made non-executable in this
+layout (0600); it is evidence, not an independent product release executable.
+Only the Node binary receives owner-only execution (0700). The complete layout
+must match the union of the verified artifacts exactly, including overlapping
+asset digests, native/Node mode restrictions, source provenance and actual file
+SHA-256, with a 50,000-file / 1.5 GiB total bound. The server is then launched
+using the copy at its actual resources/node/node relative layout, and serves
+both independently verified assets through the same fixed identity/update/HTTP
+probe. The entire layout's byte/mode inventory must be identical after the
+child exits. It is deleted before reporting success. No giant combined
+artifact, native execution from the combined layout, real model, full app
+startup or installer is produced. The physical verification audit includes an
+independent layout-inventory digest.
+
+The **full** SDK/dynamic/npm runtime and release-grade native binary/library
+inventories remain **receipt-only or unavailable**. The
 `independent-preassembly-gap-evidence` artifact therefore has
 `payloadVerified: false`, `installerVerified: false`, lists exact missing
 integrated-assets/dynamic/npm/native/launcher/scan/notice/brand/signing/installer
-gates, and cannot be mistaken for an actual assembled development payload.
+gates, and cannot be mistaken for a complete assembled desktop application.
 Conflicting shared original bytes, missing receipt proofs or mixed source/run
 fail the job.
 
 This is a consistency contract for development evidence from the same CI run, not
 an independently signed attestation, complete payload re-download or SBOM:
 original attribution documents, exact partial web asset bytes, the complete
-admitted standalone files and verified Node executable are present in the
-artifacts. Full SDK/dynamic/npm runtime and native inventories are still verified
-receipts of the producer jobs, not final combined app payload bytes. The candidate still has `licenseStatus: unverified` and
+admitted standalone files, verified Node executable and previously exercised
+Linux native debug probe bytes are present in the artifacts. Full SDK/dynamic/npm
+runtime and release-grade native inventories remain separate, not final combined
+app payload bytes. The candidate still has `licenseStatus: unverified` and
 `releaseStatus: blocked`, regardless of successful evidence. A final approved
 independent name/identifier, separate repository/feed and keys, complete
 platform-specific assembled payload/installer license audit, independent signed
@@ -526,10 +545,18 @@ publish `independent-native-smoke-evidence.json` in isolated CI runner temp. It
 contains the SHA-256 of the actual debug binary computed before cleanup, the clean
 source commit/tree, same-run/attempt metadata and fixed committed harness, overlay,
 Cargo manifests/locks and original V1/V2 fixture file digest records. It contains
-no executable, launch token, synthetic database, raw IPC payload, or private path.
-The native-smoke job uploads only this JSON on success and requires its presence.
-The candidate evidence readback now additionally depends on the native-smoke job,
-downloads this exact same-run independent artifact, and rejects a missing/foreign
+no embedded executable, launch token, synthetic database, raw IPC payload, or private path.
+The native-smoke job uploads this JSON plus a separate actual native debug binary
+artifact only on success and requires both. The binary is captured after both
+real positive and opt-out WebViews run, before the owned temp directory is
+removed; it must match its prelaunch hash, have the exact Linux x64 ELF format,
+and be copied byte-for-byte from the smoke-owned path. The manifest binds
+commit/tree, run/attempt, dev identifier, probe features, byte size and SHA-256
+(512 MiB maximum, seven-day retention) to the final receipt. The independent
+readback rehashes the actual bytes, does not execute them, and includes them
+as non-executable probe evidence in the partial development layout above.
+The candidate evidence readback depends on the native-smoke job,
+downloads these exact same-run independent artifacts, and rejects a missing/foreign
 source or run, non-Linux platform, different architecture, inactive/absent V2
 proof, mismatched fixed input hashes, or any claim of a packaged/signed payload.
 Successful source receipts still mean development evidence only; the final brand,

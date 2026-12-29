@@ -23,6 +23,8 @@ export interface WorkloadTicket {
   subject: string;
   status: string;
   assignments: Array<{ id: string; assignee: string; status: string; updatedAt: number }>;
+  /** v1 tickets can omit dependencies; the runtime admission gate requires every referenced ticket ended. */
+  dependsOn?: string[];
 }
 
 export interface TeamWorkloadMember {
@@ -57,10 +59,15 @@ export interface TeamWorkloadQuota {
   globalWorkers: number;
 }
 
+export interface WorkloadDependencyBlock {
+  ticketId: string;
+  dependencies: Array<{ dependencyId: string; state: "missing" | "open" }>;
+}
 export interface TeamWorkload {
   members: TeamWorkloadMember[];
   orphans: TeamWorkloadOrphan[];
   suggestions: WorkloadSuggestion[];
+  dependencyBlocks: WorkloadDependencyBlock[];
   quota: TeamWorkloadQuota;
 }
 
@@ -131,8 +138,22 @@ export function deriveTeamWorkload(input: {
   const available = new Set(idleOrder);
   const suggestions: WorkloadSuggestion[] = [];
   let unmetBacklog = 0;
+  let firstUnmetTicket: string | null = null;
+  const byId = new Map(input.tickets.map(ticket => [ticket.id,ticket]));
+  const dependencyBlocks: WorkloadDependencyBlock[] = [];
   for (const ticket of input.tickets) {
     if (ticket.status !== "open") continue;
+    // Match actual claimTicket / verifyDispatchEligibility: absent prerequisites
+    // are not resolved. Staffing cannot fix a dependency block, so do not
+    // consume an idle candidate or count the ticket toward staffing backlog.
+    const dependencies = [...new Set(ticket.dependsOn ?? [])].flatMap(dependencyId => {
+      const dependency = byId.get(dependencyId);
+      return dependency?.status === "ended" ? [] : [{dependencyId,state: dependency ? "open" as const : "missing" as const}];
+    });
+    if (dependencies.length) {
+      dependencyBlocks.push({ticketId:ticket.id,dependencies});
+      continue;
+    }
     const unended = (ticket.assignments ?? []).filter((assignment) => isUnended(assignment.status));
     if (unended.length === 0) {
       // open 且无任何未 ended 派活 ⇒ 首次分配建议。
@@ -146,6 +167,7 @@ export function deriveTeamWorkload(input: {
         });
       } else {
         unmetBacklog += 1;
+        firstUnmetTicket ??= ticket.id;
       }
       continue;
     }
@@ -168,6 +190,7 @@ export function deriveTeamWorkload(input: {
         });
       } else {
         unmetBacklog += 1;
+        firstUnmetTicket ??= ticket.id;
       }
     }
   }
@@ -176,14 +199,14 @@ export function deriveTeamWorkload(input: {
   // 发**（加了也进不来，给了按钮必 409——队长裁定：不能悄悄改契约，满即不发；lead
   // 复核补：globalWorkers ≥ globalLimit 同样不发）。
   if (
-    unmetBacklog > 0
+    unmetBacklog > 0 && firstUnmetTicket !== null
     && (input.quota.perTeamLimit <= 0 || input.quota.rosterWorkers < input.quota.perTeamLimit)
     && (input.quota.globalLimit <= 0 || input.quota.globalWorkers < input.quota.globalLimit)
   ) {
     const toMember = takeIdle();
     suggestions.push({
       kind: "add-member",
-      ticketId: input.tickets[0]?.id ?? "",
+      ticketId: firstUnmetTicket,
       ...(toMember ? { toMember } : {}),
       reason:
         `还有 ${unmetBacklog} 张工单缺人且团队无空闲成员` +
@@ -191,7 +214,7 @@ export function deriveTeamWorkload(input: {
     });
   }
 
-  return { members, orphans, suggestions, quota: input.quota };
+  return { members, orphans, suggestions, dependencyBlocks, quota: input.quota };
 
   /** 从空闲池取一个未推荐过的成员（确定性顺序）。 */
   function takeIdle(): string | undefined {

@@ -544,6 +544,7 @@ export class AgentSessionWrapper {
   private activeMutatingCommands = 0;
   private readonly scopedStopAdmission = new ScopedStopAdmission();
   private sessionReplacement: "fork" | "clone" | null = null;
+  // Only an observed SDK agent_start grants completion custody; UI polling and acknowledgements do not.
   private agentRunNeedsCompletion = false;
   // Whether the last run ended because it was stopped (pi 1.1's `agent_settled.aborted`), not finished.
   private lastRunAborted = false;
@@ -1084,21 +1085,14 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
   }
 
   private notifyAgentRunCompleteIfIdle(): void {
-    // `runStartedAt` is the only honest "a run happened" signal: it is set by the
-    // SDK's `agent_start` (and by admission for queued work) and nowhere else.
-    // An extension command accepted with disposition `handled` never emits
-    // `agent_start`, so it leaves it null — see the guard below.
-    const runHadStarted = this.runStartedAt !== null;
-    if (!this.isRunning()) this.runStartedAt = null;
-    if (!this.agentRunNeedsCompletion || this.isRunning() || this.composerQueue.snapshot().length) return;
+    const running = this.isRunning();
+    if (!running) this.runStartedAt = null;
+    // This presentation timestamp includes preflight/MCP. Only the actual SDK
+    // agent_start event grants settlement custody, and we consume it once idle.
+    if (!this.agentRunNeedsCompletion || running || this.composerQueue.snapshot().length) return;
     this.agentRunNeedsCompletion = false;
     this.runStartedAt = null;
     this.retrying = false;
-    // Only a turn that actually ran can "finish". Recording one for a bare
-    // extension command wrote a phantom entry into the recent-run list and fed
-    // its text to the auto-title and the team auto-approval heuristics — the last
-    // of which could approve a team plan on the strength of a `/command`.
-    if (!runHadStarted) return;
     this.lastFinishedRun = { outcome: this.lastRunOutcome, finishedAt: Date.now() };
     try {
       this.onDirectTurnSettled?.(this.lastRunAborted);
@@ -1978,10 +1972,9 @@ this.emit(this.promptDoneEvent());
           let acceptPreflight!: (disposition?: "handled" | "queued" | "started") => void;
           let rejectPreflight!: (error: unknown) => void;
           const preflight = new Promise<void>((resolve, reject) => {
-            acceptPreflight = (disposition) => {
-              preflightAccepted = true;
-              if (disposition !== "handled") this.agentRunNeedsCompletion = true;
+            acceptPreflight = () => {
               if (preflightSettled) return;
+              preflightAccepted = true;
               preflightSettled = true;
               resolve();
             };
@@ -2113,7 +2106,7 @@ this.emit(this.promptDoneEvent());
             if(scheduledGuard&&!preflightSettled){
               scheduledWithoutAck=true;
               rejectPreflight(new ScheduledPromptOutcomeUncertain());
-            }else if(!revokedAtSdkStart&&!scheduledWithoutAck)acceptPreflight();
+            }else if(!preflightSettled&&!revokedAtSdkStart&&!scheduledWithoutAck)acceptPreflight();
             const continuation = this.waitForCompactionContinuation();
             if (continuation) await continuation;
             finishPrompt();

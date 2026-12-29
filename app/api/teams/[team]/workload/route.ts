@@ -38,6 +38,9 @@ function readProjection(value: unknown, filename: string, teamName: string): Wor
     || (value.status !== "open" && value.status !== "ended") || !Array.isArray(value.assignments)) {
     throw new Error("Invalid workload ticket");
   }
+  if (value.dependsOn !== undefined && (!Array.isArray(value.dependsOn)
+    || value.dependsOn.some(id => typeof id !== "string" || !id.trim()))) throw new Error("Invalid workload dependency");
+  const dependsOn = value.dependsOn === undefined ? [] : [...new Set(value.dependsOn as string[])];
   const ids = new Set<string>();
   const assignments = value.assignments.map((item: unknown) => {
     if (!record(item) || typeof item.id !== "string" || !item.id.trim() || ids.has(item.id)
@@ -50,7 +53,7 @@ function readProjection(value: unknown, filename: string, teamName: string): Wor
     return { id: item.id, assignee: item.assignee, status: item.status, updatedAt: item.updatedAt };
   });
   return { id: value.id, subject: typeof value.subject === "string" ? value.subject : value.id,
-    status: value.status, assignments };
+    status: value.status, assignments, dependsOn };
 }
 
 async function readTickets(teamDir: string, teamName: string): Promise<WorkloadTicket[]> {

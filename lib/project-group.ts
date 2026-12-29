@@ -84,3 +84,21 @@ export function groupByProject(
 
   return [...groups.values()].sort((a, b) => b.latestModified.localeCompare(a.latestModified));
 }
+
+
+/** Canonical active project choices for the rest of the workbench. Search
+ * results are only a sidebar projection, never a change to this inventory.
+ * Preserve the same legacy chat-cwd, archive, schedule and pin semantics. */
+export function listAvailableProjectRoots(
+  sessions: SessionInfo[],
+  chatWorkspaceCwd: string | null,
+  archivedRoots: ReadonlySet<string>,
+  pinnedRoots: ReadonlySet<string>,
+): string[] {
+  const chatCwds = new Set(sessions.filter((session) => session.workspaceKind === "chat").map((session) => session.cwd));
+  if (chatWorkspaceCwd) chatCwds.add(chatWorkspaceCwd);
+  const roots = groupByProject(sessions.filter((session) =>
+    session.relation?.kind !== "scheduled" && !chatCwds.has(session.cwd),
+  )).map((group) => group.projectRoot).filter((root) => !archivedRoots.has(root));
+  return [...roots.filter((root) => pinnedRoots.has(root)), ...roots.filter((root) => !pinnedRoots.has(root))];
+}

@@ -46,7 +46,7 @@ import { useProjectWorktreeActions } from "@/hooks/useProjectWorktreeActions";
 import { getRecentProjects, PathLabel } from "./path-ui";
 import { SESSION_NAME_MAX_LENGTH } from "@/lib/session-names";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
-import { groupByProject } from "@/lib/project-group";
+import { groupByProject, listAvailableProjectRoots } from "@/lib/project-group";
 import { getProjectDisplayName, getProjectDisplayNames } from "@/lib/project-display";
 import type { CheckoutSnapshot } from "@/lib/chat-workspace-header";
 import { notifyDesktop } from "@/lib/desktop-notify";
@@ -1658,10 +1658,14 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const [rootNode] = buildSessionTree([family.root, ...family.subagents]);
     if (rootNode) timelineRootNodes.set(family.root.id, rootNode);
   }
+  // A local title/content search is not a project-inventory update. Keep
+  // composer/project resolver/team-picker choices independent of visible rows.
+  const availableProjectRoots = useMemo(() =>
+    listAvailableProjectRoots(allSessions, chatWorkspaceCwd, archivedProjectRoots, pinnedProjects),
+  [allSessions, chatWorkspaceCwd, archivedProjectRoots, pinnedProjects]);
   useEffect(() => {
-    const projectRoots = activeProjects.map((group) => group.projectRoot);
-    onProjectsChange?.(projectRoots);
-  }, [activeProjects, onProjectsChange]);
+    onProjectsChange?.(availableProjectRoots);
+  }, [availableProjectRoots, onProjectsChange]);
   // Sessions of every worktree in the selected project are shown together
   const selectedProjectObject = projectFor(selectedCwd);
   const selectedProjectRoot = selectedProjectObject?.kind === "project"

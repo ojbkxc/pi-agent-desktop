@@ -353,6 +353,8 @@ pub mod query;
 pub mod baseline_admission;
 /// Fixed synthetic native-query rehearsal; never accepts a store path.
 pub mod native_probe;
+#[cfg(target_os = "linux")]
+mod native_v2_event_page;
 pub mod native_v2_session;
 
 /// Independent synthetic V2 persistent roster/DAG journal.

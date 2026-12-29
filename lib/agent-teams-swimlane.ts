@@ -258,6 +258,9 @@ export interface WorkbenchTicket {
   ownerId: string | null;
   status: "open" | "ended";
   dependencies: string[];
+  /** Runtime admission dependencies; separate from visual union with the plan.
+   * null means malformed evidence, absent means old projection/plan-only. */
+  runtimeDependencies?: string[] | null;
   assignments: WorkbenchAssignment[];
   /** 来源：plan 任务派生、pi-team 运行时工单、或两者合并（同 id）。 */
   source: "plan" | "runtime" | "merged";
@@ -448,6 +451,7 @@ export function deriveTaskListRevision(
         ticket.ownerId ?? "",
         // JSON 数组 + 排序：既不会被分隔符碰撞，也不会因依赖书写顺序不同而误报。
         JSON.stringify([...ticket.dependencies].sort()),
+        JSON.stringify(ticket.runtimeDependencies === null ? null : ticket.runtimeDependencies === undefined ? "legacy" : [...ticket.runtimeDependencies].sort()),
         JSON.stringify(assignments),
         ticket.createdAt,
         ticket.source,
@@ -790,6 +794,9 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
         outcome: assignment.outcome ?? null,
       };
     });
+    const runtimeDependencies = runtime.dependsOn === undefined ? []
+      : Array.isArray(runtime.dependsOn) && runtime.dependsOn.every(id => typeof id === "string" && !!id.trim())
+        ? [...new Set(runtime.dependsOn)] : null;
     const existing = ticketById.get(runtime.id);
     if (existing) {
       // 同 id：运行时的 assignments/status 覆盖派生值，其余（subject/依赖）保留计划口径。
@@ -809,11 +816,12 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
             ? { ...item, status: "ended" as const, outcome: item.outcome ?? "completed" }
             : item);
       }
-      if (Array.isArray(runtime.dependsOn) && runtime.dependsOn.length > 0) {
-        const mergedDeps = new Set([...existing.dependencies, ...runtime.dependsOn]);
+      if (runtimeDependencies?.length) {
+        const mergedDeps = new Set([...existing.dependencies, ...runtimeDependencies]);
         existing.dependencies = [...mergedDeps];
       }
       existing.status = runtime.status;
+      existing.runtimeDependencies = runtimeDependencies;
       existing.source = "merged";
       if (existing.ownerId === null) {
         existing.ownerId = assignments.find((item) => item.memberId)?.memberId ?? null;
@@ -826,7 +834,8 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
       description: runtime.description ?? "",
       ownerId: assignments.find((item) => item.memberId)?.memberId ?? null,
       status: runtime.status,
-      dependencies: Array.isArray(runtime.dependsOn) ? [...new Set(runtime.dependsOn)] : [],
+      dependencies: runtimeDependencies ?? [],
+      runtimeDependencies,
       assignments,
       source: "runtime",
       createdAt: isoFromMillis(runtime.createdAt),

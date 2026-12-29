@@ -24,7 +24,8 @@ type Step = "admit_t1" | "report_t1" | "accept_t1" | "admit_t4";
 type Command = { kind: "prepare" | "cancel" | "inspect" | "stop" | "shutdown" }
   | { kind: "commit"; preparationSha256: string }
   | { kind: "apply"; step: Step; expectedRevision: number }
-  | { kind: "resume"; revision: number; headSha256: string };
+  | { kind: "resume"; revision: number; headSha256: string }
+  | ({ kind: "read_events" } & NativeV2EventCursor);
 type WireReply = { schemaVersion: 2; requestId: string; status: "reply" | "rejected" | "unknown"; state: Phase; code: string | null; data: unknown };
 type ReadonlyDeep<T> = T extends readonly (infer U)[] ? readonly ReadonlyDeep<U>[]
   : T extends object ? { readonly [K in keyof T]: ReadonlyDeep<T[K]> } : T;
@@ -54,6 +55,23 @@ export type NativeV2SessionProjection = Readonly<{
 export type NativeV2ApplyResult =
   | Readonly<{ status: "applied" | "duplicate"; revision: number; commandId: string; projection: NativeV2SessionProjection }>
   | Readonly<{ status: "rejected"; code: "domain_rejected"; error: string; projection: NativeV2SessionProjection }>;
+export type NativeV2EventCursor = {
+  snapshotRevision: number; snapshotHeadSha256: string;
+  afterRevision: number; afterHeadSha256: string; limit: number;
+};
+export type NativeV2EventPage = ReadonlyDeep<{
+  schemaVersion: 2;
+  kind: "synthetic-v2-event-page";
+  scope: { fixtureId: string; teamId: string; incarnationId: string; planSha256: string };
+  snapshotRevision: number; snapshotHeadSha256: string;
+  afterRevision: number; afterHeadSha256: string;
+  nextRevision: number; nextHeadSha256: string; hasMore: boolean;
+  events: { revision: number; envelope: SyntheticEnvelopeV2 }[];
+  importAuthorized: false; executionAuthorized: false;
+}>;
+export type NativeV2EventPageResult =
+  | Readonly<{status:"ready"; provenance:"native-rust-synthetic-event-page"; requestId:string; binarySha256:string; page:NativeV2EventPage}>
+  | Readonly<{status:"rejected";code:"snapshot_changed"|"cursor_mismatch"}>;
 type Rejected = Readonly<{ status: "rejected"; code: "confirmation_mismatch" | "checkpoint_mismatch" }>;
 const issued = new WeakSet<object>();
 export function isNativeV2SessionProjection(value: unknown): value is NativeV2SessionProjection {
@@ -359,6 +377,57 @@ class SyntheticNativeSession {
       return this.#projection(await this.#send({ kind: "inspect" }), phase);
     });
   }
+  readEvents(cursor: NativeV2EventCursor): Promise<NativeV2EventPageResult> {
+    return this.#operation(["running","stopped"], async () => {
+      // Copy exactly the allowed primitives before awaiting. No arbitrary
+      // keys/paths, no live cursor authority, never silently rebase.
+      const keys=["snapshotRevision","snapshotHeadSha256","afterRevision","afterHeadSha256","limit"] as const;
+      let fields: NativeV2EventCursor;
+      try {
+        if (!cursor || typeof cursor!=="object" || Array.isArray(cursor) || Reflect.ownKeys(cursor).length!==keys.length) throw Error();
+        fields=Object.fromEntries(keys.map(key=>{
+          const descriptor=Object.getOwnPropertyDescriptor(cursor,key);
+          if (!descriptor || !Object.hasOwn(descriptor,"value")) throw Error();
+          return [key,descriptor.value];
+        })) as NativeV2EventCursor;
+      } catch { throw new NativeV2SessionError("invalid_cursor","not-attempted"); }
+      const {snapshotRevision,snapshotHeadSha256,afterRevision,afterHeadSha256,limit}=fields;
+      if (!integer(snapshotRevision) || !hex(snapshotHeadSha256) || !integer(afterRevision) ||
+        afterRevision>snapshotRevision || !hex(afterHeadSha256) || !Number.isInteger(limit) || limit<1 || limit>8) {
+        throw new NativeV2SessionError("invalid_cursor","not-attempted");
+      }
+      const phase=this.#phase;
+      const reply=await this.#send({kind:"read_events",snapshotRevision,snapshotHeadSha256,afterRevision,afterHeadSha256,limit});
+      const snapshotMatches=snapshotRevision===this.#revision && snapshotHeadSha256===this.#head;
+      const hashAt=(revision:number)=>{
+        let head=PLAN as string;
+        for (const event of this.#events.slice(0,revision)) head=sha("pi-team-v2-event-chain\0"+head+JSON.stringify(event));
+        return head;
+      };
+      const expectedReject = !snapshotMatches ? "snapshot_changed" :
+        hashAt(afterRevision)!==afterHeadSha256 ? "cursor_mismatch" : null;
+      if (expectedReject) {
+        if (reply.status!=="rejected" || reply.state!==phase || reply.code!==expectedReject || reply.data!==null) protocol("cursor_reply_mismatch");
+        return Object.freeze({status:"rejected" as const,code:expectedReject});
+      }
+      const data=record(this.#expect(reply,phase),["pageJson"]);
+      if (typeof data.pageJson!=="string" || Buffer.byteLength(data.pageJson)>8*1024) protocol("page_invalid");
+      const next=Math.min(snapshotRevision,afterRevision+limit);
+      const expected={
+        schemaVersion:2 as const,kind:"synthetic-v2-event-page" as const,
+        scope:{fixtureId:FIXTURE,teamId:TEAM,incarnationId:INC,planSha256:PLAN},
+        snapshotRevision,snapshotHeadSha256,afterRevision,afterHeadSha256,
+        nextRevision:next,nextHeadSha256:hashAt(next),hasMore:next<snapshotRevision,
+        events:this.#events.slice(afterRevision,next),
+        importAuthorized:false as const,executionAuthorized:false as const,
+      };
+      // Strict byte parity against independently verified command history:
+      // duplicate/omitted/extra/changed events, keys, scope or prefix fail.
+      if (data.pageJson!==JSON.stringify(expected)) protocol("page_evidence_mismatch");
+      return freeze({status:"ready" as const,provenance:"native-rust-synthetic-event-page" as const,
+        requestId:reply.requestId,binarySha256:this.binarySha256,page:expected});
+    });
+  }
   apply(step: Step, expectedRevision: number): Promise<NativeV2ApplyResult> {
     return this.#operation(["running"], async () => {
       const envelope = expectedEnvelope(step, expectedRevision);
@@ -416,7 +485,7 @@ class SyntheticNativeSession {
     });
   }
 }
-export type NativeV2Session = Pick<SyntheticNativeSession, "binarySha256" | "phase" | "prepare" | "commit" | "cancel" | "apply" | "inspect" | "stop" | "resume" | "shutdown" | "dispose">;
+export type NativeV2Session = Pick<SyntheticNativeSession, "binarySha256" | "phase" | "prepare" | "commit" | "cancel" | "apply" | "inspect" | "readEvents" | "stop" | "resume" | "shutdown" | "dispose">;
 
 /** Explicit trusted developer/test opt-in. No production route, path, command
  * runner injection, environment inheritance, or automatic fallback. */

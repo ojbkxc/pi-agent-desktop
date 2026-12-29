@@ -1,6 +1,7 @@
 import { existsSync } from "fs";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { openSessionManager } from "./session-reader";
 import { getRpcSession } from "./rpc-manager";
+import type { SessionHistorySource } from "./session-history-projection";
 
 /**
  * SessionManager to read a session id through.
@@ -14,8 +15,8 @@ import { getRpcSession } from "./rpc-manager";
 export function openSessionManagerForRead(
   sessionId: string,
   filePath: string,
-): SessionManager | null {
-  if (existsSync(filePath)) return SessionManager.open(filePath);
+): SessionHistorySource | null {
+  if (existsSync(filePath)) return openSessionManager(filePath);
   const live = getRpcSession(sessionId);
   if (!live?.isAlive()) return null;
   return live.inner.sessionManager;

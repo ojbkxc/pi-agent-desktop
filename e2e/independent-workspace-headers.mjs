@@ -143,7 +143,8 @@ try{
     // rather than measuring a transitioning title (especially on CI).
     await page.waitForFunction(()=>{
      const sidebar=document.querySelector("#session-sidebar");
-     return sidebar?.inert===true&&sidebar.getBoundingClientRect().width<=1;
+     return sidebar?.inert===true&&sidebar.getBoundingClientRect().width<=1&&document.fonts.status==="loaded"&&
+      !document.getAnimations().some(animation=>animation instanceof CSSTransition&&animation.playState==="running");
     },undefined,{timeout:5000});
     const idBox=await identity.boundingBox();assert.ok(idBox.width>300,"title must grow into the available column: "+JSON.stringify(idBox));
     await usage.waitFor();assert.ok(await usage.isVisible());
@@ -169,7 +170,12 @@ try{
    await fileOpen.click();await close.waitFor();
    if(!compact){
     // With both rails open the real *local* header is narrow on a 1280px window.
-    await page.waitForFunction(()=>document.querySelector(".conversation-workspace-header")?.getBoundingClientRect().width<640);
+    await page.waitForFunction(()=>{
+     const sidebar=document.querySelector("#session-sidebar"),panel=document.querySelector("#file-panel");
+     return sidebar?.classList.contains("sidebar-open")&&panel?.classList.contains("right-panel-open")&&
+      !document.getAnimations().some(animation=>animation instanceof CSSTransition&&animation.playState==="running");
+    },undefined,{timeout:5000});
+    assert.ok(await header.evaluate(el=>el.getBoundingClientRect().width<640),"both open rails leave a narrow local header");
     assert.equal(await usage.isVisible(),false,"usage cannot squeeze out identity/actions in a narrow desktop split");
     assert.equal(await more.isVisible(),true);
     await panel.getByRole("button",{name:"Expand panel to full width"}).focus();await page.keyboard.press("Enter");

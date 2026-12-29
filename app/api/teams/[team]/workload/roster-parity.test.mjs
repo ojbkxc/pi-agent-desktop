@@ -136,3 +136,31 @@ test("unknown global roster withdraws workload recommendations until repaired", 
   rmSync(plan);
   assert.equal((await get()).status, 200);
 });
+
+test("real workload route keeps missing/open runtime prerequisites out of staffing recommendations",async()=>{
+  const team="dependency-evidence",dir=seedTeam(team),tickets=join(dir,"tickets");
+  mkdirSync(tickets);
+  const get=()=>GET(new Request("http://localhost/api/teams/"+team+"/workload"),{params:Promise.resolve({team})});
+  const put=(id,status,dependsOn=[],assignments=[])=>writeFileSync(join(tickets,id+".json"),JSON.stringify({id,teamName:"demo",subject:id,status,dependsOn,assignments}));
+  put("first-blocked","open",["ghost"]);
+  put("active-pre","open",[],[{id:"busy",assignee:"alice",status:"running",updatedAt:1}]);
+  put("blocked-pending","open",["active-pre"],[{id:"pending",assignee:"alice",status:"pending",updatedAt:1}]);
+  put("ready","open",["closed"]);
+  put("closed","ended");
+  const before=await get();
+  assert.equal(before.status,200);
+  const body=await before.json();
+  assert.deepEqual(body.suggestions.map(s=>[s.kind,s.ticketId,s.toMember]),[["assign","ready","bob"]]);
+  assert.deepEqual(new Map(body.dependencyBlocks.map(b=>[b.ticketId,b.dependencies])),new Map([
+    ["first-blocked",[{dependencyId:"ghost",state:"missing"}]],
+    ["blocked-pending",[{dependencyId:"active-pre",state:"open"}]],
+  ]));
+  put("first-blocked","open",null);
+  const corrupt=await get();
+  assert.equal(corrupt.status,503);
+  assert.equal((await corrupt.json()).suggestions,undefined);
+  put("first-blocked","open",["ghost"]);
+  put("ghost","ended");
+  const repaired=await (await get()).json();
+  assert.ok(!repaired.dependencyBlocks.some(b=>b.ticketId==="first-blocked"));
+});

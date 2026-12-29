@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { getTicketUrgency, type TicketUrgency } from "@/lib/agent-teams-task-layout";
+import { getTicketUrgency, runtimeDependencyBlockers, type TicketUrgency } from "@/lib/agent-teams-task-layout";
 import { resolveTicketOwner } from "@/lib/agent-teams-owner";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 
@@ -196,6 +196,7 @@ export function AgentTeamTaskDetailBody({
 
   const urgency = ticket ? getTicketUrgency(ticket, ticketsById) : null;
   const deps = ticket?.dependencies ?? [];
+  const runtimeBlockers = ticket ? runtimeDependencyBlockers(ticket,ticketsById) : [];
 
   const chip = (label: string, ids: string[]) => (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
@@ -394,6 +395,23 @@ export function AgentTeamTaskDetailBody({
                 )}
               </span>
               {chip(t("teams.task.dependsOn"), deps)}
+              {ticket.source !== "plan" && ticket.status !== "ended" && (
+                <section className="agent-teams-runtime-dependency-evidence" data-testid="runtime-dependency-evidence"
+                  aria-label={t("teams.task.runtimePrerequisites")}>
+                  <strong>{t("teams.task.runtimePrerequisites")}</strong>
+                  {runtimeBlockers.length > 0 ? <ul>
+                    {runtimeBlockers.map(blocker=>(
+                      <li key={JSON.stringify(blocker)}>{
+                        blocker.state === "unverified" ? t("teams.task.dependencyUnverified")
+                          : blocker.state === "missing" ? t("teams.task.dependencyMissing",{id: blocker.dependencyId ?? ""})
+                          : blocker.state === "plan_only" ? t("teams.task.dependencyPlanOnly",{id: blocker.dependencyId ?? ""})
+                          : t("teams.task.dependencyOpen",{id: blocker.dependencyId ?? ""})
+                      }</li>
+                    ))}
+                  </ul> : <p>{t("teams.task.dependencyClear")}</p>}
+                  <p>{t("teams.task.dependencyClosure")}</p>
+                </section>
+              )}
               {chip(t("teams.task.unblocks"), unblocks)}
             </div>
           </>

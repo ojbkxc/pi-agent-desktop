@@ -12,10 +12,10 @@ import {
   invalidateSessionPathCache,
   invalidateSessionListCache,
   invalidateSessionManagerCache,
-  buildSessionContext,
   readSessionHeader,
   readSessionSubagentScanEntries,
 } from "@/lib/session-reader";
+import { asSessionHistoryEntries, buildSessionContext } from "@/lib/session-history-projection";
 import { sessionPathKey } from "@/lib/session-path";
 import { abortSubagent, getLiveRpcSession, getRpcSession, getRpcSessionInfos } from "@/lib/rpc-manager";
 import { projectTreeForResponse, toSummaryTree } from "@/lib/project-tree";
@@ -78,6 +78,7 @@ export async function GET(
     perf?.span("open");
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
     const entries = sm.getEntries();
+    const historyEntries = asSessionHistoryEntries(entries);
     const leafId = sm.getLeafId();
     const summaryTree = searchParams.get("tree") === "summary";
     const tree = summaryTree
@@ -90,7 +91,7 @@ export async function GET(
     const tail = Number.isFinite(rawTail) && rawTail > 0 ? Math.min(rawTail, 1000) : 50;
     // Chat-view loads ask for whole turns; the default keeps `tail` an exact cap.
     const wholeTurns = searchParams.has("wholeTurns");
-    const context = buildSessionContext(entries as never, leafId, {
+    const context = buildSessionContext(historyEntries, leafId, {
       deferThinking,
       deferToolResultImages,
       tail,

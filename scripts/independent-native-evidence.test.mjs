@@ -6,11 +6,12 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import test from "node:test";
 import { load } from "js-yaml";
-import { nativeEvidenceInputs, nativeSmokeEvidence, nativeSmokeChecks, nativeProbeFeatures, hashNativeSmokeBinary } from "./independent-native-evidence.mjs";
+import { createIndependentInventory,inputFiles } from "./independent-release-inventory.mjs";
+import { nativeEvidenceInputs, nativeInputEvidence, nativeSmokeEvidence, nativeSmokeChecks, nativeProbeFeatures, hashNativeSmokeBinary } from "./independent-native-evidence.mjs";
 
 const sha256 = "a".repeat(64);
 function options() {
-  return { v2Verified: true, capabilityVerified: true, sessionUiVerified: true, binarySha256: sha256, platform: "linux", architecture: "x64", run: { runId: "123", attempt: "1" },
+  return { v2Verified: true, capabilityVerified: true, sessionUiVerified: true, binarySha256: sha256, binaryPayload:{manifestSha256:"b".repeat(64),binarySha256:sha256,bytes:128}, platform: "linux", architecture: "x64", run: { runId: "123", attempt: "1" },
     inventory: { sourceStatus: "recorded", source: { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) }, inputs: nativeEvidenceInputs.map(path => ({ path, bytes: 1, sha256 })) } };
 }
 
@@ -29,6 +30,7 @@ test("native receipt is Linux-only, binds exact fixed input digests, and cannot 
   assert.throws(() => nativeSmokeEvidence({ ...options(), capabilityVerified: false }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), sessionUiVerified: false }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), binarySha256: "fake" }));
+  assert.throws(() => nativeSmokeEvidence({ ...options(), binaryPayload:undefined }));
   const absent = options(); absent.inventory.inputs.pop();
   assert.throws(() => nativeSmokeEvidence(absent), /fixed input evidence missing/);
 });
@@ -46,7 +48,7 @@ test("hash helper reads only actual owned temp path, rejects external and symlin
   await assert.rejects(hashNativeSmokeBinary(file), /not in owned temp root/);
 });
 
-test("native evidence artifact requires successful smoke and publishes JSON only; aggregate reads same-run artifact", () => {
+test("native evidence and exact actual debug binary artifact require successful smoke; aggregate reads same-run bytes", () => {
   const workflow = load(readFileSync(new URL("../.github/workflows/independent-checks.yml", import.meta.url), "utf8"));
   const native = workflow.jobs["native-smoke"];
   const upload = native.steps.find(step => step.uses?.startsWith("actions/upload-artifact@"));
@@ -54,6 +56,22 @@ test("native evidence artifact requires successful smoke and publishes JSON only
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.equal(upload.with.name, "independent-native-smoke-evidence");
   assert.match(upload.with.path, /independent-native-smoke-evidence\.json$/);
+  const binary=native.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@"))[1];
+  assert.equal(binary.if,undefined);assert.equal(binary.with.name,"independent-native-probe-binary");assert.equal(binary.with["if-no-files-found"],"error");
+  assert.ok(workflow.jobs["candidate-evidence-readback"].steps.some(step=>step.with?.name===binary.with.name));
   assert.ok(workflow.jobs["candidate-evidence-readback"].needs.includes("native-smoke"));
   assert.ok(workflow.jobs["candidate-evidence-readback"].steps.some(step => step.with?.name === upload.with.name));
+});
+
+test("all native producer fixed source paths exist in actual source inventory (including plan-ingress fixture)",()=>{
+  assert.ok(nativeEvidenceInputs.includes("tests/fixtures/synthetic-v2-plan-ingress.json"));
+  assert.deepEqual(nativeEvidenceInputs.filter(path=>!inputFiles.includes(path)),[]);
+  const inventory=createIndependentInventory();
+  const actual=nativeInputEvidence(inventory.inputs);
+  assert.deepEqual(actual.map(row=>row.path),nativeEvidenceInputs);
+  for(const row of actual){
+    const bytes=readFileSync(new URL(`../${row.path}`,import.meta.url));
+    assert.equal(row.bytes,bytes.length);
+    assert.equal(row.sha256,createHash("sha256").update(bytes).digest("hex"));
+  }
 });

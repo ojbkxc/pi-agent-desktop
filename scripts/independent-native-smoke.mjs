@@ -466,7 +466,7 @@ async function smoke() {
   const launch = { token, instance };
   let server, app, appExit, timeout;
   let groupActive = false;
-  let failure, binarySha256;
+  let failure, binarySha256, binaryPayload;
   try {
     const env = independentEnvironment(process.env, root, { launch });
     await prepareIndependentStorage(root, env);
@@ -575,6 +575,14 @@ async function smoke() {
     await assert.rejects(access(lock), { code: "ENOENT" });
     await waitForGroupExit(app.pid);
     groupActive = false;
+    if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
+      const {stageNativeProbeBinary}=await import("./independent-native-binary.mjs");
+      const {createIndependentInventory}=await import("./independent-release-inventory.mjs");
+      const {candidateRun}=await import("./independent-evidence-run.mjs");
+      const inventory=createIndependentInventory();
+      if(inventory.sourceStatus!=="recorded")throw new Error("Native binary source inventory unavailable");
+      binaryPayload=await stageNativeProbeBinary({binary,destination:join(process.env.RUNNER_TEMP,"independent-native-probe-binary"),binarySha256,source:inventory.source,run:candidateRun()});
+    }
   } catch (error) {
     failure = error;
   } finally {
@@ -610,7 +618,7 @@ async function smoke() {
     }
   }
   if (failure) throw failure;
-  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256});
+  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256,binaryPayload});
   console.log("Independent native smoke: verified identity retry, WebView V1/V2 IPC and capability scope evidence, denied autostart, clean exit and cleaned temporary state");
 }
 

@@ -5,9 +5,15 @@ function isNavigationRowVisible(row: HTMLElement): boolean {
   return !row.matches(":disabled") && !row.closest("[inert], [aria-hidden=true], [hidden]") && row.getClientRects().length > 0;
 }
 
+export function focusSidebarSearchInput(current: HTMLElement): boolean {
+  const search = current.closest(".session-sidebar")?.querySelector<HTMLElement>(".sidebar-search-input");
+  search?.focus({ preventScroll: true });
+  return Boolean(search);
+}
+
 export function focusFirstSidebarResult(current: HTMLElement, content: boolean): boolean {
   const sidebar = current.closest(".session-sidebar");
-  const selector = content ? "[data-sidebar-search-result]" : "[data-sidebar-tree-row]";
+  const selector = content ? "[data-sidebar-search-result], [data-sidebar-search-retry]" : "[data-sidebar-tree-row]";
   const first = Array.from(sidebar?.querySelectorAll<HTMLElement>(selector) ?? []).find(isNavigationRowVisible);
   first?.focus();
   return Boolean(first);
