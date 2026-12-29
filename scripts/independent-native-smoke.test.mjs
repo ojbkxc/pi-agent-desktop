@@ -2,15 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createSmokeFixture, removeSmokeRoot } from "./independent-native-smoke.mjs";
+import { createSmokeFixture, removeSmokeRoot, expectedReceipt } from "./independent-native-smoke.mjs";
 
 const token = "a".repeat(64);
 const instance = "b".repeat(64);
-const validReceipt = {
-  valid: { status: "valid" },
-  invalid: { status: "invalid", code: "invalid-projection" },
-  autostartDenied: true,
-};
+const validReceipt = expectedReceipt;
 
 async function start(t, overrides = {}) {
   const fixture = createSmokeFixture({ token, instance, ...overrides });
@@ -58,11 +54,15 @@ test("native smoke fixture requires expected token and exact IPC receipts; doesn
   const script = await (await fetch(`${base}/smoke.js`)).text();
   assert.match(script, /window\.__TAURI_INTERNALS__\.invoke/);
   assert.match(script, /validate_independent_team_projection/);
+  assert.match(script, /query_independent_team_probe/);
   assert.match(script, /quit_app/);
   assert.doesNotMatch(script, new RegExp(token));
   assert.equal((await submit(validReceipt, "wrong")).status, 403);
   assert.equal((await submit({ valid: { status: "valid" } })).status, 400);
   assert.equal((await submit({ ...validReceipt, autostartDenied: false })).status, 400);
+  assert.equal((await submit({ ...validReceipt, queryValid: { status: "reply", frame: { projection: { revision: 2 } } } })).status, 400);
+  assert.equal((await submit({ ...validReceipt, queryScope: { status: "reply" } })).status, 400);
+  assert.equal(Buffer.byteLength(JSON.stringify(validReceipt)) < 1024, true, "existing receipt byte cap");
   assert.equal(state.receipt, false);
   assert.equal((await submit(validReceipt)).status, 204);
   assert.equal(state.receipt, true);
@@ -92,4 +92,33 @@ test("native smoke cleanup retries only its own temporary tree, and never hides 
   await assert.rejects(removeSmokeRoot(temporary, async () => {
     throw Object.assign(new Error("permission denied"), { code: "EACCES" });
   }), { code: "EACCES" });
+});
+
+test("query probe is separately capability-gated and opt-in by build and smoke runtime", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = (path) => readFile(new URL("../" + path, import.meta.url), "utf8");
+  const stable = JSON.parse(await source("src-tauri/tauri.conf.json"));
+  const independent = JSON.parse(await source("src-tauri/tauri.independent.dev.conf.json"));
+  const capability = JSON.parse(await source("src-tauri/capabilities/independent-team-probe.json"));
+  assert.ok(!stable.app.security.capabilities.includes(capability.identifier));
+  assert.ok(independent.app.security.capabilities.includes(capability.identifier));
+  assert.deepEqual(capability.windows, ["main"]);
+  assert.deepEqual(capability.remote.urls, ["http://127.0.0.1:30142/*"]);
+  assert.deepEqual(capability.permissions, ["allow-query-independent-team-probe"]);
+  assert.match(await source("src-tauri/permissions/independent-team-probe.toml"), /commands\.allow = \["query_independent_team_probe"\]/);
+  const manifest = await source("src-tauri/Cargo.toml");
+  assert.match(manifest, /team-store = \{ path = "crates\/team-store", optional = true \}/);
+  assert.match(manifest, /default = \["custom-protocol"\]/);
+  assert.match(await source("src-tauri/build.rs"), /CARGO_FEATURE_INDEPENDENT_QUERY_PROBE[\s\S]*?&& !independent/);
+  const rust = await source("src-tauri/src/lib.rs");
+  const command = rust.slice(rust.indexOf("async fn query_independent_team_probe"), rust.indexOf("const DESKTOP_API_TOKEN_ENV"));
+  for (const guard of [
+    /cfg\(feature = "independent-query-probe"\)/, /INDEPENDENT_DEV/, /!cfg!\(feature = "custom-protocol"\)/,
+    /== INDEPENDENT_DEV_IDENTIFIER/, /webview\.label\(\) == WINDOW_LABEL/,
+    /url\.host_str\(\) == Some\("127\.0\.0\.1"\)/, /url\.port\(\) == Some\(30142\)/,
+    /url\.path\(\) == "\/"/, /independent_runtime_configured\(\)/, /PI_INDEPENDENT_QUERY_PROBE/,
+    /independent_probe_temp_root\(\)/, /MAX_QUERY_BYTES/, /compare_exchange/, /run_query_probe/,
+    /cfg\(not\(feature = "independent-query-probe"\)\)/,
+  ]) assert.match(command, guard);
+  assert.doesNotMatch(await source("scripts/independent-dev.mjs"), /PI_INDEPENDENT_QUERY_PROBE/);
 });

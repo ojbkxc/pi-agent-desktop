@@ -101,7 +101,7 @@ test("native smoke runs real isolated Tauri development launch, not packaging or
   const harness = readFileSync(new URL("./independent-native-smoke.mjs", import.meta.url), "utf8");
   assert.match(harness, /tauri\.independent\.dev\.conf\.json/);
   assert.match(harness, /cargo\(\["fetch"[\s\S]*?"--locked"\]/);
-  assert.match(harness, /cargo\(\["build"[\s\S]*?"--no-default-features", "--offline", "--locked"\]/);
+  assert.match(harness, /cargo\(\["build"[\s\S]*?"--no-default-features", "--features", "independent-query-probe", "--offline", "--locked"\]/);
   assert.match(harness, /spawn\(binary, \[\]/);
   assert.match(harness, /fixture\.state\.receipt, true/);
   assert.match(harness, /fixture\.state\.badNavigation, false/);
@@ -126,4 +126,15 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "node scripts/independent-attribution-stage.mjs",
   ]);
   assert.deepEqual(job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@")).map(step => step.with.name), ["independent-attribution-candidate", "independent-license-source-evidence"]);
+});
+
+
+test("attribution artifact readback is a separate read-only job with pinned download and no package action", () => {
+  const { config } = workflow("independent-checks");
+  const job = config.jobs["attribution-readback"];
+  assert.equal(job.needs, "license-evidence");
+  const download = job.steps.find(step => step.uses?.startsWith("actions/download-artifact@"));
+  assert.match(download.uses, /^actions\/download-artifact@[a-f0-9]{40}$/);
+  assert.equal(download.with.name, "independent-attribution-candidate");
+  assert.deepEqual(commandList(job), ["node scripts/independent-attribution-verify.mjs"]);
 });

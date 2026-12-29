@@ -267,3 +267,35 @@ using a real SQLite lock, shutdown drains, abandoned reply, durable read-only
 bytes+mtime, and atomic concurrent batch snapshots. No production transport,
 latency benchmark, hostile path confinement or OS-specific deployment is
 claimed.
+
+### Independent native smoke bridge (probe-only)
+
+The independent native smoke runner opts into the optional desktop Cargo
+feature `independent-query-probe` and sets the explicit probe runtime marker
+inside its isolated temporary launch tree. The Tauri command
+`query_independent_team_probe({serialized})` is additionally gated by the
+independent build and app identifier, exact main WebView loopback origin and
+root page, probe environment and isolated smoke directory. The default stable
+or normal independent build does not link the store and returns unsupported;
+stable capabilities do not grant the command. No signing, packaging or
+production integration is enabled by the probe.
+
+The host admits at most one blocking probe at a time. The core helper
+`native_probe::run_query_probe` creates an exclusive new private temp directory
+in the smoke runtime, uses the real writer actor to commit exactly two
+compiled-in synthetic events (register and admit), closes the writer, opens
+the real bounded query capability and submits the caller's **read-only**
+serialized frame. No caller may select a path, genesis, command or live worker.
+The fixed scope is `native-probe-team` / `native-probe-incarnation`, revision
+2; any other scope is rejected. The response is either
+`{"status":"reply","serialized":"<complete query JSON>"}` or a bounded,
+sanitized `{"status":"rejected","code":"..."}`. The existing 4 KiB request
+and 1 MiB response frame bounds remain unchanged. The directory must be
+removed before returning any successful receipt.
+
+The native smoke test runs the actual WebView IPC and checks exact full
+projection and correlation, minimum revision error, arbitrary path and wrong
+scope rejection, oversized frame rejection, plus absence of probe directories
+at the native receipt. The pure owned-store Rust tests exercise the same helper
+without needing the Tauri host. Native smoke evidence is distinct from
+standalone core tests; neither demonstrates production team execution.

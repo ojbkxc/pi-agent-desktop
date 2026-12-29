@@ -39,6 +39,10 @@ export interface MemberReviveRequest {
 
 export interface MemberRunHandle {
   sessionId: string;
+  /** Identity of this host execution, not a ticket attempt or acceptance ID. */
+  executionId?: string;
+  /** Legacy host presentation may project an interrupted run as aborted. */
+  settlementUnconfirmed?: true;
   /** Optional scope from the host start/revive request, not inferred from display names. */
   teamName?: string;
   agentName?: string;

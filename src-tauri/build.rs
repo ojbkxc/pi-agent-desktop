@@ -13,6 +13,9 @@ fn main() {
     {
         panic!("Independent release is blocked; use the independent development runner");
     }
+    if std::env::var_os("CARGO_FEATURE_INDEPENDENT_QUERY_PROBE").is_some() && !independent {
+        panic!("The owned query probe is restricted to independent development builds");
+    }
     if independent {
         println!("cargo:rustc-cfg=pi_agent_independent_dev");
     }

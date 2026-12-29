@@ -263,3 +263,31 @@ resolved closure, Next traced output, system native linker and final installer
 inspection remain separate acceptance gates. Existing `stage-package.test.mjs`
 exercises closure staging on synthetic package layouts; that and this source
 candidate do not replace inspection of a real staged payload. Packaging stays blocked.
+
+#### Reproducibility and downloaded-artifact readback
+
+Candidate attribution staging now runs twice in separate temporary directories,
+checks each original document's copied bytes and SHA-256, and compares the exact
+manifest bytes before reporting `reproducibleCandidate: true` and its digest. This
+reproducibility applies to the source attribution candidate on the same platform
+and inputs, not to an installer. A separate read-only `attribution-readback` CI job
+then downloads the exact candidate artifact from the same run and invokes
+`node scripts/independent-attribution-verify.mjs`. It verifies a clean exact source
+commit/tree, locked npm/Cargo identities, the staging recipe hashes and the original
+committed notice hashes against the checkout, plus exact unique notice references,
+size, SHA-256 and directory membership of every copied text. Extra, missing, duplicate,
+redirected or tampered entries cause an explicit nonzero failure; the verifier
+never uses an original source path from the artifact to read a file. Locally the
+same verifier accepts one extracted candidate directory under the system temp directory.
+It never changes the extracted artifact. The verifier's report is a byte/source
+correspondence receipt, not a cryptographic signature or legal clearance.
+
+A real independent final staged app payload remains unavailable because the actual
+packaging gate is intentionally blocked. The source evidence covers `prepare-desktop`
+recipe, locked package identities, and unchanged original texts; it cannot prove
+that a Next trace or native linker includes or omits any particular package. Once
+an authorized isolated build exists, its actual `resources/server`, the staged
+runtime (`resources/node` or macOS helper executable + npm), and installer must be
+inventoried against this candidate. The Node distribution license remains explicitly
+`not-observed` where not present in the local Node install. No unsigned package,
+compatible app/feed/signing reuse or new product identity is authorized by readback.

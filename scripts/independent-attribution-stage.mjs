@@ -1,7 +1,7 @@
 /** Stage original attribution texts in a new evidence directory only. Never
  * modifies prepare-desktop, stable resources, Tauri config, or packages the app. */
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -56,7 +56,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         ? process.env.RUNNER_TEMP : mkdtempSync(join(tmpdir(), "independent-attribution-"));
       const destination = join(parent, "independent-attribution-candidate");
       const result = stageIndependentAttribution({ destination });
-      console.log(JSON.stringify({ scope: result.scope, files: result.files.length, licenseStatus: result.licenseStatus,
+      // Rebuild the attribution candidate from the same fixed sources in an
+      // independent temporary directory; compare exact manifest bytes. Each
+      // staged text was itself SHA-256 readback checked by the stage function.
+      const replayParent = mkdtempSync(join(parent, "attribution-reproduction-"));
+      try {
+        const replica = join(replayParent, "candidate");
+        stageIndependentAttribution({ destination: replica });
+        if (!readFileSync(join(destination, "manifest.json")).equals(readFileSync(join(replica, "manifest.json")))) {
+          throw new Error("Attribution candidate is not reproducible");
+        }
+      } finally { rmSync(replayParent, { recursive: true, force: true }); }
+      console.log(JSON.stringify({ reproducibleCandidate: true, manifestSha256: digest(readFileSync(join(destination, "manifest.json"))), scope: result.scope, files: result.files.length, licenseStatus: result.licenseStatus,
         releaseStatus: result.releaseStatus, nodeLicense: result.runtime.node.status, npmRuntimePackages: result.runtime.npm.packages.length }));
     } catch { console.error("Attribution stage failed (no existing destination was overwritten)"); process.exitCode = 1; }
   }

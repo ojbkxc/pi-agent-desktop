@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
 import { AppSelect } from "@/components/AppSelect";
@@ -157,6 +158,7 @@ export interface AgentTeamsMemberInspectorProps {
   isLive?: boolean;
   /** 可选：操作成功后通知上层刷新快照。 */
   onActionDone?: () => void;
+  reviveActions?: TeamReviveActions;
 }
 
 /**
@@ -174,11 +176,17 @@ export function AgentTeamsMemberInspector({
   teamName = null,
   isLive = false,
   onActionDone,
+  reviveActions: sharedReviveActions,
 }: AgentTeamsMemberInspectorProps) {
   const { t, locale } = useI18n();
   const mutationPending = useRef(false);
-  const [reviving, setReviving] = useState(false);
-  const [reviveFeedback, setReviveFeedback] = useState<string | null>(null);
+  const localReviveActions = useTeamReviveActions(snapshot, teamName, isLive && !sharedReviveActions);
+  const reviveActions = sharedReviveActions ?? localReviveActions;
+  const memberReceipt = reviveActions.receiptFor(member.id);
+  const reviveFeedback = memberReceipt === "pending" ? t("teams.needsYou.revivePending")
+    : memberReceipt === "acknowledged" ? t("teams.needsYou.reviveAcknowledged")
+    : memberReceipt === "uncertain" ? t("teams.needsYou.reviveUnconfirmed") : null;
+  const backRef = useRef<HTMLButtonElement>(null);
   const [directMode, setDirectMode] = useState<"followup" | "steer" | "interrupt">("followup");
   const [directText, setDirectText] = useState("");
   const [directSending, setDirectSending] = useState(false);
@@ -299,46 +307,27 @@ export function AgentTeamsMemberInspector({
 
   const canControlLive = Boolean(teamName && teamName === snapshot.team.id && isLive && !isLead
     && member.name !== "*" && member.name !== "@idle");
-  const canRevive = canControlLive && (member.circuitBroken || workState === "stopped" || workState === "error");
+  const canRevive = canControlLive && !member.isLead && snapshot.members[0]?.id !== member.id
+    && snapshot.members.filter(item => item.id === member.id).length === 1
+    && snapshot.members.filter(item => item.name === member.name).length === 1
+    && (member.circuitBroken || workState === "stopped" || workState === "error");
 
-  const handleRevive = async () => {
-    if (!canRevive || !teamName || mutationPending.current) return;
+  const handleRevive = async (opener: HTMLButtonElement) => {
+    if (!canRevive || !teamName || mutationPending.current || reviveActions.busy || memberReceipt) return;
     mutationPending.current = true;
-    setReviving(true);
-    setReviveFeedback(null);
     try {
-      const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/members`, {
-        method: "POST",
-        signal: AbortSignal.timeout(20_000),
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action: "revive",
-          names: [member.name],
-          resetCircuit: Boolean(member.circuitBroken),
-        }),
-      });
-      const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; team?: string; action?: string; error?: string; results?: Array<{ name?: string; status?: string; reason?: string }> }
-        | null;
-      if (!response.ok || payload?.ok !== true || payload.team !== teamName || payload.action !== "revive"
-        || payload.results?.length !== 1 || payload.results[0]?.name !== member.name || payload.results[0]?.status !== "revived") {
-        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? t("teams.inspector.receiptUnconfirmed");
-        throw new Error(reason);
-      }
-      setReviveFeedback(t(member.circuitBroken ? "teams.inspector.resetDone" : "teams.inspector.reviveDone"));
+      const receipt = await reviveActions.revive(member);
+      if (!receipt) return;
+      if (document.activeElement === opener) backRef.current?.focus({ preventScroll: true });
       onActionDone?.();
-    } catch (error) {
-      setReviveFeedback(error instanceof Error && (error.name === "TimeoutError" || error.name === "TypeError")
-        ? t("teams.inspector.receiptUnconfirmed") : error instanceof Error ? error.message : String(error));
     } finally {
       mutationPending.current = false;
-      setReviving(false);
     }
   };
 
   const handleSendDirect = async () => {
     const text = directText.trim();
-    if (!canControlLive || !teamName || !text || mutationPending.current) return;
+    if (!canControlLive || !teamName || !text || mutationPending.current || reviveActions.busy) return;
     mutationPending.current = true;
     setDirectSending(true);
     setDirectFeedback(null);
@@ -405,6 +394,7 @@ export function AgentTeamsMemberInspector({
         <button
           type="button"
           className="agent-teams-timeline-button"
+          ref={backRef}
           onClick={onBack}
           style={{ marginBottom: 10 }}
         >
@@ -485,17 +475,23 @@ export function AgentTeamsMemberInspector({
                   type="button"
                   className="agent-teams-timeline-button agent-teams-timeline-button--primary"
                   data-testid="agent-teams-member-revive"
-                  disabled={reviving || directSending}
-                  onClick={() => void handleRevive()}
+                  aria-disabled={reviveActions.busy || Boolean(memberReceipt) || directSending}
+                  onClick={event => void handleRevive(event.currentTarget)}
                 >
                   {member.circuitBroken ? t("teams.inspector.resetCircuit") : t("teams.inspector.revive")}
                 </button>
               </div>
             )}
-            {reviveFeedback && (
-              <p role="status" style={{ margin: 0, fontSize: "var(--fs-micro)", color: "var(--text-muted)" }}>
+            {isLive && reviveFeedback && (
+              <p role={memberReceipt === "uncertain" ? "alert" : "status"} style={{ margin: 0, fontSize: "var(--fs-small)", color: memberReceipt === "uncertain" ? "var(--warning)" : "var(--text-muted)", overflowWrap: "anywhere" }}>
                 {reviveFeedback}
               </p>
+            )}
+            {isLive && memberReceipt && memberReceipt !== "pending" && onActionDone && (
+              <button type="button" className="agent-teams-timeline-button" onClick={event => {
+                if (document.activeElement === event.currentTarget) backRef.current?.focus({ preventScroll: true });
+                onActionDone();
+              }}>{t("teams.needsYou.checkStatus")}</button>
             )}
           </div>
         )}
@@ -692,7 +688,7 @@ export function AgentTeamsMemberInspector({
               type="button"
               className="agent-teams-timeline-button agent-teams-timeline-button--primary"
               data-testid="agent-teams-member-send"
-              disabled={directSending || reviving || !directText.trim()}
+              disabled={directSending || reviveActions.busy || !directText.trim()}
               onClick={() => void handleSendDirect()}
             >
               {directSending ? t("teams.inspector.direct.sending") : t("teams.inspector.direct.send")}

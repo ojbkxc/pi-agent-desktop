@@ -342,3 +342,32 @@ This is a test-only cross-language comparison; there is no new CLI command,
 production route, runtime actor change or migration/import path. The fixture
 has migrationReady/importAuthorized/executionAuthorized all false. Native
 task registration parity does not establish complete migration readiness.
+
+### Synthetic-only admission boundary (v2 report, v1 event log unchanged)
+
+The offline TS `describeSyntheticBaselineAdmission` derives an explicit v2
+input from the original in-process verified staging report, never from a
+caller-edited rehearsal plan. The standalone Rust
+`team_store::baseline_admission::assess` validates a separate trusted synthetic
+fixture ID, source manifest pin, target incarnation/genesis, complete roster
+and task mapping, topological edges and exact v1 register-only command
+sequence. It reads the explicit caller-owned synthetic destination through
+the existing SQLite read-only verifier; a nonempty, missing, mismatched or
+invalid destination cannot become a fresh-target report. The assessment is
+bounded to 4 MiB input, 8,192 roster rows, and 64 registrations (one
+experimental-store batch), and performs no writes or launch.
+
+V1 has no roster registration or dependency-gated scheduling command. Any
+proposed roster entry or dependency edge therefore blocks the native metadata
+assessment; the original metadata is retained in the report rather than
+dropping it to manufacture successful migration. Even when the supplied
+metadata is empty, `registrationSubsetSupported` describes only the supplied
+structural subset. The native reader has not authenticated the signed staging
+bytes, proved metadata completeness or frozen the destination. Accordingly
+every successful assessment has `status: blocked`, `importAuthorized: false`
+and `executionAuthorized: false`; the observed empty revision is not a lease,
+reservation or permission. No live path or import command is exposed.
+The shared synthetic parity test exercises these conditions against actual
+temporary SQLite stores, including unchanged bytes and absence of created
+sidecars. This does not evolve the domain wire, migrate user data, or claim
+support for roster/dependency semantics.

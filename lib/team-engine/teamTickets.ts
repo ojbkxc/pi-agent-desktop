@@ -331,22 +331,25 @@ export async function withTicketsListLock<T>(
 }
 
 /** U4: 删除团队前标记工单列表已关闭（阻止迟到写入复活目录）。 */
-export async function markTicketListDeleted(teamName: string): Promise<void> {
+export async function markTicketListDeleted(teamName: string, assertCurrent?: () => Promise<void>): Promise<void> {
   try {
     await withTicketsListLock(
       teamName,
       async () => {
+        await assertCurrent?.();
         const current = await readTicketListLifecycle(teamName);
         const next: TicketListLifecycle = {
           generation: current.generation + 1,
           deleted: true,
           deletedAt: Date.now(),
         };
+        await assertCurrent?.();
         await writeAtomicFile(listLifecyclePath(teamName), JSON.stringify(next, null, 2));
       },
       { allowMissingTeam: true },
     );
-  } catch {
+  } catch (error) {
+    if (assertCurrent) throw error;
     // 团队目录已不存在时无需标记
   }
 }

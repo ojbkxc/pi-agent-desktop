@@ -51,11 +51,12 @@ test("d5-2：换模型面板按 mode+成员集重挂载，切团队时关闭", a
 // 重挂载 + onDone 已接（携带团队名与动作）。
 test("d5-3：生命周期组件按团队重挂载，onDone 已接线", async () => {
   const source = await read("./AgentTeamsView.tsx");
-  assert.match(source, /<TeamLifecycleActions\b[\s\S]*?key=\{teamIdentity\}/);
+  assert.match(source, /<TeamLifecycleActions\b[\s\S]*?key=\{modelIdentityKey \?\? teamIdentity\}/);
+  assert.match(source, /identity=\{selectionCurrent \? memberModelIdentity : null\}/);
   assert.match(source, /onDone=\{handleLifecycleDone\}/);
-  assert.match(source, /const handleLifecycleDone = useCallback\(\(doneTeam: string, action: string\)/);
+  assert.match(source, /const handleLifecycleDone = useCallback\(\(doneTeam: string, action: string, identity\?/);
   const lifecycle = await read("./TeamLifecycleActions.tsx");
-  assert.match(lifecycle, /onDone\?\.\(team, action\)/, "onDone 必须携带操作团队名与动作");
+  assert.match(lifecycle, /onDone\?\.\(team, action, identity \?\? undefined\)/, "onDone 必须携带操作团队名与动作");
 });
 
 // d4-1（队长转达的一行级规格）：完成度只认 countTaskStates 的 completed，

@@ -16,6 +16,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MemberRunHandle, MemberRunStatus, TeamHost } from "./team-engine";
 import { isLeanMode } from "./lean-mode";
+import { randomUUID } from "node:crypto";
 import type { SubagentController } from "./subagent-runtime";
 import type { SubagentExecution, StartSubagentRequest } from "./subagent-extension";
 import type { SubagentRunInfo } from "./subagents";
@@ -45,6 +46,7 @@ function toHandle(run: SubagentRunInfo): MemberRunHandle {
     sessionId: run.sessionId,
     ...(run.sessionPath ? { sessionFile: run.sessionPath } : {}),
     status: toMemberStatus(run.status),
+    ...(run.status === "interrupted" ? { settlementUnconfirmed: true as const } : {}),
     ...(run.result !== undefined ? { result: run.result } : {}),
     ...(run.error !== undefined ? { error: run.error } : {}),
     description: run.description,
@@ -95,8 +97,8 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
   const executions = currentExecutions;
   type Scope = { teamName?: string; agentName?: string };
 
-  const emitFinish = (run: SubagentRunInfo, scope: Scope): void => {
-    const handle = { ...toHandle(run), ...scope };
+  const emitFinish = (run: SubagentRunInfo, scope: Scope, executionId: string): void => {
+    const handle = { ...toHandle(run), ...scope, executionId };
     for (const listener of listeners) {
       try {
         listener(handle);
@@ -110,23 +112,23 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
   const attach = (exec: SubagentExecution, scope: Scope): MemberRunHandle => {
     const { sessionId } = exec.run;
     const token = Symbol();
+    const executionId = randomUUID();
     executions.set(sessionId, token);
     const finish = (run: SubagentRunInfo): void => {
       if (executions.get(sessionId) !== token) return;
       executions.delete(sessionId);
       // Never attribute a different session's result to this worker.
-      if (run.sessionId !== sessionId) return;
-      emitFinish(run, scope);
+      if (run.sessionId !== sessionId || run.status === "interrupted") return;
+      emitFinish(run, scope, executionId);
     };
-    exec.completion.then(finish, (error: unknown) => {
-      finish({
-        ...exec.run,
-        status: "failed",
-        completedAt: new Date().toISOString(),
-        error: error instanceof Error ? error.message : String(error),
-      });
+    exec.completion.then(finish, () => {
+      // A missing completion receipt (transport/host promise rejection) is
+      // not evidence that the worker failed or stopped. Keep the adopted
+      // execution unconfirmed rather than emitting a synthetic terminal.
+      if (executions.get(sessionId) === token) executions.delete(sessionId);
+      if (process.env.PI_TEAM_DEBUG) console.error("[team-host] completion receipt unavailable");
     });
-    return { ...toHandle(exec.run), ...scope };
+    return { ...toHandle(exec.run), ...scope, executionId };
   };
 
   const requireContext = (): ExtensionContext => {

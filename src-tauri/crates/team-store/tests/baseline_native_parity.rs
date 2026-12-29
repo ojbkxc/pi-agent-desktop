@@ -24,6 +24,7 @@ const FIXTURE: &str = include_str!(concat!(
     "/../../../tests/fixtures/synthetic-baseline-native-parity-v1.json"
 ));
 const FIXTURE_ID: &str = "fixture-migration-v1";
+const SOURCE_INCARNATION: &str = "fixture-migration-v1-source-inc-old";
 const TEAM: &str = "fixture-migration-v1:rehearsal-team";
 const INCARNATION: &str = "fixture-migration-v1:rehearsal-inc:parity-01";
 const RESET_INCARNATION: &str = "fixture-migration-v1:rehearsal-inc:parity-reset";
@@ -508,4 +509,220 @@ fn repeated_or_nonregistration_input_cannot_seed_even_an_empty_fixture_target() 
     assert_eq!(store.load().unwrap().revision(), 0);
     drop(store);
     assert!(persisted_events(&path).is_empty());
+}
+
+fn admission_input() -> Value {
+    let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
+    serde_json::json!({
+        "schemaVersion": 2,
+        "kind":"synthetic-baseline-admission",
+        "fixtureId": fixture["fixtureId"],
+        "source": fixture["source"],
+        "target": fixture["target"],
+        "rosterMetadata": fixture["rosterMetadata"],
+        "taskMetadata": fixture["taskMetadata"],
+        "registrationDrafts":fixture["registrationDrafts"],
+        "importAuthorized":false,
+        "executionAuthorized":false
+    })
+}
+
+#[test]
+fn admission_keeps_roster_and_dependency_edges_and_blocks_metadata_loss() {
+    use team_store::baseline_admission::assess;
+    let input = admission_input();
+    let (_, genesis, _) = validate_fixture(FIXTURE).unwrap();
+    let scratch = Scratch::create();
+    let path = scratch.path("admission.sqlite");
+    drop(TeamStore::create(&path, genesis.clone()).unwrap());
+    let original = fs::read(&path).unwrap();
+    let pin = input["source"]["manifestSha256"].as_str().unwrap();
+    let result = assess(
+        &input.to_string(),
+        FIXTURE_ID,
+        pin,
+        SOURCE_INCARNATION,
+        &path,
+        &genesis,
+    )
+    .unwrap();
+    assert_eq!(result.status, "blocked");
+    assert!(!result.registration_subset_supported);
+    assert!(!result.execution_authorized && !result.import_authorized);
+    assert_eq!(result.source_evidence, "not-verified-by-native");
+    assert_eq!(
+        serde_json::to_value(result.source).unwrap(),
+        input["source"]
+    );
+    assert!(result.blockers.contains(&"worker-roster-unsupported"));
+    assert!(result.blockers.contains(&"task-dependencies-unsupported"));
+    assert_eq!(
+        serde_json::to_value(result.roster_metadata).unwrap(),
+        input["rosterMetadata"]
+    );
+    assert_eq!(
+        serde_json::to_value(result.task_metadata).unwrap(),
+        input["taskMetadata"]
+    );
+    assert_eq!(result.observed_target_revision, 0);
+    assert_eq!(result.observed_target_team_id, genesis.team_id);
+    assert_eq!(
+        result.observed_target_incarnation_id,
+        genesis.incarnation_id
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
+fn admission_never_authorizes_even_a_registration_only_input() {
+    use team_store::baseline_admission::assess;
+    let mut input = admission_input();
+    let (_, genesis, _) = validate_fixture(FIXTURE).unwrap();
+    let scratch = Scratch::create();
+    let path = scratch.path("registration.sqlite");
+    drop(TeamStore::create(&path, genesis.clone()).unwrap());
+    let original = fs::read(&path).unwrap();
+    // Explicitly test structural subset support, not authenticated source
+    // completeness. Native does not know whether source metadata was omitted.
+    input["rosterMetadata"] = serde_json::json!([]);
+    input["taskMetadata"][2]["dependencyIds"] = serde_json::json!([]);
+    let pin = input["source"]["manifestSha256"].as_str().unwrap();
+    let result = assess(
+        &input.to_string(),
+        FIXTURE_ID,
+        pin,
+        SOURCE_INCARNATION,
+        &path,
+        &genesis,
+    )
+    .unwrap();
+    assert!(result.registration_subset_supported);
+    assert_eq!(result.status, "blocked");
+    assert!(!result.import_authorized && !result.execution_authorized);
+    assert!(result
+        .blockers
+        .contains(&"native-source-evidence-unverified"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn admission_rejects_malformed_metadata_and_nonfresh_targets_without_writing() {
+    use team_store::baseline_admission::{assess, AdmissionError};
+    let input = admission_input();
+    let (_, genesis, envelopes) = validate_fixture(FIXTURE).unwrap();
+    let scratch = Scratch::create();
+    let path = scratch.path("invalid.sqlite");
+    let mut store = TeamStore::create(&path, genesis.clone()).unwrap();
+    let pin = input["source"]["manifestSha256"].as_str().unwrap();
+    let original = fs::read(&path).unwrap();
+    for malformed in [
+        (
+            "rosterMetadata",
+            serde_json::json!([
+                input["rosterMetadata"][0].clone(),
+                input["rosterMetadata"][0].clone()
+            ]),
+        ),
+        ("executionAuthorized", serde_json::json!(true)),
+        ("unexpected", serde_json::json!(false)),
+    ] {
+        let mut bad = input.clone();
+        bad[malformed.0] = malformed.1;
+        assert_eq!(
+            assess(
+                &bad.to_string(),
+                FIXTURE_ID,
+                pin,
+                SOURCE_INCARNATION,
+                &path,
+                &genesis
+            ),
+            Err(AdmissionError::InvalidInput)
+        );
+    }
+    let mut bad = input.clone();
+    bad["taskMetadata"][2]["dependencyIds"] =
+        serde_json::json!([input["taskMetadata"][1]["syntheticTaskId"]]);
+    assert_eq!(
+        assess(
+            &bad.to_string(),
+            FIXTURE_ID,
+            pin,
+            SOURCE_INCARNATION,
+            &path,
+            &genesis
+        ),
+        Err(AdmissionError::InvalidInput)
+    );
+    let mut bad = input.clone();
+    bad["source"]["incarnationId"] = serde_json::json!("fixture-migration-v1-source-inc-other");
+    assert_eq!(
+        assess(
+            &bad.to_string(),
+            FIXTURE_ID,
+            pin,
+            SOURCE_INCARNATION,
+            &path,
+            &genesis
+        ),
+        Err(AdmissionError::InvalidInput)
+    );
+    let duplicate = input.to_string().replacen(
+        "\"schemaVersion\":2",
+        "\"schemaVersion\":2,\"schemaVersion\":2",
+        1,
+    );
+    assert_eq!(
+        assess(
+            &duplicate,
+            FIXTURE_ID,
+            pin,
+            SOURCE_INCARNATION,
+            &path,
+            &genesis
+        ),
+        Err(AdmissionError::InvalidInput)
+    );
+    let mut bad = input.clone();
+    bad["registrationDrafts"][1] = bad["registrationDrafts"][0].clone();
+    assert_eq!(
+        assess(
+            &bad.to_string(),
+            FIXTURE_ID,
+            pin,
+            SOURCE_INCARNATION,
+            &path,
+            &genesis
+        ),
+        Err(AdmissionError::InvalidInput)
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    store.apply(envelopes[0].clone()).unwrap();
+    let nonfresh = fs::read(&path).unwrap();
+    assert_eq!(
+        assess(
+            &input.to_string(),
+            FIXTURE_ID,
+            pin,
+            SOURCE_INCARNATION,
+            &path,
+            &genesis
+        ),
+        Err(AdmissionError::TargetNotFresh)
+    );
+    assert_eq!(fs::read(&path).unwrap(), nonfresh);
+    let missing = scratch.path("missing.sqlite");
+    assert_eq!(
+        assess(
+            &input.to_string(),
+            FIXTURE_ID,
+            pin,
+            SOURCE_INCARNATION,
+            &missing,
+            &genesis
+        ),
+        Err(AdmissionError::TargetUnavailable)
+    );
+    assert!(!missing.exists());
 }

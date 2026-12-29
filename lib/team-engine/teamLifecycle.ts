@@ -11,12 +11,43 @@
  */
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { getTeamDir } from "./teamHelpers";
 import { getCircuitBreakerThreshold, getIdleTtlMs, isLifecyclePersisted } from "./constants";
 import type { MemberRunHandle, TeamHost } from "./teamHost";
 
 export type MemberLifecycleStatus = "idle" | "running" | "parked" | "aborted";
+
+export interface MemberCompletionReceipt {
+  executionId: string;
+  status: "completed" | "failed" | "aborted";
+  /** Lifecycle generation committed together with this receipt. */
+  generation: number;
+  observedAt: number;
+  resultSha256?: string;
+  errorSha256?: string;
+}
+
+export function completionDigest(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+const EXECUTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HASH = /^[0-9a-f]{64}$/;
+function validExecutionId(value: unknown): value is string {
+  return typeof value === "string" && EXECUTION_ID.test(value);
+}
+function validCompletionReceipt(value: unknown, executionId: unknown, generation: unknown): value is MemberCompletionReceipt {
+  if (!value || typeof value !== "object" || !validExecutionId(executionId)) return false;
+  const receipt = value as Partial<MemberCompletionReceipt>;
+  return receipt.executionId === executionId &&
+    ["completed", "failed", "aborted"].includes(receipt.status ?? "") &&
+    Number.isSafeInteger(receipt.generation) && receipt.generation! > 0 &&
+    typeof generation === "number" && receipt.generation! <= generation &&
+    typeof receipt.observedAt === "number" && Number.isSafeInteger(receipt.observedAt) && receipt.observedAt > 0 &&
+    (receipt.resultSha256 === undefined || (typeof receipt.resultSha256 === "string" && HASH.test(receipt.resultSha256))) &&
+    (receipt.errorSha256 === undefined || (typeof receipt.errorSha256 === "string" && HASH.test(receipt.errorSha256)));
+}
 
 export interface MemberLifecycleEntry {
   name: string;
@@ -29,6 +60,10 @@ export interface MemberLifecycleEntry {
   lastError?: string;
   consecutiveFailures?: number;
   circuitBroken?: boolean;
+  /** Local host execution identity and its observed completion, not acceptance. */
+  executionId?: string;
+  completionReceipt?: MemberCompletionReceipt;
+  completionEvidenceInvalid?: true;
 }
 
 export interface ReleaseResult extends MemberLifecycleEntry {
@@ -85,51 +120,69 @@ export class TeamLifecycle {
   readonly #disposeListeners = new Set<() => void>();
   readonly #seenFinishHandles = new WeakSet<MemberRunHandle>();
   #disposed = false;
-  #loaded = false;
+  #loading?: Promise<void>;
+  #loadFailed = false;
+  #mutations: Promise<unknown> = Promise.resolve();
 
   constructor(teamName: string, host: TeamHost) {
     this.#teamName = teamName;
     this.#host = host;
   }
 
-  async #ensureLoaded(): Promise<void> {
-    if (this.#loaded) return;
-    this.#loaded = true;
+  #ensureLoaded(): Promise<void> {
+    return this.#loading ??= this.#load();
+  }
+
+  async #load(): Promise<void> {
     if (!isLifecyclePersisted()) return;
     try {
       const raw = await readFile(lifecyclePath(this.#teamName), "utf-8");
       const parsed = JSON.parse(raw) as Partial<LifecycleFile>;
-      if (parsed && parsed.members && typeof parsed.members === "object") {
-        for (const [name, entry] of Object.entries(parsed.members)) {
-          if (entry && typeof entry === "object") {
-            const partial = entry as Partial<MemberLifecycleEntry>;
-            this.#members.set(name, {
-              name: partial.name ?? name,
-              status: partial.status ?? "idle",
-              generation: partial.generation ?? 0,
-              updatedAt: partial.updatedAt ?? 0,
-              ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
-              ...(partial.sessionFile ? { sessionFile: partial.sessionFile } : {}),
-              ...(partial.parkedAt ? { parkedAt: partial.parkedAt } : {}),
-              ...(partial.lastError ? { lastError: partial.lastError } : {}),
-              ...(typeof partial.consecutiveFailures === "number"
-                ? { consecutiveFailures: partial.consecutiveFailures }
-                : {}),
-              ...(partial.circuitBroken === true ? { circuitBroken: true } : {}),
-            });
-          }
-        }
+      if (!parsed || (parsed.version !== undefined && parsed.version !== 1) || !parsed.members || typeof parsed.members !== "object" || Array.isArray(parsed.members)) {
+        throw new Error("Invalid lifecycle file");
+      }
+      for (const [name, entry] of Object.entries(parsed.members)) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("Invalid lifecycle member");
+        const partial = entry as Partial<MemberLifecycleEntry>;
+        const evidenceInvalid = partial.completionEvidenceInvalid !== undefined ||
+          (partial.executionId !== undefined && (!validExecutionId(partial.executionId) ||
+            !Number.isSafeInteger(partial.generation) || partial.generation! < 1 ||
+            (partial.name !== undefined && partial.name !== name) ||
+            typeof partial.sessionId !== "string" || !partial.sessionId)) ||
+          (partial.completionReceipt !== undefined && !validCompletionReceipt(partial.completionReceipt, partial.executionId, partial.generation));
+        this.#members.set(name, {
+          name: partial.name ?? name,
+          status: partial.status ?? "idle",
+          generation: partial.generation ?? 0,
+          updatedAt: partial.updatedAt ?? 0,
+          ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
+          ...(partial.sessionFile ? { sessionFile: partial.sessionFile } : {}),
+          ...(partial.parkedAt ? { parkedAt: partial.parkedAt } : {}),
+          ...(partial.lastError ? { lastError: partial.lastError } : {}),
+          ...(typeof partial.consecutiveFailures === "number" ? { consecutiveFailures: partial.consecutiveFailures } : {}),
+          ...(partial.circuitBroken === true ? { circuitBroken: true } : {}),
+          ...(validExecutionId(partial.executionId) ? { executionId: partial.executionId } : {}),
+          ...(!evidenceInvalid && partial.completionReceipt ? { completionReceipt: partial.completionReceipt } : {}),
+          ...(evidenceInvalid ? { completionEvidenceInvalid: true as const } : {}),
+        });
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        if (process.env.PI_TEAM_DEBUG) console.error(`[team-engine:lifecycle] 读取失败: ${error}`);
+        this.#members.clear();
+        this.#loadFailed = true;
+        if (process.env.PI_TEAM_DEBUG) console.error("[team-engine:lifecycle] 读取失败");
       }
     }
   }
 
-  async #persist(): Promise<void> {
+  async hasReadFailure(): Promise<boolean> {
+    await this.#ensureLoaded();
+    return this.#loadFailed;
+  }
+
+  async #persist(name: string, next: MemberLifecycleEntry): Promise<void> {
     if (!isLifecyclePersisted()) return;
-    const file: LifecycleFile = { version: 1, members: Object.fromEntries(this.#members) };
+    const file: LifecycleFile = { version: 1, members: { ...Object.fromEntries(this.#members), [name]: next } };
     await mkdir(getTeamDir(this.#teamName), { recursive: true });
     await writeAtomic(lifecyclePath(this.#teamName), JSON.stringify(file, null, 2));
   }
@@ -144,23 +197,42 @@ export class TeamLifecycle {
     return [...this.#members.values()];
   }
 
-  async #apply(
+  #apply(
     name: string,
     expected: number | undefined,
     mutate: (entry: MemberLifecycleEntry) => MemberLifecycleEntry,
     shouldApply?: (entry: MemberLifecycleEntry) => boolean,
   ): Promise<MemberLifecycleEntry> {
-    await this.#ensureLoaded();
-    const current: MemberLifecycleEntry =
-      this.#members.get(name) ?? { name, status: "idle", generation: 0, updatedAt: 0 };
-    if (expected !== undefined && current.generation !== expected) return current;
-    if (shouldApply && !shouldApply(current)) return current;
-    const next = mutate(current);
-    next.generation = current.generation + 1;
-    next.updatedAt = Date.now();
-    this.#members.set(name, next);
-    await this.#persist();
-    return next;
+    const operation = this.#mutations.then(async () => {
+      await this.#ensureLoaded();
+      if (this.#loadFailed || this.#disposed) throw new Error("团队生命周期状态不可用。");
+      const current = this.#members.get(name) ?? { name, status: "idle", generation: 0, updatedAt: 0 };
+      if (expected !== undefined && current.generation !== expected) return current;
+      if (shouldApply && !shouldApply(current)) return current;
+      const next = { ...mutate(current), generation: current.generation + 1, updatedAt: Date.now() };
+      // Serialize writes to the shared snapshot, and publish to readers only
+      // after the atomic rename succeeds. No in-memory confirmed receipt on
+      // a failed write, and no old concurrent snapshot overwriting a newer one.
+      await this.#persist(name, next);
+      this.#members.set(name, next);
+      return next;
+    });
+    this.#mutations = operation.catch(() => {});
+    return operation;
+  }
+
+  #newExecution(current: MemberLifecycleEntry, executionId: string | undefined): Partial<MemberLifecycleEntry> {
+    if (validExecutionId(executionId)) {
+      if (executionId === current.executionId && !current.completionEvidenceInvalid) return {};
+      return { executionId, completionReceipt: undefined, completionEvidenceInvalid: undefined };
+    }
+    // A replacement using an older, unscoped host must not inherit a
+    // previous confirmed run or allow an old receipt to settle it.
+    return {
+      executionId: undefined,
+      completionReceipt: undefined,
+      completionEvidenceInvalid: current.executionId || current.completionEvidenceInvalid || executionId !== undefined ? true : undefined,
+    };
   }
 
   #clearTimer(name: string): void {
@@ -180,18 +252,19 @@ export class TeamLifecycle {
       void this.#apply(name, generation, (entry) =>
         entry.status === "idle" ? { ...entry, status: "parked", parkedAt: Date.now() } : entry,
       ).then((entry) => {
-        if (entry.status === "idle") this.#armIdleTimer(name, entry.generation);
-      });
+        if (entry.status === "idle" && !this.#disposed) this.#armIdleTimer(name, entry.generation);
+      }).catch(() => {});
     }, ttl);
     timer.unref?.();
     this.#timers.set(name, timer);
   }
 
-  async adopt(name: string, info: { sessionId?: string; sessionFile?: string }): Promise<MemberLifecycleEntry> {
+  async adopt(name: string, info: { sessionId?: string; sessionFile?: string; executionId?: string }): Promise<MemberLifecycleEntry> {
     const entry = await this.#apply(name, undefined, (current) => ({
       ...current,
       sessionId: info.sessionId ?? current.sessionId,
       sessionFile: info.sessionFile ?? current.sessionFile,
+      ...this.#newExecution(current, info.executionId),
       status: "idle",
       parkedAt: undefined,
       lastError: undefined,
@@ -334,6 +407,7 @@ export class TeamLifecycle {
       ...current,
       sessionId: handle.sessionId || current.sessionId,
       sessionFile: handle.sessionFile ?? current.sessionFile,
+      ...this.#newExecution(current, handle.executionId),
       status: "idle",
       parkedAt: undefined,
       lastError: undefined,
@@ -349,11 +423,21 @@ export class TeamLifecycle {
     const threshold = getCircuitBreakerThreshold();
     const entry = await this.#apply(name, expectedGeneration, (current) => {
       applied = true;
-      if (expectedGeneration !== undefined) this.#seenFinishHandles.add(handle);
       this.#clearTimer(name);
       const identity = {
         sessionId: handle.sessionId || current.sessionId,
         sessionFile: handle.sessionFile ?? current.sessionFile,
+        ...(current.executionId && current.executionId === handle.executionId &&
+            ["completed", "failed", "aborted"].includes(handle.status) ? {
+          completionReceipt: {
+            executionId: current.executionId,
+            status: handle.status as MemberCompletionReceipt["status"],
+            generation: current.generation + 1,
+            observedAt: Date.now(),
+            ...(handle.result !== undefined ? { resultSha256: completionDigest(handle.result) } : {}),
+            ...(handle.error !== undefined ? { errorSha256: completionDigest(handle.error) } : {}),
+          },
+        } : {}),
       };
       if (handle.status === "completed") return {
         ...current, ...identity, status: "idle", lastError: undefined,
@@ -373,14 +457,18 @@ export class TeamLifecycle {
         ...current, ...(handle.status === "aborted" ? identity : {}),
         status: "idle", ...(handle.status === "aborted" && handle.error ? { lastError: handle.error } : {}),
       };
-    }, expectedGeneration === undefined ? undefined : (current) =>
-      !this.#disposed && !this.#seenFinishHandles.has(handle) &&
-      current.sessionId === handle.sessionId &&
-      current.status !== "aborted" &&
-      !(current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) &&
-      ["completed", "failed", "aborted"].includes(handle.status),
-    );
+    }, (current) => {
+      if (current.completionEvidenceInvalid) return false;
+      if (expectedGeneration === undefined && !current.executionId) return true; // legacy direct caller
+      return !this.#disposed && !this.#seenFinishHandles.has(handle) &&
+        (!current.executionId || (current.executionId === handle.executionId && !current.completionReceipt)) &&
+        current.sessionId === handle.sessionId &&
+        current.status !== "aborted" &&
+        !(current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) &&
+        ["completed", "failed", "aborted"].includes(handle.status);
+    });
     if (!applied) return undefined;
+    if (expectedGeneration !== undefined) this.#seenFinishHandles.add(handle);
     if (handle.status === "completed" || !["failed","aborted"].includes(handle.status)) {
       this.#armIdleTimer(name, entry.generation);
     }

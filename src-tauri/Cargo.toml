@@ -30,6 +30,8 @@ tauri-plugin-updater = "^2"
 tauri-plugin-window-state = "^2"
 # Pure read-only validation in the independent development bridge. No scheduler or store.
 team-domain = { path = "crates/team-domain", features = ["wire"] }
+# Only the independent smoke/probe build links the experimental owned store.
+team-store = { path = "crates/team-store", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # A second launch (slow start, repeated icon clicks) must hand over to the
@@ -57,6 +59,7 @@ ksni = "0.2.2"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+independent-query-probe = ["dep:team-store"]
 
 [profile.release]
 panic = "abort"

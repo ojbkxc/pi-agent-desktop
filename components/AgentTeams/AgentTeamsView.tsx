@@ -5,6 +5,7 @@ import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useTeamTimeline } from "@/hooks/useTeamTimeline";
+import { useTeamReviveActions } from "@/hooks/useTeamReviveActions";
 import {
   layoutSwimlanes,
   EVENT_HEIGHT,
@@ -198,6 +199,7 @@ export function AgentTeamsView({
   // replay, an obsolete selection, or a snapshot whose refresh has failed.
   const canControlTeam = Boolean(selected && snapshot?.team.id === selected
     && !timeline.isReplaying && timeline.isLive && !failed && !loading);
+  const reviveActions = useTeamReviveActions(snapshot, selected, canControlTeam);
 
   // Receipts from a prior team/replay cannot reset the active timeline.
   const teamIdentity = snapshot ? JSON.stringify([selected, snapshot.team.id, snapshot.team.incarnationId]) : null;
@@ -268,7 +270,11 @@ export function AgentTeamsView({
   // d5-3：生命周期操作成功后的收尾（TeamLifecycleActions.onDone）。回收删除了团队
   // 目录——重拉名册，且若删的正是当前选中团队则放开选中，让它回落到名册里其余
   // 团队（teams effect 的 `current ?? 最新` 会接管）；停止不删目录，只重拉名册。
-  const handleLifecycleDone = useCallback((doneTeam: string, action: string) => {
+  const lifecycleScope = useRef<string | null>(null);
+  lifecycleScope.current = canControlTeam && selectionCurrent && memberModelIdentity && selected
+    ? JSON.stringify([selected, memberModelIdentity.incarnationId, memberModelIdentity.leadSessionId]) : null;
+  const handleLifecycleDone = useCallback((doneTeam: string, action: string, identity?: {incarnationId: string; leadSessionId: string}) => {
+    if (!identity || lifecycleScope.current !== JSON.stringify([doneTeam, identity.incarnationId, identity.leadSessionId])) return;
     setTeamsReloadKey((key) => key + 1);
     if (action === "reclaim") {
       setSelected((current) => (current === doneTeam ? null : current));
@@ -401,12 +407,12 @@ export function AgentTeamsView({
   }, []);
 
   const evidenceOpener = useRef<HTMLElement | null>(null);
-  const navigateEvidence = (kind: "member" | "task", id: string) => {
-    if (!canControlTeam || !selectionCurrent || !snapshot) return;
+  const navigateEvidence = (kind: "member" | "task", id: string, readOnlyInspection = false, opener?: HTMLButtonElement) => {
+    if ((!readOnlyInspection && !canControlTeam) || !selectionCurrent || !snapshot || snapshot.team.id !== selected) return;
     const matches = kind === "member" ? snapshot.members.filter(member => member.id === id)
       : snapshot.tickets.filter(ticket => ticket.id === id);
     if (matches.length !== 1) return;
-    const active = document.activeElement;
+    const active = opener?.isConnected ? opener : document.activeElement;
     evidenceOpener.current = active instanceof HTMLElement ? active : null;
     setTaskOpener(kind === "task" && active instanceof HTMLElement ? { scope: teamIdentity, element: active } : null);
     setCommOpen(false);
@@ -615,9 +621,10 @@ export function AgentTeamsView({
               snapshot={snapshot}
               teamName={selected}
               isLive={canControlTeam}
-              onSelectMember={openMemberInspector}
-              onSelectTicket={(ticketId) => { setTaskOpener(null); setSelectedTicketId(ticketId); }}
+              onSelectMember={(id, opener) => navigateEvidence("member", id, true, opener)}
+              onSelectTicket={(id, opener) => navigateEvidence("task", id, true, opener)}
               onActionDone={refreshAfterAction}
+              reviveActions={reviveActions}
             />
             <TeamExecutionEvidence
               key={`execution:${teamIdentity ?? ""}:${canControlTeam}`}
@@ -896,7 +903,9 @@ export function AgentTeamsView({
                 <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
                 <p className="scheduled-hint">{t("teams.lifecycle.memberCount", { count: currentMemberCount })}</p>
                 <TeamLifecycleActions
-                  key={teamIdentity}
+                  key={modelIdentityKey ?? teamIdentity}
+                  identity={selectionCurrent ? memberModelIdentity : null}
+                  onRefresh={refreshAfterAction}
                   team={selected}
                   displayName={currentDisplayName}
                   memberCount={currentMemberCount}
@@ -954,6 +963,7 @@ export function AgentTeamsView({
               teamName={selected}
               isLive={canControlTeam}
               onActionDone={refreshAfterAction}
+              reviveActions={reviveActions}
             />
           ) : commOpen ? (
             <aside

@@ -8,6 +8,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const {
   TeamLifecycleActions,
+  validScopedLifecycleReceipt,
   LifecycleOutcomeMessage,
   ReclaimConfirm,
   interpretLifecycleOutcome,
@@ -170,15 +171,15 @@ test("isLifecycleSettled：只有 tone=success 才算真的生效", () => {
 test("源码钉法：onDone 只在真的生效时触发，且在途闸用 ref（连点不会双发）", async () => {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("./TeamLifecycleActions.tsx", import.meta.url), "utf8");
-  assert.match(source, /if \(isLifecycleSettled\(interpreted\)\) onDone\?\.\(team, action\);/,
+  assert.match(source, /if \(!uncertain && isLifecycleSettled\(interpreted\)\) onDone\?\.\(team, action, identity \?\? undefined\);/,
     "通知父级的条件必须是「真的生效」");
   assert.doesNotMatch(source, /response\.ok && payload!\.ok === true/,
     "旧的宽松成功判定（只看 HTTP + ok 字段）必须消失");
-  assert.match(source, /if \(busyRef\.current\) return;/, "在途用 ref 闸，不依赖还没刷新的 state");
-  assert.match(source, /keepConfirm = action === "reclaim" && !isLifecycleSettled\(interpreted\);/,
+  assert.match(source, /if \(busyRef\.current \|\| identity === null \|\| unconfirmed/, "在途用 ref 闸，不依赖还没刷新的 state");
+  assert.match(source, /keepConfirm = !uncertain && action === "reclaim" && !isLifecycleSettled\(interpreted\);/,
     "回收未删掉时保留确认区，便于就地重试");
   assert.match(source, /if \(!keepConfirm\) setConfirming\(false\);/);
-  assert.match(source, /if \(!aliveRef\.current\) return;/, "卸载后不再 setState");
+  assert.match(source, /if \(!current\(\)\) return;/, "卸载后不再 setState");
 });
 
 test("lifecycle 请求带超时：fetch 用 AbortSignal.timeout，超时落失败并复位 busy", async () => {
@@ -213,4 +214,15 @@ test("contradictory or malformed member receipts never settle lifecycle UI", () 
       assert.equal(isLifecycleSettled(outcome), false);
     }
   }
+});
+
+test("scoped lifecycle receipt rejects wrong team, action, identity, duplicate or missing members and uncertain success", () => {
+ const identity={incarnationId:"old",leadSessionId:"lead"};
+ const good={team:"demo",action:"reclaim",identity,ok:true,removed:true,results:[{memberId:"m1",name:"qa",status:"stopped"}]};
+ assert.equal(validScopedLifecycleReceipt("demo","reclaim",identity,good,1),true);
+ for(const body of [
+  {...good,team:"other"}, {...good,action:"stop"}, {...good,identity:{...identity,incarnationId:"new"}},
+  {...good,results:[]}, {...good,results:[...good.results,...good.results]},
+  {...good,results:[{...good.results[0],status:"uncertain"}]}, {...good,results:[{...good.results[0],memberId:""}]},
+ ]) assert.equal(validScopedLifecycleReceipt("demo","reclaim",identity,body,1),false);
 });

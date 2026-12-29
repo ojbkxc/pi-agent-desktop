@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm, access } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, access } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -22,6 +22,21 @@ const checkout = fileURLToPath(new URL("../", import.meta.url));
 const projection = JSON.stringify({
   schemaVersion: 1, teamId: "native-smoke-fixture", incarnationId: null, revision: null, workers: [],
 });
+const queryFrame = {
+  schemaVersion: 1, kind: "projection", requestId: "native-query",
+  teamId: "native-probe-team", incarnationId: "native-probe-incarnation", minimumRevision: 2,
+};
+const expectedQuery = {
+  schemaVersion: 1, requestId: "native-query", status: "ok",
+  projection: {
+    schemaVersion: 1, teamId: "native-probe-team", incarnationId: "native-probe-incarnation", revision: 2,
+    workers: [{
+      workerId: "native-probe-worker", taskId: "native-probe-task", assignmentId: "native-probe-assignment",
+      attemptId: "native-probe-attempt", delivery: "pending", host: "unknown", activity: "unknown",
+      resultId: null, acceptance: "unknown", reviewerId: null,
+    }],
+  },
+};
 const pageScript = `
 (async () => {
   // This is the same native invoke bridge used by @tauri-apps/api/core.
@@ -29,13 +44,23 @@ const pageScript = `
   const token = await invoke("get_desktop_api_token");
   const valid = await invoke("validate_independent_team_projection", { serialized: ${JSON.stringify(projection)} });
   const invalid = await invoke("validate_independent_team_projection", { serialized: "{}" });
+  // The native smoke-only command executes the actual bounded reader over a
+  // freshly committed synthetic Rust store. Preserve full correlated results.
+  const frame = ${JSON.stringify(queryFrame)};
+  const query = async (value) => invoke("query_independent_team_probe", { serialized: JSON.stringify(value) });
+  const unwrap = (receipt) => ({ status: receipt.status, frame: JSON.parse(receipt.serialized) });
+  const queryValid = unwrap(await query(frame));
+  const queryFuture = unwrap(await query({ ...frame, requestId: "future-query", minimumRevision: 3 }));
+  const queryPath = await query({ ...frame, path: "/arbitrary-not-allowed" });
+  const queryScope = await query({ ...frame, incarnationId: "wrong-scope" });
+  const queryOversize = await invoke("query_independent_team_probe", { serialized: "x".repeat(4097) });
   let autostartDenied = false;
   try { await invoke("plugin:autostart|is_enabled"); } catch { autostartDenied = true; }
   await invoke("app_ready", { reason: "independent-native-smoke" });
   const response = await fetch("/smoke-result", {
     method: "POST",
     headers: { "content-type": "application/json", "x-pi-desktop-token": token },
-    body: JSON.stringify({ valid, invalid, autostartDenied }),
+    body: JSON.stringify({ valid, invalid, autostartDenied, queryValid, queryFuture, queryPath, queryScope, queryOversize }),
   });
   if (!response.ok) throw new Error("Native receipt rejected");
   await invoke("quit_app");
@@ -47,10 +72,15 @@ const pageScript = `
 `;
 
 const page = '<!doctype html><html lang="en"><meta charset="utf-8"><title>Native smoke fixture</title><body>Native smoke fixture<script src="/smoke.js"></script></body></html>';
-const expectedReceipt = {
+export const expectedReceipt = {
   valid: { status: "valid" },
   invalid: { status: "invalid", code: "invalid-projection" },
   autostartDenied: true,
+  queryValid: { status: "reply", frame: expectedQuery },
+  queryFuture: { status: "reply", frame: { schemaVersion: 1, requestId: "future-query", status: "error", error: "minimum_revision_not_reached" } },
+  queryPath: { status: "rejected", code: "invalid_frame" },
+  queryScope: { status: "rejected", code: "scope_mismatch" },
+  queryOversize: { status: "rejected", code: "frame_too_large" },
 };
 
 /** Test server uses the real native identity contract. The first two answers
@@ -205,7 +235,7 @@ async function smoke() {
     };
     const manifest = "src-tauri/Cargo.toml";
     await cargo(["fetch", "--manifest-path", manifest, "--locked"], buildEnv);
-    await cargo(["build", "--manifest-path", manifest, "--no-default-features", "--offline", "--locked"], buildEnv);
+    await cargo(["build", "--manifest-path", manifest, "--no-default-features", "--features", "independent-query-probe", "--offline", "--locked"], buildEnv);
     const binary = join(env.CARGO_TARGET_DIR, "debug", "pi-agent-desktop");
     await access(binary);
 
@@ -214,6 +244,8 @@ async function smoke() {
     const lock = join(env.PI_AGENT_HOME, ".runtime", independentIdentifier, "pi-agent.lock");
     const fixture = createSmokeFixture({ ...launch, verifyNativeLock: async () => {
       assert.equal((await readFile(lock, "utf8")).trim(), String(app?.pid));
+      const entries = await readdir(join(env.PI_AGENT_HOME, "tmp"));
+      assert.equal(entries.some((name) => name.startsWith("pi-native-query-probe-")), false, "synthetic query stores must be cleaned before receipt");
     } });
     server = fixture.server;
     await new Promise((resolveListen, reject) => {
@@ -223,6 +255,8 @@ async function smoke() {
     // Native process uses independent runtime paths and display/session bus;
     // no inherited HOME, API keys, proxy variables, or model configuration.
     const runtime = independentEnvironment(process.env, root, { server: true, launch });
+    // Never inherited by the generic independent launcher or stable app.
+    runtime.PI_INDEPENDENT_QUERY_PROBE = "1";
     for (const key of ["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]) {
       if (process.env[key]) runtime[key] = process.env[key];
     }

@@ -1,15 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 
 export type LifecycleAction = "stop" | "reclaim";
+export type LifecycleIdentity = { incarnationId: string; leadSessionId: string };
 
 /** POST /api/teams/[team]/lifecycle 的逐成员回执（与 #23 冻结的契约同形）。 */
 export interface LifecycleMemberResult {
   memberId: string;
   name: string | null;
-  status: "stopped" | "already-stopped" | "failed";
+  status: "stopped" | "already-stopped" | "failed" | "uncertain";
   reason?: string;
 }
 
@@ -21,6 +22,8 @@ export interface LifecycleResponse {
   reason?: string;
   error?: string;
   results?: LifecycleMemberResult[];
+  identity?: LifecycleIdentity;
+  code?: string;
 }
 
 export interface LifecycleOutcome {
@@ -35,8 +38,30 @@ export function parseLifecycleResults(payload: LifecycleResponse | null): Lifecy
   if (!payload || !Array.isArray(payload.results)) return [];
   return payload.results.filter((item): item is LifecycleMemberResult => (
     Boolean(item) && typeof item.memberId === "string"
-    && (item.status === "stopped" || item.status === "already-stopped" || item.status === "failed")
+    && (item.status === "stopped" || item.status === "already-stopped" || item.status === "failed" || item.status === "uncertain")
   ));
+}
+
+/** The scoped client must never treat the wrong action/team/rebuilt
+ * incarnation, incomplete or duplicate results as successful reclaim. */
+export function validScopedLifecycleReceipt(
+  team: string, action: LifecycleAction, identity: LifecycleIdentity,
+  payload: LifecycleResponse | null, memberCount: number,
+): boolean {
+  if (!payload || payload.team !== team || payload.action !== action ||
+    payload.identity?.incarnationId !== identity.incarnationId ||
+    payload.identity.leadSessionId !== identity.leadSessionId ||
+    typeof payload.ok !== "boolean" || typeof payload.removed !== "boolean" ||
+    !Array.isArray(payload.results)) return false;
+  const results = parseLifecycleResults(payload);
+  const unique = new Set(results.map(row=>row.memberId));
+  if (results.length !== payload.results.length || unique.size !== results.length ||
+    results.some(row=>!row.memberId.trim() || typeof row.name !== "string" || !row.name.trim() ||
+      (row.reason !== undefined && typeof row.reason !== "string"))) return false;
+  if (payload.removed && (action !== "reclaim" || !payload.ok)) return false;
+  if (payload.ok && payload.code === "team_scope_changed") return false;
+  if (payload.ok && (results.length < memberCount || results.some(row=>row.status === "failed" || row.status === "uncertain"))) return false;
+  return true;
 }
 
 /**
@@ -52,7 +77,7 @@ export function interpretLifecycleOutcome(
   }
   const results = parseLifecycleResults(payload);
   const failed = results
-    .filter((result) => result.status === "failed")
+    .filter((result) => result.status === "failed" || result.status === "uncertain")
     .map((result) => ({ name: result.name ?? result.memberId, reason: result.reason ?? "" }));
   const stopped = results.filter((result) => result.status === "stopped").length;
   const already = results.filter((result) => result.status === "already-stopped").length;
@@ -219,34 +244,50 @@ export interface TeamLifecycleActionsProps {
   /** 展示名（config.json 的 team.name）。 */
   displayName: string;
   memberCount: number;
+  /** null = workbench identity unavailable; undefined = legacy caller. */
+  identity?: LifecycleIdentity | null;
+  onRefresh?: () => void;
   /** 操作**真的生效**（`interpretLifecycleOutcome` 的 tone 为 success）后回调：
    *  携带操作目录名与动作。回收（reclaim）后团队目录已删除，父级据此刷新名册并回落
    *  选中；停止（stop）团队仍在，父级只需刷新名册。注意：200 + ok + removed:false
    *  不算生效（目录还在），绝不通知父级。 */
-  onDone?: (team: string, action: LifecycleAction) => void;
+  onDone?: (team: string, action: LifecycleAction, identity?: LifecycleIdentity) => void;
 }
 
 /**
  * 团队生命周期操作：停止（保留会话文件，可复活）与回收（不可逆删除 + 杀运行中的 agent）。
  * 回收必须二次确认；removed:false 时明确告知「未删除」而不是成功。
  */
-export function TeamLifecycleActions({ team, displayName, memberCount, onDone }: TeamLifecycleActionsProps) {
+export function TeamLifecycleActions({ team, displayName, memberCount, identity, onRefresh, onDone }: TeamLifecycleActionsProps) {
   const { t } = useI18n();
   const [busy, setBusy] = useState<LifecycleAction | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [outcome, setOutcome] = useState<LifecycleOutcome | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   // 在途闸用 ref 而不是只看 state：连点两下 / 回车 + 点击会在同一个 tick 内看到
   // 还没生效的 busy=false，从而发出两条生命周期请求（stop 与 reclaim 并发跑尤其危险）。
   const busyRef = useRef(false);
   const aliveRef = useRef(true);
-  useEffect(() => {
+  const scope = JSON.stringify([team, identity?.incarnationId ?? null, identity?.leadSessionId ?? null, identity === null]);
+  const scopeRef = useRef(scope);
+  const generation = useRef(0);
+  if (scopeRef.current !== scope) { scopeRef.current = scope; generation.current++; }
+  const markUnmounted = useCallback(() => { aliveRef.current = false; generation.current++; }, []);
+  useLayoutEffect(() => {
     aliveRef.current = true;
-    return () => { aliveRef.current = false; };
-  }, []);
+    return markUnmounted;
+  }, [markUnmounted]);
+  useLayoutEffect(() => {
+    busyRef.current = false;
+    setBusy(null); setConfirming(false); setOutcome(null); setFailure(null); setUnconfirmed(false);
+  }, [scope]);
 
   const run = async (action: LifecycleAction) => {
-    if (busyRef.current) return;
+    if (busyRef.current || identity === null || unconfirmed || scopeRef.current !== scope) return;
+    const startedGeneration = generation.current;
+    const current = () => aliveRef.current && scopeRef.current === scope && generation.current === startedGeneration;
+    if (!current()) return;
     busyRef.current = true;
     setBusy(action);
     setFailure(null);
@@ -258,14 +299,19 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
       const response = await fetch(`/api/teams/${encodeURIComponent(team)}/lifecycle`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...(identity ? { identity } : {}) }),
         signal: AbortSignal.timeout(LIFECYCLE_REQUEST_TIMEOUT_MS),
       });
       const payload = await response.json().catch(() => null) as (LifecycleResponse & { error?: string }) | null;
-      if (!aliveRef.current) return;
+      if (!current()) return;
+      if (identity && !validScopedLifecycleReceipt(team, action, identity, payload, memberCount)) {
+        setUnconfirmed(true);
+        return;
+      }
       // 契约：失败也以 409 带回结构化的 ok/removed/results（逐条如实），不能当成传输错误丢掉。
       const structured = Boolean(payload) && (typeof payload!.ok === "boolean" || Array.isArray(payload!.results));
       if (!structured) {
+        setUnconfirmed(true);
         setFailure(t("teams.lifecycle.requestFailed", {
           message: payload?.error ?? `HTTP ${response.status}`,
         }));
@@ -273,17 +319,20 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
       }
       const interpreted = interpretLifecycleOutcome(action, response.ok ? payload : { ...payload, ok: false });
       setOutcome(interpreted);
-      keepConfirm = action === "reclaim" && !isLifecycleSettled(interpreted);
+      const uncertain = payload?.code === "team_scope_changed" || payload?.results?.some(row=>row.status === "uncertain");
+      if (uncertain) setUnconfirmed(true);
+      keepConfirm = !uncertain && action === "reclaim" && !isLifecycleSettled(interpreted);
       // 只有真的生效才通知父级（见 isLifecycleSettled 的注释）。
-      if (isLifecycleSettled(interpreted)) onDone?.(team, action);
+      if (!uncertain && isLifecycleSettled(interpreted)) onDone?.(team, action, identity ?? undefined);
     } catch (err) {
-      if (!aliveRef.current) return;
+      if (!current()) return;
+      setUnconfirmed(true);
       setFailure(t("teams.lifecycle.requestFailed", {
         message: err instanceof Error ? err.message : String(err),
       }));
     } finally {
-      busyRef.current = false;
-      if (aliveRef.current) {
+      if (current()) {
+        busyRef.current = false;
         setBusy(null);
         if (!keepConfirm) setConfirming(false);
       }
@@ -297,7 +346,7 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
           type="button"
           className="team-lifecycle-stop"
           title={t("teams.lifecycle.stopHint")}
-          disabled={busy !== null}
+          disabled={busy !== null || identity === null || unconfirmed}
           onClick={() => void run("stop")}
         >
           {t("teams.lifecycle.stop")}
@@ -306,7 +355,7 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
           type="button"
           className="team-lifecycle-reclaim"
           title={t("teams.lifecycle.reclaimHint")}
-          disabled={busy !== null}
+          disabled={busy !== null || identity === null || unconfirmed}
           aria-expanded={confirming}
           onClick={() => setConfirming(true)}
         >
@@ -314,7 +363,7 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
         </button>
       </div>
 
-      {confirming && (
+      {confirming && !unconfirmed && identity !== null && (
         <ReclaimConfirm
           displayName={displayName}
           memberCount={memberCount}
@@ -324,6 +373,8 @@ export function TeamLifecycleActions({ team, displayName, memberCount, onDone }:
         />
       )}
 
+      {identity === null && <p role="alert">{t("teams.memberModel.scopeUnavailable")}</p>}
+      {unconfirmed && <p role="alert">{t("teams.lifecycle.unconfirmed")} {onRefresh && <button type="button" onClick={onRefresh}>{t("teams.dispatch.refresh")}</button>}</p>}
       {failure && <p className="team-lifecycle-error" role="alert">{failure}</p>}
       {outcome && <LifecycleOutcomeMessage outcome={outcome} />}
     </div>

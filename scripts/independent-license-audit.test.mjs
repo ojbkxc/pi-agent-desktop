@@ -6,6 +6,7 @@ import test from "node:test";
 import { createLicenseAudit, auditBundledRuntime } from "./independent-license-audit.mjs";
 
 import { stageIndependentAttribution } from "./independent-attribution-stage.mjs";
+import { verifyIndependentAttribution } from "./independent-attribution-verify.mjs";
 
 function fixture(t) {
   const root = mkdtempSync(resolve(tmpdir(), "independent-license-audit-"));
@@ -126,4 +127,44 @@ test("runtime absent license is explicit; dependency manifest must not turn hidd
   const result = auditBundledRuntime({ executable: resolve(root, "runtime/bin/node") });
   assert.equal(result.node.status, "runtime-license-not-observed");
   assert.deepEqual(result.npm.packages[0].notices, []);
+});
+
+
+test("readback verifies staged bytes, exact lock identities and committed notices; rejects artifact tampering", t => {
+  const { root, put } = fixture(t);
+  const source = { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
+  const auditOptions = { root, cargoHome: resolve(root, "cargo"), source };
+  put("runtime/bin/node", "not executed");
+  const runtimeOptions = { executable: resolve(root, "runtime/bin/node"), nodeVersion: "22.19.0" };
+  const directory = resolve(root, "artifact");
+  const stage = stageIndependentAttribution({ destination: directory, auditOptions, runtimeOptions });
+  const expectedAudit = createLicenseAudit(auditOptions);
+  const verify = () => verifyIndependentAttribution({ directory, expectedAudit });
+  const result = verify();
+  assert.equal(result.artifactStatus, "verified-source-candidate");
+  assert.equal(result.releaseStatus, "blocked");
+  assert.equal(result.nodeLicenseObserved, false);
+  assert.equal(result.textFiles, stage.files.length);
+  const target = resolve(directory, stage.files[0].path);
+  const original = readFileSync(target);
+  writeFileSync(target, Buffer.from("tampered"));
+  assert.equal(verify().code, "text-integrity-mismatch");
+  writeFileSync(target, original);
+  writeFileSync(resolve(directory, "texts", "unexpected.txt"), "not an original document");
+  assert.equal(verify().code, "unexpected-text-entries");
+  rmSync(resolve(directory, "texts", "unexpected.txt"));
+  const originalManifest = readFileSync(resolve(directory, "manifest.json"));
+  const mutate = change => {
+    const data = JSON.parse(originalManifest);
+    change(data);
+    writeFileSync(resolve(directory, "manifest.json"), JSON.stringify(data));
+    return verify().code;
+  };
+  assert.equal(mutate(m => { m.sourceAudit.source.commitSha = "c".repeat(40); }), "source-anchor-mismatch");
+  assert.equal(mutate(m => { m.sourceAudit.npm[0].version = "9.0.0"; }), "source-inventory-mismatch");
+  assert.equal(mutate(m => { m.sourceAudit.attribution[0].evidence[0].sha256 = "a".repeat(64); }), "source-notice-mismatch");
+  assert.equal(mutate(m => { m.files[0].path = "../../outside.txt"; }), "missing-duplicate-or-extra-file-record");
+  assert.equal(mutate(m => { m.files.push(m.files[0]); }), "missing-duplicate-or-extra-file-record");
+  writeFileSync(resolve(directory, "manifest.json"), originalManifest);
+  assert.equal(verify().artifactStatus, "verified-source-candidate");
 });

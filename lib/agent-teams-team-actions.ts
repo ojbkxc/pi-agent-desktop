@@ -23,12 +23,20 @@ import { mergeRosterMembers, type PlanRosterMember } from "./agent-teams-roster"
 
 /** 停止团队时逐成员的生命周期操作（对应 release(tombstone:false)）。 */
 export type TeamLifecycleAction = "stop" | "reclaim";
+export class TeamLifecycleScopeError extends Error {
+  constructor(message = "团队身份、成员或生命周期已变化；未继续操作，请刷新后核对。") { super(message); }
+}
+export interface TeamLifecycleProof {
+  rawName: string;
+  roster: ReadonlyArray<{ agentId: string; name: string; sessionId?: string }>;
+  lifecycle: Readonly<Record<string, LifecycleSnapshotEntry>>;
+}
 
 export interface TeamActionMemberResult {
   memberId: string;
   name: string;
   /** stopped=本次停成功；already-stopped=本来就已停；failed=失败（含原因）。 */
-  status: "stopped" | "already-stopped" | "failed";
+  status: "stopped" | "already-stopped" | "failed" | "uncertain";
   reason?: string;
   /**
    * 判停证据（v8 安全降级 B，如实透出）：
@@ -52,6 +60,7 @@ export interface TeamActionResponse {
   results: TeamActionMemberResult[];
   /** ok=false 时的整体原因（如「团队不存在」「生命周期实例不存在」）。 */
   error?: string;
+  code?: "team_scope_changed";
   /**
    * 仅 reclaim 成功后出现：进程内残留实例（lifecycle / bus）的清理结果。
    * best-effort —— 清理失败**不影响** ok / removed（目录已删是既成事实），但要如实带出。
@@ -101,7 +110,9 @@ export interface TeamActionDeps {
   /** 按原始团队名对某成员执行 release(tombstone:false)，返回操作后的条目。 */
   release: (rawTeamName: string, memberName: string) => Promise<LifecycleSnapshotEntry>;
   /** 删除团队目录（不可逆）。 */
-  removeTeamDir: (teamDirName: string) => Promise<void>;
+  removeTeamDir: (teamDirName: string, proof?: TeamLifecycleProof) => Promise<void>;
+  /** Revalidate the exact generation/roster/receipts at every async frontier. */
+  assertScope?: (proof: TeamLifecycleProof) => Promise<void>;
   /**
    * reclaim 成功后 best-effort 清理该团队在本进程的残留实例（lifecycle + bus）。
    *
@@ -190,18 +201,29 @@ export async function runTeamLifecycleAction(
     }
   }
   const results: TeamActionMemberResult[] = [];
+  const expectedLifecycle = structuredClone(lifecycle);
+  const proof = () => ({ rawName: rawTeamName, roster: members, lifecycle: expectedLifecycle });
+  const scopeFailure = (error: unknown): TeamActionResponse => ({
+    ...base, ok: false, results, code: "team_scope_changed",
+    error: error instanceof Error ? error.message : String(error),
+  });
+  const verify = async () => { await deps.assertScope?.(proof()); };
+  try { await verify(); } catch (error) { return scopeFailure(error); }
 
   if (!hasInstanceAtEntry) {
     // ── 无实例分支：跳过 release。判停依据 = 磁盘 lifecycle.json 旧态（任意状态均可，
     //    running 视为重启前旧账）+ 会话真探（probe=false 才判停；抛错/true 拒删）。
     for (const member of members) {
+      try { await verify(); } catch (error) { return scopeFailure(error); }
       const entry = lifecycle[member.name];
       const sessionId = entry?.sessionId ?? member.sessionId;
       if (sessionId) {
         let running: boolean;
         try {
           running = await deps.probeRunning(sessionId);
+          await verify();
         } catch (error) {
+          if (error instanceof TeamLifecycleScopeError) return scopeFailure(error);
           // 探测抛错不当作已停——不能因为「探不到」就宣称停成功。
           results.push({
             memberId: member.agentId,
@@ -246,9 +268,13 @@ export async function runTeamLifecycleAction(
     // 对任何账面状态都正常 resolve，重复 release 安全。
     for (const member of members) {
       const before = lifecycle[member.name];
-
+      try { await verify(); } catch (error) { return scopeFailure(error); }
+      let attempted = false;
       try {
+        attempted = true;
         const after = await deps.release(rawTeamName, member.name);
+        if (after.name === member.name) expectedLifecycle[member.name] = after;
+        await verify();
         if (after.stopError) {
           results.push({
             memberId: member.agentId,
@@ -281,7 +307,9 @@ export async function runTeamLifecycleAction(
           let running: boolean;
           try {
             running = await deps.probeRunning(sessionId);
+            await verify();
           } catch (error) {
+            if (error instanceof TeamLifecycleScopeError) throw error;
             // 探测抛错**不当作已停**——不能因为「探不到」就宣称停成功。
             results.push({
               memberId: member.agentId,
@@ -309,6 +337,10 @@ export async function runTeamLifecycleAction(
           ...(sessionId ? { evidence: "receipt+probe" as const } : { evidence: "receipt" as const }),
         });
       } catch (error) {
+        if (error instanceof TeamLifecycleScopeError) {
+          if (attempted) results.push({ memberId: member.agentId, name: member.name, status: "uncertain", reason: error.message });
+          return scopeFailure(error);
+        }
         results.push({
           memberId: member.agentId,
           name: member.name,
@@ -319,7 +351,8 @@ export async function runTeamLifecycleAction(
     }
   }
 
-  const ok = results.every((result) => result.status !== "failed");
+  try { await verify(); } catch (error) { return scopeFailure(error); }
+  const ok = results.every((result) => result.status === "stopped" || result.status === "already-stopped");
 
   // 4) 仅 reclaim 且全部成功才删目录——不可逆操作，任一失败都不动它。
   //    删除前两道最后防线（v4 §2 双检 + §3 路径边界），任一未过 ⇒ 拒删、如实报错。
@@ -351,8 +384,10 @@ export async function runTeamLifecycleAction(
     }
 
     try {
-      await deps.removeTeamDir(teamDirName);
+      await verify();
+      await deps.removeTeamDir(teamDirName, proof());
     } catch (error) {
+      if (error instanceof TeamLifecycleScopeError) return scopeFailure(error);
       return {
         ...base,
         ok: false,

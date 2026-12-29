@@ -368,3 +368,61 @@ test("corrupted lifecycle data returns conflict without reclaiming the team", as
   assert.equal(lifecycle.calls.length, 0);
   assert.ok((await readdir(dir)).includes("config.json"));
 });
+
+test("same-name replacement during old release is not stopped further, tombstoned, removed or disposed", async t=>{
+  const {dir,lifecycle}=await setup(t);
+  const {readFile,rename}=await import("node:fs/promises");
+  const newConfig={name:RAW_NAME,createdAt:2,leadSessionId:"new-lead",members:[{agentId:"new-member",name:"impl",sessionId:"different"}]};
+  const fresh=fakeLifecycle();
+  let disposed=false;fresh.dispose=()=>{disposed=true;};
+  lifecycle.release=async(name,options)=>{
+    lifecycle.calls.push({name,options});
+    await rename(dir,dir+"-old");
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,"config.json"),JSON.stringify(newConfig));
+    await writeFile(join(dir,"lifecycle.json"),JSON.stringify({members:{}}));
+    globalThis.__piTeamLifecycles.set(RAW_NAME,fresh);
+    return {name,status:"parked",generation:99};
+  };
+  const response=await post({action:"reclaim"});
+  assert.equal(response.status,409);
+  const body=await response.json();assert.equal(body.code,"team_scope_changed");assert.equal(body.removed,false);
+  assert.equal(body.results[0].status,"uncertain");
+  assert.deepEqual(lifecycle.calls.map(x=>x.name),["impl"]);
+  assert.equal(globalThis.__piTeamLifecycles.get(RAW_NAME),fresh);assert.equal(disposed,false);
+  assert.deepEqual(JSON.parse(await readFile(join(dir,"config.json"),"utf8")),newConfig);
+  assert.equal((await readdir(dir)).includes("tickets"),false);
+});
+test("scoped reclaim requires current config identity and echoes exact approved scope",async t=>{
+ const {root,dir}=await setup(t,{instance:false});
+ const {createHash}=await import("node:crypto"), {readFile}=await import("node:fs/promises");
+ const config={name:RAW_NAME,createdAt:7,leadSessionId:"lead",members:[{agentId:"m",name:"qa",joinedAt:1}]};
+ await writeFile(join(dir,"config.json"),JSON.stringify(config));
+ const identity={incarnationId:createHash("sha256").update(JSON.stringify([RAW_NAME,"lead",7])).digest("hex"),leadSessionId:"lead"};
+ await writeFile(join(dir,"plan.json"),JSON.stringify({planId:"p",incarnationId:identity.incarnationId,sessionId:"lead",state:"running",createdAt:7,revision:1,members:[],tasks:[]}));
+ const before=await readFile(join(dir,"config.json"),"utf8");
+ const stale=await post({action:"reclaim",identity:{...identity,incarnationId:"stale"}});
+ assert.equal(stale.status,409);assert.equal((await stale.json()).code,"team_scope_changed");
+ assert.equal(await readFile(join(dir,"config.json"),"utf8"),before);
+ const good=await post({action:"reclaim",identity});
+ const body=await good.json();assert.equal(good.status,200,JSON.stringify(body));
+ assert.equal(body.removed,true);assert.deepEqual(body.identity,identity);assert.deepEqual(await readdir(root),[]);
+});
+
+test("scoped reclaim compares actual persisted post-release receipt before removing approved directory",async t=>{
+ const {root,dir,lifecycle}=await setup(t,{members:[{agentId:"m-qa",name:"qa",joinedAt:1}],lifecycleEntries:{qa:{name:"qa",status:"idle",generation:1}}});
+ const {createHash}=await import("node:crypto");
+ const config={name:RAW_NAME,createdAt:9,leadSessionId:"lead",members:[{agentId:"m-qa",name:"qa",joinedAt:1}]};
+ await writeFile(join(dir,"config.json"),JSON.stringify(config));
+ const identity={incarnationId:createHash("sha256").update(JSON.stringify([RAW_NAME,"lead",9])).digest("hex"),leadSessionId:"lead"};
+ await writeFile(join(dir,"plan.json"),JSON.stringify({planId:"p",incarnationId:identity.incarnationId,sessionId:"lead",state:"running",createdAt:9,revision:1,members:[],tasks:[]}));
+ const original=lifecycle.release.bind(lifecycle);
+ lifecycle.release=async(...args)=>{
+   const result=await original(...args);
+   await writeFile(join(dir,"lifecycle.json"),JSON.stringify({members:Object.fromEntries(lifecycle.entries)}));
+   return result;
+ };
+ const good=await post({action:"reclaim",identity});
+ const body=await good.json();assert.equal(good.status,200,JSON.stringify(body));
+ assert.equal(body.results[0].status,"stopped");assert.equal(body.removed,true);assert.deepEqual(await readdir(root),[]);
+});

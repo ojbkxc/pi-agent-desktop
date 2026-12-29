@@ -23,6 +23,7 @@ import {
   TEAM_LIMIT_PREFIX,
   getMaxGlobalWorkers,
   getMaxMembersPerTeam,
+  isLifecyclePersisted,
 } from "./constants";
 import {
   deleteTeamDir,
@@ -48,10 +49,12 @@ import {
   submitTeamPlan,
 } from "./teamPlanStore";
 import {
+  completionDigest,
   dropLifecycle,
   getLifecycle,
   peekLifecycle,
   type TeamLifecycle,
+  type MemberLifecycleEntry,
 } from "./teamLifecycle";
 import { dropBus, getBus, peekBus, type TeamBus } from "./teamBus";
 import * as tickets from "./teamTickets";
@@ -315,7 +318,7 @@ export function createTeamRuntime(
         if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");
         let adoptionError: string | undefined;
         try {
-          await env.lifecycle.adopt(agentName, { sessionId: handle.sessionId, sessionFile: handle.sessionFile });
+          await env.lifecycle.adopt(agentName, { sessionId: handle.sessionId, sessionFile: handle.sessionFile, executionId: handle.executionId });
         } catch (error) {
           adoptionError = errorMessage(error);
         }
@@ -324,6 +327,7 @@ export function createTeamRuntime(
         const receipt = pending.receipt;
         clear();
         if (receipt && !pending.ambiguous && receipt.sessionId === handle.sessionId &&
+            receipt.executionId === handle.executionId &&
             (receipt.sessionFile === undefined || handle.sessionFile === undefined || receipt.sessionFile === handle.sessionFile)) {
           // Adoption has committed the exact returned session. Only then
           // release the buffered, real host receipt; never infer one from get().
@@ -1007,10 +1011,54 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         const name = params.team_name || resolveTeamContext(runtime.teamName);
         if (!name) throw new Error("未指定团队名，且当前会话没有团队上下文。");
         const env = runtime.envFor(name);
-        const entry = await env.lifecycle.get(params.member);
-        const sessionId = entry?.sessionId ?? params.member;
+        // Resolve both documented member names and session IDs to a current
+        // team registration before looking at execution evidence.
+        let entry = await env.lifecycle.get(params.member);
+        if (!entry) {
+          const matches = (await env.lifecycle.list()).filter(member => member.sessionId === params.member);
+          if (matches.length > 1) return toolTextResult("成员会话归属不唯一，完成状态未知。");
+          entry = matches[0];
+        }
+        if (await env.lifecycle.hasReadFailure()) return toolTextResult("成员生命周期记录损坏或不可读，完成状态未知。");
+        if (!entry?.sessionId) return toolTextResult(`成员 ${params.member}：暂无运行记录（当前团队归属未确认，完成状态未知）。`);
+        const sessionId = entry.sessionId;
+        if (entry.executionId || entry.completionEvidenceInvalid) {
+          const expected = entry;
+          if (params.wait && !entry.completionEvidenceInvalid && !entry.completionReceipt) {
+            entry = await waitForRecordedCompletion(env, entry, params.timeout_ms ?? 300_000, signal);
+          }
+          if (!entry || entry.executionId !== expected.executionId || entry.sessionId !== sessionId ||
+              entry.completionEvidenceInvalid || !entry.completionReceipt) {
+            return toolTextResult(`成员会话 ${sessionId}：完成回执未确认（unknown）。不能据此判定已结束、失败或验收；未自动重派。`);
+          }
+          // Current host.get may project an orphan as aborted or return a
+          // different attempt's retained output. Only matching digest content
+          // may supplement the recorded historical receipt.
+          const receipt = entry.completionReceipt;
+          let output = "";
+          if (receipt.resultSha256 || receipt.errorSha256) {
+            try {
+              const handle = await host.get(sessionId, ctx as CompatToolContext);
+              if (handle?.sessionId === sessionId && (!entry.sessionFile || handle.sessionFile === entry.sessionFile)) {
+                if (handle.result !== undefined && receipt.resultSha256 === completionDigest(handle.result)) output += `\n产出（回执摘要匹配）：\n${handle.result}`;
+                if (handle.error !== undefined && receipt.errorSha256 === completionDigest(handle.error)) output += `\n错误（回执摘要匹配）：${handle.error}`;
+              }
+            } catch { /* Historical receipt remains valid without live result access. */ }
+          }
+          const current = await env.lifecycle.get(entry.name);
+          if (peekLifecycle(name) !== env.lifecycle || current?.executionId !== receipt.executionId ||
+              current.sessionId !== sessionId || current.completionReceipt?.generation !== receipt.generation || current.completionEvidenceInvalid) {
+            return toolTextResult(`成员会话 ${sessionId}：读取期间成员归属已变更，完成状态未知。`);
+          }
+          return toolTextResult(`成员会话 ${sessionId}：${isLifecyclePersisted() ? "已持久记录" : "进程内记录"}的历史完成回执 ${receipt.status}；不代表当前会话活动状态或独立验收。${output}`, {
+            evidence: "host-completion-receipt", executionId: receipt.executionId,
+            generation: receipt.generation, status: receipt.status, observedAt: receipt.observedAt,
+            acceptance: "unknown",
+          });
+        }
 
         const handle = await host.get(sessionId, ctx as CompatToolContext);
+        if (handle?.settlementUnconfirmed) return toolTextResult(`成员会话 ${sessionId}：宿主运行记录中断，完成状态未知（未确认终态）。`);
         if (!params.wait) {
           if (!handle) return toolTextResult(`成员 ${params.member}：暂无运行记录（会话 ${sessionId}）。`);
           return toolTextResult(renderHandle(handle));
@@ -1406,6 +1454,51 @@ function renderHandle(handle: MemberRunHandle): string {
   if (handle.result) parts.push(`产出：\n${handle.result}`);
   if (handle.error) parts.push(`错误：${handle.error}`);
   return parts.join("\n");
+}
+
+function waitForRecordedCompletion(
+  env: TeamEnv,
+  expected: MemberLifecycleEntry,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<MemberLifecycleEntry | undefined> {
+  return new Promise(resolve => {
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    let unsubscribe = () => {};
+    let offDispose = () => {};
+    const finish = (entry?: MemberLifecycleEntry) => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      offDispose();
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      resolve(entry);
+    };
+    const abort = () => finish();
+    const check = async () => {
+      try {
+        const current = await env.lifecycle.get(expected.name);
+        if (!current || current.sessionId !== expected.sessionId || current.executionId !== expected.executionId ||
+            current.completionEvidenceInvalid) finish();
+        else if (current.completionReceipt) finish(current);
+      } catch { finish(); }
+    };
+    unsubscribe = env.bus.onFinish(handle => {
+      if (handle.sessionId === expected.sessionId && handle.executionId === expected.executionId) void check();
+    });
+    offDispose = env.lifecycle.onDispose(() => finish());
+    if (settled) return;
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => finish(), timeoutMs);
+      timer.unref?.();
+    }
+    if (signal?.aborted) finish();
+    else signal?.addEventListener("abort", abort, { once: true });
+    // Close the race between the caller's first read and listener registration.
+    void check();
+  });
 }
 
 function waitForFinish(

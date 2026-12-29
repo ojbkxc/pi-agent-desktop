@@ -348,3 +348,8 @@ pub mod reader;
 
 /// Scoped bounded in-process query capability; no live IPC or writer.
 pub mod query;
+
+/// Read-only synthetic baseline assessment; never imports or executes.
+pub mod baseline_admission;
+/// Fixed synthetic native-query rehearsal; never accepts a store path.
+pub mod native_probe;

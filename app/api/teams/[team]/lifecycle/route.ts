@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat, realpath, mkdtemp, rm, rmdir } from "node:fs/promises";
+import { lstatSync, readFileSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import {
   dropBus,
@@ -7,14 +9,17 @@ import {
   hasLifecycle,
   markTicketListDeleted,
   peekLifecycle,
+  peekBus,
 } from "@/lib/team-engine";
-import { enqueueTeamMutation, teamDirFor, teamsRootDir } from "@/lib/agent-teams-swimlane-store";
-import { readPlanRosterMembers } from "@/lib/agent-teams-roster";
+import { enqueueTeamMutation, teamDirFor, teamsRootDir, sanitizeTeamName, readTeamConfigSnapshot,
+  verifyTeamMemberOperationScope, withTeamConfigLock, type TeamMemberModelIdentity } from "@/lib/agent-teams-swimlane-store";
+import { readPlanRosterMembers, mergeRosterMembers } from "@/lib/agent-teams-roster";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   readTeamConfig,
   readLifecycleSnapshot,
-  removeTeamDirectory,
+  TeamLifecycleScopeError,
+  type TeamLifecycleProof,
   runTeamLifecycleAction,
   type LifecycleSnapshotEntry,
   type TeamActionDeps,
@@ -92,35 +97,167 @@ async function validateTeamDirForRemoval(teamDirName: string): Promise<string | 
   return null;
 }
 
-const deps: TeamActionDeps = {
-  readTeamConfig: (teamDirName) => readTeamConfig(teamDirName, teamDirFor),
-  readPlanMembers: (teamDirName) => readPlanRosterMembers(teamDirFor(teamDirName)),
-  readLifecycle: (teamDirName) => readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
-  hasLifecycleInstance,
-  async release(rawTeamName, memberName): Promise<LifecycleSnapshotEntry> {
-    // 实例可能在初始探测后消失；绝不使用 get-or-create，只用零副作用的 peekLifecycle。
-    const lifecycle = peekLifecycle(rawTeamName);
-    if (!lifecycle?.release) throw new Error("团队生命周期实例已变化，无法确认停止");
-    return await lifecycle.release(memberName, { tombstone: false, strictStop: true });
-  },
-  async removeTeamDir(teamDirName) {
-    // 先写墓碑阻断并发工单延迟写入重建空目录（U4），再删除团队目录。
-    try {
-      await markTicketListDeleted(teamDirName);
-    } catch {
-      // tickets 目录可能尚不存在或已被删除，不阻断团队目录回收。
-    }
-    return await removeTeamDirectory(teamDirName, teamDirFor);
-  },
-  validateTeamDirForRemoval,
-  dropInstances: (rawTeamName) => Promise.resolve(dropTeamInstances(rawTeamName)),
-  async probeRunning(sessionId: string): Promise<boolean> {
-    // 惰性 import：lib/rpc-manager 会拖进 pi SDK，不能在纯模块里静态引入。
-    // 会话不存在 / 从未派发 → getRpcSession 返回 undefined → 视为已停（false）。
-    const { getRpcSession } = await import("@/lib/rpc-manager");
-    return getRpcSession(sessionId)?.isRunning() ?? false;
-  },
-};
+function directoryIdentity(path: string): string {
+  const info = lstatSync(path);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new TeamLifecycleScopeError();
+  return JSON.stringify([info.dev, info.ino, info.birthtimeMs]);
+}
+function fileDigest(dir: string, file: string): string | null {
+  const path = join(dir, file);
+  try {
+    const info = lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink()) throw new TeamLifecycleScopeError();
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+const rosterKey = (members: TeamLifecycleProof["roster"]) => JSON.stringify(members.map(m =>
+  [m.agentId, m.name, m.sessionId ?? ""]
+).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+const lifecycleKey = (members: TeamLifecycleProof["lifecycle"]) => JSON.stringify(Object.keys(members).sort().map(name => {
+  const m = members[name];
+  return [name, m.status, m.generation ?? null, m.sessionId ?? null, m.stopError ?? null];
+}));
+
+/** Bind one request to physical directory, config fingerprint, optional
+ * reviewed incarnation and live registry references. Never clean up a newly
+ * created registry entry merely because its display name happens to match. */
+async function runBoundLifecycle(teamDirName: string, action: TeamLifecycleAction, identity?: TeamMemberModelIdentity) {
+  const base = { team: teamDirName, action, removed: false, ok: false, results: [] };
+  const dir = teamDirFor(teamDirName);
+  if (!(await lstat(dir).catch(() => null))) return { ...base, error: "团队不存在" };
+  try {
+    const pathError = await validateTeamDirForRemoval(teamDirName);
+    if (pathError) throw new TeamLifecycleScopeError(pathError);
+    const pinnedDir = directoryIdentity(dir);
+    const pinnedConfig = fileDigest(dir, "config.json");
+    const config = await readTeamConfigSnapshot(teamDirName, true);
+    if (!config || !pinnedConfig || !config.rawName) throw new TeamLifecycleScopeError();
+    const rawName = config.rawName;
+    const boundLifecycle = peekLifecycle(rawName);
+    const boundBus = peekBus(rawName);
+    const planId = identity ? await verifyTeamMemberOperationScope(teamDirName, identity, undefined, undefined, undefined, rawName) : undefined;
+    const assertPhysical = () => {
+      if (directoryIdentity(dir) !== pinnedDir || fileDigest(dir, "config.json") !== pinnedConfig ||
+        peekLifecycle(rawName) !== boundLifecycle || peekBus(rawName) !== boundBus) throw new TeamLifecycleScopeError();
+    };
+    assertPhysical();
+    const assertScope = async (proof: TeamLifecycleProof, lockedConfig?: Record<string, unknown>) => {
+      try {
+        assertPhysical();
+        if (proof.rawName !== rawName) throw new TeamLifecycleScopeError();
+        if (identity) await verifyTeamMemberOperationScope(teamDirName, identity, planId, lockedConfig, undefined, rawName);
+        const [current, planned, live] = await Promise.all([
+          readTeamConfigSnapshot(teamDirName, true),
+          readPlanRosterMembers(dir, true),
+          readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
+        ]);
+        if (!current || current.rawName !== rawName) throw new TeamLifecycleScopeError();
+        for (const group of [current.members, planned]) {
+          if (new Set(group.map(m=>m.name)).size !== group.length ||
+            new Set(group.map(m=>m.agentId)).size !== group.length) throw new TeamLifecycleScopeError();
+        }
+        const roster = mergeRosterMembers(current.members, planned);
+        const names = new Set(roster.map(m => m.name));
+        for (const [name, item] of Object.entries(live)) if (!names.has(name) && name !== "team-lead") {
+          roster.push({agentId: `lifecycle:${name}`, name, sessionId: item.sessionId}); names.add(name);
+        }
+        if (rosterKey(roster) !== rosterKey(proof.roster)) throw new TeamLifecycleScopeError();
+        // New workbench callers carry reviewed identity; require exact durable
+        // post-release generation/state. Legacy callers retain their old
+        // receipt path but still get physical/roster/registry fences.
+        if (identity && lifecycleKey(live) !== lifecycleKey(proof.lifecycle)) throw new TeamLifecycleScopeError();
+        assertPhysical();
+      } catch (error) {
+        if (error instanceof TeamLifecycleScopeError) throw error;
+        throw new TeamLifecycleScopeError();
+      }
+    };
+    const deps: TeamActionDeps = {
+      readTeamConfig: async () => {
+        assertPhysical();
+        const current = await readTeamConfigSnapshot(teamDirName, true);
+        return current ? {rawName:current.rawName, members:current.members} : null;
+      },
+      readPlanMembers: () => readPlanRosterMembers(dir, true),
+      readLifecycle: () => readLifecycleSnapshot(teamDirName, teamDirFor, { strict: true }),
+      hasLifecycleInstance,
+      assertScope,
+      async release(name, memberName) {
+        assertPhysical();
+        if (name !== rawName || !boundLifecycle?.release) throw new TeamLifecycleScopeError();
+        return await boundLifecycle.release(memberName, { tombstone: false, strictStop: true });
+      },
+      async removeTeamDir(_, proof) {
+        if (!proof) throw new TeamLifecycleScopeError();
+        // Allocate an isolated sibling first; if permissions/cross-device
+        // rename fail, keep the original data. Never recursively rm the live
+        // directory path: a same-name replacement could have won the race.
+        const root = await realpath(teamsRootDir());
+        const quarantine = await mkdtemp(join(dirname(root), ".pi-team-reclaim-"));
+        const detached = join(quarantine, "team");
+        let moved = false;
+        let marked = false;
+        const evidence = (path: string) => JSON.stringify([directoryIdentity(path), ...["config.json","plan.json","lifecycle.json"].map(f=>fileDigest(path,f))]);
+        try {
+          const approved = await withTeamConfigLock(dir, async lockedConfig => {
+            await assertScope(proof, lockedConfig);
+            const reason = await validateTeamDirForRemoval(teamDirName);
+            if (reason) throw new TeamLifecycleScopeError(reason);
+            await markTicketListDeleted(teamDirName, () => assertScope(proof, lockedConfig));
+            marked = true;
+            await assertScope(proof, lockedConfig);
+            return { value: evidence(dir), next: null };
+          }, "团队配置不可读，未删除目录");
+          // No await between the final evidence check and rename. The
+          // config lock was released before relocation so its cleanup cannot
+          // remove a replacement's lock at the original pathname.
+          assertPhysical();
+          if (evidence(dir) !== approved) throw new TeamLifecycleScopeError();
+          renameSync(dir, detached);
+          moved = true;
+          if (evidence(detached) !== approved) {
+            // A non-cooperating external writer can replace the path between
+            // checks. Preserve what was actually moved, never delete it.
+            throw new TeamLifecycleScopeError(`目标身份变化；已隔离保留数据，未删除：${detached}`);
+          }
+          await rm(detached, { recursive: true, force: false });
+          moved = false;
+        } catch (error) {
+          if (moved && !(error instanceof TeamLifecycleScopeError)) throw new TeamLifecycleScopeError(`已隔离团队，删除结果待核对：${detached}`);
+          if (!moved && marked) throw new TeamLifecycleScopeError("已尝试关闭旧工单列表，但回收未确认；目录保留，请刷新核对。");
+          throw error;
+        } finally {
+          // A failed/mismatched detached directory must survive for recovery.
+          if (!moved) await rmdir(quarantine).catch(() => undefined);
+        }
+      },
+      validateTeamDirForRemoval,
+      async dropInstances(name) {
+        if (name !== rawName || peekLifecycle(name) !== boundLifecycle || peekBus(name) !== boundBus ||
+          await lstat(dir).catch(() => null)) {
+          return { lifecycle:false, bus:false, error:"团队已重新创建或 registry 已变化；未清理新实例" };
+        }
+        // Recheck after lstat await; do not drop replacement objects.
+        if (peekLifecycle(name) !== boundLifecycle || peekBus(name) !== boundBus) return { lifecycle:false,bus:false,error:"实例已变化" };
+        return dropTeamInstances(name);
+      },
+      async probeRunning(sessionId) {
+        assertPhysical();
+        const { getRpcSession } = await import("@/lib/rpc-manager");
+        assertPhysical();
+        return getRpcSession(sessionId)?.isRunning() ?? false;
+      },
+    };
+    const result = await runTeamLifecycleAction(deps, { teamDirName, action });
+    return { ...result, ...(identity ? { identity } : {}) };
+  } catch (error) {
+    return { ...base, ...(identity ? {identity} : {}), code: "team_scope_changed",
+      error: error instanceof TeamLifecycleScopeError ? error.message : "无法确认团队身份，未继续操作。" };
+  }
+}
 
 function parseAction(value: unknown): TeamLifecycleAction | null {
   return value === "stop" || value === "reclaim" ? value : null;
@@ -138,9 +275,9 @@ export async function POST(
   }
   const { team } = await params;
 
-  let body: { action?: unknown };
+  let body: { action?: unknown; identity?: unknown };
   try {
-    body = await req.json() as { action?: unknown };
+    body = await req.json() as { action?: unknown; identity?: unknown };
   } catch {
     return NextResponse.json({ error: "请求体不是合法 JSON" }, { status: 400 });
   }
@@ -151,11 +288,22 @@ export async function POST(
   }
 
   const teamDirName = decodeURIComponent(team);
-  // 共享 per-team mutation queue（v4 §5）：stop/reclaim 与 #54 的成员增删/改派
-  // 同 key 严格串行——reclaim 的 rm 目录不能与「加人写 config.json」竞态。
-  // 队列 key 用目录名；runTeamLifecycleAction 内部绝不再调同 key helper（防重入）。
+  if (!teamDirName || sanitizeTeamName(teamDirName) !== teamDirName) {
+    return NextResponse.json({ error: "团队目录名不合法" }, { status: 400 });
+  }
+  let identity: TeamMemberModelIdentity | undefined;
+  if (body.identity !== undefined) {
+    const raw = body.identity as Partial<TeamMemberModelIdentity> | null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)
+      || typeof raw.incarnationId !== "string" || !raw.incarnationId.trim()
+      || typeof raw.leadSessionId !== "string" || !raw.leadSessionId.trim()) {
+      return NextResponse.json({ error: "identity 必须包含 incarnationId 与 leadSessionId" }, { status: 400 });
+    }
+    identity = { incarnationId: raw.incarnationId, leadSessionId: raw.leadSessionId };
+  }
+  // Capture generation inside the queue, never before waiting.
   const result = await enqueueTeamMutation(`team:${teamDirFor(teamDirName)}`, () =>
-    runTeamLifecycleAction(deps, { teamDirName, action }),
+    runBoundLifecycle(teamDirName, action, identity),
   );
 
   // 团队不存在 → 404；其余失败（实例不在、成员停止失败）→ 409，逐条 results 如实带出。

@@ -27,12 +27,12 @@ const server = createServer((req,res) => {
   if (req.url !== "/") { res.statusCode = 404; return res.end(); }
   res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><div id="root"></div><script src="/bundle.js"></script>');
 });
-function snapshot(seq, teamName = "red", incarnationId = "first") {
+function snapshot(seq, teamName = "red", incarnationId = "first", recovered = false) {
   const when = 1720000000000 + seq * 1000;
   const projected = projectTeamWorkbench({ teamName, generatedAt:new Date(when).toISOString(), team: {
     name:teamName, description:"Deliver the fixture project with a verified result", createdAt:when - 60000, leadAgentId:"lead", leadSessionId:"lead-session", members:[
       {agentId:"lead",name:"Lead",cwd:"",joinedAt:when - 60000}, {agentId:"qa",name:"QA",cwd:"",joinedAt:when - 60000}
-    ] }, plan:{ incarnationId }, lifecycle:{ QA:{name:"QA",status:"aborted",lastError:"Fixture failure",circuitBroken:true,consecutiveFailures:3} }, runtimeTickets:[{ id:"task", subject:`Task frame ${seq}`, status:"open", createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[{id:"a-fixture",assignee:"QA",status:"pending",createdAt:when,updatedAt:when}] }] });
+    ] }, plan:{ incarnationId }, lifecycle:{ QA:recovered ? {name:"QA",status:"running",sessionId:"qa-recovered-session",circuitBroken:false} : {name:"QA",status:"aborted",lastError:"Fixture failure",circuitBroken:true,consecutiveFailures:3} }, runtimeTickets:[{ id:"task", subject:`Task frame ${seq}`, status:"open", createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[{id:"a-fixture",assignee:"QA",status:"pending",createdAt:when,updatedAt:when}] }] });
   // Frozen wire examples: matching task reference, contradictory payload and
   // foreign participant, and a non-task message. No real mailbox operations.
   return {...projected,messages:[
@@ -51,7 +51,7 @@ try {
     const page = await browser.newPage({ viewport:{width,height:800}, locale:"en-US", reducedMotion:"reduce" });
     await pinLocale(page, "en");
     const writes = [], errors = [];
-    let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, reviveReceipt = {}, incarnationId = "first";
+    let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, reviveReceipt = {}, incarnationId = "first", recovered = false;
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", async route => {
       const req = route.request(), url = new URL(req.url());
@@ -63,7 +63,7 @@ try {
         return route.abort();
       }
       if (url.pathname === "/api/teams") return route.fulfill({ json:{ teams:[{ name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2 }] } });
-      if (url.pathname.endsWith("/workbench")) return route.fulfill({ json: snapshot(++seq, wrongTeam ? "wrong-team" : "red", incarnationId) });
+      if (url.pathname.endsWith("/workbench")) return route.fulfill({ json: snapshot(++seq, wrongTeam ? "wrong-team" : "red", incarnationId, recovered) });
       if (url.pathname.endsWith("/execution")) return route.fulfill({json:{
         schemaVersion:1,teamId:"red",incarnationId,revision:null,workers:[{
           workerId:"qa",taskId:"task",assignmentId:"a-fixture",attemptId:null,
@@ -226,8 +226,37 @@ try {
       assert.ok(historyBeforeRevive >= 1);
       await page.getByRole("button", {name:"Back to live"}).click();
       await attention.getByRole("alert").waitFor();
-      // Success acknowledges the operation, not the worker’s recovery. Keep
-      // history/context after revalidation, block the same symptom’s repeat.
+      // The lost receipt locks both possible revive entry points, even after
+      // returning from replay or rechecking the same live symptom.
+      const blockedRevive = attention.getByRole("button",{name:"Reset & revive",exact:true});
+      assert.equal(await blockedRevive.getAttribute("aria-disabled"), "true");
+      await blockedRevive.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(writes.filter(w=>w==="POST /api/teams/red/members").length,1);
+      const attentionInspect = attention.getByRole("button",{name:"Inspect",exact:true});
+      await attentionInspect.focus();
+      await page.keyboard.press("Enter");
+      await inspector.waitFor();
+      const inspectorRevive=inspector.getByTestId("agent-teams-member-revive");
+      assert.equal(await inspectorRevive.getAttribute("aria-disabled"),"true");
+      await inspectorRevive.focus();
+      await page.keyboard.press("Enter");
+      assert.equal(writes.filter(w=>w==="POST /api/teams/red/members").length,1);
+      await page.keyboard.press("Escape");
+      await inspector.waitFor({state:"detached"});
+      await page.waitForFunction(()=>document.activeElement?.textContent==="Inspect");
+      assert.equal(await page.getByTestId("agent-teams-communication-pane").count(),0);
+      await attention.getByRole("button",{name:"Check status",exact:true}).click();
+      await attention.getByRole("alert").waitFor();
+      assert.equal(await blockedRevive.getAttribute("aria-disabled"),"true");
+      // Only an actual verified healthy live session clears the lock, not
+      // merely a polling timestamp or a changed error string.
+      recovered = true;
+      await attention.waitFor({state:"detached"});
+      recovered = false;
+      await blockedRevive.waitFor();
+      assert.notEqual(await blockedRevive.getAttribute("aria-disabled"), "true");
+      // A new failure after observed recovery may be acted on explicitly.
       reviveReceipt = {ok:true, team:"red", action:"revive", results:[{name:"QA",status:"revived"}]};
       const revive = attention.getByRole("button",{name:"Reset & revive",exact:true});
       await revive.focus();

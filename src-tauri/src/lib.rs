@@ -67,6 +67,98 @@ fn validate_independent_team_projection(
     native_team_projection::validate_serialized_projection(authorized, &serialized)
 }
 
+/// A real Rust query of a fresh, fixed synthetic store, only for the
+/// independent native smoke process. Not a general path or mutation IPC.
+#[tauri::command]
+async fn query_independent_team_probe(
+    webview: tauri::WebviewWindow,
+    serialized: String,
+) -> serde_json::Value {
+    #[cfg(feature = "independent-query-probe")]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        struct Permit;
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                IN_FLIGHT.store(false, Ordering::Release);
+            }
+        }
+        let authorized = INDEPENDENT_DEV
+            && !cfg!(feature = "custom-protocol")
+            && webview.app_handle().config().identifier == INDEPENDENT_DEV_IDENTIFIER
+            && webview.label() == WINDOW_LABEL
+            && webview.url().is_ok_and(|url| {
+                url.scheme() == "http"
+                    && url.host_str() == Some("127.0.0.1")
+                    && url.port() == Some(30142)
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+            && independent_runtime_configured()
+            && env::var("PI_INDEPENDENT_QUERY_PROBE").as_deref() == Ok("1")
+            && independent_probe_temp_root();
+        if !authorized {
+            return serde_json::json!({"status":"unsupported"});
+        }
+        if serialized.len() > team_store::query::MAX_QUERY_BYTES {
+            return serde_json::json!({"status":"rejected","code":"frame_too_large"});
+        }
+        // At most one native smoke query in service. Tauri's blocking executor
+        // never accumulates an unbounded queue of fixture creations.
+        if IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return serde_json::json!({"status":"rejected","code":"full"});
+        }
+        let permit = Permit;
+        return match tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            team_store::native_probe::run_query_probe(serialized.as_bytes())
+        })
+        .await
+        {
+            Ok(value) => serde_json::to_value(value)
+                .unwrap_or_else(|_| serde_json::json!({"status":"rejected","code":"reply_lost"})),
+            Err(_) => serde_json::json!({"status":"rejected","code":"reply_lost"}),
+        };
+    }
+    #[cfg(not(feature = "independent-query-probe"))]
+    {
+        let _ = (webview, serialized);
+        serde_json::json!({"status":"unsupported"})
+    }
+}
+
+#[cfg(feature = "independent-query-probe")]
+fn independent_probe_temp_root() -> bool {
+    let Some(root) = env::var_os("PI_INDEPENDENT_DATA_ROOT").map(PathBuf::from) else {
+        return false;
+    };
+    // The executable's smoke launcher creates its own temporary tree; a
+    // normal independent development root cannot activate this fixture.
+    let Some(parent) = root.parent() else {
+        return false;
+    };
+    parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("pi-independent-native-smoke-"))
+        && env::temp_dir() == root.join("home").join("tmp")
+        && [
+            parent.to_path_buf(),
+            root.clone(),
+            root.join("home"),
+            env::temp_dir(),
+        ]
+        .iter()
+        .all(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir()))
+}
+
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
 const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
@@ -1867,7 +1959,8 @@ pub fn run() {
             window_painted,
             set_ui_theme,
             clear_app_cache,
-            validate_independent_team_projection
+            validate_independent_team_projection,
+            query_independent_team_probe
         ])
         .setup(move |app| {
             desktop_log(

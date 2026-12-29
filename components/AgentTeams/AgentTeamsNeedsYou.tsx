@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
+import type { TeamReviveActions } from "@/hooks/useTeamReviveActions";
 import { useI18n } from "@/hooks/useI18n";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 import { deriveTeamAttentionItems, type TeamAttentionItem } from "@/lib/agent-teams-attention";
@@ -9,18 +10,11 @@ export interface AgentTeamsNeedsYouProps {
   snapshot: TeamWorkbenchSnapshot;
   teamName: string | null;
   isLive: boolean;
-  onSelectMember: (memberId: string) => void;
-  onSelectTicket: (ticketId: string) => void;
+  onSelectMember: (memberId: string, opener: HTMLButtonElement) => void;
+  onSelectTicket: (ticketId: string, opener: HTMLButtonElement) => void;
   onActionDone?: () => void;
+  reviveActions: TeamReviveActions;
 }
-
-// An attention item describes a symptom, not a successful recovery. A
-// receipt belongs to that exact observed symptom until the live view changes.
-function symptomKey(item: TeamAttentionItem): string {
-  return JSON.stringify([item.id, item.memberId, item.memberName, item.kind, item.failures, item.detail]);
-}
-
-type ReviveReceipt = { key: string; confirmed: boolean; message: string };
 
 /**
  * 「需要你处理」注意力队列（Orca / Attention-First 风格）。
@@ -33,21 +27,10 @@ export function AgentTeamsNeedsYou({
   onSelectMember,
   onSelectTicket,
   onActionDone,
+  reviveActions,
 }: AgentTeamsNeedsYouProps) {
   const { t } = useI18n();
-  const mutationPending = useRef(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [receipts, setReceipts] = useState<ReviveReceipt[]>([]);
-
   const items = useMemo(() => deriveTeamAttentionItems(snapshot), [snapshot]);
-  // Do not let a historical frame clear or display a live action receipt.
-  // Polls of the same symptom retain the confirmation, even if generatedAt changes.
-  useEffect(() => {
-    if (!isLive) return;
-    const keys = new Set(items.map(symptomKey));
-    setReceipts(previous => previous.every(item => keys.has(item.key)) ? previous : previous.filter(item => keys.has(item.key)));
-  }, [isLive, items, receipts]);
-  const updateReceipt = (next: ReviveReceipt) => setReceipts(previous => [...previous.filter(item => item.key !== next.key), next]);
 
   const canRevive = (item: TeamAttentionItem): boolean => {
     if (!isLive || !teamName || teamName !== snapshot.team.id || !item.memberId || !item.memberName
@@ -56,48 +39,22 @@ export function AgentTeamsNeedsYou({
     return matches.length === 1 && matches[0].name === item.memberName
       && snapshot.members.filter(member => member.name === item.memberName).length === 1
       && snapshot.members[0]?.id !== item.memberId
+      && !matches[0].isLead
       && item.memberName !== "*" && item.memberName !== "@idle";
   };
   if (items.length === 0) return null;
 
-  const reviveMember = async (item: TeamAttentionItem, resetCircuit: boolean, opener: HTMLButtonElement) => {
-    const key = symptomKey(item);
-    if (!canRevive(item) || !teamName || mutationPending.current
-      || receipts.some(receipt => receipt.confirmed && receipt.key === key)) return;
-    mutationPending.current = true;
-    setBusyId(item.id);
-    setReceipts(previous => previous.filter(receipt => receipt.key !== key));
-    try {
-      const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/members`, {
-        method: "POST",
-        signal: AbortSignal.timeout(20_000),
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action: "revive",
-          names: [item.memberName],
-          resetCircuit,
-        }),
-      });
-      const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; team?: string; action?: string; error?: string; results?: Array<{ name?: string; status?: string; reason?: string }> }
-        | null;
-      if (!response.ok || payload?.ok !== true || payload.team !== teamName || payload.action !== "revive"
-        || payload.results?.length !== 1 || payload.results[0]?.name !== item.memberName || payload.results[0]?.status !== "revived") {
-        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? t("teams.inspector.receiptUnconfirmed");
-        throw new Error(reason);
-      }
-      updateReceipt({ key, confirmed: true, message: t("teams.needsYou.reviveAcknowledged") });
-      // A same-team revalidation temporarily hides the write button. If it
-      // still owns focus, return to its sibling read-only inspection action.
-      if (document.activeElement === opener) opener.parentElement?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
-      onActionDone?.();
-    } catch (error) {
-      updateReceipt({ key, confirmed: false, message: error instanceof Error && (error.name === "TimeoutError" || error.name === "TypeError")
-        ? t("teams.inspector.receiptUnconfirmed") : error instanceof Error ? error.message : String(error) });
-    } finally {
-      mutationPending.current = false;
-      setBusyId(null);
-    }
+  const returnToInspect = (opener: HTMLButtonElement) => {
+    if (document.activeElement === opener) opener.parentElement?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+  };
+  const reviveMember = async (item: TeamAttentionItem, opener: HTMLButtonElement) => {
+    if (!canRevive(item) || !item.memberId || reviveActions.receiptFor(item.memberId) || reviveActions.busy) return;
+    const expected = snapshot.members.find(member => member.id === item.memberId);
+    if (!expected) return;
+    const receipt = await reviveActions.revive(expected);
+    if (!receipt) return;
+    returnToInspect(opener);
+    onActionDone?.();
   };
 
   const describe = (item: TeamAttentionItem): string => {
@@ -137,7 +94,10 @@ export function AgentTeamsNeedsYou({
       </div>
       <ul className="agent-teams-needs-you-list">
         {items.map((item) => {
-          const receipt = receipts.find(entry => entry.key === symptomKey(item));
+          const receipt = item.memberId ? reviveActions.receiptFor(item.memberId) : undefined;
+          const receiptMessage = receipt === "pending" ? t("teams.needsYou.revivePending")
+            : receipt === "acknowledged" ? t("teams.needsYou.reviveAcknowledged")
+            : receipt === "uncertain" ? t("teams.needsYou.reviveUnconfirmed") : null;
           return (
             <li
               key={item.id}
@@ -152,7 +112,7 @@ export function AgentTeamsNeedsYou({
                   <button
                     type="button"
                     className="agent-teams-timeline-button"
-                    onClick={() => onSelectMember(item.memberId!)}
+                    onClick={event => onSelectMember(item.memberId!, event.currentTarget)}
                   >
                     {t("teams.needsYou.inspectMember")}
                   </button>
@@ -161,7 +121,7 @@ export function AgentTeamsNeedsYou({
                   <button
                     type="button"
                     className="agent-teams-timeline-button"
-                    onClick={() => onSelectTicket(item.ticketId!)}
+                    onClick={event => onSelectTicket(item.ticketId!, event.currentTarget)}
                   >
                     {t("teams.needsYou.inspectTicket")}
                   </button>
@@ -170,18 +130,24 @@ export function AgentTeamsNeedsYou({
                   <button
                     type="button"
                     className="agent-teams-timeline-button agent-teams-timeline-button--primary"
-                    aria-disabled={busyId !== null || (receipt?.confirmed === true && receipt.key === symptomKey(item))}
-                    onClick={event => void reviveMember(item, item.kind === "circuit_broken", event.currentTarget)}
+                    aria-disabled={reviveActions.busy || Boolean(receipt)}
+                    onClick={event => void reviveMember(item, event.currentTarget)}
                   >
                     {item.kind === "circuit_broken"
                       ? t("teams.needsYou.resetCircuit")
                       : t("teams.needsYou.revive")}
                   </button>
                 )}
+                {isLive && receipt && receipt !== "pending" && onActionDone && (
+                  <button type="button" className="agent-teams-timeline-button" onClick={event => {
+                    returnToInspect(event.currentTarget);
+                    onActionDone();
+                  }}>{t("teams.needsYou.checkStatus")}</button>
+                )}
               </div>
-              {isLive && receipt?.key === symptomKey(item) && (
-                <span className="agent-teams-needs-you-receipt" role={receipt.confirmed ? "status" : "alert"}>
-                  {receipt.message}
+              {isLive && receiptMessage && (
+                <span className="agent-teams-needs-you-receipt" role={receipt === "uncertain" ? "alert" : "status"}>
+                  {receiptMessage}
                 </span>
               )}
             </li>

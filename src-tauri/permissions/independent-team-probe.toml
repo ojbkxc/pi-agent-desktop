@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-query-independent-team-probe"
+description = "Read a fixed synthetic SQLite projection only in the explicit independent native smoke mode; never select a path or mutate user data."
+commands.allow = ["query_independent_team_probe"]
