@@ -284,3 +284,24 @@ fn enum_and_static_payload_validation_is_not_acceptance_authority() {
     gap.remove(2);
     assert_eq!(replay(gap), Err(Error::ReplayConflict));
 }
+
+#[test]
+fn shared_raw_cases_match_typescript_static_validity() {
+    let cases: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/team-event-wire-cases-v1.json"
+    )))
+    .unwrap();
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 72);
+    for row in cases {
+        let raw = row["json"].as_str().unwrap();
+        let expected = row["valid"].as_bool().unwrap();
+        let actual = match row["kind"].as_str().unwrap() {
+            "event" => decode_event_json(raw).is_ok(),
+            "envelope" => decode_envelope_json(raw).is_ok(),
+            _ => panic!("unrecognized fixture kind"),
+        };
+        assert_eq!(actual, expected, "{}", row["name"]);
+    }
+}

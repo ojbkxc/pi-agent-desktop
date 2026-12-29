@@ -17,6 +17,7 @@ const jiti = createJiti(import.meta.url, {
 const {
   identityAliases,
   resolveMember,
+  resolveMessageTask,
   isLeadIdentity,
   parseMessageBody,
   classifyMessage,
@@ -32,7 +33,7 @@ function member(id, overrides = {}) {
 
 /** 模型只读 members（id/name/isLead），给最小合法成员数组即可。 */
 function snapshot(members) {
-  return { members };
+  return { team: { id: "demo", name: "demo" }, members };
 }
 
 const LEAD = member("lead-1", { name: "team-lead", isLead: true });
@@ -169,4 +170,24 @@ test("协议/系统消息恒为 system；direct 但无可解析路由时回退 s
   // targetsLead 假 → 不满足 report；kind direct → peer。
   const unknown = msg({ from: "ghost-sender", to: "ghost-target", recipients: ["ghost-target"], kind: "direct" });
   assert.equal(classifyMessage(unknown, parseMessageBody(unknown), SNAP), "peer");
+});
+
+
+test("navigation never resolves foreign qualified participants or ambiguous current aliases", () => {
+  assert.equal(resolveMember(SNAP, "worker@foreign").member, null);
+  assert.equal(isLeadIdentity("team-lead@foreign", SNAP), false);
+  const ambiguous = snapshot([W1, { ...W1, id: "duplicate" }]);
+  assert.equal(resolveMember(ambiguous, "worker").member, null);
+  const cross = msg({ from:"worker@demo", recipients:["worker@foreign"], protocolType:"task_assignment" });
+  assert.equal(parseMessageBody(cross).selfClaim, false);
+});
+
+test("communication task reference requires one matching current ticket and consistent envelope/body", () => {
+  const snap = { ...SNAP, tickets: [{id:"T1"}] };
+  const envelope = msg({taskId:"T1", text:JSON.stringify({type:"task_assignment",taskId:"T1"})});
+  assert.deepEqual(resolveMessageTask(envelope, parseMessageBody(envelope), snap), {kind:"linked",id:"T1"});
+  const contradictory = {...envelope,taskId:"T2"};
+  assert.deepEqual(resolveMessageTask(contradictory,parseMessageBody(contradictory),snap),{kind:"conflict",id:null});
+  assert.deepEqual(resolveMessageTask(envelope,parseMessageBody(envelope),{...snap,tickets:[]}),{kind:"missing",id:"T1"});
+  assert.deepEqual(resolveMessageTask(envelope,parseMessageBody(envelope),{...snap,tickets:[{id:"T1"},{id:"T1"}]}),{kind:"missing",id:"T1"});
 });

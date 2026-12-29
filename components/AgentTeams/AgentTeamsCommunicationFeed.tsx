@@ -1,7 +1,8 @@
 "use client";
 
-import { memo, useMemo, useState, type CSSProperties, type FocusEvent } from "react";
+import { memo, useEffect, useMemo, useState, type CSSProperties, type FocusEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { AppSelect } from "@/components/AppSelect";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
 import { useTranscriptFind } from "@/hooks/useTranscriptFind";
@@ -14,6 +15,7 @@ import {
   memberOpenHandler,
   parseMessageBody,
   resolveMember,
+  resolveMessageTask,
   rowDisplayText,
   type FeedCategory,
   type MessageBody,
@@ -210,6 +212,8 @@ interface Props {
   fill?: boolean;
   /** 悬停某行时点亮画布上对应任务（复用其 focus 通道）。 */
   onFocusTask?: (taskId: string | null) => void;
+  /** Open only a verified current task in the existing detail drawer. */
+  onOpenTask?: (taskId: string) => void;
   /**
    * 点击参与者名字打开其成员面板（仅在解析到 roster 成员且有 sessionId 时生效）。
    * 可选：不传时参与者名字保持纯文本，行为与原实现一致。
@@ -236,9 +240,10 @@ interface Props {
  * - 悬停行 → `onFocusTask(taskId)` 通知父级高亮画布对应任务（离开 → null）；
  * - 空态文案。
  */
-export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTask, onOpenMember, activeMessageId = null, focusedTicketId = null }: Props) {
+export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTask, onOpenTask, onOpenMember, activeMessageId = null, focusedTicketId = null }: Props) {
   const { t, locale } = useI18n();
   const [filter, setFilter] = useState<FeedFilter>("all");
+  const [taskFilter, setTaskFilter] = useState("");
 
   const rows = useMemo(
     () => snapshot.messages
@@ -249,16 +254,39 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
       .reverse(),
     [snapshot],
   );
-  const categoryCounts = useMemo(() => rows.reduce<Record<FeedCategory, number>>(
+  const taskReferences = useMemo(() => {
+    const ids = new Set<string>();
+    for (const row of rows) {
+      const ref = resolveMessageTask(row.message, row.body, snapshot);
+      if (ref.kind === "linked") ids.add(ref.id);
+    }
+    return snapshot.tickets.filter(ticket => ids.has(ticket.id));
+  }, [rows, snapshot]);
+  const taskFilterValid = !taskFilter || taskReferences.some(ticket => ticket.id === taskFilter);
+  const effectiveTaskFilter = taskFilterValid ? taskFilter : "";
+  useEffect(() => {
+    if (!taskFilterValid) {
+      setTaskFilter("");
+      onFocusTask?.(null);
+    }
+  }, [taskFilterValid, onFocusTask]);
+  const taskRows = useMemo(
+    () => !effectiveTaskFilter ? rows : rows.filter(row => {
+      const ref = resolveMessageTask(row.message, row.body, snapshot);
+      return ref.kind === "linked" && ref.id === effectiveTaskFilter;
+    }),
+    [rows, effectiveTaskFilter, snapshot],
+  );
+  const categoryCounts = useMemo(() => taskRows.reduce<Record<FeedCategory, number>>(
     (counts, row) => {
       counts[row.category] += 1;
       return counts;
     },
     { assignment: 0, peer: 0, report: 0, system: 0 },
-  ), [rows]);
+  ), [taskRows]);
 
   const filters: Array<{ key: FeedFilter; label: string; count: number }> = [
-    { key: "all", label: t("teams.communication.all"), count: rows.length },
+    { key: "all", label: t("teams.communication.all"), count: taskRows.length },
     { key: "assignment", label: categoryLabel("assignment", t), count: categoryCounts.assignment },
     { key: "peer", label: categoryLabel("peer", t), count: categoryCounts.peer },
     { key: "report", label: categoryLabel("report", t), count: categoryCounts.report },
@@ -266,8 +294,8 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
   ];
 
   const filteredRows = useMemo(
-    () => (filter === "all" ? rows : rows.filter(({ category }) => category === filter)),
-    [filter, rows],
+    () => (filter === "all" ? taskRows : taskRows.filter(({ category }) => category === filter)),
+    [filter, taskRows],
   );
 
   // 等待工作的成员每几秒就重复同一条空闲提示：保留最新一条，把相邻重复折叠成它的重复计数。
@@ -280,7 +308,12 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
         && previous.body.kind === "lifecycle"
         && row.body.kind === "lifecycle"
         && previous.body.type === row.body.type
+        && previous.body.detail === row.body.detail
         && previous.message.from === row.message.from
+        && previous.message.to === row.message.to
+        && previous.message.kind === row.message.kind
+        && previous.message.taskId === row.message.taskId
+        && JSON.stringify(previous.message.recipients) === JSON.stringify(row.message.recipients)
       ) {
         previous.repeats += 1;
         continue;
@@ -290,7 +323,15 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
     return collapsed;
   }, [filteredRows]);
 
-  const reveal = useProgressiveReveal(visibleRows.length, filter);
+  const reveal = useProgressiveReveal(visibleRows.length, JSON.stringify([filter, effectiveTaskFilter]));
+  // A filter or a replaced snapshot may remove a previously focused row
+  // without dispatching blur. Never leave an unrelated task highlighted.
+  useEffect(() => {
+    if (focusedTicketId && !visibleRows.some(row => {
+      const ref = resolveMessageTask(row.message, row.body, snapshot);
+      return ref.kind === "linked" && ref.id === focusedTicketId;
+    })) onFocusTask?.(null);
+  }, [focusedTicketId, visibleRows, snapshot, onFocusTask]);
   const mountedRows = visibleRows.slice(0, reveal.limit);
   useTranscriptFind({
     rows: visibleRows,
@@ -321,6 +362,18 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
           </span>
         </div>
 
+        {taskReferences.length > 0 && (
+          <div className="mt-2 min-w-0">
+            <AppSelect
+              aria-label={t("teams.communication.taskFilter")}
+              className="w-full"
+              value={effectiveTaskFilter}
+              onValueChange={value => { setTaskFilter(value); onFocusTask?.(null); }}
+              options={[{ value: "", label: t("teams.communication.allTasks") },
+                ...taskReferences.map(ticket => ({ value: ticket.id, label: `${ticket.subject} · #${ticket.id}` }))]}
+            />
+          </div>
+        )}
         <div
           role="group"
           aria-label={t("teams.communication.title")}
@@ -335,7 +388,7 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
                 data-testid={`agent-teams-filter-${option.key}`}
                 data-count={option.count}
                 aria-pressed={selected}
-                onClick={() => setFilter(option.key)}
+                onClick={() => { setFilter(option.key); onFocusTask?.(null); }}
                 className={[
                   "inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors outline-none",
                   selected
@@ -365,7 +418,7 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
             data-testid="agent-teams-empty"
             className="flex min-h-28 items-center justify-center px-6 text-center text-[11px] leading-5 text-[var(--text-dim)]"
           >
-            {t("teams.communication.empty")}
+            {t(filter !== "all" || effectiveTaskFilter ? "teams.communication.noMatches" : "teams.communication.empty")}
           </div>
         ) : (
           <div data-find-transcript="" className="divide-y divide-[var(--separator)]">
@@ -381,6 +434,7 @@ export function AgentTeamsCommunicationFeed({ snapshot, fill = false, onFocusTas
                 focusedTicketId={focusedTicketId}
                 snapshot={snapshot}
                 onFocusTask={onFocusTask}
+                onOpenTask={onOpenTask}
                 onOpenMember={onOpenMember}
                 t={t}
                 locale={locale}
@@ -422,6 +476,7 @@ const FeedRow = memo(function FeedRow({
   focusedTicketId,
   snapshot,
   onFocusTask,
+  onOpenTask,
   onOpenMember,
   t,
   locale,
@@ -438,13 +493,28 @@ const FeedRow = memo(function FeedRow({
   focusedTicketId: string | null;
   snapshot: TeamWorkbenchSnapshot;
   onFocusTask?: (taskId: string | null) => void;
+  onOpenTask?: (taskId: string) => void;
   onOpenMember?: (member: WorkbenchMember) => void;
   t: TranslationFn;
   /** 应用语言（不是 OS locale）：时间戳按它格式化（A-9）。 */
   locale: Locale;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const focusedTaskId = (body.kind === "assignment" ? body.taskId : undefined) ?? message.taskId;
+  const taskReference = resolveMessageTask(message, body, snapshot);
+  const focusedTaskId = taskReference.kind === "linked" ? taskReference.id : null;
+  const taskControl = taskReference.kind === "none" ? null : focusedTaskId && onOpenTask ? (
+    <button type="button" className="agent-teams-timeline-button min-w-0 truncate"
+      aria-label={t("teams.communication.inspectTask", { id: focusedTaskId })}
+      title={`#${focusedTaskId}`}
+      onClick={() => onOpenTask(focusedTaskId)}>#{focusedTaskId}</button>
+  ) : (
+    <span className="min-w-0 truncate text-[11px] text-[var(--text-dim)]"
+      title={taskReference.id ? `#${taskReference.id}` : undefined}>
+      {taskReference.kind === "conflict" ? t("teams.communication.conflictingTask")
+        : taskReference.kind === "missing" ? t("teams.communication.unknownTask", { id: taskReference.id })
+          : `#${taskReference.id}`}
+    </span>
+  );
   const time = formatMessageTime(message.timestamp, locale);
   const text = rowDisplayText(message, body, category, t);
   const compact = isCompactRow(body, category);
@@ -492,11 +562,7 @@ const FeedRow = memo(function FeedRow({
           >
             {text}
           </p>
-          {message.taskId ? (
-            <span className="shrink-0 rounded-full bg-[var(--tool-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-dim)]">
-              #{message.taskId}
-            </span>
-          ) : null}
+          {taskControl}
           {repeats > 1 ? (
             <span
               data-testid={`agent-teams-message-${message.id}-repeats`}
@@ -536,11 +602,7 @@ const FeedRow = memo(function FeedRow({
           {transportIcon(message.kind)}
           {categoryLabel(category, t)}
         </span>
-        {message.taskId ? (
-          <span className="shrink-0 rounded-full bg-[var(--tool-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-dim)]">
-            #{message.taskId}
-          </span>
-        ) : null}
+        {taskControl}
         <time
           dateTime={message.timestamp}
           className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-dim)]"

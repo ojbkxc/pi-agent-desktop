@@ -97,3 +97,41 @@ version, key or feed is selected by this example. Cross-platform install,
 packaged runtime, update/rollback and explicit authorization gates above remain
 required. CI also tests the independent store crate (using the locked graph and
 temporary database fixtures) on MSRV/stable Rust after fetching dependencies.
+
+## Linux native development smoke
+
+The branch CI also schedules a **real development-shell launch**, separate
+from compile-only `native-dev`. On the GitHub Linux runner its
+`native-smoke` job installs GTK/WebKitGTK and Xvfb/D-Bus dependencies, fetches
+the exact locked Cargo graph, and compiles the actual independent overlay
+without `custom-protocol`. The harness uses a private temporary home, Cargo
+cache/target, native state and runtime paths; it does not load an arbitrary
+existing binary or any user's configuration.
+
+The resulting Tauri binary connects to a faux local HTTP runtime on the
+independent port. The server intentionally answers with two mismatched
+instance responses before the valid one. The test fails if the WebView
+navigates before successful identity verification. The actual WebView then
+invokes the native token and independent read-only projection validator,
+valid and invalid, checks that autostart IPC is denied, acknowledges UI
+readiness, and uses the authorized quit command. A matching ephemeral token,
+exact IPC results, successful native exit and removal of the independent
+Linux instance lock are all required; HTTP connectivity or page load alone
+is not a pass. Runtime fixture content has no external URLs or real model
+operations.
+
+To rerun on a Linux machine with the required system dependencies and a
+configured Rust toolchain:
+
+```sh
+xvfb-run --auto-servernum --server-args="-screen 0 1600x1000x24" dbus-run-session -- node scripts/independent-native-smoke.mjs
+```
+
+This command builds from the current checkout (dependency fetch is the
+only expected network access, then build is offline), creates and cleans
+its own temporary directories, and fails if the port cannot be exclusively
+bound. It never calls Tauri packaging, signing or release tools. The fixture
+unit tests are not native-launch evidence: only a successful `native-smoke`
+job establishes the Linux development-shell result. It does not establish
+Windows/macOS behavior, full application/Next lifecycle, packaging, update
+or stable/independent installed coexistence. Those gates remain blocked.

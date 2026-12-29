@@ -93,6 +93,9 @@ try {
       await page.waitForFunction(()=>document.querySelector(".chat-input-textarea")?.value==="draft stays in the conversation");
       if(width===390)await page.getByRole("button",{name:"Toggle fixture sidebar"}).click();
       await page.evaluate(()=>window.dropChatRoot());
+      // The fixture invokes a React state update outside a DOM interaction.
+      // Wait for the actual disabled DOM property, not an arbitrary delay.
+      await page.waitForFunction(()=>document.querySelector("button.sidebar-start-chat")?.disabled===true);
       assert.ok(await chat.isDisabled());
       assert.ok(await project.isEnabled());
       assert.deepEqual(await page.evaluate(()=>window.__starts),[

@@ -17666,3 +17666,75 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 @media (max-width:640px) {
   .agent-teams-view .agent-teams-evidence-row dl { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+/* Conversation composer: keep image previews and remove actions distinct; touch
+   users need room to remove an attachment without opening its preview instead. */
+.composer-image-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  max-height: 146px;
+  overflow-y: auto;
+  padding: 3px;
+}
+.composer-image-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  flex: 0 0 auto;
+  padding: 3px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+.composer-image-chip .composer-image-remove {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.composer-image-remove:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.composer-image-chip button:focus-visible,
+.composer-file-chip button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.composer-file-chip .composer-file-chip-remove {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+}
+.composer-file-chip .composer-file-action {
+  min-height: 26px;
+}
+.composer-file-chips {
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 3px;
+}
+.composer-image-notice > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .composer-image-chip .composer-image-remove,
+  .composer-file-chip .composer-file-chip-remove,
+  .composer-image-notice .composer-file-action {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 auto;
+  }
+  .composer-file-chip .composer-file-action {
+    min-height: 44px;
+  }
+}

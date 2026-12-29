@@ -230,3 +230,14 @@ test("memberOpenHandler：无回调、无成员、成员无 sessionId 时返回 
   assert.equal(memberOpenHandler({ ...W1, sessionId: null }, () => {}), undefined, "无 sessionId → undefined");
 });
 
+
+
+test("similar lifecycle rows with distinct recipients or reasons are not collapsed", () => {
+  const base = {from:"w1",to:"team-lead",recipients:["team-lead"],kind:"system",protocolType:"idle_notification",text:JSON.stringify({type:"idle_notification",reason:"first"})};
+  const html = render(snapshot([
+    {...base,id:"life-1",timestamp:"2026-11-05T01:00:00.000Z"},
+    {...base,id:"life-2",timestamp:"2026-11-05T02:00:00.000Z",text:JSON.stringify({type:"idle_notification",reason:"second"})},
+    {...base,id:"life-3",timestamp:"2026-11-05T03:00:00.000Z",to:"w2",recipients:["w2"],text:JSON.stringify({type:"idle_notification",reason:"second"})},
+  ],[LEAD,W1,W2]));
+  for (const id of ["life-1","life-2","life-3"]) assert.match(html,new RegExp(`data-testid="agent-teams-message-${id}"`));
+});

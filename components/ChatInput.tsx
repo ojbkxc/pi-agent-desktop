@@ -1091,6 +1091,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     draftKey ? getDraft(draftKey)?.files ?? [] : []
   ));
   const [pasteNotice, setPasteNotice] = useState<{ draftKey: string | undefined; message: string } | null>(null);
+  const [imageAttachmentNotice, setImageAttachmentNotice] = useState<{ draftKey: string | undefined; message: string } | null>(null);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const attachedFilesRef = useRef(attachedFiles);
   attachedFilesRef.current = attachedFiles;
@@ -1485,13 +1486,28 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       0,
       MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
     );
-    const imageFiles = files
-      .filter((f) => f.type.startsWith("image/") && f.size <= MAX_ATTACHED_IMAGE_BYTES)
-      .slice(0, remaining);
-    if (!imageFiles.length) return;
+    const eligible = files.filter((f) => f.type.startsWith("image/") && f.size > 0 && f.size <= MAX_ATTACHED_IMAGE_BYTES);
+    const imageFiles = eligible.slice(0, remaining);
+    const skipped = files.length - imageFiles.length;
     // 与 addTextFiles 同规（d5-11）：图片属于它们被粘贴时的那个会话。
     const startedIn: string | null = draftKeyRef.current ?? null;
     const clearVersion = attachmentClearVersionRef.current;
+    const reportSkipped = (count: number) => {
+      if (composerDisposedRef.current || clearVersion !== attachmentClearVersionRef.current
+        || startedIn !== (draftKeyRef.current ?? null)) return;
+      setImageAttachmentNotice(count > 0 ? {
+        draftKey: draftKeyRef.current,
+        message: t("chat.imageAttachSkipped", {
+          count,
+          maxImages: MAX_ATTACHED_IMAGES,
+          maxSize: formatAttachmentSize(MAX_ATTACHED_IMAGE_BYTES),
+        }),
+      } : null);
+    };
+    if (!imageFiles.length) {
+      reportSkipped(skipped);
+      return;
+    }
     pendingImageCountRef.current += imageFiles.length;
     try {
       // Read/compress files independently: one broken image must not lose the
@@ -1508,6 +1524,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           }
         })
       )).filter((image): image is AttachedImage => image !== null);
+      reportSkipped(skipped + imageFiles.length - newImages.length);
       if (!newImages.length) return;
       const landing = resolveImageLanding({
         disposed: composerDisposedRef.current,
@@ -1532,7 +1549,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     } finally {
       pendingImageCountRef.current -= imageFiles.length;
     }
-  }, [appendAttachedImages, compact]);
+  }, [appendAttachedImages, compact, t]);
 
   const removeImage = useCallback((index: number) => {
     setAttachedImages((prev) => {
@@ -1556,6 +1573,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     attachedFilesRef.current = [];
     setAttachedFiles([]);
     setPasteNotice(null);
+    setImageAttachmentNotice(null);
     setPreviewFileId(null);
   }, []);
 
@@ -1618,6 +1636,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     attachedImagesRef.current = nextImages;
     attachedFilesRef.current = nextFiles;
     setAttachedFiles(nextFiles);
+    setImageAttachmentNotice(null);
+    setPreviewFileId(null);
     setValue(nextValue);
     setAtQuery(null);
     setHashQuery(null);
@@ -2890,10 +2910,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         )}
         {/* Image previews */}
         {attachedImages.length > 0 && (
-          <div style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
+          <div className="composer-image-chips">
             {attachedImages.map((img, i) => (
-              <div key={i} style={{ position: "relative", flexShrink: 0 }}>
-                <ImagePreview key={img.previewUrl} src={img.previewUrl}>
+              <div key={i} className="composer-image-chip">
+                <ImagePreview key={img.previewUrl} src={img.previewUrl} alt={t("chat.imageAttachmentNumber", { number: i + 1 })}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={img.previewUrl}
@@ -2903,16 +2923,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 </ImagePreview>
                 <button
                   type="button"
-                  onClick={() => removeImage(i)}
-                  style={{
-                    position: "absolute", top: -4, right: -4,
-                    width: 16, height: 16, borderRadius: "50%",
-                    background: "var(--bg-panel)", border: "var(--hairline) solid var(--border)",
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    cursor: "pointer", padding: 0, color: "var(--text-muted)",
+                  className="composer-image-remove"
+                  aria-label={t("chat.removeAttachment", { name: t("chat.imageAttachmentNumber", { number: i + 1 }) })}
+                  onClick={(event) => {
+                    removeImage(i);
+                    if (event.detail === 0) textareaRef.current?.focus();
                   }}
                 >
-                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                  <svg width="12" height="12" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                     <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
                   </svg>
                 </button>
@@ -2937,7 +2955,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <button
                   type="button"
                   className="composer-file-chip-remove"
-                  onClick={() => removeAttachedFile(file.id)}
+                  onClick={(event) => {
+                    removeAttachedFile(file.id);
+                    if (previewFileId === file.id) setPreviewFileId(null);
+                    if (event.detail === 0) textareaRef.current?.focus();
+                  }}
                   aria-label={t("chat.removeAttachment", { name: file.name })}
                 >
                   <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -2952,6 +2974,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         {attachedFiles.filter((file) => file.id === previewFileId).map((file) => (
           <pre key={file.id} className="message-attached-file-body composer-file-preview" aria-label={file.name}>{file.text}</pre>
         ))}
+        {imageAttachmentNotice && imageAttachmentNotice.draftKey === draftKey && (
+          <div className="composer-paste-notice composer-image-notice" role="status">
+            <span>{imageAttachmentNotice.message}</span>
+            <button type="button" className="composer-file-action" onClick={() => setImageAttachmentNotice(null)} aria-label={t("i18n.close")}>×</button>
+          </div>
+        )}
         {pasteNotice?.draftKey === draftKey && pasteNotice && (
           <div className="composer-paste-notice" role="status">
             {pasteNotice.message}

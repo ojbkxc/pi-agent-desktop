@@ -45,7 +45,7 @@ function snapshot(messages, members) {
       leadSessionId: "lead-session", status: "running", incarnationId: "inc",
     },
     members,
-    tickets: [],
+    tickets: [{ id: "T1", subject: "One" }, { id: "T2", subject: "Two" }],
     lanes: [],
     flows: [],
     taskAnchors: [],
@@ -106,4 +106,15 @@ test("键盘焦点走同一高亮通道：源码里 onFocus/onBlur 调用 onFocu
   // 鼠标行为保留。
   assert.match(source, /onMouseEnter:[^,]*onFocusTask\?\.\(focusedTaskId\)/s);
   assert.match(source, /onMouseLeave:[^,]*onFocusTask\?\.\(null\)/s);
+});
+
+
+test("unresolved or contradictory task references cannot produce task focus or drilldown", () => {
+  const data = snapshot([{...MESSAGES[0],taskId:"ghost"}, {
+    ...MESSAGES[1], text:JSON.stringify({type:"task_assignment",taskId:"T1"}), taskId:"T2",
+  }], [LEAD,W1,W2]);
+  const html = render({ snapshot:data, focusedTicketId:"ghost", onOpenTask:()=>{} });
+  assert.doesNotMatch(html, /data-focused-ticket="true"/);
+  assert.doesNotMatch(html, /data-testid="agent-teams-message-(m1|m2)"[^>]*tabindex="0"/);
+  assert.doesNotMatch(html, /aria-label="Inspect task/);
 });

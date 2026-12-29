@@ -78,3 +78,19 @@ test("native CI checks the real independent overlay and no-default-features with
   assert.doesNotMatch(commands, /\bcargo build\b|\btauri build\b|npm run desktop:build/);
   assert.match(commands, /Independent packaging is blocked/);
 });
+
+test("native smoke runs real isolated Tauri development launch, not packaging or an HTTP-only test", () => {
+  const { config } = workflow("independent-checks");
+  const commands = commandList(config.jobs["native-smoke"]).join("\n");
+  assert.match(commands, /xvfb xauth dbus-x11/);
+  assert.match(commands, /xvfb-run --auto-servernum[\s\S]*dbus-run-session -- node scripts\/independent-native-smoke\.mjs/);
+  const harness = readFileSync(new URL("./independent-native-smoke.mjs", import.meta.url), "utf8");
+  assert.match(harness, /tauri\.independent\.dev\.conf\.json/);
+  assert.match(harness, /cargo\(\["fetch"[\s\S]*?"--locked"\]/);
+  assert.match(harness, /cargo\(\["build"[\s\S]*?"--no-default-features", "--offline", "--locked"\]/);
+  assert.match(harness, /spawn\(binary, \[\]/);
+  assert.match(harness, /fixture\.state\.receipt, true/);
+  assert.match(harness, /fixture\.state\.badNavigation, false/);
+  assert.match(harness, /assert\.rejects\(access\(lock\), \{ code: "ENOENT" \}/);
+  assert.doesNotMatch(commands + harness, /WEBKIT_DISABLE_SANDBOX|\btauri build\b|TAURI_SIGNING_PRIVATE_KEY\s*=/);
+});

@@ -973,9 +973,13 @@ export function AgentTeamsView({
               </div>
               <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
                 <AgentTeamsCommunicationFeed
+                  key={`communication:${teamIdentity ?? ""}`}
                   snapshot={snapshot}
                   fill
                   onFocusTask={setFocusedTicketId}
+                  onOpenTask={(id) => {
+                    if (selectionCurrent && snapshot.tickets.filter(ticket => ticket.id === id).length === 1) setSelectedTicketId(id);
+                  }}
                   onOpenMember={(member) => openMemberInspector(member.id)}
                   activeMessageId={activeMessageId}
                   focusedTicketId={focusedTicketId}

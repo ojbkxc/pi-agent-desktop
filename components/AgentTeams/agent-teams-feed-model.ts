@@ -46,13 +46,24 @@ export function resolveMember(
   snapshot: TeamWorkbenchSnapshot,
   value: string,
 ): { member: WorkbenchMember | null; isLead: boolean } {
-  const aliases = identityAliases(value);
-  const member = snapshot.members.find((candidate) => {
-    const candidateAliases = [...identityAliases(candidate.id), ...identityAliases(candidate.name)];
-    return aliases.some((alias) => candidateAliases.includes(alias));
-  }) ?? null;
-  const isLead = aliases.includes("team-lead") || Boolean(member?.isLead);
-  return { member, isLead };
+  const normalized = (value ?? "").trim().toLowerCase();
+  const teamNames = new Set([snapshot.team?.id, snapshot.team?.name]
+    .filter((name): name is string => typeof name === "string")
+    .flatMap(name => [name.trim().toLowerCase(), name.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase()]));
+  const scopedAliases = (identity: string): string[] => {
+    const full = identity.trim().toLowerCase();
+    const at = full.lastIndexOf("@");
+    if (at <= 0) return [full];
+    // A qualified name may only fall back to its short alias within this team.
+    return teamNames.has(full.slice(at + 1)) ? [full, full.slice(0, at)] : [full];
+  };
+  const aliases = scopedAliases(normalized);
+  const matches = normalized ? snapshot.members.filter(candidate => {
+    const candidateAliases = [...scopedAliases(candidate.id), ...scopedAliases(candidate.name)];
+    return aliases.some(alias => candidateAliases.includes(alias));
+  }) : [];
+  const member = matches.length === 1 ? matches[0] : null;
+  return { member, isLead: Boolean(member?.isLead) };
 }
 
 export function isLeadIdentity(value: string, snapshot: TeamWorkbenchSnapshot): boolean {
@@ -114,7 +125,11 @@ export function parseMessageBody(message: WorkbenchMessage): MessageBody {
   const raw = message.text?.trim() ?? "";
   const senderAliases = identityAliases(message.from);
   const selfClaim = Boolean(
-    message.recipients.some((recipient) => identityAliases(recipient).some((alias) => senderAliases.includes(alias))),
+    message.recipients.some((recipient) => {
+      const from = senderAliases[0], target = identityAliases(recipient)[0];
+      if (from.includes("@") && target.includes("@") && from !== target) return false;
+      return identityAliases(recipient).some(alias => senderAliases.includes(alias));
+    }),
   );
   const payload = parseJsonObject(raw);
   const payloadType = typeof payload?.type === "string" ? payload.type : undefined;
@@ -185,6 +200,24 @@ export function classifyMessage(
   return "system";
 }
 
+export type MessageTaskReference =
+  | { kind: "none" | "conflict"; id: null }
+  | { kind: "missing" | "linked"; id: string };
+
+/** Mailbox envelope and structured message body are separate evidence. Only a
+ * unique ticket in this snapshot can be associated or opened; contradictory
+ * references remain visible but cannot navigate to an arbitrary current task. */
+export function resolveMessageTask(
+  message: WorkbenchMessage, body: MessageBody, snapshot: TeamWorkbenchSnapshot,
+): MessageTaskReference {
+  const envelope = typeof message.taskId === "string" && message.taskId.trim() ? message.taskId : null;
+  const payload = body.kind === "assignment" && typeof body.taskId === "string" && body.taskId.trim() ? body.taskId : null;
+  if (envelope && payload && envelope !== payload) return { kind: "conflict", id: null };
+  const id = envelope ?? payload;
+  if (id === null) return { kind: "none", id: null };
+  return { id, kind: snapshot.tickets.filter(ticket => ticket.id === id).length === 1 ? "linked" : "missing" };
+}
+
 export type ParsedRow = { message: WorkbenchMessage; body: MessageBody; category: FeedCategory };
 export type VisibleRow = ParsedRow & { repeats: number };
 
@@ -203,7 +236,8 @@ export function assignmentNarration(
   message: WorkbenchMessage,
   t: TranslationFn,
 ): string {
-  const taskId = body.taskId ?? message.taskId;
+  const taskId = body.taskId && message.taskId && body.taskId !== message.taskId
+    ? undefined : body.taskId ?? message.taskId;
   return t(body.selfClaim ? "teams.communication.taskClaimed" : "teams.communication.taskAssignment", {
     task: taskId ? `#${taskId}` : "",
     subject: body.subject ?? "",

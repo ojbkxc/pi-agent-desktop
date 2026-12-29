@@ -488,3 +488,279 @@ fn report_and_independent_acceptance_survive_restart_without_releasing_capacity(
         "rejected self-review never appears in the accepted log"
     );
 }
+
+#[test]
+fn batch_ordered_duplicate_and_new_results_survive_restart() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let mut store = TeamStore::create(&path, genesis()).unwrap();
+    let first = register("first", 0, "task1");
+    let second = register("second", 1, "task2");
+    let third = register("third", 2, "task3");
+    assert_applied(store.apply(first.clone()).unwrap(), 1);
+    let outcomes = store
+        .apply_batch(vec![
+            first.clone(),
+            second.clone(),
+            second.clone(),
+            third.clone(),
+        ])
+        .unwrap();
+    assert_eq!(outcomes.len(), 4);
+    assert_eq!(outcomes[0], ApplyOutcome::Duplicate { revision: 1 });
+    assert_applied(outcomes[1].clone(), 2);
+    assert_eq!(outcomes[2], ApplyOutcome::Duplicate { revision: 2 });
+    assert_applied(outcomes[3].clone(), 3);
+    assert_eq!(count(&path), 3);
+    drop(store);
+    let mut store = TeamStore::open(&path, genesis()).unwrap();
+    assert_eq!(store.load().unwrap().revision(), 3);
+    let retries = store.apply_batch(vec![first, second, third]).unwrap();
+    assert_eq!(
+        retries,
+        vec![
+            ApplyOutcome::Duplicate { revision: 1 },
+            ApplyOutcome::Duplicate { revision: 2 },
+            ApplyOutcome::Duplicate { revision: 3 },
+        ]
+    );
+    assert_eq!(store.load().unwrap().revision(), 3);
+}
+
+#[test]
+fn batch_cas_or_fingerprint_failure_rolls_back_preceding_inserts() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let mut store = TeamStore::create(&path, genesis()).unwrap();
+    let first = register("first", 0, "task1");
+    let second = register("second", 1, "task2");
+    let stale = register("stale", 0, "task3");
+    assert!(matches!(
+        store.apply_batch(vec![first.clone(), second.clone(), stale]),
+        Err(StoreError::Domain(DomainError::RevisionConflict {
+            current: 2
+        }))
+    ));
+    assert_eq!(count(&path), 0);
+    assert_eq!(store.load().unwrap().revision(), 0);
+
+    let conflict = register("second", 2, "other");
+    assert!(matches!(
+        store.apply_batch(vec![first.clone(), second.clone(), conflict]),
+        Err(StoreError::Domain(DomainError::DuplicateCommandConflict))
+    ));
+    assert_eq!(count(&path), 0);
+    assert_eq!(store.load().unwrap().revision(), 0);
+
+    let result = store.apply_batch(vec![first, second]).unwrap();
+    assert_applied(result[0].clone(), 1);
+    assert_applied(result[1].clone(), 2);
+}
+
+#[test]
+fn batch_sql_failure_rolls_back_all_events_and_head() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let mut store = TeamStore::create(&path, genesis()).unwrap();
+    let sql = Connection::open(&path).unwrap();
+    let commands = vec![
+        register("first", 0, "task1"),
+        register("second", 1, "task2"),
+    ];
+    for (trigger, drop_trigger) in [
+        ("CREATE TRIGGER batch_fault BEFORE INSERT ON accepted_events WHEN new.revision=2 BEGIN SELECT RAISE(ABORT,'injected fault'); END;",
+         "DROP TRIGGER batch_fault;"),
+        ("CREATE TRIGGER batch_fault BEFORE UPDATE OF revision ON genesis BEGIN SELECT RAISE(ABORT,'injected head fault'); END;",
+         "DROP TRIGGER batch_fault;"),
+    ] {
+        sql.execute_batch(trigger).unwrap();
+        assert!(matches!(store.apply_batch(commands.clone()), Err(StoreError::Sql(_))));
+        assert_eq!(count(&path), 0);
+        assert_eq!(store.load().unwrap().revision(), 0);
+        sql.execute_batch(drop_trigger).unwrap();
+    }
+    let outcomes = store.apply_batch(commands).unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(store.load().unwrap().revision(), 2);
+}
+
+#[test]
+fn batch_bound_and_historical_corruption_are_rejected_without_write() {
+    use team_store::MAX_BATCH_COMMANDS;
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let mut store = TeamStore::create(&path, genesis()).unwrap();
+    assert!(matches!(
+        store.apply_batch(vec![]),
+        Err(StoreError::InvalidBatchSize)
+    ));
+    let too_many = (0..=MAX_BATCH_COMMANDS)
+        .map(|i| register(&format!("command-{i}"), i as u64, &format!("task-{i}")))
+        .collect();
+    assert!(matches!(
+        store.apply_batch(too_many),
+        Err(StoreError::InvalidBatchSize)
+    ));
+    assert_eq!(count(&path), 0);
+    assert_applied(store.apply(register("first", 0, "task1")).unwrap(), 1);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("UPDATE accepted_events SET payload='damaged' WHERE revision=1")
+        .unwrap();
+    assert!(matches!(
+        store.apply_batch(vec![
+            register("second", 1, "task2"),
+            register("third", 2, "task3")
+        ]),
+        Err(StoreError::CorruptLog)
+    ));
+    assert_eq!(count(&path), 1);
+}
+
+#[test]
+fn concurrent_batches_are_atomic_and_never_mutually_interleaved() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    drop(TeamStore::create(&path, genesis()).unwrap());
+    let barrier = Arc::new(Barrier::new(2));
+    let workers: Vec<_> = ["a", "b"]
+        .into_iter()
+        .map(|name| {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                let mut store = TeamStore::open(&path, genesis()).unwrap();
+                barrier.wait();
+                store.apply_batch(vec![
+                    register(&format!("{name}-1"), 0, &format!("{name}-task1")),
+                    register(&format!("{name}-2"), 1, &format!("{name}-task2")),
+                    register(&format!("{name}-3"), 2, &format!("{name}-task3")),
+                ])
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|r| matches!(r, Ok(values) if values.len()==3))
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|r| matches!(
+                r,
+                Err(StoreError::Domain(DomainError::RevisionConflict {
+                    current: 3
+                }))
+            ))
+            .count(),
+        1
+    );
+    let connection = Connection::open(&path).unwrap();
+    let command_ids: Vec<String> = connection
+        .prepare("SELECT command_id FROM accepted_events ORDER BY revision")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(command_ids.len(), 3);
+    assert!(command_ids == vec!["a-1", "a-2", "a-3"] || command_ids == vec!["b-1", "b-2", "b-3"]);
+    assert_eq!(
+        TeamStore::open(&path, genesis())
+            .unwrap()
+            .load()
+            .unwrap()
+            .revision(),
+        3
+    );
+}
+
+#[test]
+fn batch_crossing_history_limit_rolls_back_earlier_admission() {
+    use team_domain::{wire::encode_event_json, Event};
+    use team_store::MAX_EVENTS;
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    let mut store = TeamStore::create(&path, genesis()).unwrap();
+    // Seed a fully valid accepted history in one fixture transaction, avoiding
+    // quadratic setup through 8191 separate single-command fsync/replay cycles.
+    let mut connection = Connection::open(&path).unwrap();
+    let tx = connection.transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO accepted_events(revision,command_id,payload) VALUES(?1,?2,?3)")
+            .unwrap();
+        for i in 0..MAX_EVENTS - 1 {
+            let envelope = register(&format!("seed-{i}"), i as u64, &format!("task-{i}"));
+            let event = Event {
+                revision: i as u64 + 1,
+                envelope,
+            };
+            let payload = encode_event_json(&event).unwrap();
+            insert
+                .execute(params![
+                    event.revision as i64,
+                    event.envelope.command_id,
+                    payload
+                ])
+                .unwrap();
+        }
+    }
+    tx.execute(
+        "UPDATE genesis SET revision=?1 WHERE singleton=1",
+        params![(MAX_EVENTS - 1) as i64],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let last = register("last", (MAX_EVENTS - 1) as u64, "last-task");
+    let over = register("over", MAX_EVENTS as u64, "over-task");
+    assert!(matches!(
+        store.apply_batch(vec![last.clone(), over]),
+        Err(StoreError::LimitExceeded)
+    ));
+    assert_eq!(count(&path), (MAX_EVENTS - 1) as i64);
+    assert_eq!(store.load().unwrap().revision(), (MAX_EVENTS - 1) as u64);
+    assert_applied(store.apply(last).unwrap(), MAX_EVENTS as u64);
+}
+
+#[test]
+fn concurrent_identical_batch_retries_return_exact_same_revisions() {
+    let fixture = Fixture::new();
+    let path = fixture.path();
+    drop(TeamStore::create(&path, genesis()).unwrap());
+    let barrier = Arc::new(Barrier::new(2));
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                let mut store = TeamStore::open(&path, genesis()).unwrap();
+                barrier.wait();
+                store
+                    .apply_batch(vec![
+                        register("first", 0, "task1"),
+                        register("second", 1, "task2"),
+                    ])
+                    .unwrap()
+            })
+        })
+        .collect();
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    assert!(results.iter().any(|result| matches!(&result[..], [ApplyOutcome::Applied(a), ApplyOutcome::Applied(b)] if a.revision == 1 && b.revision == 2)));
+    assert!(results.iter().any(|result| result
+        == &vec![
+            ApplyOutcome::Duplicate { revision: 1 },
+            ApplyOutcome::Duplicate { revision: 2 },
+        ]));
+    assert_eq!(count(&path), 2);
+}

@@ -168,6 +168,9 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
     },
     async get(sessionId) {
       const run = await controller.get(sessionId);
+      if (run && run.sessionId !== sessionId) {
+        throw new Error("团队宿主返回了不匹配的会话标识，无法核对运行状态。");
+      }
       return run ? toHandle(run) : null;
     },
     async steer(sessionId, message) {

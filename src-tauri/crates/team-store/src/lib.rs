@@ -10,6 +10,8 @@ use team_domain::{ApplyOutcome, Envelope, Event, Team};
 const STORE_VERSION: i64 = 1;
 const APPLICATION_ID: i64 = 0x5049_5453; // PITS, distinguish unrelated databases
 pub const MAX_EVENTS: usize = 8_192;
+/// Maximum commands admitted by one batch transaction, including exact retries.
+pub const MAX_BATCH_COMMANDS: usize = 64;
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_LOG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CAPACITY: usize = u16::MAX as usize;
@@ -43,6 +45,7 @@ pub enum StoreError {
     Domain(team_domain::Error),
     Wire(WireError),
     InvalidGenesis,
+    InvalidBatchSize,
     UnsupportedStore,
     IdentityMismatch,
     CorruptLog,
@@ -57,6 +60,9 @@ impl fmt::Display for StoreError {
             Self::Domain(error) => write!(f, "domain command rejected: {error:?}"),
             Self::Wire(error) => write!(f, "event encoding rejected: {error}"),
             Self::InvalidGenesis => write!(f, "invalid store genesis"),
+            Self::InvalidBatchSize => {
+                write!(f, "batch must contain 1..={MAX_BATCH_COMMANDS} commands")
+            }
             Self::UnsupportedStore => write!(f, "not a supported team-store database"),
             Self::IdentityMismatch => write!(f, "store identity does not match requested genesis"),
             Self::CorruptLog => write!(f, "invalid or inconsistent accepted event log"),
@@ -176,40 +182,73 @@ impl TeamStore {
         Ok(team)
     }
 
-    /// Acquire a SQLite write reservation before reading the authoritative
-    /// revision/log. A second process then observes either the committed
-    /// transition or no transition, never a speculative acceptance.
+    /// Single-command convenience API. Uses the same transaction path and
+    /// revision/idempotency rules as a one-command batch.
     pub fn apply(&mut self, envelope: Envelope) -> Result<ApplyOutcome, StoreError> {
+        let mut outcomes = self.apply_batch(vec![envelope])?;
+        Ok(outcomes
+            .pop()
+            .expect("one-command batch returns one outcome"))
+    }
+
+    /// Atomically apply a bounded, ordered batch of native command envelopes.
+    ///
+    /// Acquire the SQLite write reservation, validate and replay the complete
+    /// authoritative history exactly once, and apply commands in caller order.
+    /// Each new command carries the revision of the preceding accepted event;
+    /// exact duplicates return their original revision without advancing it.
+    /// Any error (including a later command's conflict or a log limit) rolls
+    /// back every newly accepted event and the head update in this transaction.
+    /// No acknowledgements escape before the commit. Never dispatch external
+    /// work from this method; adapters must act only on committed outcomes.
+    pub fn apply_batch(
+        &mut self,
+        envelopes: Vec<Envelope>,
+    ) -> Result<Vec<ApplyOutcome>, StoreError> {
+        if envelopes.is_empty() || envelopes.len() > MAX_BATCH_COMMANDS {
+            return Err(StoreError::InvalidBatchSize);
+        }
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (mut team, existing_bytes) = load_within(&tx, &self.genesis)?;
+        let (mut team, mut existing_bytes) = load_within(&tx, &self.genesis)?;
         let old_revision = team.revision();
-        let outcome = team.apply(envelope).map_err(StoreError::Domain)?;
-        if let ApplyOutcome::Applied(ref event) = outcome {
-            let payload = encode_event_json(event)?;
-            if event.revision > MAX_EVENTS as u64
-                || payload.len() > MAX_EVENT_BYTES
-                || existing_bytes.saturating_add(payload.len()) > MAX_LOG_BYTES
-            {
-                return Err(StoreError::LimitExceeded);
-            }
-            tx.execute(
+        let mut outcomes = Vec::with_capacity(envelopes.len());
+        {
+            let mut insert = tx.prepare(
                 "INSERT INTO accepted_events(revision,command_id,payload) VALUES (?1,?2,?3)",
-                params![event.revision as i64, event.envelope.command_id, payload],
             )?;
-            if tx.execute(
-                "UPDATE genesis SET revision=?1 WHERE singleton=1 AND revision=?2",
-                params![event.revision as i64, old_revision as i64],
-            )? != 1
-            {
-                return Err(StoreError::CorruptLog);
+            for envelope in envelopes {
+                let outcome = team.apply(envelope).map_err(StoreError::Domain)?;
+                if let ApplyOutcome::Applied(ref event) = outcome {
+                    let payload = encode_event_json(event)?;
+                    if event.revision > MAX_EVENTS as u64 || payload.len() > MAX_EVENT_BYTES {
+                        return Err(StoreError::LimitExceeded);
+                    }
+                    existing_bytes = existing_bytes
+                        .checked_add(payload.len())
+                        .filter(|bytes| *bytes <= MAX_LOG_BYTES)
+                        .ok_or(StoreError::LimitExceeded)?;
+                    insert.execute(params![
+                        event.revision as i64,
+                        event.envelope.command_id,
+                        payload
+                    ])?;
+                }
+                outcomes.push(outcome);
             }
         }
-        // Only return Applied or Duplicate after this transaction completes.
-        // Dropping on any error rolls back both the event and the head update.
+        let final_revision = team.revision();
+        if final_revision != old_revision
+            && tx.execute(
+                "UPDATE genesis SET revision=?1 WHERE singleton=1 AND revision=?2",
+                params![final_revision as i64, old_revision as i64],
+            )? != 1
+        {
+            return Err(StoreError::CorruptLog);
+        }
         tx.commit()?;
-        Ok(outcome)
+        Ok(outcomes)
     }
 }
 

@@ -29,10 +29,18 @@ const server = createServer((req,res) => {
 });
 function snapshot(seq, teamName = "red", incarnationId = "first") {
   const when = 1720000000000 + seq * 1000;
-  return projectTeamWorkbench({ teamName, generatedAt:new Date(when).toISOString(), team: {
+  const projected = projectTeamWorkbench({ teamName, generatedAt:new Date(when).toISOString(), team: {
     name:teamName, description:"Deliver the fixture project with a verified result", createdAt:when - 60000, leadAgentId:"lead", leadSessionId:"lead-session", members:[
       {agentId:"lead",name:"Lead",cwd:"",joinedAt:when - 60000}, {agentId:"qa",name:"QA",cwd:"",joinedAt:when - 60000}
     ] }, plan:{ incarnationId }, lifecycle:{ QA:{name:"QA",status:"aborted",lastError:"Fixture failure",circuitBroken:true,consecutiveFailures:3} }, runtimeTickets:[{ id:"task", subject:`Task frame ${seq}`, status:"open", createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[{id:"a-fixture",assignee:"QA",status:"pending",createdAt:when,updatedAt:when}] }] });
+  // Frozen wire examples: matching task reference, contradictory payload and
+  // foreign participant, and a non-task message. No real mailbox operations.
+  return {...projected,messages:[
+    {id:"m-valid",from:"Lead",to:"QA",recipients:["QA"],kind:"direct",text:"Task message",taskId:"task",timestamp:new Date(when).toISOString()},
+    {id:"m-bad",from:"QA@foreign",to:"Lead",recipients:["Lead"],kind:"direct",text:JSON.stringify({type:"task_assignment",taskId:"other"}),taskId:"task",timestamp:new Date(when).toISOString()},
+    {id:"m-peer",from:"QA",to:"Lead",recipients:["Lead"],kind:"direct",text:"General update",timestamp:new Date(when).toISOString()},
+  ]};
+
 }
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -122,6 +130,31 @@ try {
       await evidence.locator("summary").first().click();
             await page.getByTestId("agent-teams-communication-rail").click();
       await page.getByTestId("agent-teams-communication-pane").waitFor();
+      const feed = page.getByTestId("agent-teams-communication");
+      const valid = feed.getByTestId("agent-teams-message-m-valid");
+      const conflict = feed.getByTestId("agent-teams-message-m-bad");
+      await valid.waitFor();
+      await conflict.getByText("Conflicting task reference",{exact:true}).waitFor();
+      assert.equal(await conflict.getByRole("button",{name:/Inspect task/}).count(),0);
+      const taskPicker = feed.getByRole("combobox",{name:"Filter communication by task"});
+      await taskPicker.click();
+      await page.getByRole("option",{name:/Task frame.*#task/}).click();
+      await valid.waitFor();
+      await conflict.waitFor({state:"detached"});
+      await feed.getByTestId("agent-teams-message-m-peer").waitFor({state:"detached"});
+      const taskLink=valid.getByRole("button",{name:"Inspect task task"});
+      await taskLink.focus();
+      await page.keyboard.press("Enter");
+      const commDetail=page.getByTestId("agent-teams-task-detail");
+      await commDetail.waitFor();
+      assert.equal(await commDetail.getAttribute("data-task-id"),"task");
+      await page.keyboard.press("Escape");
+      await commDetail.waitFor({state:"detached"});
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Inspect task task");
+      await taskPicker.click();
+      await page.getByRole("option",{name:"All tasks",exact:true}).click();
+      await conflict.waitFor();
+
       await page.getByTestId("agent-teams-communication-pane").locator("button").filter({hasText:"✕"}).click();
       await page.locator(".agent-teams-member-chip").last().click();
       await page.getByTestId("agent-teams-member-composer").waitFor();

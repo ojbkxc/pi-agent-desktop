@@ -1,0 +1,434 @@
+[
+  {
+    "name": "valid canonical",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": true
+  },
+  {
+    "name": "valid envelope",
+    "kind": "envelope",
+    "json": "{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}",
+    "valid": true
+  },
+  {
+    "name": "duplicate \"revision\":3",
+    "kind": "event",
+    "json": "{\"revision\":3,\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "duplicate \"schemaVersion\":1",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "duplicate \"type\":\"admit_attempt\"",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "duplicate \"workerId\":\"worker-a\"",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "escaped equivalent duplicate",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\",\"worker\\u0049d\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "lone high surrogate",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"\\ud800\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "lone low surrogate",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"\\udc00\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "extra trailing object",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}} {}",
+    "valid": false
+  },
+  {
+    "name": "malformed object",
+    "kind": "event",
+    "json": "{",
+    "valid": false
+  },
+  {
+    "name": "null",
+    "kind": "event",
+    "json": "null",
+    "valid": false
+  },
+  {
+    "name": "array",
+    "kind": "event",
+    "json": "[]",
+    "valid": false
+  },
+  {
+    "name": "duplicate prototype key",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\",\"__proto__\":{},\"__proto__\":{}}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing revision",
+    "kind": "event",
+    "json": "{\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope",
+    "kind": "event",
+    "json": "{\"revision\":3}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope.schemaVersion",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope.teamId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope.incarnationId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope.expectedRevision",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope.commandId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing envelope.command",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\"}}",
+    "valid": false
+  },
+  {
+    "name": "missing command.type",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing command.identity",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\"}}}",
+    "valid": false
+  },
+  {
+    "name": "missing identity.taskId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing identity.assignmentId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing identity.attemptId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "missing identity.workerId",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "extra event",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}},\"extra\":true}",
+    "valid": false
+  },
+  {
+    "name": "extra envelope",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}},\"extra\":true}}",
+    "valid": false
+  },
+  {
+    "name": "extra command",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"extra\":true}}}",
+    "valid": false
+  },
+  {
+    "name": "extra identity",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\",\"extra\":true}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity null",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":null}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity empty",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity space",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\" x\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity BOM",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"\\ufeffx\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity NEL",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"x\\u0085\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity unicode whitespace",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"x\\u2003\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity control",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"x\\u007fy\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity nul",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"a\\u0000b\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity too long ASCII",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity too long UTF8",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity number",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":7}}}}",
+    "valid": false
+  },
+  {
+    "name": "identity UTF8 exactly 256 bytes",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\\ud83c\\udf08\"}}}}",
+    "valid": true
+  },
+  {
+    "name": "embedded ordinary whitespace valid identity",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"a b\"}}}}",
+    "valid": true
+  },
+  {
+    "name": "embedded BOM valid identity",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"a\\ufeffb\"}}}}",
+    "valid": true
+  },
+  {
+    "name": "schema version null",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":null,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "schema version unknown",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "schema version string",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":\"1\",\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "schema version fraction",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1.1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "schema version bool",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":true,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision null",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":null,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision negative",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":-1,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision fraction",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":0.5,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision overflow",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":9007199254740992,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision cannot advance",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":9007199254740991,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision string",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":\"2\",\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "expected revision bool",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":true,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "event revision mismatch",
+    "kind": "event",
+    "json": "{\"revision\":99,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "event safe maximum",
+    "kind": "event",
+    "json": "{\"revision\":9007199254740991,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":9007199254740990,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": true
+  },
+  {
+    "name": "numeric exponent and decimal accepted",
+    "kind": "event",
+    "json": "{\"revision\":3.0,\"envelope\":{\"schemaVersion\":1.0,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2e0,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": true
+  },
+  {
+    "name": "oversized exponent",
+    "kind": "event",
+    "json": "{\"revision\":1e400,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "unknown command",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"unknown\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"}}}}",
+    "valid": false
+  },
+  {
+    "name": "extra cross-variant field",
+    "kind": "event",
+    "json": "{\"revision\":3,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":2,\"commandId\":\"command-03\",\"command\":{\"type\":\"admit_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"taskId\":\"task-a\"}}}",
+    "valid": false
+  },
+  {
+    "name": "record_delivery invalid enum",
+    "kind": "event",
+    "json": "{\"revision\":4,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":3,\"commandId\":\"command-04\",\"command\":{\"type\":\"record_delivery\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"delivery\":\"unknown\"}}}",
+    "valid": false
+  },
+  {
+    "name": "observe_host invalid enum",
+    "kind": "event",
+    "json": "{\"revision\":5,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":4,\"commandId\":\"command-05\",\"command\":{\"type\":\"observe_host\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"host\":\"running\"}}}",
+    "valid": false
+  },
+  {
+    "name": "observe_activity invalid enum",
+    "kind": "event",
+    "json": "{\"revision\":6,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":5,\"commandId\":\"command-06\",\"command\":{\"type\":\"observe_activity\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"activity\":\"done\"}}}",
+    "valid": false
+  },
+  {
+    "name": "reconcile_attempt invalid enum",
+    "kind": "event",
+    "json": "{\"revision\":14,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":13,\"commandId\":\"command-14\",\"command\":{\"type\":\"reconcile_attempt\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"disposition\":\"closed\"}}}",
+    "valid": false
+  },
+  {
+    "name": "record_delivery static only",
+    "kind": "event",
+    "json": "{\"revision\":4,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":3,\"commandId\":\"command-04\",\"command\":{\"type\":\"record_delivery\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"delivery\":\"pending\"}}}",
+    "valid": true
+  },
+  {
+    "name": "observe_host static only",
+    "kind": "event",
+    "json": "{\"revision\":5,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":4,\"commandId\":\"command-05\",\"command\":{\"type\":\"observe_host\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"host\":\"unknown\"}}}",
+    "valid": true
+  },
+  {
+    "name": "observe_activity static only",
+    "kind": "event",
+    "json": "{\"revision\":6,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":5,\"commandId\":\"command-06\",\"command\":{\"type\":\"observe_activity\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"activity\":\"unknown\"}}}",
+    "valid": true
+  },
+  {
+    "name": "accept_result static only",
+    "kind": "event",
+    "json": "{\"revision\":11,\"envelope\":{\"schemaVersion\":1,\"teamId\":\"team-fixture\",\"incarnationId\":\"inc-fixture\",\"expectedRevision\":10,\"commandId\":\"command-11\",\"command\":{\"type\":\"accept_result\",\"identity\":{\"taskId\":\"task-a\",\"assignmentId\":\"assignment-a\",\"attemptId\":\"attempt-a\",\"workerId\":\"worker-a\"},\"resultId\":\"result-a\",\"reviewerId\":\"worker-a\"}}}",
+    "valid": true
+  }
+]

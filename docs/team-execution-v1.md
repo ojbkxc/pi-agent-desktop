@@ -40,10 +40,31 @@ a result ID. No result is inferred from delivery, host exit or activity.
 `tests/fixtures/team-execution-v1.json` is a language-neutral fixture decoded by both TS and Rust. The optional Rust wire
 codec checks strict fields and identity relationships and round-trips the fixture.
 
-The command/event codec also has a separate fixture,
-`tests/fixtures/team-events-v1.json`: 28 accepted events replayed through the actual
-Rust aggregate. Passing decoding is not proof a proposed command is authorized or
-that an event belongs in a particular aggregate history.
+The native command/event codec has a separate fixture,
+`tests/fixtures/team-events-v1.json`: 28 accepted events covering all ten
+command kinds, replayed through the actual Rust aggregate and structurally
+round-tripped by TypeScript.
+`tests/fixtures/team-event-wire-cases-v1.json` contains raw positive and
+negative JSON vectors for both decoders. TS entry points are
+`decodeTeamEnvelopeJson`, `decodeTeamEventJson` and their encode equivalents
+in `lib/team-contract/event-wire.ts`. Use raw-text decoding at boundaries,
+not a previously parsed object: JSON.parse by itself loses duplicate fields.
+The decoder checks the original JSON for duplicate names (including escaped
+equivalent names) and malformed surrogate strings. All levels have exact
+fields, schemaVersion 1, native non-null IDs (UTF-8 byte length at most 256,
+no Unicode controls or boundary whitespace/BOM), and safe nonnegative
+revisions. An accepted event revision must be expectedRevision + 1, so the
+command revision must be below Number.MAX_SAFE_INTEGER. The TS raw input
+boundary additionally limits JSON to 64 KiB and depth 32 to bound parsing;
+this is consistent with the prototype store's per-event size budget, while
+bare Rust codec callers must supply their own input-size limits.
+
+Passing either codec checks structure and static identity/revision coherence,
+not whether a proposed command is authorized or an event belongs in a
+particular aggregate history. In particular, static enum validation may accept
+a pending delivery value or a candidate reviewer equal to the worker; only
+the Rust state machine and authenticated actor/evidence boundary can accept
+or reject actual transitions.
 
 ## Domain boundary, not yet a wire mutation API
 
