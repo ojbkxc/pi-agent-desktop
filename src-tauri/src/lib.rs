@@ -767,7 +767,7 @@ fn choose_port(app: &AppHandle) -> io::Result<u16> {
     Ok(chosen)
 }
 
-#[cfg(feature = "custom-protocol")]
+#[cfg(any(feature = "custom-protocol", pi_agent_independent_dev))]
 fn response_has_instance_id(response: &[u8], expected_instance_id: &str) -> bool {
     let Ok(response) = std::str::from_utf8(response) else {
         return false;
@@ -792,7 +792,7 @@ fn response_has_instance_id(response: &[u8], expected_instance_id: &str) -> bool
 }
 
 /// Why a response is not the expected server's identity answer, for the log.
-#[cfg(feature = "custom-protocol")]
+#[cfg(any(feature = "custom-protocol", pi_agent_independent_dev))]
 fn response_mismatch_reason(response: &[u8]) -> String {
     let text = String::from_utf8_lossy(response);
     match text
@@ -811,7 +811,7 @@ fn response_mismatch_reason(response: &[u8]) -> String {
 
 /// One identity probe. `Err` carries the step that failed and the OS error, so
 /// a startup timeout can say what the server was doing instead of just "no".
-#[cfg(feature = "custom-protocol")]
+#[cfg(any(feature = "custom-protocol", pi_agent_independent_dev))]
 fn probe_server(
     address: SocketAddr,
     expected_instance_id: &str,
@@ -1510,6 +1510,32 @@ fn start_development_server(
     _app: &tauri::AppHandle,
 ) -> Result<(Url, DesktopServer), Box<dyn std::error::Error>> {
     let url = if INDEPENDENT_DEV {
+        // Tauri dev only waits for the URL, not the independent launch
+        // identity. Do not attach to a stale or unrelated listener.
+        #[cfg(pi_agent_independent_dev)]
+        {
+            let instance_id = env::var(DESKTOP_INSTANCE_ID_ENV)?;
+            let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 30142);
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                if probe_server(
+                    address,
+                    &instance_id,
+                    Duration::from_secs(1),
+                    Duration::from_secs(2),
+                )
+                .is_ok()
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other(
+                        "Independent development server identity could not be verified",
+                    ).into());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
         "http://127.0.0.1:30142"
     } else {
         DEV_SERVER_URL
@@ -1685,6 +1711,17 @@ fn spawn_focus_monitor(app: AppHandle) {
     });
 }
 
+fn independent_launch_identity_configured() -> bool {
+    let valid_hex = |value: &str| {
+        value.len() == 64
+            && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    match (env::var(DESKTOP_API_TOKEN_ENV), env::var(DESKTOP_INSTANCE_ID_ENV)) {
+        (Ok(token), Ok(instance)) => valid_hex(&token) && valid_hex(&instance) && token != instance,
+        _ => false,
+    }
+}
+
 fn independent_runtime_configured() -> bool {
     let Some(root) = env::var_os("PI_INDEPENDENT_DATA_ROOT").map(PathBuf::from) else {
         return false;
@@ -1696,7 +1733,8 @@ fn independent_runtime_configured() -> bool {
     }
     let home = root.join("home");
     let agent = home.join(".pi").join("agent");
-    env::var_os("PI_AGENT_INDEPENDENT_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
+    independent_launch_identity_configured()
+        && env::var_os("PI_AGENT_INDEPENDENT_DEV").as_deref() == Some(std::ffi::OsStr::new("1"))
         && env::var_os("PI_AGENT_HOME").as_deref() == Some(home.as_os_str())
         && env::var_os("PI_CODING_AGENT_DIR").as_deref() == Some(agent.as_os_str())
         && env::var_os("PI_TEAM_DIR").as_deref() == Some(agent.join("teams").as_os_str())

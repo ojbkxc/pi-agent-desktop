@@ -139,11 +139,11 @@ export function AgentTeamsView({
   const [teamsReloadKey, setTeamsReloadKey] = useState(0);
   const [modelPanel, setModelPanel] = useState<{ mode: "single" | "batch"; memberIds: string[] } | null>(null);
   // C7 成员检查器 / C8 任务详情抽屉 / C11 通信列表面板的选择态。
-  const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [storedMemberId, setSelectedMemberId] = useState<string | null>(null);
+  const [storedTicketId, setSelectedTicketId] = useState<string | null>(null);
   // 通信流悬停行的「画布聚焦」通道：只点亮对应任务，不打开任务抽屉（与点击不同）。
   const [focusedTicketId, setFocusedTicketId] = useState<string | null>(null);
-  const [commOpen, setCommOpen] = useState(false);
+  const [storedCommOpen, setCommOpen] = useState(false);
   // 失败告警旁「重试」的触发键：同时重拉团队名册与时间线轮询（见 handleRetryLists）。
   const [retryKey, setRetryKey] = useState(0);
   // 会话时钟不再由本视图持有：每秒 now 下沉到 AgentTeamsLiveClock 叶子组件，
@@ -199,7 +199,14 @@ export function AgentTeamsView({
     && !timeline.isReplaying && timeline.isLive && !failed && !loading);
 
   // Receipts from a prior team/replay cannot reset the active timeline.
-  const teamIdentity = snapshot ? JSON.stringify([selected, snapshot.team.incarnationId]) : null;
+  const teamIdentity = snapshot ? JSON.stringify([selected, snapshot.team.id, snapshot.team.incarnationId]) : null;
+  const [selectionIdentity, setSelectionIdentity] = useState<string | null>(null);
+  // Do not render stale inspector IDs for even one frame when an incarnation
+  // replaces the currently selected team's directory with the same IDs.
+  const selectionCurrent = selectionIdentity === teamIdentity;
+  const selectedMemberId = selectionCurrent ? storedMemberId : null;
+  const selectedTicketId = selectionCurrent ? storedTicketId : null;
+  const commOpen = selectionCurrent && storedCommOpen;
   const refreshScope = useRef<string | null>(null);
   useEffect(() => {
     refreshScope.current = canControlTeam ? teamIdentity : null;
@@ -273,7 +280,9 @@ export function AgentTeamsView({
     setSelectedMemberId(null);
     setSelectedTicketId(null);
     setFocusedTicketId(null);
-  }, [selected]);
+    setCommOpen(false);
+    setSelectionIdentity(teamIdentity);
+  }, [teamIdentity]);
 
   // C9 会话时钟：仅在实时跟随时每秒跳动（回放时冻结，改为显示帧时间）。
   // 定时器在 AgentTeamsLiveClock 内部，本视图不再因为秒针而重渲染。
@@ -382,6 +391,19 @@ export function AgentTeamsView({
     setCommOpen(true);
   }, []);
 
+  const evidenceOpener = useRef<HTMLElement | null>(null);
+  const navigateEvidence = (kind: "member" | "task", id: string) => {
+    if (!canControlTeam || !selectionCurrent || !snapshot) return;
+    const matches = kind === "member" ? snapshot.members.filter(member => member.id === id)
+      : snapshot.tickets.filter(ticket => ticket.id === id);
+    if (matches.length !== 1) return;
+    const active = document.activeElement;
+    evidenceOpener.current = active instanceof HTMLElement ? active : null;
+    setCommOpen(false);
+    setSelectedMemberId(kind === "member" ? id : null);
+    setSelectedTicketId(kind === "task" ? id : null);
+  };
+
   // Esc 的关闭优先级（T8）：成员检查器 → 通信面板 → 任务抽屉，一次只关最上层。
   // preventDefault 留在 main 的 onKeyDown（interaction.md P2）：本页根节点持焦时
   // Esc 不得落到 window 全局快捷键停掉仍在后台运行的 agent。
@@ -410,10 +432,12 @@ export function AgentTeamsView({
       const origin = panelFocusRef.current.origin;
       panelFocusRef.current = { key: null, origin: null };
       if (origin?.isConnected) origin.focus({ preventScroll: true });
+      else if (doc?.activeElement === doc?.body) rootRef.current?.focus({ preventScroll: true });
       return;
     }
-    if (previous === null) {
-      const active = doc?.activeElement;
+    if (previous === null || evidenceOpener.current) {
+      const active = evidenceOpener.current ?? doc?.activeElement;
+      evidenceOpener.current = null;
       panelFocusRef.current = {
         key: topPanelKey,
         origin: active instanceof HTMLElement ? active : null,
@@ -589,6 +613,8 @@ export function AgentTeamsView({
               key={`execution:${teamIdentity ?? ""}:${canControlTeam}`}
               snapshot={snapshot}
               enabled={canControlTeam}
+              onInspectMember={(id) => navigateEvidence("member", id)}
+              onInspectTask={(id) => navigateEvidence("task", id)}
             />
             {/* 团队运行时控件（cc-haha AgentTeamsRuntimeControls 移植）：暂停/恢复。
                 回放（非实时）时 readOnly 不渲染——运行时操作只作用于实时 incarnation。 */}

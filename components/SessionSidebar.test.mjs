@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const source = (await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const controls = await readFile(new URL("./SidebarSearchControls.tsx", import.meta.url), "utf8");
+const navigation = await readFile(new URL("../lib/sidebar-navigation.ts", import.meta.url), "utf8");
 const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
 
 test("only Shift+click bypasses session deletion confirmation", () => {
@@ -19,7 +21,7 @@ test("keeps the project-tree sidebar without an inline explorer section", () => 
   // Upstream's resizable sidebar explorer (ed50d88) is deliberately not
   // adopted: this fork renders the file explorer in the right panel and the
   // sidebar as Chats + project lists. The upstream quick-filter stays.
-  assert.match(source, /sidebar-search-input/);
+  assert.match(controls, /sidebar-search-input/);
   assert.match(source, /sidebar-chats-header/);
   assert.doesNotMatch(source, /data-resize-handle="sidebar-sections"/);
 });
@@ -27,10 +29,10 @@ test("keeps the project-tree sidebar without an inline explorer section", () => 
 test("the sidebar tree supports row-level keyboard navigation", () => {
   assert.match(source, /role="tree"/);
   assert.match(source, /data-sidebar-tree-row/);
-  assert.match(source, /case "ArrowDown":[\s\S]*?focusSidebarTreeRow\(current, 1\)/);
-  assert.match(source, /case "ArrowUp":[\s\S]*?focusSidebarTreeRow\(current, -1\)/);
-  assert.match(source, /case "Home":[\s\S]*?focusSidebarTreeRow\(current, "first"\)/);
-  assert.match(source, /case "End":[\s\S]*?focusSidebarTreeRow\(current, "last"\)/);
+  assert.match(navigation, /case "ArrowDown":[\s\S]*?focusSidebarTreeRow\(current, 1\)/);
+  assert.match(navigation, /case "ArrowUp":[\s\S]*?focusSidebarTreeRow\(current, -1\)/);
+  assert.match(navigation, /case "Home":[\s\S]*?focusSidebarTreeRow\(current, "first"\)/);
+  assert.match(navigation, /case "End":[\s\S]*?focusSidebarTreeRow\(current, "last"\)/);
   assert.match(sessionItemSource, /role="treeitem"/);
   assert.match(sessionItemSource, /aria-selected=\{isSelected\}/);
   assert.match(sessionItemSource, /requestDelete: beginDeleteConfirmation/);

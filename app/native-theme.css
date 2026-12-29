@@ -2397,6 +2397,85 @@ html.dark .sidebar-view-switcher-thumb {
   .sidebar-search-content { min-height: 44px; }
 }
 
+/* The conversation sidebar has an explicit local title filter and message-search mode. */
+.sidebar-search-controls {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.sidebar-search-scopes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 3px;
+  margin: 0 10px 9px;
+  padding: 3px;
+  border: var(--hairline) solid var(--separator);
+  border-radius: var(--radius-lg);
+  background: var(--surface-muted);
+}
+
+.sidebar-search-scopes .sidebar-search-titles,
+.sidebar-search-scopes .sidebar-search-content {
+  align-self: stretch;
+  min-width: 0;
+  max-width: none;
+  min-height: 30px;
+  margin: 0;
+  padding: 4px 6px;
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.sidebar-search-scopes button[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+
+.sidebar-search-scopes button:focus-visible,
+.sidebar-chats-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sidebar-section-chevron {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  transition: transform var(--dur-base) var(--ease-native);
+}
+
+.sidebar-chats-title[aria-expanded="true"] .sidebar-section-chevron {
+  transform: rotate(90deg);
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .sidebar-search-scopes .sidebar-search-titles,
+  .sidebar-search-scopes .sidebar-search-content,
+  .sidebar-search-controls .sidebar-search-input {
+    min-height: 44px;
+  }
+  .sidebar-search-controls .sidebar-search-input { padding-inline-end: 46px; font-size: 16px; }
+  .sidebar-search-controls .sidebar-search-clear { width: 44px; height: 44px; inset-inline-end: 0; }
+  .sidebar-project-tree-header:has(.sidebar-section-chevron) { min-height: 44px; height: auto; }
+  .sidebar-project-tree-header:has(.sidebar-section-chevron) .sidebar-chats-title { min-height: 44px; }
+  .sidebar-project-tree-header:has(.sidebar-section-chevron) .sidebar-project-tree-tools button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-section-chevron { transition: none; }
+}
+
 /* Project tree — Codex-style. The "项目" header sits above the tree as a
    rendered as a flat, indented row whose chats nest directly beneath it. */
 .sidebar-project-tree {

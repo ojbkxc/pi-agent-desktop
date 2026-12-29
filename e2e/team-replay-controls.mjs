@@ -32,7 +32,7 @@ function snapshot(seq, teamName = "red", incarnationId = "first") {
   return projectTeamWorkbench({ teamName, generatedAt:new Date(when).toISOString(), team: {
     name:teamName, description:"Deliver the fixture project with a verified result", createdAt:when - 60000, leadAgentId:"lead", leadSessionId:"lead-session", members:[
       {agentId:"lead",name:"Lead",cwd:"",joinedAt:when - 60000}, {agentId:"qa",name:"QA",cwd:"",joinedAt:when - 60000}
-    ] }, plan:{ incarnationId }, lifecycle:{ QA:{name:"QA",status:"aborted",lastError:"Fixture failure",circuitBroken:true,consecutiveFailures:3} }, runtimeTickets:[{ id:"task", subject:`Task frame ${seq}`, status:"open", createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[] }] });
+    ] }, plan:{ incarnationId }, lifecycle:{ QA:{name:"QA",status:"aborted",lastError:"Fixture failure",circuitBroken:true,consecutiveFailures:3} }, runtimeTickets:[{ id:"task", subject:`Task frame ${seq}`, status:"open", createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[{id:"a-fixture",assignee:"QA",status:"pending",createdAt:when,updatedAt:when}] }] });
 }
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
@@ -56,6 +56,12 @@ try {
       }
       if (url.pathname === "/api/teams") return route.fulfill({ json:{ teams:[{ name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2 }] } });
       if (url.pathname.endsWith("/workbench")) return route.fulfill({ json: snapshot(++seq, wrongTeam ? "wrong-team" : "red", incarnationId) });
+      if (url.pathname.endsWith("/execution")) return route.fulfill({json:{
+        schemaVersion:1,teamId:"red",incarnationId,revision:null,workers:[{
+          workerId:"qa",taskId:"task",assignmentId:"a-fixture",attemptId:null,
+          delivery:"uncertain",host:"unknown",activity:"unknown",resultId:null,acceptance:"unknown",reviewerId:null,
+        }],
+      }});
       // Outside this fixture: fail explicitly instead of fabricating a working runtime.
       return route.fulfill({ status:503, json:{error:"Unavailable in isolated fixture"} });
     });
@@ -92,7 +98,29 @@ try {
         }));
       }
       await attention.getByRole("button",{name:"Reset & revive",exact:true}).waitFor();
-      await page.getByTestId("agent-teams-communication-rail").click();
+      const evidence = page.getByTestId("team-execution-evidence");
+      await evidence.locator("summary").first().click();
+      const inspectMember = evidence.getByRole("button",{name:"Inspect member"});
+      const inspectTask = evidence.getByRole("button",{name:"Inspect task"});
+      await inspectMember.focus();
+      await page.keyboard.press("Enter");
+      const inspector = page.getByTestId("agent-teams-member-inspector");
+      await inspector.waitFor();
+      assert.equal(await inspector.getAttribute("data-member-id"),"qa");
+      await page.keyboard.press("Escape");
+      await inspector.waitFor({state:"detached"});
+      await page.waitForFunction(()=>document.activeElement?.textContent==="Inspect member");
+      await page.getByTestId("agent-teams-communication-rail").waitFor();
+      await inspectTask.focus();
+      await page.keyboard.press("Enter");
+      const detail = page.getByTestId("agent-teams-task-detail");
+      await detail.waitFor();
+      assert.equal(await detail.getAttribute("data-task-id"),"task");
+      await page.keyboard.press("Escape");
+      await detail.waitFor({state:"detached"});
+      await page.waitForFunction(()=>document.activeElement?.textContent==="Inspect task");
+      await evidence.locator("summary").first().click();
+            await page.getByTestId("agent-teams-communication-rail").click();
       await page.getByTestId("agent-teams-communication-pane").waitFor();
       await page.getByTestId("agent-teams-communication-pane").locator("button").filter({hasText:"✕"}).click();
       await page.locator(".agent-teams-member-chip").last().click();
@@ -158,6 +186,10 @@ try {
       await page.getByTestId("agent-teams-member-send").click();
       await composer.getByRole("status").filter({hasText:"The action result could not be confirmed."}).waitFor();
       assert.equal(await composer.locator("textarea").inputValue(),"fixture-only instruction");
+      // The same directory and member ID in a new incarnation must not keep
+      // the earlier inspector's actionable controls open.
+      incarnationId = "third";
+      await page.getByTestId("agent-teams-member-inspector").waitFor({state:"detached"});
       assert.deepEqual(writes, ["POST /api/teams/red/members","POST /api/teams/red/message","POST /api/teams/red/message"]);
       assert.deepEqual(errors, []);
       console.log(`PASS: real workbench at ${width}px (newest/older replay, read-only inspection, explicit live return, mismatch/recovery; no historical writes, unconfirmed live fixture receipts)`);

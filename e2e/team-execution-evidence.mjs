@@ -14,8 +14,8 @@ const bundle = await build({
     import { TeamExecutionEvidence } from "./components/AgentTeams/TeamExecutionEvidence";
     function App() {
       const [enabled, setEnabled] = useState(true);
-      const snapshot = {team:{id:"Team Fixture",incarnationId:"inc-fixture"},members:[{id:"worker-a",name:"Worker A"}],tickets:[{id:"task-1",subject:"Verify deliverable"}]};
-      return <main className="agent-teams-view"><button onClick={()=>setEnabled(v=>!v)}>Toggle live</button><TeamExecutionEvidence key={String(enabled)} snapshot={snapshot} enabled={enabled}/></main>;
+      const snapshot = {team:{id:"Team Fixture",incarnationId:"inc-fixture"},members:[{id:"worker-a",name:"Worker A"}],tickets:[{id:"task-1",subject:"Verify deliverable",assignments:[{id:"assignment-1",memberId:"worker-a"}]}]};
+      return <main className="agent-teams-view"><button onClick={()=>setEnabled(v=>!v)}>Toggle live</button><TeamExecutionEvidence key={String(enabled)} snapshot={snapshot} enabled={enabled} onInspectMember={id=>window.lastInspection="member:"+id} onInspectTask={id=>window.lastInspection="task:"+id}/></main>;
     }
     createRoot(document.querySelector("#root")).render(<I18nProvider><App/></I18nProvider>);
   `, resolveDir: process.cwd(), loader: "jsx" },
@@ -56,6 +56,14 @@ try {
       await page.keyboard.press("Enter");
       await evidence.getByText("Worker A",{exact:true}).waitFor();
       await evidence.getByText("Verify deliverable",{exact:true}).waitFor();
+      const row = evidence.locator(".agent-teams-evidence-row").first();
+      await row.getByRole("button",{name:"Inspect member"}).focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await page.evaluate(()=>window.lastInspection),"member:worker-a");
+      await row.getByRole("button",{name:"Inspect task"}).focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await page.evaluate(()=>window.lastInspection),"task:task-1");
+      assert.ok(await evidence.locator(".agent-teams-evidence-row").nth(1).getByRole("button",{name:"Inspect task"}).isDisabled());
       await evidence.getByText("Delivery uncertain",{exact:true}).waitFor();
       await evidence.getByText("Independently accepted",{exact:true}).waitFor();
       await evidence.getByText("Review pending",{exact:true}).waitFor();
@@ -69,6 +77,8 @@ try {
       await page.clock.fastForward(31_000);
       await evidence.getByText(/Stale snapshot/).waitFor();
       assert.equal(reads,1,"staleness does not poll");
+      assert.ok(await row.getByRole("button",{name:"Inspect member"}).isDisabled());
+      assert.ok(await row.getByRole("button",{name:"Inspect task"}).isDisabled());
       mode="bad";
       await evidence.getByRole("button",{name:"Refresh evidence"}).click();
       await evidence.getByText(/Execution evidence unavailable/).waitFor();
@@ -82,6 +92,8 @@ try {
       await evidence.getByText("worker-a",{exact:true}).first().waitFor();
       assert.equal(await evidence.getByText("Worker A",{exact:true}).count(),0);
       assert.equal(await evidence.getByText("Independently accepted",{exact:true}).count(),0);
+      assert.ok(await row.getByRole("button",{name:"Inspect member"}).isDisabled());
+      assert.ok(await row.getByRole("button",{name:"Inspect task"}).isDisabled());
       const before=reads;
       await page.getByRole("button",{name:"Toggle live"}).click();
       await evidence.locator("summary").first().click();

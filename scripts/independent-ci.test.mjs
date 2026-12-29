@@ -52,6 +52,18 @@ test("Rust domain fetches the exact lockfile and tests default and wire on MSRV 
   ]);
 });
 
+test("Rust store checks the exact lock and database fixtures on MSRV and stable", () => {
+  const { config } = workflow("independent-domain");
+  const store = config.jobs.store;
+  assert.deepEqual(store.strategy.matrix.toolchain, ["1.85.0", "stable"]);
+  assert.equal(store.steps.find((step) => step.uses?.startsWith("dtolnay/rust-toolchain@")).with.components, "rustfmt");
+  assert.deepEqual(commandList(store), [
+    "cargo fmt --manifest-path src-tauri/crates/team-store/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
+    "cargo test --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked",
+  ]);
+});
+
 test("native CI checks the real independent overlay and no-default-features without packaging", () => {
   const { config } = workflow("independent-checks");
   const native = config.jobs["native-dev"];

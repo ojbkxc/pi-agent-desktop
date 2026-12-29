@@ -4,6 +4,9 @@ import test from "node:test";
 import { forkLocalePlugins, englishMessages } from "../lib/i18n/locale-plugins.ts";
 
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+const controls = await readFile(new URL("./SidebarSearchControls.tsx", import.meta.url), "utf8");
+const navigation = await readFile(new URL("../lib/sidebar-navigation.ts", import.meta.url), "utf8");
+const heading = await readFile(new URL("./SidebarSectionHeading.tsx", import.meta.url), "utf8");
 const searchSource = await readFile(new URL("./SessionSearch.tsx", import.meta.url), "utf8");
 const routeSource = await readFile(new URL("../app/api/sessions/search/route.ts", import.meta.url), "utf8");
 
@@ -30,21 +33,31 @@ test("the sidebar mounts the content-search wrapper around the project tree", ()
   );
 });
 
-test("search messages is accessible without a hardware keyboard", () => {
+test("search scopes are explicit and accessible without a hardware keyboard", () => {
   assert.match(source, /const \[contentSearch, setContentSearch\] = useState\(false\)/);
-  assert.match(source, /sessionQuery\.trim\(\) && \(\s*<button[\s\S]*?className="sidebar-search-content"[\s\S]*?aria-pressed=\{contentSearch\}[\s\S]*?onClick=\{\(\) => setContentSearch\(!contentSearch\)\}/);
-  assert.match(source, /e\.key === "Enter"[\s\S]{0,240}?setContentSearch\(true\)/);
-  assert.match(source, /e\.key === "Escape"[\s\S]{0,240}?setContentSearch\(false\)/);
-  assert.match(source, /className="sidebar-search-clear"[\s\S]{0,400}?setContentSearch\(false\)/);
+  assert.match(source, /<SidebarSearchControls[\s\S]*?query=\{sessionQuery\}[\s\S]*?contentSearch=\{contentSearch\}[\s\S]*?onContentSearchChange=\{setContentSearch\}/);
+  assert.match(controls, /className="sidebar-search-titles"\s*aria-pressed=\{!contentSearch\}/);
+  assert.match(controls, /className="sidebar-search-content"\s*aria-pressed=\{contentSearch\}\s*onClick=\{\(\) => onContentSearchChange\(true\)\}/);
+  assert.match(controls, /event\.key === "Enter"[\s\S]{0,240}?onContentSearchChange\(true\)/);
+  assert.match(controls, /event\.key === "Escape"[^\n]*\{[\s\S]{0,240}?onContentSearchChange\(false\)/);
   assert.match(englishMessages["sidebar.searchAllHint"], /Enter/);
   assert.deepEqual(forkLocalePlugins.map(({ messages }) => messages["sidebar.searchMessages"]),
     ["Search messages", "搜索对话内容", "搜尋對話內容"]);
 });
 
 test("clearing search restores title mode and leaves focus on the input", () => {
-  assert.match(source, /ref=\{sessionSearchInputRef\}[\s\S]{0,360}?if \(!value\.trim\(\)\) setContentSearch\(false\)/);
-  assert.match(source, /className="sidebar-search-clear"[\s\S]{0,400}?sessionSearchInputRef\.current\?\.focus\(\)/);
-  assert.match(source, /enterKeyHint="search"/);
+  assert.match(controls, /ref=\{inputRef\}[\s\S]{0,360}?if \(!value\.trim\(\)\) onContentSearchChange\(false\)/);
+  assert.match(controls, /const clear = \(\) => \{[\s\S]*?onContentSearchChange\(false\);\s*inputRef\.current\?\.focus\(\)/);
+  assert.match(controls, /enterKeyHint="search"/);
+});
+
+test("keyboard navigation connects search results and every section header", () => {
+  assert.equal((source.match(/<SidebarSectionHeading\b/g)??[]).length,4);
+  assert.match(heading, /onKeyDown=\{\(event\) => handleSidebarTreeKeyDown\(event/);
+  assert.match(heading, /role="treeitem"/);
+  assert.match(controls, /focusFirstSidebarResult\(event.currentTarget, contentSearch\)/);
+  assert.match(searchSource, /data-sidebar-search-result\s*onKeyDown=\{handleSidebarSearchResultKey\}/);
+  assert.match(navigation, /event\.key === "Escape"[\s\S]*?event.preventDefault\(\)/);
 });
 
 test("search statuses are not suppressed by an aria-busy ancestor", () => {

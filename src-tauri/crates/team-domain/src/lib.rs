@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 pub const SCHEMA_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "snake_case"))]
 pub enum Delivery {
     Pending,
     Sent,
@@ -13,6 +15,8 @@ pub enum Delivery {
     Uncertain,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "snake_case"))]
 pub enum Host {
     Unknown,
     Alive,
@@ -20,6 +24,8 @@ pub enum Host {
     Exited,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "snake_case"))]
 pub enum Activity {
     Unknown,
     Idle,
@@ -35,6 +41,8 @@ pub enum Acceptance {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase", deny_unknown_fields))]
 pub struct AttemptRef {
     pub task_id: String,
     pub assignment_id: String,
@@ -58,6 +66,8 @@ pub struct Attempt {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "snake_case"))]
 pub enum Reconciliation {
     /// Independent proof that admission never caused an external dispatch.
     NotSent,
@@ -66,6 +76,16 @@ pub enum Reconciliation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "wire",
+    serde(
+        tag = "type",
+        rename_all = "snake_case",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )
+)]
 pub enum Command {
     RegisterTask {
         task_id: String,
@@ -112,20 +132,27 @@ pub enum Command {
 /// The command_id is stable across retries; reusing it with a different
 /// payload is a conflict, including attempts to target another incarnation.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase", deny_unknown_fields))]
 pub struct Envelope {
+    #[cfg_attr(feature = "wire", serde(deserialize_with = "wire::required_version"))]
     pub schema_version: u16,
     pub team_id: String,
     pub incarnation_id: String,
+    #[cfg_attr(feature = "wire", serde(deserialize_with = "wire::required_revision"))]
     pub expected_revision: u64,
     pub command_id: String,
     pub command: Command,
 }
 
 /// A versioned accepted transition. Replay verifies revision and identity as
-/// well as the command's invariants. This is a typed in-memory event, not yet a
-/// JSON wire encoding or a durable log.
+/// well as the command's invariants. The optional wire feature encodes it;
+/// this aggregate itself is not a durable log.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "wire", serde(rename_all = "camelCase", deny_unknown_fields))]
 pub struct Event {
+    #[cfg_attr(feature = "wire", serde(deserialize_with = "wire::required_revision"))]
     pub revision: u64,
     pub envelope: Envelope,
 }
@@ -187,7 +214,9 @@ fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
         && !value.chars().any(char::is_control)
-        && value.trim() == value
+        // ECMAScript also trims BOM; do not admit an all-BOM or
+        // BOM-wrapped identity that cannot round-trip through the v1 view.
+        && value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') == value
 }
 
 impl AttemptRef {
@@ -546,6 +575,6 @@ impl Team {
     }
 }
 
-/// Read-only JSON v1 contract. Not a mutation/command decoder.
+/// Optional versioned projection and command/event codec. No execution or I/O.
 #[cfg(feature = "wire")]
 pub mod wire;

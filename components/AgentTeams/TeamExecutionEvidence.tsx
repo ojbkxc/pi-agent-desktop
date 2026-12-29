@@ -19,6 +19,29 @@ export function decodeScopedExecution(value: unknown, teamId: string, incarnatio
   return evidence;
 }
 
+/** Resolve navigation targets only from exact, unambiguous current identities.
+ * Task correlation additionally requires the same assignment on the same worker;
+ * a past dispatch receipt must not open an unrelated current task. */
+export function resolveEvidenceNavigation(
+  row: WorkerProjectionV1,
+  data: TeamExecutionSnapshotV1,
+  snapshot: TeamWorkbenchSnapshot,
+  fresh: boolean,
+): { memberId: string | null; taskId: string | null } {
+  const teamId = snapshot.team.id.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
+  if (!fresh || data.teamId !== teamId || !data.incarnationId || data.incarnationId !== snapshot.team.incarnationId) {
+    return { memberId: null, taskId: null };
+  }
+  const members = snapshot.members.filter(member => member.id === row.workerId);
+  const memberId = members.length === 1 ? members[0].id : null;
+  const tickets = snapshot.tickets.filter(ticket => ticket.id === row.taskId);
+  const ticket = tickets.length === 1 ? tickets[0] : null;
+  const assignments = ticket?.assignments.filter(assignment => assignment.id === row.assignmentId) ?? [];
+  const taskId = memberId && ticket && assignments.length === 1 && assignments[0].memberId === memberId
+    ? ticket.id : null;
+  return { memberId, taskId };
+}
+
 type EvidenceState =
   | { kind: "idle" | "loading" | "unavailable" }
   | { kind: "ready"; data: TeamExecutionSnapshotV1; receivedAt: number };
@@ -30,8 +53,8 @@ function rowKey(row: WorkerProjectionV1): string {
 /** A read-only disclosure within the existing workbench, not another control
  * surface. Fetch on explicit open/refresh; do not mix current evidence with replay. */
 export function TeamExecutionEvidence({
-  snapshot, enabled,
-}: { snapshot: TeamWorkbenchSnapshot; enabled: boolean }) {
+  snapshot, enabled, onInspectMember, onInspectTask,
+}: { snapshot: TeamWorkbenchSnapshot; enabled: boolean; onInspectMember?: (memberId: string) => void; onInspectTask?: (taskId: string) => void }) {
   const { t, locale } = useI18n();
   const teamId = snapshot.team.id.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
   const { incarnationId } = snapshot.team;
@@ -144,8 +167,13 @@ export function TeamExecutionEvidence({
                   {count === 0 ? <p>{t("teams.execution.empty")}</p> : (
                     <ul className="agent-teams-evidence-list">
                       {data.workers.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(row => {
-                        const member = bound ? snapshot.members.find(m => m.id === row.workerId) : undefined;
-                        const ticket = bound ? snapshot.tickets.find(task => task.id === row.taskId) : undefined;
+                        // Labels are only attached to IDs backed by a unique current
+                        // row. Historical or unknown identity remains raw evidence.
+                        const memberMatches = bound ? snapshot.members.filter(m => m.id === row.workerId) : [];
+                        const ticketMatches = bound ? snapshot.tickets.filter(task => task.id === row.taskId) : [];
+                        const member = memberMatches.length === 1 ? memberMatches[0] : undefined;
+                        const ticket = ticketMatches.length === 1 ? ticketMatches[0] : undefined;
+                        const targets = resolveEvidenceNavigation(row, data, snapshot, enabled && !stale);
                         return (
                           <li key={rowKey(row)} className="agent-teams-evidence-row">
                             <h4>{member?.name ?? row.workerId}</h4>
@@ -157,6 +185,27 @@ export function TeamExecutionEvidence({
                               <div><dt>{t("teams.execution.result")}</dt><dd>{row.resultId ? t("teams.execution.resultIdentified") : unknown}</dd></div>
                               <div><dt>{t("teams.execution.acceptance")}</dt><dd>{t(`teams.execution.acceptance.${row.acceptance}`)}</dd></div>
                             </dl>
+                            {(onInspectMember || onInspectTask) && (
+                              <div className="agent-teams-evidence-controls">
+                                {onInspectMember && <button type="button" className="agent-teams-timeline-button"
+                                  disabled={!targets.memberId}
+                                  onClick={() => {
+                                    const current = resolveEvidenceNavigation(row, data, snapshot, enabled && !stale
+                                      && state.kind === "ready" && Date.now() - state.receivedAt < FRESHNESS_MS);
+                                    if (current.memberId) onInspectMember(current.memberId);
+                                  }}>{t("teams.execution.inspectMember")}</button>}
+                                {onInspectTask && row.taskId && <button type="button" className="agent-teams-timeline-button"
+                                  disabled={!targets.taskId}
+                                  onClick={() => {
+                                    const current = resolveEvidenceNavigation(row, data, snapshot, enabled && !stale
+                                      && state.kind === "ready" && Date.now() - state.receivedAt < FRESHNESS_MS);
+                                    if (current.taskId) onInspectTask(current.taskId);
+                                  }}>{t("teams.execution.inspectTask")}</button>}
+                                {(!targets.memberId || (row.taskId && !targets.taskId)) && (
+                                  <span>{t(stale ? "teams.execution.inspectStale" : "teams.execution.inspectUnbound")}</span>
+                                )}
+                              </div>
+                            )}
                             <details className="agent-teams-evidence-ids">
                               <summary>{t("teams.execution.identities")}</summary>
                               <dl>

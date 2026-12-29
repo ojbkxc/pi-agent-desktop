@@ -1,0 +1,552 @@
+{
+  "teamId": "team-fixture",
+  "incarnationId": "inc-fixture",
+  "capacity": 2,
+  "events": [
+    {
+      "revision": 1,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 0,
+        "commandId": "command-01",
+        "command": {
+          "type": "register_task",
+          "taskId": "task-a"
+        }
+      }
+    },
+    {
+      "revision": 2,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 1,
+        "commandId": "command-02",
+        "command": {
+          "type": "register_task",
+          "taskId": "task-b"
+        }
+      }
+    },
+    {
+      "revision": 3,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 2,
+        "commandId": "command-03",
+        "command": {
+          "type": "admit_attempt",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          }
+        }
+      }
+    },
+    {
+      "revision": 4,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 3,
+        "commandId": "command-04",
+        "command": {
+          "type": "record_delivery",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "delivery": "uncertain"
+        }
+      }
+    },
+    {
+      "revision": 5,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 4,
+        "commandId": "command-05",
+        "command": {
+          "type": "observe_host",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "host": "unreachable"
+        }
+      }
+    },
+    {
+      "revision": 6,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 5,
+        "commandId": "command-06",
+        "command": {
+          "type": "observe_activity",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "activity": "blocked"
+        }
+      }
+    },
+    {
+      "revision": 7,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 6,
+        "commandId": "command-07",
+        "command": {
+          "type": "record_delivery",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "delivery": "sent"
+        }
+      }
+    },
+    {
+      "revision": 8,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 7,
+        "commandId": "command-08",
+        "command": {
+          "type": "observe_host",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "host": "alive"
+        }
+      }
+    },
+    {
+      "revision": 9,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 8,
+        "commandId": "command-09",
+        "command": {
+          "type": "observe_activity",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "activity": "idle"
+        }
+      }
+    },
+    {
+      "revision": 10,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 9,
+        "commandId": "command-10",
+        "command": {
+          "type": "report_result",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "resultId": "result-a"
+        }
+      }
+    },
+    {
+      "revision": 11,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 10,
+        "commandId": "command-11",
+        "command": {
+          "type": "accept_result",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "resultId": "result-a",
+          "reviewerId": "lead"
+        }
+      }
+    },
+    {
+      "revision": 12,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 11,
+        "commandId": "command-12",
+        "command": {
+          "type": "request_cancel",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          }
+        }
+      }
+    },
+    {
+      "revision": 13,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 12,
+        "commandId": "command-13",
+        "command": {
+          "type": "observe_host",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "host": "exited"
+        }
+      }
+    },
+    {
+      "revision": 14,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 13,
+        "commandId": "command-14",
+        "command": {
+          "type": "reconcile_attempt",
+          "identity": {
+            "taskId": "task-a",
+            "assignmentId": "assignment-a",
+            "attemptId": "attempt-a",
+            "workerId": "worker-a"
+          },
+          "disposition": "exited"
+        }
+      }
+    },
+    {
+      "revision": 15,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 14,
+        "commandId": "command-15",
+        "command": {
+          "type": "admit_attempt",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          }
+        }
+      }
+    },
+    {
+      "revision": 16,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 15,
+        "commandId": "command-16",
+        "command": {
+          "type": "record_delivery",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "delivery": "sent"
+        }
+      }
+    },
+    {
+      "revision": 17,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 16,
+        "commandId": "command-17",
+        "command": {
+          "type": "observe_host",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "host": "alive"
+        }
+      }
+    },
+    {
+      "revision": 18,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 17,
+        "commandId": "command-18",
+        "command": {
+          "type": "observe_activity",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "activity": "working"
+        }
+      }
+    },
+    {
+      "revision": 19,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 18,
+        "commandId": "command-19",
+        "command": {
+          "type": "observe_activity",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "activity": "unknown"
+        }
+      }
+    },
+    {
+      "revision": 20,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 19,
+        "commandId": "command-20",
+        "command": {
+          "type": "report_result",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "resultId": "result-b"
+        }
+      }
+    },
+    {
+      "revision": 21,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 20,
+        "commandId": "command-21",
+        "command": {
+          "type": "reject_result",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "resultId": "result-b",
+          "reviewerId": "lead"
+        }
+      }
+    },
+    {
+      "revision": 22,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 21,
+        "commandId": "command-22",
+        "command": {
+          "type": "observe_host",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "host": "exited"
+        }
+      }
+    },
+    {
+      "revision": 23,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 22,
+        "commandId": "command-23",
+        "command": {
+          "type": "reconcile_attempt",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-b",
+            "workerId": "worker-b"
+          },
+          "disposition": "exited"
+        }
+      }
+    },
+    {
+      "revision": 24,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 23,
+        "commandId": "command-24",
+        "command": {
+          "type": "admit_attempt",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-c",
+            "workerId": "worker-b"
+          }
+        }
+      }
+    },
+    {
+      "revision": 25,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 24,
+        "commandId": "command-25",
+        "command": {
+          "type": "record_delivery",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-c",
+            "workerId": "worker-b"
+          },
+          "delivery": "uncertain"
+        }
+      }
+    },
+    {
+      "revision": 26,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 25,
+        "commandId": "command-26",
+        "command": {
+          "type": "reconcile_attempt",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-c",
+            "workerId": "worker-b"
+          },
+          "disposition": "not_sent"
+        }
+      }
+    },
+    {
+      "revision": 27,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 26,
+        "commandId": "command-27",
+        "command": {
+          "type": "admit_attempt",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-d",
+            "workerId": "worker-b"
+          }
+        }
+      }
+    },
+    {
+      "revision": 28,
+      "envelope": {
+        "schemaVersion": 1,
+        "teamId": "team-fixture",
+        "incarnationId": "inc-fixture",
+        "expectedRevision": 27,
+        "commandId": "command-28",
+        "command": {
+          "type": "record_delivery",
+          "identity": {
+            "taskId": "task-b",
+            "assignmentId": "assignment-b",
+            "attemptId": "attempt-d",
+            "workerId": "worker-b"
+          },
+          "delivery": "not_sent"
+        }
+      }
+    }
+  ]
+}

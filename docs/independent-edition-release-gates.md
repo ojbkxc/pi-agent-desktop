@@ -60,3 +60,40 @@ dispatch). Neither has write permissions, signing secrets, an installer
 upload, or a release action. A failure must be resolved before progressing
 the relevant development gate; the separate independent packaging block
 remains in force even if all CI jobs are green.
+
+## Offline public-material release preflight
+
+The preflight is informational. It never signs, publishes, creates a repository,
+changes product names/configs, opens the packaging gate or reads signing
+environment variables/private key files. The only input is explicit public JSON
+on stdin, using the blank example
+`scripts/fixtures/independent-release-public-plan.example.json`.
+
+```sh
+# Missing (exit 1), safe to run before product decisions:
+node scripts/independent-release-preflight.mjs
+# Fill a copy with explicitly approved public metadata; pipe that copy:
+node scripts/independent-release-preflight.mjs --stdin < public-plan.json
+```
+
+`configurationStatus` is `missing`, `invalid`, or `ready`. Ready means the
+supplied public fields are structurally valid and do not collide with the
+checked-in stable/dev identities. It does **not** imply a repository exists,
+the feed is reachable, or signing is possible. The result always includes
+`releaseStatus: "blocked"`; exit 0 is configuration-only readiness and never
+deployment authorization. Errors report field/status codes, not raw inputs.
+
+The plan needs final product/app/package/binary names, a dedicated GitHub
+repository and its canonical HTTPS release manifest URL, a bounded release
+version, and a tag prefix outside stable's `v*` namespace. It also needs
+independent and stable **public** Tauri updater keys (not private material).
+If the stable public key is not checked into the repository, its known public
+value must be supplied to rule out key reuse. The packet comparison ignores
+untrusted comments and checks both key ID and public bytes. Ownership,
+provenance and real feed/signature validation still require separate evidence.
+
+All placeholder values are intentionally blank; no final name, repository,
+version, key or feed is selected by this example. Cross-platform install,
+packaged runtime, update/rollback and explicit authorization gates above remain
+required. CI also tests the independent store crate (using the locked graph and
+temporary database fixtures) on MSRV/stable Rust after fetching dependencies.

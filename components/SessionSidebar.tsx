@@ -2,6 +2,9 @@
 
 import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { SidebarStartActions } from "./SidebarStartActions";
+import { SidebarSectionHeading } from "./SidebarSectionHeading";
+import { SidebarSearchControls } from "./SidebarSearchControls";
+import { handleSidebarTreeKeyDown } from "@/lib/sidebar-navigation";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -207,73 +210,6 @@ const MAX_VISIBLE_CHAT_SESSIONS = 5;
 
 const SESSION_LIST_ITEM_HEIGHT = 54;
 
-function focusSidebarTreeRow(current: HTMLElement, offset: number | "first" | "last") {
-  const rows = Array.from(
-    current.closest(".sidebar-project-tree")?.querySelectorAll<HTMLElement>("[data-sidebar-tree-row]") ?? [],
-  );
-  if (rows.length === 0) return;
-  const index = rows.indexOf(current);
-  const next = offset === "first" || index < 0
-    ? rows[0]
-    : offset === "last"
-      ? rows[rows.length - 1]
-      : rows[Math.max(0, Math.min(rows.length - 1, index + offset))];
-  next.focus();
-}
-
-function handleSidebarTreeKeyDown(
-  event: React.KeyboardEvent<HTMLElement>,
-  handlers: {
-    activate?: () => void;
-    expand?: () => void;
-    collapse?: () => void;
-    rename?: () => void;
-    requestDelete?: () => void;
-  },
-) {
-  if (event.target !== event.currentTarget || isImeComposing(event)) return;
-  const current = event.currentTarget;
-  switch (event.key) {
-    case "ArrowDown":
-      event.preventDefault();
-      focusSidebarTreeRow(current, 1);
-      break;
-    case "ArrowUp":
-      event.preventDefault();
-      focusSidebarTreeRow(current, -1);
-      break;
-    case "Home":
-      event.preventDefault();
-      focusSidebarTreeRow(current, "first");
-      break;
-    case "End":
-      event.preventDefault();
-      focusSidebarTreeRow(current, "last");
-      break;
-    case "ArrowRight":
-      event.preventDefault();
-      handlers.expand?.();
-      break;
-    case "ArrowLeft":
-      event.preventDefault();
-      handlers.collapse?.();
-      break;
-    case "Enter":
-    case " ":
-      event.preventDefault();
-      handlers.activate?.();
-      break;
-    case "F2":
-      event.preventDefault();
-      handlers.rename?.();
-      break;
-    case "Delete":
-      event.preventDefault();
-      handlers.requestDelete?.();
-      break;
-  }
-}
-
 // The Chats fold lives in localStorage, which the server cannot read. Reading it
 // in a useState initializer made the first client render differ from the
 // server HTML (hydration error on the Chats header); useSyncExternalStore
@@ -441,7 +377,6 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, []);
   const windowDrag = useWindowDrag();
   const [sessionQuery, setSessionQuery] = useState("");
-  const sessionSearchInputRef = useRef<HTMLInputElement>(null);
   // Content search (server-side, across every session) vs. the default title
   // filter over the loaded project tree. Enter engages it; clearing the box
   // (Escape or the clear button) drops back to the title filter.
@@ -2336,77 +2271,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           onCreate={handleNewSession}
         />
       </div>
-      {/* Session search — keeps the original sidebar search styling and
-          narrows the project tree to matching titles / first messages. Enter is
-          the confirmation for the server-side content search across every
-          session; the text button also exposes it without a keyboard. */}
-      <div className="sidebar-search-wrap" data-no-drag data-tauri-drag-region={desktopPlatform ? "false" : undefined}>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="sidebar-search-icon">
-          <circle cx="11" cy="11" r="7" />
-          <line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
-        <input
-          type="search"
-          className="sidebar-search-input"
-          ref={sessionSearchInputRef}
-          value={sessionQuery}
-          enterKeyHint="search"
-          onChange={(e) => {
-            const value = e.currentTarget.value;
-            setSessionQuery(value);
-            if (!value.trim()) setContentSearch(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              // Committing an IME candidate must not fire the search.
-              if (isImeComposing(e) || !sessionQuery.trim()) return;
-              e.preventDefault();
-              setContentSearch(true);
-              return;
-            }
-            if (e.key === "Escape" && !isImeComposing(e)) {
-              e.stopPropagation();
-              // Content results first, then the query, then the field itself.
-              if (contentSearch) setContentSearch(false);
-              else if (sessionQuery) setSessionQuery("");
-              else e.currentTarget.blur();
-            }
-          }}
-          title={t("sidebar.searchAllHint")}
-          placeholder={t("sidebar.searchSessions")}
-          aria-label={t("sidebar.searchSessions")}
-        />
-        {sessionQuery && (
-          <button
-            type="button"
-            className="sidebar-search-clear"
-            onClick={() => {
-              setSessionQuery("");
-              setContentSearch(false);
-              sessionSearchInputRef.current?.focus();
-            }}
-            title={t("sidebar.clearSearch")}
-            aria-label={t("sidebar.clearSearch")}
-          >
-            <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-              <line x1="2" y1="2" x2="8" y2="8" />
-              <line x1="8" y1="2" x2="2" y2="8" />
-            </svg>
-          </button>
-        )}
-      </div>
-      {sessionQuery.trim() && (
-        <button
-          type="button"
-          className="sidebar-search-content"
-          data-no-drag
-          data-tauri-drag-region={desktopPlatform ? "false" : undefined}
-          aria-pressed={contentSearch}
-          onClick={() => setContentSearch(!contentSearch)}
-        >
-          {t("sidebar.searchMessages")}
-        </button>
-      )}
+      <SidebarSearchControls
+        query={sessionQuery}
+        contentSearch={contentSearch}
+        onChange={setSessionQuery}
+        onContentSearchChange={setContentSearch}
+      />
       {/* Chats sit beside Projects: the same session model and event stream,
           but a model-only workspace that never enters project grouping. */}
       <SessionSearch
@@ -2428,19 +2298,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         {needsYouCount > 0 && !needsYouHidden && (
           <div className="sidebar-needs-you">
             <div className="sidebar-project-tree-header sidebar-needs-you-header">
-              <button
-                type="button"
-                className="sidebar-chats-title"
-                data-sidebar-tree-row
+              <SidebarSectionHeading
                 aria-expanded={!needsYouFolded}
                 title={t(needsYouFolded ? "needsYou.expand" : "needsYou.collapse")}
-                onClick={() => setNeedsYouFolded(!needsYouCollapsed)}
+                onActivate={() => setNeedsYouFolded(!needsYouCollapsed)}
+                onExpand={() => setNeedsYouFolded(false)}
+                onCollapse={() => setNeedsYouFolded(true)}
               >
                 <span className="sidebar-project-tree-title">{t("needsYou.title")}</span>
                 <span className="sidebar-project-tree-count" title={t("needsYou.count", { count: needsYouCount })}>
                   ({needsYouCount})
                 </span>
-              </button>
+              </SidebarSectionHeading>
             </div>
             {!needsYouFolded && (
               <div className="sidebar-project-tree-children sidebar-needs-you-list">
@@ -2469,19 +2338,18 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         {residentCount > 0 && !residentHidden && (
           <div className="sidebar-resident">
             <div className="sidebar-project-tree-header sidebar-resident-header">
-              <button
-                type="button"
-                className="sidebar-chats-title"
-                data-sidebar-tree-row
+              <SidebarSectionHeading
                 aria-expanded={!residentFolded}
                 title={t(residentFolded ? "resident.expand" : "resident.collapse")}
-                onClick={() => setResidentFolded(!residentCollapsed)}
+                onActivate={() => setResidentFolded(!residentCollapsed)}
+                onExpand={() => setResidentFolded(false)}
+                onCollapse={() => setResidentFolded(true)}
               >
                 <span className="sidebar-project-tree-title">{t("resident.title")}</span>
                 <span className="sidebar-project-tree-count" title={t("resident.count", { count: residentCount })}>
                   ({residentCount})
                 </span>
-              </button>
+              </SidebarSectionHeading>
             </div>
             {!residentFolded && (
               <div className="sidebar-project-tree-children sidebar-resident-list">
@@ -2526,13 +2394,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           </div>
         )}
         <div className={`sidebar-project-tree-header sidebar-chats-header${chatsMenuOpen ? " is-menu-open" : ""}`}>
-          <button
-            type="button"
-            className="sidebar-chats-title"
-            data-sidebar-tree-row
+          <SidebarSectionHeading
             aria-expanded={!chatsFolded}
             title={t(chatsFolded ? "sidebar.expandChats" : "sidebar.collapseChats")}
-            onClick={() => setChatsFolded(!chatsCollapsed)}
+            onActivate={() => setChatsFolded(!chatsCollapsed)}
+            onExpand={() => setChatsFolded(false)}
+            onCollapse={() => setChatsFolded(true)}
           >
             <span className="sidebar-project-tree-title">{t("sidebar.chats")}</span>
             {/* A folded section hides its rows, so the count and any running or
@@ -2556,7 +2423,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
                 )}
               </span>
             )}
-          </button>
+          </SidebarSectionHeading>
           <div className="sidebar-project-tree-tools">
             <button
               ref={chatsMenuButtonRef}
@@ -2631,18 +2498,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         )}
 
         <div className={`sidebar-project-tree-header${projectViewMenuOpen ? " is-menu-open" : ""}`}>
-          <button
-            type="button"
-            className="sidebar-chats-title"
-            data-sidebar-tree-row
+          <SidebarSectionHeading
             aria-expanded={!projectsSectionFolded}
             title={t(projectsSectionFolded ? "sidebar.expandProjectsSection" : "sidebar.collapseProjectsSection")}
-            onClick={() => writeProjectsSectionCollapsed(!projectsSectionCollapsed)}
+            onActivate={() => writeProjectsSectionCollapsed(!projectsSectionCollapsed)}
+            onExpand={() => writeProjectsSectionCollapsed(false)}
+            onCollapse={() => writeProjectsSectionCollapsed(true)}
           >
             <span className="sidebar-project-tree-title">{t("sidebar.projects")}</span>
             {/* Count active project groups, not sessions or archived projects. */}
             <span className="sidebar-project-tree-count">({activeProjects.length})</span>
-          </button>
+          </SidebarSectionHeading>
           <div className="sidebar-project-tree-tools">
             <button
               ref={projectViewMenuButtonRef}

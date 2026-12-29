@@ -31,3 +31,24 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --offline --locked
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --features wire --offline --locked
+
+  store:
+    # Store crate is also isolated from the native shell and product data:
+    # persistent storage tests create fixtures, not customer databases.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.85.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt
+      - run: cargo fmt --manifest-path src-tauri/crates/team-store/Cargo.toml -- --check
+      - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
+      - run: cargo test --manifest-path src-tauri/crates/team-store/Cargo.toml --offline --locked

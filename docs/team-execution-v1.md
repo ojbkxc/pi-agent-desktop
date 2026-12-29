@@ -2,8 +2,9 @@
 
 This is a read-model and migration contract for the independent desktop track,
 not a new write API/scheduler. The existing built-in team engine remains the
-only writer. TS decodes the wire projection; the Rust domain currently uses
-typed in-memory values. No Rust serializer or production IPC endpoint is implied.
+only live writer. TS and the optional Rust wire codec decode the v1 projection; the
+independent development native bridge checks its format only. It grants no authority
+to execute commands, write state, or accept a task. No production mutation IPC is exposed.
 
 ## Projection
 
@@ -36,13 +37,18 @@ checks the structure and identity relationships only; it does not authenticate
 the reviewer or turn reported JSON into authorization. Pending review requires
 a result ID. No result is inferred from delivery, host exit or activity.
 
-`tests/fixtures/team-execution-v1.json` is a language-neutral example for future
-IPC/serializer tests. TS decodes it today; the pure Rust domain has independent
-state transition tests. Cross-language serialization parity is not yet tested.
+`tests/fixtures/team-execution-v1.json` is a language-neutral fixture decoded by both TS and Rust. The optional Rust wire
+codec checks strict fields and identity relationships and round-trips the fixture.
+
+The command/event codec also has a separate fixture,
+`tests/fixtures/team-events-v1.json`: 28 accepted events replayed through the actual
+Rust aggregate. Passing decoding is not proof a proposed command is authorized or
+that an event belongs in a particular aggregate history.
 
 ## Domain boundary, not yet a wire mutation API
 
-The std-only Rust lane owns typed command/event/state transitions. The command
+The default, std-only Rust lane owns typed command/event/state transitions. The optional
+wire feature encodes and decodes versioned event and command envelopes. The command
 envelope concept is team identity, incarnation identity, expected revision,
 command identity, and command payload. Separate transitions are required for:
 
@@ -54,8 +60,9 @@ command identity, and command payload. Separate transitions are required for:
 
 Events record the transition actually accepted by the domain, not the caller's
 intended side effect. Revision advances only on committed transitions.
-Independent commands and results remain typed concepts until serializer and
-permission boundaries are added. Neither this projection nor an event from an
+Command/event serialization has a strict, bounded identity/version/revision contract.
+A live permission and persistence boundary is still required before it can mutate
+the current engine or schedule an external effect. Neither this projection nor an event from an
 old host is permission to automatically send, retry, accept, release a slot,
 or change a model. No second writer or fallback runtime.
 

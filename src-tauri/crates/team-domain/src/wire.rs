@@ -1,6 +1,9 @@
-//! Strict read-only wire projection shared with TypeScript.
+//! Strict v1 projection and native command/event wire codec.
 //! Legacy/null identities are preserved and never authorize a domain mutation.
-use crate::{Acceptance, Activity, Delivery, Host, Team, SCHEMA_VERSION};
+use crate::{
+    valid_id, Acceptance, Activity, AttemptRef, Command, Delivery, Envelope, Event, Host, Team,
+    SCHEMA_VERSION,
+};
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -17,8 +20,8 @@ pub enum WireError {
 impl fmt::Display for WireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Json(e) => write!(f, "invalid projection JSON: {e}"),
-            Self::Contract(e) => write!(f, "invalid projection: {e}"),
+            Self::Json(e) => write!(f, "invalid team wire JSON: {e}"),
+            Self::Contract(e) => write!(f, "invalid team wire contract: {e}"),
         }
     }
 }
@@ -95,14 +98,22 @@ fn safe_integer<E: de::Error>(number: serde_json::Number) -> Result<u64, E> {
     }
 }
 
-fn required_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+pub(crate) fn required_version<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
     let number = serde_json::Number::deserialize(deserializer)?;
     let version = safe_integer::<D::Error>(number)?;
     if version == SCHEMA_VERSION as u64 {
         Ok(SCHEMA_VERSION)
     } else {
-        Err(de::Error::custom("unsupported projection schema version"))
+        Err(de::Error::custom("unsupported team schema version"))
     }
+}
+
+pub(crate) fn required_revision<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    safe_integer::<D::Error>(serde_json::Number::deserialize(deserializer)?)
 }
 
 fn nullable_revision<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
@@ -309,4 +320,103 @@ pub fn project_team(team: &Team) -> Result<TeamExecutionSnapshotV1, WireError> {
     };
     snapshot.validate()?;
     Ok(snapshot)
+}
+
+// Native command/event boundary. Unlike the projection, legacy null IDs are
+// forbidden and native identities obey the exact domain ID rules. Shape and
+// static consistency do not authenticate the caller or prove an accepted event.
+fn checked_id(field: &str, id: &str) -> Result<(), WireError> {
+    if valid_id(id) {
+        Ok(())
+    } else {
+        Err(invalid(format!("{field}: invalid native identity")))
+    }
+}
+
+fn checked_attempt(identity: &AttemptRef) -> Result<(), WireError> {
+    checked_id("identity.taskId", &identity.task_id)?;
+    checked_id("identity.assignmentId", &identity.assignment_id)?;
+    checked_id("identity.attemptId", &identity.attempt_id)?;
+    checked_id("identity.workerId", &identity.worker_id)
+}
+
+fn validate_envelope(envelope: &Envelope) -> Result<(), WireError> {
+    if envelope.schema_version != SCHEMA_VERSION {
+        return Err(invalid("envelope.schemaVersion: unsupported version"));
+    }
+    checked_id("envelope.teamId", &envelope.team_id)?;
+    checked_id("envelope.incarnationId", &envelope.incarnation_id)?;
+    checked_id("envelope.commandId", &envelope.command_id)?;
+    // An accepted event must still fit the JS safe integer domain.
+    if envelope.expected_revision >= MAX_SAFE_REVISION {
+        return Err(invalid(
+            "envelope.expectedRevision: cannot advance within safe revision range",
+        ));
+    }
+    match &envelope.command {
+        Command::RegisterTask { task_id } => checked_id("command.taskId", task_id),
+        Command::AdmitAttempt { identity }
+        | Command::RecordDelivery { identity, .. }
+        | Command::ObserveHost { identity, .. }
+        | Command::ObserveActivity { identity, .. }
+        | Command::RequestCancel { identity }
+        | Command::ReconcileAttempt { identity, .. } => checked_attempt(identity),
+        Command::ReportResult {
+            identity,
+            result_id,
+        } => {
+            checked_attempt(identity)?;
+            checked_id("command.resultId", result_id)
+        }
+        Command::AcceptResult {
+            identity,
+            result_id,
+            reviewer_id,
+        }
+        | Command::RejectResult {
+            identity,
+            result_id,
+            reviewer_id,
+        } => {
+            checked_attempt(identity)?;
+            checked_id("command.resultId", result_id)?;
+            checked_id("command.reviewerId", reviewer_id)
+        }
+    }
+}
+
+fn validate_event(event: &Event) -> Result<(), WireError> {
+    validate_envelope(&event.envelope)?;
+    if event.revision != event.envelope.expected_revision + 1 {
+        return Err(invalid(
+            "event.revision: must equal expectedRevision plus one",
+        ));
+    }
+    Ok(())
+}
+
+/// Decode a native command envelope without executing or granting authority.
+/// The caller must apply it through Team::apply to enforce transition semantics.
+pub fn decode_envelope_json(input: &str) -> Result<Envelope, WireError> {
+    let envelope: Envelope = serde_json::from_str(input)?;
+    validate_envelope(&envelope)?;
+    Ok(envelope)
+}
+
+pub fn encode_envelope_json(envelope: &Envelope) -> Result<String, WireError> {
+    validate_envelope(envelope)?;
+    Ok(serde_json::to_string(envelope)?)
+}
+
+/// Decode a typed event, not evidence it was accepted. Check a persisted log
+/// with Team::replay in authoritative genesis context before trusting it.
+pub fn decode_event_json(input: &str) -> Result<Event, WireError> {
+    let event: Event = serde_json::from_str(input)?;
+    validate_event(&event)?;
+    Ok(event)
+}
+
+pub fn encode_event_json(event: &Event) -> Result<String, WireError> {
+    validate_event(event)?;
+    Ok(serde_json::to_string(event)?)
 }
