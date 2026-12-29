@@ -35,7 +35,7 @@ import { isBareMcpCommand, isBuiltinMcpCommand } from "@/lib/mcp-command";
 import { FolderIcon, getFileIcon } from "./FileIcons";
 import { ComposerAttachmentShelf } from "./ComposerAttachmentShelf";
 import { ComposerDeliveredQueue, ComposerRuntimeNotices } from "./ComposerRuntimeNotices";
-import { ComposerSupportRail, ComposerEditorSurface, ComposerControlsSurface } from "./ComposerSurface";
+import { ComposerSupportRail, ComposerEditorSurface, ComposerControlsSurface, ComposerAdvancedControls, composerControlPopupStyle } from "./ComposerSurface";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 import { useEnterSendMode } from "@/hooks/useEnterSendMode";
@@ -2597,7 +2597,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // departs from settings.json ("configured" is the unremarkable default).
   // The session menu (gear) holds the automation switches once a wrapper
   // reports them, and manual compaction whenever it can start.
-  const automationKnown = Boolean(onSetAutomation && automation && (automation.autoCompactionEnabled !== null || automation.autoRetryEnabled !== null || automation.steeringMode !== null));
+  const automationKnown = Boolean(onSetAutomation && automation && (automation.autoCompactionEnabled !== null || automation.autoRetryEnabled !== null || automation.steeringMode !== null || automation.followUpMode !== null));
   const canCompactNow = Boolean(onCompact && !isStreaming && !isCompacting);
   const runSettingsLabel = [
     onThinkingLevelChange ? thinkingDisplayLabel : null,
@@ -2643,8 +2643,37 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, []);
 
   useEffect(() => {
-    if (!isMobile) setControlsMenuOpen(false);
-  }, [isMobile]);
+    if (!isNarrow) setControlsMenuOpen(false);
+    else if (!controlsMenuOpen) {
+      // A split may narrow while a desktop menu is open. Hidden settings
+      // cannot retain stale nested option panels or keyboard focus.
+      setThinkingDropdownOpen(false);
+      setToolDropdownOpen(false);
+      setAutomationDropdownOpen(false);
+    }
+  }, [isNarrow, controlsMenuOpen]);
+
+  const closeAdvancedControls = (open: boolean) => {
+    if (!open) {
+      setThinkingDropdownOpen(false);
+      setToolDropdownOpen(false);
+      setAutomationDropdownOpen(false);
+    }
+    setControlsMenuOpen(open);
+  };
+  const closeAdvancedNested = () => {
+    // Reasoning/tool option list hooks consume their own Escape. Session
+    // automation contains real checkboxes/buttons and needs the same back
+    // step when focus is inside it, before collapsing the disclosure.
+    const current = automationDropdownOpen ? [automationDropdownRef, setAutomationDropdownOpen] as const
+      : toolDropdownOpen ? [toolDropdownRef, setToolDropdownOpen] as const
+      : thinkingDropdownOpen ? [thinkingDropdownRef, setThinkingDropdownOpen] as const
+      : null;
+    if (!current) return false;
+    current[1](false);
+    current[0].current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+    return true;
+  };
 
 
 
@@ -3299,73 +3328,46 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             {/* tok/s 就在上下文用量环（也就是「自动压缩」那一块）旁边：操作者看速度
                 时眼睛本来就在这行，不再单独占输入框下面一行。 */}
             {streamingStore && <StreamingRateLine store={streamingStore} variant="inline" />}
+            {/* A real active compaction is a primary state, never hidden
+                behind the optional settings disclosure. */}
+            {onCompact && isCompacting && onAbortCompaction && (
+              <div style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className="native-toolbar-button composer-active-compaction-stop"
+                  onClick={onAbortCompaction}
+                  style={{
+                    display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
+                    padding: "4px 8px",
+                    minWidth: 0,
+                    height: "var(--control-h-lg)",
+                    background: "color-mix(in srgb, var(--danger) 8%, transparent)",
+                    border: "none",
+                    borderRadius: "var(--radius-md)",
+                    color: "var(--danger)",
+                    cursor: "pointer",
+                    fontSize: "var(--fs-caption)", opacity: 1,
+                    transition: "background var(--dur-fast) var(--ease-native), color var(--dur-fast) var(--ease-native)",
+                  }}
+                   title={t("chat.stopCompaction")}
+                   aria-label={t("chat.stopCompaction")}
+                >
+                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none"><rect x="2" y="2" width="6" height="6" rx="1" fill="currentColor" /></svg><span style={{ whiteSpace: "normal" }}>{summarizationRetry ? t("chat.compactingRetry", { attempt: summarizationRetry.attempt, max: summarizationRetry.maxAttempts }) : t("chat.compacting")}</span>
+                </button>
+              </div>
+            )}
+
           </div>
 
           {/* spacer */}
           {!isNarrow && <div style={{ flex: 1 }} />}
 
-          {/* RIGHT: thinking + tools preset + compact + sound (idle) | Stop + sound (streaming) */}
-          <div ref={controlsMenuRef} style={{
-            flex: "0 0 auto",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            position: "relative",
-            marginLeft: isNarrow ? 0 : "auto",
-          }}>
-            {isNarrow && (
-              <button
-                type="button"
-                 title={controlsMenuOpen ? undefined : t("chat.moreControls")}
-                 aria-label={t("chat.moreControls")}
-                aria-expanded={controlsMenuOpen}
-                aria-hidden={controlsMenuOpen || undefined}
-                tabIndex={controlsMenuOpen ? -1 : undefined}
-                className="native-toolbar-button"
-                onClick={() => {
-                  setControlsMenuOpen(true);
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: "var(--control-h-lg)",
-                  height: "var(--control-h-lg)",
-                  padding: 0,
-                  borderRadius: "var(--radius-md)",
-                  cursor: controlsMenuOpen ? "default" : "pointer",
-                  visibility: controlsMenuOpen ? "hidden" : "visible",
-                  pointerEvents: controlsMenuOpen ? "none" : "auto",
-                }}
-              >
-                {/* An icon like its neighbours; the label stays in title/aria-label. */}
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
-                  <circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
-                </svg>
-              </button>
-            )}
-            <div style={{
-              display: isNarrow ? (controlsMenuOpen ? "flex" : "none") : "flex",
-              alignItems: "center",
-              gap: isNarrow ? 1 : 2,
-              ...(isNarrow ? {
-                position: "absolute",
-                right: 0,
-                bottom: 0,
-                zIndex: 60,
-                padding: 1,
-                width: "max-content",
-                maxWidth: "calc(100vw - 32px)",
-                flexWrap: "nowrap",
-                justifyContent: "flex-end",
-                border: "var(--hairline) solid color-mix(in srgb, var(--border) 72%, transparent)",
-                borderRadius: "var(--radius-lg)",
-                background: "color-mix(in srgb, var(--bg-panel) 92%, var(--bg))",
-                boxShadow: "var(--shadow-popover)",
-                backdropFilter: "blur(10px)",
-              } : null),
-            }}>
+          {/* RIGHT: real configuration actions; narrow mode wraps them in
+              a stable in-flow disclosure rather than masking Model/Team. */}
+          {(onThinkingLevelChange || chatOnly || onToolPresetChange || automationKnown) && <ComposerAdvancedControls
+            narrow={isNarrow} open={controlsMenuOpen} onOpenChange={closeAdvancedControls}
+            closeNestedMenu={closeAdvancedNested} groupRef={controlsMenuRef}
+          >
             {/* Keep reasoning and Config as separate, consistent option menus. */}
             {(onThinkingLevelChange || chatOnly) && (
               <div ref={thinkingDropdownRef} style={{ position: "relative" }}>
@@ -3397,16 +3399,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   {(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{runSettingsLabel}</span>}
                 </button>
                 {thinkingDropdownOpen && (() => {
-                  const vh = typeof window !== "undefined" ? window.visualViewport?.height ?? window.innerHeight : 800;
-                  const maxH = Math.max(120, vh * 0.6);
                   return (
                   <div className="native-popover app-menu composer-run-menu" role="listbox" style={{
                     position: "absolute",
-                    bottom: "calc(100% + 6px)",
-                    ...(isMobile ? { left: 0 } : { right: 0 }),
+                    ...composerControlPopupStyle(thinkingDropdownRef.current, 304, isNarrow),
                     zIndex: "var(--z-dropdown)",
-                    overflow: "hidden", minWidth: 240,
-                    maxHeight: maxH, display: "flex", flexDirection: "column",
+                    overflow: "hidden", display: "flex", flexDirection: "column",
                   }}>
                     <div className="app-menu-list">
                     {onThinkingLevelChange && (
@@ -3480,35 +3478,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             )}
 
-            {/* Manual compaction lives in the session menu below; an active one
-                (manual or auto, mid-run included) stays in the row so it is
-                visible and can be stopped. */}
-            {onCompact && isCompacting && (
-              <div style={{ position: "relative" }}>
-                <button
-                  className="native-toolbar-button"
-                  onClick={onAbortCompaction}
-                  style={{
-                    display: "flex", alignItems: "center", justifyContent: "center", gap: 5,
-                    padding: (isCompact && !controlsMenuOpen) ? "0 6px" : "8px 12px",
-                    width: (isCompact && !controlsMenuOpen) ? 32 : undefined,
-                    height: "var(--control-h-lg)",
-                    background: "color-mix(in srgb, var(--danger) 8%, transparent)",
-                    border: "none",
-                    borderRadius: "var(--radius-md)",
-                    color: "var(--danger)",
-                    cursor: "pointer",
-                    fontSize: "var(--fs-caption)", opacity: 1,
-                    transition: "background var(--dur-fast) var(--ease-native), color var(--dur-fast) var(--ease-native)",
-                  }}
-                   title={t("chat.stopCompaction")}
-                   aria-label={t("chat.stopCompaction")}
-                >
-                  <svg width="12" height="12" viewBox="0 0 10 10" fill="none"><rect x="2" y="2" width="6" height="6" rx="1" fill="currentColor" /></svg>{(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{summarizationRetry ? t("chat.compactingRetry", { attempt: summarizationRetry.attempt, max: summarizationRetry.maxAttempts }) : t("chat.compacting")}</span>}
-                </button>
-              </div>
-            )}
-
             {onToolPresetChange && (
               <div ref={toolDropdownRef} style={{ position: "relative" }}>
                 <button
@@ -3540,19 +3509,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   {(!isCompact || controlsMenuOpen) && <span style={{ whiteSpace: "nowrap" }}>{toolPresetLabel}</span>}
                 </button>
                 {toolDropdownOpen && (() => {
-                  const vh = typeof window !== "undefined" ? window.visualViewport?.height ?? window.innerHeight : 800;
-                  const maxH = Math.max(120, vh * 0.6);
-                  const vw = window.innerWidth;
-                  const width = Math.min(304, vw - 32);
-                  const anchorRight = toolDropdownRef.current?.getBoundingClientRect().right ?? vw - 16;
-                  const left = Math.max(16, Math.min(anchorRight - width, vw - width - 16));
                   return (
                   <div className="native-popover app-menu composer-tool-menu" role="listbox" aria-label={t("chat.changeToolPreset")} style={{
-                    position: "absolute", bottom: "calc(100% + 6px)", right: anchorRight - left - width,
+                    position: "absolute", ...composerControlPopupStyle(toolDropdownRef.current, 304, isNarrow),
                     zIndex: "var(--z-dropdown)", background: "var(--bg)", border: "var(--hairline) solid var(--border)",
                     borderRadius: "var(--radius-md)", boxShadow: "var(--shadow-popover)",
-                    overflow: "hidden", minWidth: 120,
-                    maxHeight: maxH, display: "flex", flexDirection: "column",
+                    overflow: "hidden", display: "flex", flexDirection: "column",
                   }}>
                     <div className="app-menu-list">
                     {TOOL_PRESETS.map((lvl) => {
@@ -3584,49 +3546,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               </div>
             )}
 
-            {(automationKnown || canCompactNow) && (
+            {automationKnown && (
               <SessionAutomationMenu
                 menuRef={automationDropdownRef}
                 open={automationDropdownOpen}
                 onOpenChange={setAutomationDropdownOpen}
-                alignLeft={isMobile}
+                alignLeft={isNarrow}
                 automation={automationKnown ? automation : undefined}
                 onSetAutomation={onSetAutomation}
                 onCompact={canCompactNow ? onCompact : undefined}
               />
             )}
 
-            {isNarrow && controlsMenuOpen && (
-              <button
-                type="button"
-                 title={t("chat.collapseControls")}
-                 aria-label={t("chat.collapseControls")}
-                aria-expanded={true}
-                onClick={() => {
-                  setThinkingDropdownOpen(false);
-                  setControlsMenuOpen(false);
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: 36,
-                  height: "var(--control-h-lg)",
-                  padding: 0,
-                  marginLeft: 0,
-                  borderRadius: "0 var(--radius-md) var(--radius-md) 0",
-                  cursor: "pointer",
-                }}
-                className="composer-controls-close"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            )}
-            </div>
-          </div>
+          </ComposerAdvancedControls>}
 
         </ComposerControlsSurface>}
         </div>

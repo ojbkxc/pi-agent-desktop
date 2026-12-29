@@ -890,12 +890,13 @@ test("keeps the compaction control reachable while a turn is auto-compacting", (
   // compaction keeps its own row control, guarded only by isCompacting so it
   // shows whether or not a turn is streaming.
   const controlBlock = chatInputSource.slice(
-    chatInputSource.indexOf("{onCompact && isCompacting && ("),
+    chatInputSource.indexOf("{onCompact && isCompacting && onAbortCompaction && ("),
     chatInputSource.indexOf('aria-label={t("chat.stopCompaction")}'),
   );
 
   assert.ok(controlBlock.length > 0);
-  assert.doesNotMatch(controlBlock, /!isStreaming/);
+  assert.doesNotMatch(controlBlock, /!isStreaming|moreControlsOpen/);
+  assert.match(controlBlock, /composer-active-compaction-stop/);
   assert.match(controlBlock, /onClick=\{onAbortCompaction\}/);
   assert.match(controlBlock, /cursor: "pointer"/);
   // Starting one is offered only when nothing is running.

@@ -630,6 +630,37 @@ Successful source receipts still mean development evidence only; the final brand
 release identity, independent signing/feed and actual multi-platform installers
 remain blocked and unverified. The compatible release workflow remains separate.
 
+#### Actual independent native no-probe development binary
+
+After the original Linux probe binary has been captured as immutable evidence,
+the native smoke job reuses its locked and already fetched Cargo dependencies
+to compile a second actual development shell **without default or probe
+features**. The separate `tauri.independent.nonprobe.conf.json` preserves the
+temporary independent identity, no updater, no bundle and only window controls,
+independent desktop dialog and read-only team validation capabilities. Cargo
+metadata verifies the resolved graph has no experimental team-store; the real
+compiler artifact must identify the exact root binary with an empty feature list
+and no team-store compilation artifact. The earlier debug probe binary is never
+used as the second binary. Linux x64 ELF evidence checks the standard interpreter,
+direct needed library names including GTK and WebKit, and rejects embedded
+RPATH/RUNPATH. `readelf` only inspects bytes; it does not execute the artifact or
+establish transitive library distribution/licensing.
+
+The independently compiled binary then launches a real WebView on a fresh
+isolated local fixture with all probe opt-in markers deliberately requested.
+Each of the seven probe commands must be rejected by the actual native ACL,
+not return a synthetic success or merely fail a request parse. The ordinary
+desktop token and quit command remain usable, and the authenticated fixed
+receipt is accepted only while the app owns its independent instance lock.
+Clean exit, lock relinquishment and process/temporary-state cleanup are required.
+The actual bytes are retained separately only on success, rehashed in the
+same-run candidate readback, and bound to the exact source tree, config digest,
+Cargo graph digest, direct linkage and native receipt. This no-probe binary is
+**not** yet used by the combined Next workbench/packaged server launcher, has no
+approved product identity/feed/signing, and is not a release-grade installer
+or evidence of Windows/macOS support. No real accounts, credentials, providers,
+model calls or signing material are admitted.
+
 #### Source publication review and platform-specific negative acceptance
 
 `node scripts/independent-release-review.mjs` is a source-only, machine-readable

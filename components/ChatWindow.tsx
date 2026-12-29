@@ -28,6 +28,7 @@ import { ChatInput, getUserMessageDraftImages, getUserMessageText, type ChatInpu
 import { AgentTeamPlanCard } from "./AgentTeams/AgentTeamPlanCard";
 import { GoalStrip } from "./AgentTeams/GoalStrip";
 import { SessionTitleStrip } from "./AgentTeams/SessionTitleStrip";
+import { IndependentRustHistoryPreview } from "./IndependentRustHistoryPreview";
 import { OutageBanner } from "./OutageBanner";
 import { useTeamPlan } from "@/hooks/useTeamPlan";
 import { agentTeamScopeKey } from "@/hooks/useAgentTeamsEnabled";
@@ -1593,6 +1594,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
         <div className="conversation-context-column" style={{ flexShrink: 0, padding: `0 ${CHAT_COLUMN_PADDING + scrollbarGutter}px`, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ width: "100%", maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             <SessionTitleStrip session={session} compact={isMobile} scope={chatOnly ? "chat" : "project"} onRenamed={onSessionRenamed} outlineSlotRef={outlineSlotRef} />
+            {!isNew && !loading && !sessionBusy && <IndependentRustHistoryPreview sessionId={session?.id ?? null} leafId={activeLeafId} />}
             <GoalStrip
               goal={goalState.goal}
               isRunning={sessionRunning}

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Pi Agent Independent (Development)",
+  "identifier": "com.ojbkxc.pi-agent-independent-dev",
+  "build": {
+    "beforeDevCommand": "node scripts/independent-dev.mjs server",
+    "devUrl": "http://127.0.0.1:30142"
+  },
+  "app": {
+    "security": {
+      "capabilities": [
+        "window-controls",
+        "independent-desktop-dialog",
+        "independent-team-validation"
+      ]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "resources": [],
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [],
+      "pubkey": ""
+    }
+  }
+}

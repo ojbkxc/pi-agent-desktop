@@ -19356,3 +19356,62 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .agent-teams-plan-evidence-delivery strong { color: var(--text); }
 .agent-teams-plan-evidence :is(summary,button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media(max-width:640px){.agent-teams-plan-evidence button{min-height:44px}}
+
+
+/* Configuration is a light in-flow disclosure under the actual primary
+   model/team controls. A local split/phone must never mask those actions. */
+.composer-advanced-controls {
+  display: flex;
+  flex: none;
+  margin-inline-start: auto;
+  align-items: center;
+  min-width: 0;
+}
+.composer-advanced-panel {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.composer-advanced-panel[hidden] { display: none; }
+.composer-advanced-controls[data-narrow="true"] { display: contents; }
+.composer-advanced-trigger {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  color: var(--text-muted);
+  border-radius: var(--radius-md);
+}
+.composer-advanced-trigger[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+.composer-advanced-controls[data-narrow="true"] > .composer-advanced-panel {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  padding: 6px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.composer-advanced-panel > div { min-width: 0; max-width: 100%; }
+.composer-advanced-panel > div > button { max-width: 100%; min-width: 0; }
+.composer-advanced-panel > div > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-advanced-trigger:focus-visible,
+.composer-advanced-panel > div > button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .composer-advanced-trigger { width: 44px; min-height: 44px; }
+  .composer-advanced-panel > div > button,
+  .composer-active-compaction-stop { min-height: 44px; min-width: 44px; }
+}

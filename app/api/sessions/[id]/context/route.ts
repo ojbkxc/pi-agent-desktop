@@ -52,7 +52,7 @@ export async function GET(
       const transcriptNotices = readSessionTranscriptNotices({ entries: history.entries, cwd: history.cwd, leafId: branchLeafId });
       const context = attachTranscriptNotices(result.context, transcriptNotices);
       return NextResponse.json({ context, tail, before: before ?? null, leafId: branchLeafId, historySnapshot: result.historySnapshot,
-        historySource: "rust-independent-v3" }, { headers: { "Cache-Control": "no-store" } });
+        historySource: "rust-independent-v3", historySessionId: id }, { headers: { "Cache-Control": "no-store" } });
     }
 
     const sm = liveRpc?.inner.sessionManager ?? openSessionManager(filePath!);

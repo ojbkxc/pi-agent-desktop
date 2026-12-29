@@ -11,7 +11,7 @@ import { nativeEvidenceInputs, nativeInputEvidence, nativeSmokeEvidence, nativeS
 
 const sha256 = "a".repeat(64);
 function options() {
-  return { v2Verified: true, capabilityVerified: true, sessionUiVerified: true, binarySha256: sha256, binaryPayload:{manifestSha256:"b".repeat(64),binarySha256:sha256,bytes:128}, platform: "linux", architecture: "x64", run: { runId: "123", attempt: "1" },
+  return { v2Verified: true, capabilityVerified: true, sessionUiVerified: true, binarySha256: sha256, binaryPayload:{manifestSha256:"b".repeat(64),binarySha256:sha256,bytes:128}, nonprobePayload:{manifestSha256:"c".repeat(64),binarySha256:"d".repeat(64),bytes:100}, platform: "linux", architecture: "x64", run: { runId: "123", attempt: "1" },
     inventory: { sourceStatus: "recorded", source: { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) }, inputs: nativeEvidenceInputs.map(path => ({ path, bytes: 1, sha256 })) } };
 }
 
@@ -31,6 +31,7 @@ test("native receipt is Linux-only, binds exact fixed input digests, and cannot 
   assert.throws(() => nativeSmokeEvidence({ ...options(), sessionUiVerified: false }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), binarySha256: "fake" }));
   assert.throws(() => nativeSmokeEvidence({ ...options(), binaryPayload:undefined }));
+  assert.throws(() => nativeSmokeEvidence({ ...options(), nonprobePayload:undefined }));
   const absent = options(); absent.inventory.inputs.pop();
   assert.throws(() => nativeSmokeEvidence(absent), /fixed input evidence missing/);
 });
@@ -58,6 +59,9 @@ test("native evidence and exact actual debug binary artifact require successful 
   assert.match(upload.with.path, /independent-native-smoke-evidence\.json$/);
   const binary=native.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@"))[1];
   assert.equal(binary.if,undefined);assert.equal(binary.with.name,"independent-native-probe-binary");assert.equal(binary.with["if-no-files-found"],"error");
+  const nonprobe=native.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@"))[2];
+  assert.equal(nonprobe.if,undefined);assert.equal(nonprobe.with.name,"independent-native-nonprobe-binary");assert.equal(nonprobe.with["if-no-files-found"],"error");
+  assert.ok(workflow.jobs["candidate-evidence-readback"].steps.some(step=>step.with?.name===nonprobe.with.name));
   assert.ok(workflow.jobs["candidate-evidence-readback"].steps.some(step=>step.with?.name===binary.with.name));
   assert.ok(workflow.jobs["candidate-evidence-readback"].needs.includes("native-smoke"));
   assert.ok(workflow.jobs["candidate-evidence-readback"].steps.some(step => step.with?.name === upload.with.name));

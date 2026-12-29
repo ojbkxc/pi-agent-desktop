@@ -13,9 +13,10 @@ const source = `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { AgentTeamsView } from "./components/AgentTeams/AgentTeamsView";
-  import { I18nProvider } from "./hooks/useI18n";
+  import { I18nProvider,useI18n } from "./hooks/useI18n";
+  function Fixture(){const {setLocale}=useI18n();window.setFixtureLocale=setLocale;return <AgentTeamsView teamName="red" onAbortLead={() => {}}/>;}
   createRoot(document.querySelector("#root")).render(
-    <I18nProvider initialLocale="en"><AgentTeamsView teamName="red" onAbortLead={() => {}} /></I18nProvider>
+    <I18nProvider initialLocale="en"><Fixture/></I18nProvider>
   );`;
 const bundle = await build({ stdin: { contents: source, resolveDir: process.cwd(), loader: "jsx" },
   bundle: true, platform: "browser", format: "iife", write: false, jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' } });
@@ -47,11 +48,13 @@ const base = `http://127.0.0.1:${server.address().port}`;
 let browser;
 try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
-  for (const width of [1280, 390]) {
+  for (const width of (process.env.R27_DIRECT_WIDTH?[Number(process.env.R27_DIRECT_WIDTH)]:[1280,390])) {
     const page = await browser.newPage({ viewport:{width,height:800}, locale:"en-US", reducedMotion:"reduce" });
     await pinLocale(page, "en");
     const writes = [], errors = [], reviveRequests = [];
     let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, reviveReceipt = {}, incarnationId = "first", recovered = false;
+    let deferMessage=false;
+    const messageEntered=Promise.withResolvers(),messageRelease=Promise.withResolvers();
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", async route => {
       const req = route.request(), url = new URL(req.url());
@@ -60,7 +63,17 @@ try {
       if (req.method() !== "GET") {
         writes.push(req.method()+" "+url.pathname);
         if (url.pathname.endsWith("/members") && req.postDataJSON()?.action === "revive") reviveRequests.push(req.postDataJSON());
-        if (allowFixtureMutation) return route.fulfill({ status:200, json:url.pathname.endsWith("/message") ? directReceipt : reviveReceipt });
+        if (allowFixtureMutation) {
+          if(url.pathname.endsWith("/message")){
+            const request=req.postDataJSON();
+            assert.deepEqual(request.identity,{incarnationId,leadSessionId:"lead-session"});
+            assert.deepEqual(request.target,{name:"QA",memberId:"qa",expectedSessionId:null});
+            assert.match(request.clientRequestId,/^[a-f0-9-]{36}$/);
+            if(deferMessage){messageEntered.resolve();await messageRelease.promise;}
+            return route.fulfill({status:200,json:{team:"red",identity:request.identity,target:request.target,clientRequestId:request.clientRequestId,...directReceipt}});
+          }
+          return route.fulfill({status:200,json:reviveReceipt});
+        }
         return route.abort();
       }
       if (url.pathname === "/api/teams") return route.fulfill({ json:{ teams:[{ name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2 }] } });
@@ -279,24 +292,63 @@ try {
       const composer = page.getByTestId("agent-teams-member-composer");
       await composer.locator("textarea").fill("fixture-only instruction");
       await page.getByTestId("agent-teams-member-send").click();
-      await composer.getByRole("status").filter({hasText:"The action result could not be confirmed."}).waitFor();
+      await composer.getByRole("alert").filter({hasText:"Delivery could not be confirmed."}).waitFor();
       assert.equal(await composer.locator("textarea").inputValue(),"fixture-only instruction");
-      // A newer per-target receipt can contradict the aggregate; never clear the draft for a failed target.
-      directReceipt = { ok:true, to:"QA", modeRequested:"followup", modeUsed:"followup", outcome:"buffered", targets:[{ to:"QA", outcome:"failed" }] };
-      await page.getByTestId("agent-teams-member-send").click();
-      await composer.getByRole("status").filter({hasText:"The action result could not be confirmed."}).waitFor();
-      assert.equal(await composer.locator("textarea").inputValue(),"fixture-only instruction");
+      const send=page.getByTestId("agent-teams-member-send");
+      assert.ok(await send.isDisabled());
+      // Closing and reopening the inspector cannot silently unlock an unknown delivery.
+      await page.getByTestId("agent-teams-member-inspector").locator("header button").first().click();
+      await composer.waitFor({state:"detached"});
+      const communicationPane=page.getByTestId("agent-teams-communication-pane");
+      if(await communicationPane.isVisible())await communicationPane.locator("button").filter({hasText:"✕"}).click();
+      await page.locator(".agent-teams-member-chip").last().click();
+      await composer.getByRole("alert").filter({hasText:"Delivery could not be confirmed."}).waitFor();
+      assert.ok(await send.isDisabled());
+      // Explicit review discards the previous draft; never replay the same message.
+      const review=composer.getByRole("button",{name:"I reviewed the evidence; discard this draft"});
+      await review.click();
+      assert.equal(await composer.locator("textarea").inputValue(),"");
+      assert.ok(await send.isDisabled());
+      // A contradictory target receipt remains unknown even with exact echo.
+      directReceipt={ok:true,to:"QA",modeRequested:"followup",modeUsed:"followup",outcome:"buffered",interrupted:false,messageId:"mail-1",targets:[{to:"QA",outcome:"failed"}]};
+      await composer.locator("textarea").fill("different synthetic message");await send.click();
+      await composer.getByRole("alert").filter({hasText:"Delivery could not be confirmed."}).waitFor();
+      assert.equal(await composer.locator("textarea").inputValue(),"different synthetic message");
+      for(const [locale,text] of [["zh-CN","我已核对证据，丢弃本条草稿"],["zh-TW","我已核對證據，捨棄本則草稿"],["en","I reviewed the evidence; discard this draft"]]){
+        await page.evaluate(locale=>window.setFixtureLocale(locale),locale);
+        await composer.getByRole("button",{name:text}).waitFor();
+      }
+      await review.click();await composer.locator("textarea").fill("another synthetic message");
+      directReceipt={ok:true,to:"QA",modeRequested:"followup",modeUsed:"followup",outcome:"buffered",interrupted:false,messageId:"mail-2"};
+      await send.click();await composer.locator('[data-direct-receipt="buffered"]').waitFor();
+      assert.equal(await composer.locator("textarea").inputValue(),"");
+      await composer.getByText("Message saved to the mailbox; live delivery is not confirmed.",{exact:true}).waitFor();
+      // An in-flight admitted operation stays held after navigation; do not
+      // allow the manual unknown-review action until transport settles.
+      deferMessage=true;directReceipt={};
+      await composer.locator("textarea").fill("new in-flight fixture");await send.click();
+      await messageEntered.promise;
+      try{
+        await page.getByTestId("agent-teams-member-inspector").locator("header button").first().click();
+        await composer.waitFor({state:"detached"});
+        if(await communicationPane.isVisible())await communicationPane.getByRole("button",{name:"Close communication feed"}).click();
+        await page.locator(".agent-teams-member-chip").last().click();
+        await composer.getByText("Sending…",{exact:true}).waitFor();
+        assert.ok(await send.isDisabled());assert.equal(await review.count(),0);
+      }finally{messageRelease.resolve();}
+      await composer.getByRole("alert").filter({hasText:"Delivery could not be confirmed."}).waitFor();
+      assert.ok(await send.isDisabled());
       // The same directory and member ID in a new incarnation must not keep
       // the earlier inspector's actionable controls open.
       incarnationId = "third";
       await page.getByTestId("agent-teams-member-inspector").waitFor({state:"detached"});
-      assert.deepEqual(writes, ["POST /api/teams/red/members","POST /api/teams/red/members","POST /api/teams/red/message","POST /api/teams/red/message"]);
+      assert.deepEqual(writes, ["POST /api/teams/red/members","POST /api/teams/red/members","POST /api/teams/red/message","POST /api/teams/red/message","POST /api/teams/red/message","POST /api/teams/red/message"]);
       assert.deepEqual(reviveRequests, Array.from({length:2},()=>({
         action:"revive",names:["QA"],resetCircuit:true,identity:{incarnationId:"second",leadSessionId:"lead-session"},
         targets:[{name:"QA",memberId:"qa",expectedSessionId:null}],
       })));
       assert.deepEqual(errors, []);
       console.log(`PASS: real workbench at ${width}px (newest/older replay, read-only inspection, explicit live return, mismatch/recovery; no historical writes, unconfirmed live fixture receipts)`);
-    } finally { await page.close(); }
+    } finally { messageRelease.resolve();await page.close(); }
   }
 } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }

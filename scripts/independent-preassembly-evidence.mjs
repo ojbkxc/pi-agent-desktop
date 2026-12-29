@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
@@ -47,7 +48,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -121,6 +122,13 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||verifiedStandalone.staticPublicManifestSha256!==verifiedAssets.manifestSha256||verifiedStandalone.identity!=="verified-own-child"||verifiedStandalone.compiledIndependentUpdate!=="denied-stable-feed"
       ||!Array.isArray(verifiedStandalone.servedAssets)||verifiedStandalone.servedAssets.length!==2||!isDeepStrictEqual(verifiedStandalone.servedAssets.map(x=>x.kind),["static","public"])||verifiedStandalone.servedAssets.some(x=>!ordinary(x)||x.bytes<1))return invalid("actual-standalone-runtime-proof-missing");
     const assembly=verifiedStandalone.developmentAssembly;
+    if(verifiedNonprobeNative?.status!=="verified-actual-independent-nonprobe-native-byte-readback"||verifiedNonprobeNative.actualNonprobeBytesVerified!==true||verifiedNonprobeNative.executedInCombinedLayout!==false||
+      !isDeepStrictEqual(verifiedNonprobeNative.source,candidate.source)||!isDeepStrictEqual(verifiedNonprobeNative.candidateRun,native.candidateRun)||verifiedNonprobeNative.identifier!=="com.ojbkxc.pi-agent-independent-dev"||
+      !isDeepStrictEqual(verifiedNonprobeNative.capabilities,nonprobeCapabilities)||!isDeepStrictEqual(verifiedNonprobeNative.graph?.buildFeatures,[])||verifiedNonprobeNative.graph.teamStoreResolved!==false||verifiedNonprobeNative.graph.teamStoreCompilerArtifact!==false||
+      !isDeepStrictEqual(verifiedNonprobeNative.ipc?.deniedCommands,deniedProbeCommands)||verifiedNonprobeNative.ipc.explicitOptInsSet!==true||verifiedNonprobeNative.ipc.actualWebView!==true||verifiedNonprobeNative.ipc.cleanExit!==true||
+      verifiedNonprobeNative.manifestSha256!==native.nonprobePayload?.manifestSha256||verifiedNonprobeNative.binary?.sha256!==native.nonprobePayload?.binarySha256||verifiedNonprobeNative.binary?.sha256===native.binarySha256||verifiedNonprobeNative.binary?.bytes!==native.nonprobePayload?.bytes||
+      verifiedNonprobeNative.packagedPayloadVerified!==false||verifiedNonprobeNative.signedVerified!==false||verifiedNonprobeNative.releaseStatus!=="blocked"||verifiedNonprobeNative.licenseStatus!=="unverified")return invalid("actual-nonprobe-native-proof-missing");
+
     if(verifiedNativeBinary?.status!=="verified-actual-native-development-probe-bytes"||verifiedNativeBinary.nativeProbeBytesVerified!==true||verifiedNativeBinary.previousRealWebViewProbeVerified!==true||verifiedNativeBinary.nativeExecutionInAssembly!==false||verifiedNativeBinary.packagedPayloadVerified!==false
       ||verifiedNativeBinary.signedVerified!==false||verifiedNativeBinary.releaseStatus!=="blocked"||verifiedNativeBinary.licenseStatus!=="unverified"||!isDeepStrictEqual(verifiedNativeBinary.source,candidate.source)||!isDeepStrictEqual(verifiedNativeBinary.candidateRun,native.candidateRun)
       ||verifiedNativeBinary.manifestSha256!==native.binaryPayload?.manifestSha256||verifiedNativeBinary.binary?.sha256!==native.binarySha256||verifiedNativeBinary.binary?.bytes!==native.binaryPayload?.bytes)return invalid("actual-native-probe-binary-proof-missing");
@@ -161,6 +169,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         runtime:{transport:"actual-locked-runtime-package-bytes-and-separate-Node",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:true,sdkPackages:verifiedSdkPackages},
         standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets},
         native:{transport:"actual-native-debug-probe-bytes",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:true,manifestSha256:verifiedNativeBinary.manifestSha256,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false},
+        nonprobeNative:{transport:"actual-independent-nonprobe-development-binary",actualPayloadReadback:true,proof:verifiedNonprobeNative},
         staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
         attribution:{transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
       },
@@ -171,7 +180,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
           unresolved:overlaps.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(overlaps))),overlayExecuted:false},
         sameDistributionMetadata:true},
       requiredMissingPayload:[
-        "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","verify-production-runtime-assembly-platform-pruning-and-launcher","actual-native-binary-without-probe-features-and-linked-library-audit",
+        "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","verify-production-runtime-assembly-platform-pruning-and-launcher","release-grade-native-binary-and-transitive-platform-linked-library-audit",
         "complete-production-platform-pruning-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","independent-server-launcher-and-native-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],

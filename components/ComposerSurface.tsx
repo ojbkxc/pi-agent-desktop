@@ -1,6 +1,8 @@
 "use client";
 
-import { useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode, type Ref, type RefObject } from "react";
+import { isImeComposing } from "@/lib/ime";
+import { fitComposerMenu } from "@/lib/composer-menu-fit";
 import { useI18n } from "@/hooks/useI18n";
 
 /** Keep notices, attachments and the acknowledged queue independently
@@ -41,4 +43,90 @@ export function ComposerEditorSurface({compact,bashMode,mobile,children,ref}:{
 /** Layout-only settings row: never decides which tool/model is permitted. */
 export function ComposerControlsSurface({narrow,children}:{narrow:boolean;children:ReactNode}){
   return <div className="chat-composer-controls" data-narrow={narrow || undefined}>{children}</div>;
+}
+
+
+/** Compact configuration remains a disclosure, not a popover masking the
+ * primary model/team row. The existing controller owns all action state. */
+export function ComposerAdvancedControls({ narrow, open, onOpenChange, closeNestedMenu, groupRef, children }: {
+  narrow: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Return true if a real nested menu consumed Escape. */
+  closeNestedMenu: () => boolean;
+  groupRef: RefObject<HTMLDivElement | null>;
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+  const focusIntent = useRef(false);
+  const triggerFocusIntent = useRef(false);
+  const previousNarrow = useRef(narrow);
+  useLayoutEffect(() => {
+    // Resizing a desktop split can turn previously visible settings into a
+    // disclosure. Do not leave the keyboard on a now hidden control.
+    if (narrow && !previousNarrow.current && !open && focusIntent.current) {
+      triggerRef.current?.focus({ preventScroll: true });
+      focusIntent.current = false;
+    }
+    if (!narrow && previousNarrow.current && triggerFocusIntent.current && document.activeElement === document.body) {
+      panelRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+      triggerFocusIntent.current = false;
+    }
+    previousNarrow.current = narrow;
+  }, [narrow, open]);
+
+  return <div className="composer-advanced-controls" ref={groupRef} data-narrow={narrow || undefined}
+    onKeyDown={event => {
+      if (event.defaultPrevented || event.key !== "Escape" || isImeComposing(event)) return;
+      if (closeNestedMenu()) {
+        event.preventDefault();event.stopPropagation();
+        return;
+      }
+      if (narrow && open) {
+        event.preventDefault();event.stopPropagation();
+        onOpenChange(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
+    }}>
+    {narrow && <button ref={triggerRef} type="button"
+      className="native-toolbar-button composer-advanced-trigger"
+      title={t(open ? "chat.collapseControls" : "chat.moreControls")}
+      aria-label={t("chat.moreControls")} aria-expanded={open} aria-controls={panelId}
+      onFocus={() => { triggerFocusIntent.current = true; }}
+      onBlur={event => {
+        if (event.relatedTarget || event.currentTarget.getClientRects().length > 0) triggerFocusIntent.current = false;
+      }}
+      onClick={() => onOpenChange(!open)}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
+        <circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
+      </svg>
+    </button>}
+    <div id={panelId} className="composer-advanced-panel" ref={panelRef} hidden={narrow && !open}
+      role="group" aria-label={t("chat.moreControls")}
+      onFocusCapture={() => { focusIntent.current = true; }}
+      onBlurCapture={event => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        if (event.relatedTarget || event.currentTarget.getClientRects().length > 0) focusIntent.current = false;
+      }}>
+      {children}
+    </div>
+  </div>;
+}
+
+/** Existing real menus keep their own options and handlers; only placement
+ * is shared so a wrapped settings row cannot anchor them offscreen. */
+export function composerControlPopupStyle(anchor: HTMLElement | null, preferredWidth: number, alignLeft: boolean): CSSProperties {
+  if (!anchor || typeof window === "undefined") return { bottom: "calc(100% + 6px)", right: 0, width: preferredWidth };
+  const visual = window.visualViewport;
+  const fit = fitComposerMenu(anchor.getBoundingClientRect(), {
+    width: window.innerWidth, height: visual?.height ?? window.innerHeight, top: visual?.offsetTop ?? 0,
+  }, preferredWidth, alignLeft);
+  return {
+    left: fit.left, width: fit.width, minWidth: 0, maxHeight: fit.maxHeight,
+    ...(fit.opensAbove ? { bottom: "calc(100% + 6px)" } : { top: "calc(100% + 6px)" }),
+  };
 }

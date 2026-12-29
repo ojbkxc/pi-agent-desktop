@@ -140,3 +140,51 @@ No raw stderr/exception or original history is logged by this adapter.
 The actual route test uses only generated synthetic files and a locally
 built pinned Rust artifact. Live/legacy history, non-Linux support, packaging
 and replacement of the existing UI/history source remain separate work.
+
+## Explicit developer history viewer (R27)
+
+In the independent development workbench, a selected persisted conversation
+with a known active leaf and no active run exposes **Rust history (developer)**
+beside its existing title/context area. The button appears only for the
+independent-development browser marker at the exact independent loopback
+origin. Opening it is an explicit read action; it does not auto-probe, alter
+the ordinary conversation/composer, or start an agent. The server still
+requires the R26 explicit Linux dev opt-in and pinned artifact; disabled,
+legacy or live sources are explained without a normal-history fallback.
+
+The separate modal requests `rustHistory=1` with the selected session and
+leaf, exact page size and whole-turn option. Opted-in responses include
+`historySessionId` to correlate session scope along with returned leaf,
+before cursor, exact snapshot and source marker. Every response is validated
+before rendering the original display messages. An older request carries
+the exact returned snapshot and raw oldest cursor; mismatched, duplicate,
+stale or foreign evidence is refused. Recently loaded same-snapshot pages
+are cached locally (at most 3, 24 MiB encoded aggregate budget) for newer
+navigation without another request. A new snapshot requires explicit
+reload; stale pages remain visibly prior evidence, not mixed with a changed
+source. Closing the dialog, moving to another session/leaf, opening a run
+or leaving the page cancels/discards the scoped request.
+
+Existing read-only message views render the captured page without mutation,
+fork, model-switch, live navigation or composer callbacks. The viewer
+requests complete bounded display data (no deferred thinking/media flags
+or live-detail session handle), rather than silently fetching new ordinary
+history data. The independent API's raw lens/input protections remain intact.
+This is a separately opted-in developer disclosure, not the default chat
+history renderer, real live execution, legacy conversion or production.
+
+The representative actual browser test uses generated synthetic v3 and
+legacy files, an exclusively bound localhost fixture server and the real
+context handler/verified Rust binary:
+
+```sh
+# same verified artifact preparation as above; install Chromium in CI
+PI_RUST_SESSION_HISTORY_ROUTE_TEST=1 node e2e/rust-history-preview.mjs
+```
+
+It requires independent port 30142 free (never reuses an existing service),
+uses an ephemeral second fixture origin to verify the browser gate, blocks
+external traffic, and checks explicit first read, exact older pin,
+cached navigation, stale refusal/reload, delayed old-scope discard, foreign
+response rejection, legacy and disabled errors, and source bytes unchanged
+apart from an explicit test append.

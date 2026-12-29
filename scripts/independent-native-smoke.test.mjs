@@ -225,7 +225,7 @@ test("V2 probe requires separate feature, capability, marker and full canonical 
   const harness = await source("scripts/independent-native-smoke.mjs");
   assert.match(harness,/runtime\.PI_INDEPENDENT_V2_PROBE = "1"/);
   assert.match(harness,/fixture\.state\.v2Receipt, true/);
-  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256,binaryPayload})"));
+  assert.ok(harness.indexOf("if (failure) throw failure") < harness.indexOf("await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256,binaryPayload,nonprobePayload})"));
 });
 
 

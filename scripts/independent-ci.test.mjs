@@ -196,7 +196,7 @@ test("candidate readback binds only same-run independent artifacts with required
   const job = config.jobs["candidate-evidence-readback"];
   assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload", "independent-native-nonprobe-binary"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.equal(commandList(job).length,2);
   assert.match(commandList(job)[0],/libwebkit2gtk-4.1-dev/);
@@ -254,4 +254,17 @@ test("explicit native history endpoint CI uses exact installed single-inode bina
   for (const marker of ["# tests 3", "# pass 3", "# fail 0", "# skipped 0"]) assert.ok(route.run.includes(marker));
   const next = readFileSync(new URL("../next.config.ts", import.meta.url), "utf8");
   assert.ok(next.includes('"src-tauri/crates/session-history/target/**"'));
+});
+
+test("actual history preview browser gate is mandatory in stable Linux history job after the pinned route test", () => {
+  const { config } = workflow("independent-domain");
+  const steps = config.jobs["session-history"].steps;
+  const route = steps.findIndex(step => step.name === "Verify actual opted-in persisted context route through pinned Rust history binary");
+  const install = steps.findIndex(step => step.run === "npx playwright install --with-deps chromium");
+  const preview = steps.findIndex(step => step.run === "node e2e/rust-history-preview.mjs");
+  assert.ok(route >= 0 && route < install && install < preview);
+  assert.equal(steps[install].if, "matrix.toolchain == 'stable'");
+  assert.equal(steps[preview].if, "matrix.toolchain == 'stable'");
+  assert.equal(steps[preview].env.PI_RUST_SESSION_HISTORY_ROUTE_TEST, "1");
+  assert.equal(steps[preview]["continue-on-error"], undefined);
 });

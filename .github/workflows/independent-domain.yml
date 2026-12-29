@@ -98,6 +98,13 @@ jobs:
           grep -Fx '# pass 3' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
+      - if: matrix.toolchain == 'stable'
+        run: npx playwright install --with-deps chromium
+      - name: Exercise actual developer history preview with pinned Rust history API
+        if: matrix.toolchain == 'stable'
+        env:
+          PI_RUST_SESSION_HISTORY_ROUTE_TEST: "1"
+        run: node e2e/rust-history-preview.mjs
 
   store:
     # Store crate is also isolated from the native shell and product data:

@@ -82,3 +82,29 @@ test("tool preset control dims instead of vanishing while streaming", () => {
   assert.ok(idx !== -1);
   assert.doesNotMatch(source.slice(idx, idx + 60), /!isStreaming/);
 });
+
+
+test("follow-up-only automation is a real visible choice; unknown settings are not fake gear", () => {
+  const html=render({automation:{autoCompactionEnabled:null,autoRetryEnabled:null,steeringMode:null,followUpMode:"all"}});
+  assert.match(html,/aria-label="Session automation"/);
+  assert.doesNotMatch(render({onCompact:()=>{}}),/aria-label="Session automation"/);
+});
+
+test("active compaction has its actual stop in the primary context, before optional disclosure", () => {
+  const html=render({onCompact:()=>{},onAbortCompaction:()=>{},isCompacting:true,onThinkingLevelChange:()=>{}});
+  const stop=html.indexOf("composer-active-compaction-stop"), advanced=html.indexOf("composer-advanced-controls");
+  assert.ok(stop>=0&&advanced>stop);
+  assert.equal((html.match(/composer-active-compaction-stop/g)??[]).length,1);
+  assert.match(html,/aria-label="Stop compaction"/);
+});
+
+test("real advanced controls share the disclosure and viewport-fit menu placement", () => {
+  const surfaces=readFileSync(new URL("./ComposerSurface.tsx",import.meta.url),"utf8");
+  assert.match(source,/<ComposerAdvancedControls[\s\S]*?narrow=\{isNarrow\} open=\{controlsMenuOpen\}/);
+  assert.match(surfaces,/aria-expanded=\{open\} aria-controls=\{panelId\}/);
+  assert.match(surfaces,/hidden=\{narrow && !open\}/);
+  assert.match(surfaces,/event\.key !== "Escape"[\s\S]*?event\.stopPropagation\(\)/);
+  assert.match(source,/composerControlPopupStyle\(thinkingDropdownRef\.current/);
+  assert.match(source,/composerControlPopupStyle\(toolDropdownRef\.current/);
+  assert.match(menuSource,/composerControlPopupStyle\(menuRef\.current/);
+});

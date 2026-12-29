@@ -1877,7 +1877,14 @@ this.emit(this.promptDoneEvent());
   }
 
   private async shutdownAfterSessionReplacement(replacement: "fork" | "clone"): Promise<void> {
+    // Copying persisted history never authorizes discarding or submitting the
+    // source conversation's draft queue. Leave an active source in place.
+    if (!this.isAlive() || this.isRunning() || this.composerQueue.deliveryInFlight || this.activeMutatingCommands > 1) return;
     try {
+      if (this.hasPendingInputCustody()) {
+        this.composerQueue.retainForExternalReload(this.parkedDuringCompaction);
+        this.parkedDuringCompaction = [];
+      }
       await this.shutdown();
     } catch (error) {
       console.error(

@@ -481,7 +481,7 @@ async function smoke() {
   const launch = { token, instance };
   let server, app, appExit, timeout;
   let groupActive = false;
-  let failure, binarySha256, binaryPayload;
+  let failure, binarySha256, binaryPayload, nonprobePayload;
   try {
     const env = independentEnvironment(process.env, root, { launch });
     await prepareIndependentStorage(root, env);
@@ -597,6 +597,17 @@ async function smoke() {
       const inventory=createIndependentInventory();
       if(inventory.sourceStatus!=="recorded")throw new Error("Native binary source inventory unavailable");
       binaryPayload=await stageNativeProbeBinary({binary,destination:join(process.env.RUNNER_TEMP,"independent-native-probe-binary"),binarySha256,source:inventory.source,run:candidateRun()});
+      // The actual exercised probe binary is now retained in its own immutable
+      // artifact. Reuse the fetched Cargo dependencies for a separate build
+      // with zero probe features and no compiled probe capability grants.
+      clearTimeout(timeout);
+      server.closeAllConnections();
+      await new Promise((done,reject)=>server.close(error=>error?reject(error):done()));
+      server=undefined;
+      const {stageNonprobeNative}=await import("./independent-native-nonprobe.mjs");
+      nonprobePayload=await stageNonprobeNative({binary,buildEnv,destination:join(process.env.RUNNER_TEMP,"independent-native-nonprobe-binary"),source:inventory.source,run:candidateRun(),originalProbeSha256:binarySha256});
+      console.log("Independent no-probe binary compiled, actual WebView probe ACL denied and direct ELF linkage verified");
+
     }
   } catch (error) {
     failure = error;
@@ -633,7 +644,7 @@ async function smoke() {
     }
   }
   if (failure) throw failure;
-  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256,binaryPayload});
+  await writeNativeSmokeEvidence({v2Verified:true, capabilityVerified:true, sessionUiVerified:true, binarySha256,binaryPayload,nonprobePayload});
   console.log("Independent native smoke: verified identity retry, WebView V1/V2 IPC and capability scope evidence, denied autostart, clean exit and cleaned temporary state");
 }
 

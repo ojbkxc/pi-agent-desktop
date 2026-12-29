@@ -1,8 +1,14 @@
-import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { PRESET_FULL } from "./tool-presets";
 import type { SessionEntry } from "./types";
 
 export const TOOL_SELECTION_TYPE = "pi-web:tool-selection";
+
+/** The persistence policy needs only this append operation. The SDK manager
+ * implements the port structurally; the stored entry format is unchanged.
+ */
+export interface SessionToolSelectionWriter {
+  appendCustomEntry(customType: string, data: SessionToolSelectionData | ClearedSessionToolSelectionData): void;
+}
 
 export interface SessionToolSelectionData {
   version: 1;
@@ -71,7 +77,7 @@ export function validateSessionToolSelection(tools: unknown): string[] {
 }
 
 export function appendSessionToolSelection(
-  sessionManager: SessionManager,
+  sessionManager: SessionToolSelectionWriter,
   tools: readonly string[],
 ): void {
   sessionManager.appendCustomEntry(TOOL_SELECTION_TYPE, {
@@ -93,7 +99,7 @@ export function createSessionToolSelectionEntry(tools: readonly string[], id: st
 }
 
 /** Retract any earlier pin so the session follows settings.json defaultTools again. */
-export function appendClearedSessionToolSelection(sessionManager: SessionManager): void {
+export function appendClearedSessionToolSelection(sessionManager: SessionToolSelectionWriter): void {
   sessionManager.appendCustomEntry(TOOL_SELECTION_TYPE, {
     version: 1,
     cleared: true,

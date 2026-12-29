@@ -15,6 +15,7 @@
 import type { RefObject } from "react";
 import type { SessionAutomation, SessionAutomationChange } from "@/hooks/useSessionAutomation";
 import { useI18n } from "@/hooks/useI18n";
+import { composerControlPopupStyle } from "./ComposerSurface";
 
 interface SessionAutomationMenuProps {
   menuRef: RefObject<HTMLDivElement | null>;
@@ -68,11 +69,10 @@ export function SessionAutomationMenu({
       {open && hasAnyRow && (
         <div className="native-popover app-menu" style={{
           position: "absolute",
-          bottom: "calc(100% + 6px)",
-          ...(alignLeft ? { left: 0 } : { right: 0 }),
+          ...composerControlPopupStyle(menuRef.current, 260, alignLeft),
           zIndex: 100, background: "var(--bg)", border: "var(--hairline) solid var(--border)",
           borderRadius: "var(--radius-md)", boxShadow: "var(--shadow-popover)",
-          padding: "6px 0", minWidth: 230,
+          padding: "6px 0", overflowY: "auto",
         }}>
           {onSetAutomation && automation && (<>
           {automation.autoCompactionEnabled !== null && (

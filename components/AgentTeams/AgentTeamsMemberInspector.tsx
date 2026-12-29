@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { reviveTargetOf, useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { reviveIdentityOf, reviveTargetOf, useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
+import {createDirectRequestId,directReceipt,directScopeKey,directHeldState,setDirectHeld,subscribeDirectHeld,type DirectMode,type DirectReceipt} from "./direct-message-evidence";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
 import { AppSelect } from "@/components/AppSelect";
@@ -194,10 +195,20 @@ export function AgentTeamsMemberInspector({
   const removeOpener = useRef<HTMLButtonElement>(null);
   const removeCancel = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
-  const [directMode, setDirectMode] = useState<"followup" | "steer" | "interrupt">("followup");
+  const [directMode, setDirectMode] = useState<DirectMode>("followup");
   const [directText, setDirectText] = useState("");
   const [directSending, setDirectSending] = useState(false);
-  const [directFeedback, setDirectFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [directFeedback, setDirectFeedback] = useState<{receipt:DirectReceipt;mode:DirectMode;actualMode?:DirectMode}|null>(null);
+  const directIdentity=reviveIdentityOf(snapshot,teamName),directTarget=reviveTargetOf(member);
+  const directScope=teamName&&directIdentity&&directTarget&&snapshot.members.filter(row=>row.id===member.id).length===1&&
+    snapshot.members.filter(row=>row.name===member.name).length===1?{team:teamName,identity:directIdentity,target:directTarget}:null;
+  const directKey=directScope?directScopeKey(directScope):null;
+  const directContext=useRef({key:directKey,isLive});
+  const draftKey=useRef(directKey);
+  directContext.current={key:directKey,isLive};
+  useEffect(()=>{draftKey.current=directKey;setDirectText("");setDirectMode("followup");setDirectFeedback(null);},[directKey]);
+  const heldState=useSyncExternalStore(subscribeDirectHeld,()=>directHeldState(directKey),()=>null);
+  const directHeld=heldState!==null;
 
   const confirmRemove = Boolean(removeConfirmation && removeConfirmation === removalKey && !directSending);
   useEffect(() => {
@@ -364,48 +375,32 @@ export function AgentTeamsMemberInspector({
   };
 
   const handleSendDirect = async () => {
-    const text = directText.trim();
-    if (!canControlLive || !teamName || !text || mutationPending.current || reviveActions.busy || removalReceipt || confirmRemove) return;
-    mutationPending.current = true;
-    setDirectSending(true);
-    setDirectFeedback(null);
-    try {
-      const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/message`, {
-        method: "POST",
-        signal: AbortSignal.timeout(20_000),
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ to: member.name, text, mode: directMode }),
+    const text=directText.trim();
+    if(!canControlLive||!teamName||!directScope||!directKey||!reviveActions.available||!text||
+      draftKey.current!==directKey||directHeldState(directKey)||mutationPending.current||reviveActions.busy||removalReceipt||confirmRemove)return;
+    const key=directKey,scope=directScope,mode=directMode;
+    const requestId=createDirectRequestId();
+    if(!requestId){setDirectFeedback({receipt:"rejected",mode});return;}
+    mutationPending.current=true;setDirectHeld(key,"pending");
+    setDirectSending(true);setDirectFeedback(null);
+    let receipt:DirectReceipt="unknown",actualMode:DirectMode|undefined;
+    try{
+      const response=await fetch(`/api/teams/${encodeURIComponent(teamName)}/message`,{
+        method:"POST",signal:AbortSignal.timeout(20_000),headers:{"content-type":"application/json"},
+        body:JSON.stringify({to:member.name,text,mode,identity:scope.identity,target:scope.target,clientRequestId:requestId}),
       });
-      const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; to?: string; modeRequested?: string; modeUsed?: string; outcome?: string; fallbackReason?: string; stopWarning?: string; error?: string; targets?: Array<{ to?: string; outcome?: string; error?: string }> }
-        | null;
-      if (!response.ok || payload?.ok !== true || payload.to !== member.name || payload.modeRequested !== directMode
-        || !["followup", "steer", "interrupt"].includes(payload.modeUsed ?? "")
-        || !["injected", "woken", "revived", "buffered", "steered"].includes(payload.outcome ?? "")
-        || (payload.targets !== undefined && (!Array.isArray(payload.targets) || payload.targets.length !== 1
-          || payload.targets[0]?.to !== member.name || payload.targets[0]?.outcome !== payload.outcome
-          || Boolean(payload.targets[0]?.error)))) {
-        throw new Error(payload?.error ?? t("teams.inspector.receiptUnconfirmed"));
+      const payload=await response.json().catch(()=>null);
+      receipt=directReceipt(response.ok,payload,scope,requestId,mode);
+      if(receipt!=="unknown"&&receipt!=="rejected")actualMode=payload.modeUsed;
+    }catch{/* Transport errors are held; never retry or resend automatically. */}
+    finally{
+      setDirectHeld(key,receipt==="unknown"?"unknown":null);
+      mutationPending.current=false;setDirectSending(false);
+      if(directContext.current.key===key&&directContext.current.isLive){
+        setDirectFeedback({receipt,mode,actualMode});
+        if(receipt!=="unknown"&&receipt!=="rejected")setDirectText("");
+        onActionDone?.();
       }
-      setDirectText("");
-      const modeUsed = payload?.modeUsed ?? directMode;
-      const outcome = payload?.outcome ?? "sent";
-      const warning = payload?.fallbackReason ?? payload?.stopWarning;
-      const suffix = warning ? ` (${warning})` : "";
-      setDirectFeedback({
-        ok: true,
-        text: `${t("teams.inspector.direct.sent", { mode: modeUsed, outcome })}${suffix}`,
-      });
-      onActionDone?.();
-    } catch (error) {
-      setDirectFeedback({
-        ok: false,
-        text: error instanceof Error && (error.name === "TimeoutError" || error.name === "TypeError")
-          ? t("teams.inspector.receiptUnconfirmed") : error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      mutationPending.current = false;
-      setDirectSending(false);
     }
   };
 
@@ -751,7 +746,7 @@ export function AgentTeamsMemberInspector({
             rows={2}
             value={directText}
             placeholder={t("teams.inspector.direct.placeholder")}
-            disabled={directSending}
+            disabled={directSending||directHeld||!directScope||!reviveActions.available}
             onChange={(event) => setDirectText(event.target.value)}
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -761,19 +756,28 @@ export function AgentTeamsMemberInspector({
             }}
           />
           <div className="agent-teams-direct-actions">
-            {directFeedback && (
-              <span
-                role="status"
-                className={directFeedback.ok ? "agent-teams-direct-ok" : "agent-teams-direct-err"}
-              >
-                {directFeedback.text}
+            {(!directScope||!reviveActions.available)&&<span role="status" className="agent-teams-direct-err">{t("teams.inspector.direct.scopeUnavailable")}</span>}
+            {directFeedback&&directFeedback.receipt!=="unknown"&&(
+              <span role="status" data-direct-receipt={directFeedback.receipt}
+                className={directFeedback.receipt==="rejected"?"agent-teams-direct-err":"agent-teams-direct-ok"}>
+                {t(`teams.inspector.direct.receipt.${directFeedback.receipt}`)}
+                {directFeedback.actualMode==="followup"&&directFeedback.mode!=="followup"&&<> {t("teams.inspector.direct.followupInstead")}</>}
+                {directFeedback.actualMode==="interrupt"&&<> {t("teams.inspector.direct.interruptAcknowledged")}</>}
               </span>
             )}
+            {heldState==="pending"&&!directSending&&<span role="status">{t("teams.inspector.direct.sending")}</span>}
+            {heldState==="unknown"&&!directSending&&<div className="agent-teams-direct-err" role="alert" data-direct-receipt="unknown">
+              <p>{t("teams.inspector.direct.unknownHeld")}</p>
+              <button type="button" className="agent-teams-timeline-button" onClick={()=>{
+                if(!directKey||directSending||!canControlLive||directHeldState(directKey)!=="unknown")return;
+                setDirectText("");setDirectFeedback(null);setDirectHeld(directKey,null);
+              }}>{t("teams.inspector.direct.reviewDiscard")}</button>
+            </div>}
             <button
               type="button"
               className="agent-teams-timeline-button agent-teams-timeline-button--primary"
               data-testid="agent-teams-member-send"
-              disabled={directSending || reviveActions.busy || Boolean(removalReceipt) || confirmRemove || !directText.trim()}
+              disabled={directSending || directHeld || !directScope || !reviveActions.available || reviveActions.busy || Boolean(removalReceipt) || confirmRemove || !directText.trim()}
               onClick={() => void handleSendDirect()}
             >
               {directSending ? t("teams.inspector.direct.sending") : t("teams.inspector.direct.send")}

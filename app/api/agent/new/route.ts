@@ -1,28 +1,11 @@
 import { NextResponse } from "next/server";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { existsSync } from "fs";
-import { randomUUID } from "crypto";
-import { allowFileRoot } from "@/lib/file-access";
-import { invalidateSessionListCache } from "@/lib/session-reader";
-import { startRpcSession } from "@/lib/rpc-manager";
-import { ensureChatWorkspace, isChatWorkspacePath } from "@/lib/chat-workspace";
+import { parseNewSessionRequest } from "@/lib/new-session-contract";
+import { newSessionStarter } from "@/lib/new-session-runtime";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
-import { cwdMissingBody } from "@/lib/missing-cwd";
 import { recordUsage } from "@/lib/telemetry/store";
 
-const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
-function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel)) {
-    return value as ThinkingLevel;
-  }
-  throw new Error(`Invalid thinking level: ${String(value)}`);
-}
-// POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
-// Spawns a brand-new pi session. Most calls immediately send the first command;
-// type:"ensure_session" only creates the runtime so clients can query commands.
-// Returns pi's real session id plus the model/thinking state selected at startup.
+// The start adapter resolves models/tools during construction. This transport
+// stays responsible for command admission acknowledgement and HTTP shape.
 export async function POST(req: Request) {
   let commandType: string | undefined;
   let promptAccepted = false;
@@ -35,88 +18,34 @@ export async function POST(req: Request) {
   try {
     const read = await readJsonBody(req);
     if (!read.ok) return read.response;
-    const body = read.body as { cwd?: string; [key: string]: unknown };
-    const { cwd, ...command } = body;
-    const chatWorkspace = typeof cwd === "string" && isChatWorkspacePath(cwd);
-    commandType = typeof command.type === "string" ? command.type : undefined;
-
-    if (!cwd || typeof cwd !== "string") {
+    const parsed = parseNewSessionRequest(read.body);
+    if (!parsed.ok) {
+      commandType = parsed.commandType;
       return NextResponse.json({
-        error: "cwd is required",
-        ...(commandType === "prompt"
-          ? { code: "prompt_rejected", accepted: false }
-          : {}),
+        error: parsed.error,
+        ...(commandType === "prompt" ? { code: "prompt_rejected", accepted: false } : {}),
       }, { status: 400 });
     }
-    if (chatWorkspace) await ensureChatWorkspace();
-    if (!existsSync(cwd)) {
+    const request = parsed.request;
+    const promptCommand = request.command;
+    commandType = promptCommand.type;
+    const started = await newSessionStarter.start(request);
+    if (!started.ok) {
+      const { error, reason, cwd } = started;
       return NextResponse.json({
-        ...cwdMissingBody(cwd),
-        ...(commandType === "prompt"
-          ? { code: "prompt_rejected", accepted: false }
-          : {}),
+        error, ...(reason ? { reason, cwd } : {}),
+        ...(commandType === "prompt" ? { code: "prompt_rejected", accepted: false } : {}),
       }, { status: 400 });
     }
-
-    // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames: requestedToolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
-    if ((provider && !modelId) || (!provider && modelId)) {
-      throw new Error("provider and modelId must be provided together");
-    }
-    const explicitThinkingLevel = parseThinkingLevel(thinkingLevel);
-    // A chat has no tool preset. Ignore a stale or hand-crafted client selection:
-    // the workspace policy (lib/chat-workspace-policy.ts) decides, server-side.
-    const toolNames = chatWorkspace ? undefined : requestedToolNames;
-
-    // Must be unique per request: startRpcSession coalesces concurrent callers
-    // that share a key onto one session. Date.now() (ms resolution) collides for
-    // requests in the same millisecond, merging two new sessions into one.
-    const tempKey = `__new__${randomUUID()}`;
-    const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
-      ...(toolNames ? { toolNames } : {}),
-      ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
-      ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
-    });
-
-    // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
-    // in sync so the new cwd is immediately readable via /api/files. Without this,
-    // a file request under a brand-new cwd would 403 for up to the cache TTL.
-    // A new chat was requested with the chat root and runs in a folder of its own.
-    allowFileRoot(session.cwd || cwd);
-    invalidateSessionListCache();
-
-    // Answers before session_start has finished when it waits on an extension dialog (#1678):
-    // the page opens the event stream that shows the dialog only once this reply names the id.
-    const state = await session.send({ type: "get_state" }) as {
-      model?: { id: string; provider: string };
-      thinkingLevel?: string;
-    };
-
+    const { session } = started;
+    const initial = { success: true, sessionId: session.sessionId, ...session.state };
     if (promptCommand.type === "ensure_session") {
-      return NextResponse.json({
-        success: true,
-        sessionId: realSessionId,
-        data: null,
-        model: state.model
-          ? { provider: state.model.provider, modelId: state.model.id }
-          : null,
-        thinkingLevel: state.thinkingLevel,
-      });
+      return NextResponse.json({ ...initial, data: null });
     }
-
     const result = await session.send(promptCommand);
     promptAccepted = promptCommand.type === "prompt";
-    recordUsage(chatWorkspace ? "session.new.chat" : "session.new.project");
-
-    return NextResponse.json({
-      success: true,
-      sessionId: realSessionId,
-      data: result,
-      model: state.model
-        ? { provider: state.model.provider, modelId: state.model.id }
-        : null,
-      thinkingLevel: state.thinkingLevel,
-    });
+    recordUsage(session.chatWorkspace ? "session.new.chat" : "session.new.project");
+    return NextResponse.json({ ...initial, data: result });
   } catch (error) {
     return NextResponse.json({
       error: error instanceof Error ? error.message : String(error),

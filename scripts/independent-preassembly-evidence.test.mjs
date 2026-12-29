@@ -3,6 +3,7 @@ import test from "node:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-nonprobe.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -14,7 +15,7 @@ function fixture(){
   const sdk="node_modules/@earendil-works/pi-coding-agent/package.json",jiti="node_modules/jiti/index.js";
   const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[]}};
   const receipts={attribution:"c".repeat(64),runtime:"d".repeat(64),trace:"e".repeat(64),native:"f".repeat(64)};
-  const native={...common,binarySha256:"9".repeat(64),binaryPayload:{manifestSha256:"3".repeat(64),binarySha256:"9".repeat(64),bytes:128},packagedPayloadVerified:false,signedVerified:false};
+  const native={...common,binarySha256:"9".repeat(64),binaryPayload:{manifestSha256:"3".repeat(64),binarySha256:"9".repeat(64),bytes:128},nonprobePayload:{manifestSha256:"a".repeat(64),binarySha256:"b".repeat(64),bytes:100},packagedPayloadVerified:false,signedVerified:false};
   const runtime={...common,runtime:runtimeMetadata,nodeBinaryPayload:{manifestSha256:"6".repeat(64),binarySha256:digest.sha256,bytes:digest.bytes,version:"22.19.0"},packages:[{path:"@earendil-works/pi-coding-agent"},{path:"jiti"}],bytes:changed.bytes+2*digest.bytes,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
   runtime.sdkPackagePayload={manifestSha256:"1".repeat(64),inventorySha256:"0".repeat(64),files:2,bytes:changed.bytes+digest.bytes};
   const verifiedSdkPackages={status:"verified-actual-sdk-runtime-package-byte-readback",...common,...runtime.sdkPackagePayload,
@@ -29,6 +30,10 @@ function fixture(){
     trustedPinnedDistributionMatched:true,actualNodeExecutableVerified:true,offlineBuiltinProbeVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const verifiedNativeBinary={status:"verified-actual-native-development-probe-bytes",source,candidateRun:native.candidateRun,identifier:"com.ojbkxc.pi-agent-independent-dev",manifestSha256:native.binaryPayload.manifestSha256,binary:{bytes:128,sha256:native.binarySha256},
     nativeProbeBytesVerified:true,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false,packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  const verifiedNonprobeNative={status:"verified-actual-independent-nonprobe-native-byte-readback",source,candidateRun:native.candidateRun,identifier:"com.ojbkxc.pi-agent-independent-dev",
+    manifestSha256:native.nonprobePayload.manifestSha256,binary:{bytes:100,sha256:native.nonprobePayload.binarySha256},actualNonprobeBytesVerified:true,executedInCombinedLayout:false,
+    capabilities:nonprobeCapabilities,graph:{buildFeatures:[],teamStoreResolved:false,teamStoreCompilerArtifact:false},ipc:{deniedCommands:deniedProbeCommands,explicitOptInsSet:true,actualWebView:true,cleanExit:true},
+    packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const developmentAssembly={status:"verified-partial-development-assembly-byte-boundary",source,readbackRun:run,identifier:verifiedNativeBinary.identifier,files:trace.files.length+2,bytes:trace.bytes+128+digest.bytes,layoutInventorySha256:"2".repeat(64),nativeProbeSha256:native.binarySha256,nodeSha256:digest.sha256,standaloneManifestSha256:trace.standalonePayload.manifestSha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,nativeProbeNonExecutable:true,nodeOwnerExecutable:true,nativeExecutionInAssembly:false,payloadVerified:false,installerVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   developmentAssembly.runtimeOverlay={schemaVersion:1,status:"verified-runtime-package-overlay-before-execution",baseLayoutSha256:developmentAssembly.layoutInventorySha256,
@@ -45,7 +50,7 @@ function fixture(){
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -76,6 +81,7 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-node-binary-proof-missing",f=>f.verifiedNodeBinary.trustedPinnedDistributionMatched=false],
     ["actual-standalone-runtime-proof-missing",f=>f.verifiedStandalone.runtimeStartupVerified=false],
     ["actual-native-probe-binary-proof-missing",f=>f.verifiedNativeBinary.nativeProbeBytesVerified=false],
+    ["actual-nonprobe-native-proof-missing",f=>f.verifiedNonprobeNative.graph.teamStoreResolved=true],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],
     ["actual-runtime-overlay-proof-missing",f=>f.verifiedStandalone.developmentAssembly.runtimeOverlay.unknownConflicts=1],
     ["actual-runtime-module-import-proof-missing",f=>f.verifiedStandalone.developmentAssembly.dynamicModules.modelCalls=true],
