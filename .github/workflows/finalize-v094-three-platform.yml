@@ -1,0 +1,52 @@
+name: One-off v0.9.4 three-platform recovery
+
+on:
+  push:
+    branches: [release/v094-three-platform-finalize]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pi-agent-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify existing draft and signed assets
+    if: github.repository == 'ojbkxc/pi-agent-desktop' && github.ref == 'refs/heads/release/v094-three-platform-finalize'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes minisign
+      - name: Read-only exact draft, assets, signatures, source and updater preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/finalize-v094-three-platform.mjs verify
+  publish:
+    name: Publish explicitly approved partial draft
+    needs: verify
+    if: github.repository == 'ojbkxc/pi-agent-desktop' && github.ref == 'refs/heads/release/v094-three-platform-finalize' && startsWith(github.event.head_commit.message, 'Approve verified v0.9.4 three-platform release ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install --yes minisign
+      - name: Reverify prior read-only run, exact source and signed assets before one-time publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+          APPROVAL_MESSAGE: ${{ github.event.head_commit.message }}
+        run: node scripts/finalize-v094-three-platform.mjs publish
