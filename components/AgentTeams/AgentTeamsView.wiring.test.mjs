@@ -98,9 +98,9 @@ test("#58：DispatchPanel 已挂载并传快照票标题映射（建议只展示
   assert.match(source, /for \(const ticket of snapshot\?\.tickets \?\? \[\]\) map\[ticket\.id\] = ticket\.subject;/);
   const panel = await read("./DispatchPanel.tsx");
   // 执行端点与请求体走 v5 契约字段；add 成员已改为按 chunk 批量提交。
-  assert.match(panel, /\/assignments`, \{/);
+  assert.match(panel, /\/assignments`,\s*\{/);
   assert.match(panel, /const members = chunk\.map\(name => \(\{/);
-  assert.match(panel, /body: JSON\.stringify\(\{ action: "add", members, \.\.\.\(addIdentity \? \{ identity: addIdentity \}/);
+  assert.match(panel, /body: JSON\.stringify\(\{ action: "add", members, identity: addIdentity \}/);
   assert.match(source, /addIdentity=\{selectionCurrent \? memberModelIdentity : null\}/);
 });
 

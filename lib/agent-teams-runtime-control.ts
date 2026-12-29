@@ -64,6 +64,10 @@ export interface RuntimeControlView {
   members: RuntimeControlMemberView[];
   /** 可被 resume 复活的成员数（status=paused 的账面成员）。 */
   resumeEligibleCount: number;
+  /** Partial pause is not a completed stop; never resume from it. */
+  resumeBlocked?: boolean;
+  partialOperation?: "pause" | "resume";
+  resumeRequestId?: string;
 }
 
 /** sidecar 落盘记录（cc-haha TeamRuntimeControlRecord 的桌面子集）。 */
@@ -122,7 +126,10 @@ export interface RuntimeControlDeps {
   assertPauseScope?: () => Promise<void>;
   abortLead?: (sessionId: string, verify: () => Promise<void>) => Promise<"stopped" | "already-stopped" | "unknown">;
   /** 逐成员 ensureLive（pi-team 唯一 revive 编排）：返回复活后的会话。 */
-  ensureLive: (rawTeamName: string, memberName: string) => Promise<{ sessionId?: string }>;
+  ensureLive: (rawTeamName: string, memberName: string, scope?: {
+    expectedSessionId:string; expectedGeneration:number; expectedStatus:"parked"|"aborted";
+    assertCurrent:(entry:{sessionId?:string;generation:number;status:string})=>Promise<void>;
+  }) => Promise<{ sessionId?: string }>;
   /** Independent in-process session evidence, not the lifecycle ledger. */
   probeRunning: (sessionId: string) => Promise<boolean>;
   probeAlive: (sessionId: string) => Promise<boolean>;
@@ -204,6 +211,33 @@ async function readRecord(teamDir: string): Promise<RuntimeControlRecord | null>
   throw new RuntimeControlError("团队运行时记录损坏或版本不受支持，请检查 runtime-control.json 后刷新", 409);
 }
 
+type RuntimeLife = Awaited<ReturnType<RuntimeControlDeps["readLifecycle"]>>;
+
+/** A recorded stop is not durable permission to ignore new/active workers. */
+function ledgerPauseConflicts(leadSessionId:string,lifecycle:RuntimeLife) {
+  const conflicts:Record<string,string>={};
+  for(const [name,entry] of Object.entries(lifecycle)) {
+    if(typeof entry.sessionId==="string" && entry.sessionId && entry.sessionId!==leadSessionId &&
+      (entry.status==="running"||entry.status==="idle")) conflicts[entry.sessionId]=`成员「${name}」的生命周期不再处于暂停状态，请核对。`;
+  }
+  return conflicts;
+}
+async function runningPauseConflicts(leadSessionId:string,members:RosterMember[],lifecycle:RuntimeLife,deps:RuntimeControlDeps) {
+  const conflicts=ledgerPauseConflicts(leadSessionId,lifecycle);
+  const sessions=new Set([leadSessionId,...members.map(member=>member.sessionId??""),
+    ...Object.values(lifecycle).map(entry=>typeof entry.sessionId==="string"?entry.sessionId:"")]);
+  for(const session of sessions) {
+    if(session && await deps.probeRunning(session))conflicts[session]="该会话仍在运行，请先核对暂停结果。";
+  }
+  return conflicts;
+}
+function pauseDriftView(view:RuntimeControlView,conflicts:Record<string,string>):RuntimeControlView {
+  if(!Object.keys(conflicts).length)return view;
+  return {...view,status:"partial",partialOperation:"pause",resumeBlocked:true,
+    error:"已记录的暂停与当前会话状态不一致，请重新审阅并明确暂停。",
+    memberErrors:{...view.memberErrors,...conflicts}};
+}
+
 /** 视图：record（缺省 running）+ 合并名册 + lifecycle 条目。leadSessionId 缺省用真实解析值。 */
 export function buildView(
   record: RuntimeControlRecord | null,
@@ -229,7 +263,7 @@ export function buildView(
       ...(lastError ? { error: lastError } : {}),
     });
   }
-  return {
+  const view:RuntimeControlView = {
     schemaVersion: 1,
     teamName: state.rawName,
     leadSessionId: record?.leadSessionId ?? resolvedLead ?? "",
@@ -243,7 +277,11 @@ export function buildView(
     ...(record?.memberErrors ? { memberErrors: record.memberErrors } : {}),
     members,
     resumeEligibleCount: members.filter((member) => member.status === "paused").length,
+    resumeBlocked: record?.status==="partial" && record.resume?.epoch!==record.epoch,
+    ...(record?.status==="partial" ? {partialOperation:record.resume?.epoch===record.epoch?"resume" as const:"pause" as const}:{}),
+    ...(record?.resume && record.resume.epoch===record.epoch ? {resumeRequestId:record.resume.requestId}:{}),
   };
+  return record?.status==="paused"?pauseDriftView(view,ledgerPauseConflicts(record.leadSessionId,lifecycle)):view;
 }
 
 /**
@@ -266,7 +304,9 @@ export async function readRuntimeControlView(
     || record.leadSessionId !== resolvedLead)) {
     throw new RuntimeControlError("团队运行时记录身份已变化或无法确认，请刷新后核对", 409);
   }
-  return buildView(record, state, lifecycle, resolvedLead);
+  const view=buildView(record,state,lifecycle,resolvedLead);
+  if(record?.status==="paused")return pauseDriftView(view,await runningPauseConflicts(record.leadSessionId,state.members,lifecycle,deps));
+  return view;
 }
 
 /** 读团队状态的磁盘默认实现（config + plan 合并名册 + incarnationId）。 */
@@ -381,7 +421,7 @@ export async function pauseTeamRuntime(
     if (!state) throw new RuntimeControlError("团队不存在", 404);
     if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
     await assertCurrentIdentity(teamDirName, state, deps, identity, record);
-    if (record?.status === "paused") throw new RuntimeControlError("团队已暂停，无需再暂停", 409);
+    if (record?.status === "paused" && !options.abortLead) throw new RuntimeControlError("团队已暂停，无需再暂停", 409);
     if (options.expectedRevision !== undefined && options.expectedRevision !== (record?.revision ?? 1)) {
       throw new RuntimeControlError("团队运行时版本已变化，请刷新后重新审阅",409);
     }
@@ -398,8 +438,11 @@ export async function pauseTeamRuntime(
     };
     await verify();
     const lifecycle = await deps.readLifecycle(teamDirName);
-    const leadName = state.members[0]?.name ?? "";
+    if(record?.status==="paused" && !Object.keys(await runningPauseConflicts(identity.leadSessionId,state.members,lifecycle,deps)).length)
+      throw new RuntimeControlError("团队已暂停，无需再暂停",409);
+    const leadName = (options.abortLead?state.members.find(member=>member.sessionId===identity.leadSessionId)?.name:state.members[0]?.name) ?? "";
     const memberErrors: Record<string,string> = {};
+    const confirmed = new Map<string,{sessionId:string;generation?:number}>();
     let leadConfirmed = true;
     if (options.abortLead) {
       await verify();
@@ -444,10 +487,26 @@ export async function pauseTeamRuntime(
           (receipt.sessionId&&receipt.sessionId!==sessionId)||
           (typeof beforeGeneration==="number"&&!(typeof receipt.generation==="number"&&receipt.generation>beforeGeneration)))throw new Error(`成员 ${member.name} 停止回执身份或代数异常`);
         if(await deps.probeRunning(sessionId))throw new Error("成员停止后仍在运行，无法确认暂停");
+        confirmed.set(member.name,{sessionId,generation:receipt.generation});
       }catch(error){memberErrors[sessionId||member.name]=error instanceof Error?error.message:String(error);}
       await verify();
     }
-    await verify();
+    const verifyFinalPause=async()=>{
+      await verify();
+      if(!options.abortLead)return {};
+      const fresh=await deps.readTeamState(teamDirName);
+      if(!fresh)throw new RuntimeControlError("团队名册已变化，暂停结果待核对",409);
+      const recent=await deps.readLifecycle(teamDirName);
+      const conflicts=await runningPauseConflicts(identity.leadSessionId,fresh.members,recent,deps);
+      const rosterKey=(members:RosterMember[])=>JSON.stringify(members.map(member=>[member.name,member.agentId,member.sessionId??""]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
+      if(rosterKey(state.members)!==rosterKey(fresh.members) || Object.keys(recent).some(name=>!Object.hasOwn(lifecycle,name)))conflicts["team-roster"]="暂停期间团队名册或生命周期发生变化，请核对。";
+      for(const [name,receipt] of confirmed) {
+        const actual=recent[name];
+        if(actual?.sessionId!==receipt.sessionId || actual?.generation!==receipt.generation || actual.status!=="parked")conflicts[receipt.sessionId]="成员暂停证据已变化，请核对。";
+      }
+      return conflicts;
+    };
+    Object.assign(memberErrors,await verifyFinalPause());
 
     const now = Date.now();
     const next: RuntimeControlRecord = {
@@ -469,7 +528,10 @@ export async function pauseTeamRuntime(
         : { error: undefined, memberErrors: undefined }),
       ...(record?.resume ? { resume: record.resume } : {}),
     };
-    await writeRecordWithRetry(teamDir, next, verify);
+    await writeRecordWithRetry(teamDir, next, async()=>{
+      const recent=await verifyFinalPause();
+      if(Object.keys(recent).some(key=>!Object.hasOwn(memberErrors,key)))throw new RuntimeControlError("暂停提交前检测到新活动，结果待核对",409);
+    });
     return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
   } finally {
     await release().catch(() => undefined);
@@ -487,6 +549,7 @@ export async function resumeTeamRuntime(
   deps: RuntimeControlDeps,
   identity: RuntimeControlIdentity,
   requestId: string,
+  options: {expectedRevision?:number} = {},
 ): Promise<RuntimeControlView> {
   const teamDir = dirFor(teamDirName);
   if (!await deps.readTeamState(teamDirName)) throw new RuntimeControlError("团队不存在", 404);
@@ -505,9 +568,27 @@ export async function resumeTeamRuntime(
     if (!record || record.status === "running") {
       throw new RuntimeControlError("团队未在暂停状态，无需恢复", 409);
     }
+    if(record.status==="partial" && record.resume?.epoch!==record.epoch) {
+      throw new RuntimeControlError("团队暂停尚未确认，请先核对并完成暂停，不得恢复",409);
+    }
+    const scoped=options.expectedRevision!==undefined;
+    if(scoped && (!deps.assertPauseScope || record.revision!==options.expectedRevision || record.resume?.requestId===requestId)) {
+      throw new RuntimeControlError("团队运行时版本或恢复请求已变化，请刷新后审阅",409);
+    }
+    const verify=async()=>{
+      if(!scoped)return;
+      await deps.assertPauseScope!();
+      const current=await deps.readTeamState(teamDirName);
+      if(!current||current.rawName!==state.rawName)throw new RuntimeControlError("团队已变化；恢复结果待核对",409);
+      await assertCurrentIdentity(teamDirName,current,deps,identity,record);
+      if(JSON.stringify(await readRecord(teamDir))!==JSON.stringify(record))throw new RuntimeControlError("运行时记录已变化，恢复结果待核对",409);
+    };
+    await verify();
 
     const lifecycle = await deps.readLifecycle(teamDirName);
-    const leadName = state.members[0]?.name ?? "";
+    if(record.status==="paused" && Object.keys(await runningPauseConflicts(identity.leadSessionId,state.members,lifecycle,deps)).length)
+      throw new RuntimeControlError("当前暂停记录与活动会话不一致，请重新核对暂停",409);
+    const leadName = (scoped ? state.members.find(m=>m.sessionId===identity.leadSessionId)?.name : state.members[0]?.name) ?? "";
     const memberErrors: Record<string, string> = {};
     const eligibleSessionIds: string[] = [];
     const startedSessionIds: string[] = [];
@@ -517,6 +598,7 @@ export async function resumeTeamRuntime(
       const sessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (member.sessionId ?? "");
       if (sessionId === identity.leadSessionId) continue;
       if (sessionId) eligibleSessionIds.push(sessionId);
+      await verify();
       try {
         if (!entry || (entry.status !== "parked" && entry.status !== "aborted")) {
           if (sessionId && (!entry || (entry.status !== "idle" && entry.status !== "running") || !await deps.probeAlive(sessionId))) {
@@ -525,20 +607,42 @@ export async function resumeTeamRuntime(
           continue;
         }
         const beforeGeneration = entry.generation;
-        const live = await deps.ensureLive(state.rawName, member.name);
+        let guard:Parameters<RuntimeControlDeps["ensureLive"]>[2];
+        if(scoped) {
+          if(!sessionId || entry.sessionId!==sessionId || typeof beforeGeneration!=="number" || !Number.isSafeInteger(beforeGeneration)){
+            throw new Error("缺少已确认的成员会话或生命周期版本，未发出恢复");
+          }
+          const assertCurrent=async(actual:{sessionId?:string;generation:number;status:string})=>{
+            await verify();
+            const current=await deps.readTeamState(teamDirName);
+            const matches=current?.members.filter(item=>item.name===member.name)??[];
+            const life=(await deps.readLifecycle(teamDirName))[member.name];
+            if(matches.length!==1 || matches[0].agentId!==member.agentId || matches[0].sessionId!==member.sessionId ||
+              actual.sessionId!==sessionId || life?.sessionId!==actual.sessionId || life?.generation!==actual.generation || life?.status!==actual.status){
+              throw new Error("成员身份或生命周期版本已变化，恢复结果待确认");
+            }
+          };
+          guard={expectedSessionId:sessionId,expectedGeneration:beforeGeneration,expectedStatus:entry.status,assertCurrent};
+          await assertCurrent({sessionId,generation:beforeGeneration,status:entry.status});
+        }
+        const live = await deps.ensureLive(state.rawName, member.name, guard);
         const current = (await deps.readLifecycle(teamDirName))[member.name];
         if (!live.sessionId || current?.sessionId !== live.sessionId
+          || (scoped && live.sessionId!==sessionId)
           || (current.status !== "idle" && current.status !== "running")
           || (typeof beforeGeneration === "number" && !(typeof current.generation === "number" && current.generation > beforeGeneration))
           || !await deps.probeAlive(live.sessionId)) {
           throw new Error(`成员「${member.name}」复活回执未获会话运行时确认`);
         }
+        if(guard)await guard.assertCurrent({sessionId:live.sessionId,generation:Number(current.generation),status:String(current.status)});
         startedSessionIds.push(live.sessionId);
       } catch (error) {
         memberErrors[sessionId || member.name] = error instanceof Error ? error.message : String(error);
       }
+      await verify();
     }
 
+    await verify();
     const now = Date.now();
     const next: RuntimeControlRecord = {
       schemaVersion: 1,
@@ -565,7 +669,7 @@ export async function resumeTeamRuntime(
         startedSessionIds,
       },
     };
-    await writeRecordWithRetry(teamDir, next);
+    await writeRecordWithRetry(teamDir, next, scoped?verify:undefined);
     return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
   } finally {
     await release().catch(() => undefined);

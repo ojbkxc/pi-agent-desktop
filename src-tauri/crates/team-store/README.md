@@ -410,3 +410,48 @@ and verifies the same team directory and denial of a write capability before
 returning the unchanged command receipt. The old standalone synthetic-only
 probe on non-Unix is not evidence of profile admission. The actual native
 WebView smoke remains a CI gate, not a production user-home operation.
+
+### Fixed owned V2 journal adapter (synthetic only)
+
+`owned_v2::OwnedV2Writer::create(&OwnedProfile, trusted V2 Genesis, opted_in)`
+requires explicit fresh-team admission in the independent profile and a valid
+synthetic plan. It admits the V2 fixture namespace without broadening older
+V1 IDs, creates a descriptor-relative immutable `v2-plan-pin.json` containing
+profile/team/incarnation/plan SHA-256 and the one fixed database filename
+`owned-v2.sqlite3`, reserves it exclusively via descriptor-relative
+`openat(O_CREAT|O_EXCL|O_NOFOLLOW)`, and passes the original reserved handle
+to the V2 journal. The adapter pins the actual DB file identity against
+that exact handle. The new pin includes device/inode IDs of the owned
+profile, namespace, team directory and reserved DB, so an ordinary copied
+same-genesis replacement is rejected even on read-only reopen. This prevents accidental substitution of a same-genesis
+database between core creation and adapter admission.
+
+There is no read-write reopen, arbitrary path, model/worker call, production
+writer or migration. `OwnedV2Reader::open` requires explicit opt-in, a verified
+profile capability and externally pinned full plan; checks the independently
+stored plan pin and actual V2 SQLite header/schema/genesis/event replay.
+`inspect_receipt` uses the same pre/post scope checks around the single
+read-only SQLite replay-transaction receipt, including the full plan,
+head digest, accepted events and task state without execution authorization.
+Existing directories without exact evidence are never initialized/repaired.
+Reader and writer retain directory, marker and database identity evidence;
+ordinary replacement or links cause errors before/after snapshots or writes.
+After any attempted write whose durable result cannot be established (SQL/IO
+fault or changed scope), the writer is invalidated and reports
+`WriteOutcomeUnknown`, not success or guaranteed rollback. Exact domain
+rejections from an unchanged scope retain their actual error. No automatic
+retry is performed. A new reader reopens only read-only, never acquiring a
+write capability.
+
+This deliberately uses the bundled SQLite path-based VFS under a trusted
+private owned directory, not a new custom VFS or OS sandbox. The checked
+fixed path is never exposed to client code; descriptor-relative pins prevent
+ordinary observed path substitution from yielding false successful evidence.
+A malicious same-user process performing concurrent directory replacement/ABA
+between system calls, or replacing an entire valid profile between separate
+process launches, is outside this prototype's confinement guarantee. No
+cryptographic external anti-rollback anchor or power-loss recovery is claimed.
+Non-Unix fails closed. Tests use only temporary synthetic profiles and real
+SQLite transactions, including concurrent creation, atomic read snapshots,
+wrong pin/scope, corrupt/missing/link/replaced DB, and explicit unknown outcome
+after actual commit and path replacement.

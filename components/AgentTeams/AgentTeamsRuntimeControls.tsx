@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import {
   teamRuntimeControl,
   teamRuntimeScope,
   teamRuntimeControlKey,
+  runtimeCanResume,
+  canEditTeamRuntimeMembers,
   useTeamRuntimeControlEntry,
   type TeamRuntimeScope,
 } from "@/hooks/useTeamRuntimeControlStore";
@@ -116,22 +118,24 @@ const S: Record<string, React.CSSProperties> = {
 export async function runTeamPause(
   scope: TeamRuntimeScope,
   control: {
-    markPauseRequested: (scope: TeamRuntimeScope) => void;
-    pause: (scope: TeamRuntimeScope) => Promise<RuntimeControlView | null>;
+    markPauseRequested: (scope: TeamRuntimeScope, reviewedRevision?: number) => void;
+    pause: (scope: TeamRuntimeScope, reviewedRevision?: number) => Promise<RuntimeControlView | null>;
   },
+  reviewedRevision?: number,
 ): Promise<void> {
-  control.markPauseRequested(scope);
-  await control.pause(scope);
+  control.markPauseRequested(scope, reviewedRevision);
+  await control.pause(scope, reviewedRevision);
 }
 
 export function AgentTeamsRuntimeControls({ team, readOnly = false, onEditMembers }: Props) {
   const { t } = useI18n();
   const scope: TeamRuntimeScope | null = useMemo(
-    () => teamRuntimeScope({ name: team?.name, leadSessionId: team?.leadSessionId, incarnationId: team?.incarnationId }),
-    [team?.name, team?.leadSessionId, team?.incarnationId],
+    () => teamRuntimeScope({ id: team?.id, name: team?.name, leadSessionId: team?.leadSessionId, incarnationId: team?.incarnationId }),
+    [team?.id, team?.name, team?.leadSessionId, team?.incarnationId],
   );
   const scopeKey = scope ? teamRuntimeControlKey(scope) : null;
   const entry = useTeamRuntimeControlEntry(scopeKey);
+  const statusCheckRef = useRef<HTMLButtonElement>(null);
 
   // 1.5s 轮询（cc-haha 同款）；页面不可见时暂停。
   useEffect(() => {
@@ -145,58 +149,51 @@ export function AgentTeamsRuntimeControls({ team, readOnly = false, onEditMember
     return () => window.clearInterval(timer);
   }, [scope, readOnly]);
 
-  const [aborting, setAborting] = useState(false);
-  const handlePause = () => {
-    if (!scope || aborting) return;
-    setAborting(true);
-    // markPauseRequested + 服务端精确 pause 由 runTeamPause 一次完成。
-    void runTeamPause(scope, teamRuntimeControl)
-      .catch(() => {})
-      .finally(() => setAborting(false));
-  };
-
   if (readOnly || !scope) return null;
   const view = entry?.view ?? null;
   const pauseRequested = entry?.pauseRequested ?? false;
   const resuming = entry?.operation === "resume";
-  if (!view) {
-    return entry?.error
-      ? <p style={S.error} role="alert" data-testid="runtime-errors">{entry.error}</p>
-      : null;
-  }
-
-  const state = statePresentation(view, pauseRequested, resuming);
-  const canPause = !pauseRequested && !resuming && !entry?.busy && entry?.pauseUnknownRevision === undefined && view?.status !== "paused";
-  const canResume = view !== null
-    && (view.status === "paused" || view.status === "partial")
-    && !entry?.busy
-    && entry?.pauseUnknownRevision === undefined
-    && !pauseRequested;
-  // 成员编辑只在**暂停态**开放：running 时改成员会与服务端 runtime-control/member 的
-  // 409 门禁冲突，故禁用并给「暂停团队后才能编辑成员」提示（disabled = status !== "paused"）。
-  const canEditMembers = view?.status === "paused" && !entry?.busy && entry?.pauseUnknownRevision === undefined;
-  const errors: string[] = [];
-  if (entry?.error) errors.push(entry.error);
-  if (view?.error) errors.push(view.error);
+  const unknown = entry?.pauseUnknownRevision !== undefined;
+  const busy = Boolean(entry?.busy || pauseRequested || resuming);
+  const state = unknown ? { key: "teams.runtime.unconfirmed", color: "var(--warning)" }
+    : view ? statePresentation(view, pauseRequested, resuming)
+    : { key: entry?.error ? "teams.runtime.unavailable" : "teams.runtime.loading", color: "var(--text-muted)" };
+  const canPause = Boolean(view && view.status !== "paused" && !busy && !unknown);
+  const canResume = runtimeCanResume(view) && !busy && !unknown;
+  // No paused label alone can authorize editing while an operation is pending.
+  const canEditMembers = view?.status === "paused" && !view.resumeBlocked && !busy && !unknown;
+  const errors = new Set<string>();
+  if (entry?.error) errors.add(entry.error);
+  if (view?.error) errors.add(view.error);
   for (const member of view?.members ?? []) {
-    if (member.error) errors.push(`${member.name}: ${member.error}`);
+    if (member.error) errors.add(`${member.name}: ${member.error}`);
   }
+  for (const [name, message] of Object.entries(view?.memberErrors ?? {})) {
+    errors.add(`${name}: ${message}`);
+  }
+  const focusCheck = (opener: HTMLButtonElement) => {
+    if (document.activeElement === opener) statusCheckRef.current?.focus({ preventScroll: true });
+  };
+  const resumeBlocked = view?.status === "partial" && !runtimeCanResume(view);
 
   return (
     <section
       aria-label={t("teams.runtime.title")}
       data-testid="agent-teams-runtime-controls"
+      data-team-id={scope.teamId ?? scope.teamName}
+      data-incarnation-id={scope.incarnationId}
+      className="agent-teams-runtime-controls"
       style={S.section}
     >
       <span style={{ ...S.badge, color: state.color }} role="status" data-testid="runtime-state">
         {t(state.key)}
       </span>
-      {view ? (
+      {view && !unknown ? (
         <span style={S.hint}>
           {t("teams.runtime.eligible", { count: view.resumeEligibleCount })}
         </span>
       ) : null}
-      {view && view.members.length > 0 ? (
+      {view && !unknown && view.members.length > 0 ? (
         <span style={S.members} data-testid="runtime-members">
           {view.members.map((member) => (
             <span key={member.agentId} data-member-name={member.name}>
@@ -206,32 +203,44 @@ export function AgentTeamsRuntimeControls({ team, readOnly = false, onEditMember
         </span>
       ) : null}
       <span style={{ flex: 1 }} />
-      {canPause ? (
+      {view?.status !== "paused" && view && (
         <button
           type="button"
           data-testid="runtime-pause"
-          style={S.button}
-          onClick={handlePause}
-        >
-          {t("teams.runtime.pause")}
-        </button>
-      ) : null}
-      {view && (view.status === "paused" || view.status === "partial") ? (
+          className="agent-teams-runtime-action"
+          style={canPause ? S.button : S.buttonOff}
+          aria-disabled={!canPause}
+          onClick={event => {
+            if (!canPause) return;
+            focusCheck(event.currentTarget);
+            void runTeamPause(scope, teamRuntimeControl, view.revision).catch(() => {});
+          }}
+        >{t("teams.runtime.pause")}</button>
+      )}
+      {view && (view.status === "paused" || view.status === "partial") && (
         <button
           type="button"
           data-testid="runtime-resume"
+          className="agent-teams-runtime-action"
           style={canResume ? S.primary : S.buttonOff}
-          disabled={!canResume}
-          onClick={() => {
-            if (!scope || !canResume) return;
-            void teamRuntimeControl.resume(scope).catch(() => {});
+          aria-disabled={!canResume}
+          onClick={event => {
+            if (!canResume) return;
+            focusCheck(event.currentTarget);
+            void teamRuntimeControl.resume(scope, view.revision).catch(() => {});
           }}
         >
-          {resuming
-            ? t("teams.runtime.resuming")
-            : t(view.status === "partial" ? "teams.runtime.retry" : "teams.runtime.resume")}
+          {resuming ? t("teams.runtime.resuming") : t(view.status === "partial" ? "teams.runtime.retry" : "teams.runtime.resume")}
         </button>
-      ) : null}
+      )}
+      <button type="button" ref={statusCheckRef} data-testid="runtime-check-status"
+        className="agent-teams-runtime-action" style={S.button}
+        onClick={() => void teamRuntimeControl.refresh(scope)}>
+        {t("teams.needsYou.checkStatus")}
+      </button>
+      {resumeBlocked && !unknown && <p className="agent-teams-runtime-note" style={S.hint}>
+        {t("teams.runtime.resumeBlocked")}
+      </p>}
       {onEditMembers ? (
         <>
           {canEditMembers ? null : (
@@ -242,20 +251,28 @@ export function AgentTeamsRuntimeControls({ team, readOnly = false, onEditMember
           <button
             type="button"
             data-testid="runtime-edit-members"
-            className="agent-teams-runtime-edit-members"
+            className="agent-teams-runtime-edit-members agent-teams-runtime-action"
             style={canEditMembers ? S.button : S.buttonOff}
             disabled={!canEditMembers}
-            onClick={canEditMembers ? onEditMembers : undefined}
+            onClick={canEditMembers && view ? () => {
+              if (canEditTeamRuntimeMembers(scope, view.revision)) onEditMembers();
+            } : undefined}
           >
             {t("teams.runtime.editMembers")}
           </button>
         </>
       ) : null}
-      {errors.length > 0 ? (
-        <p style={S.error} role="alert" data-testid="runtime-errors">
-          {errors.join("；")}
+      {(unknown || (!view && entry?.error)) && (
+        <p className="agent-teams-runtime-note" role="alert" data-testid="runtime-unconfirmed" style={S.error}>
+          {t(unknown ? (entry?.uncertainAction === "resume" ? "teams.runtime.resumeUnconfirmed" : "teams.runtime.pauseUnconfirmed")
+            : "teams.runtime.readUnavailable")}
         </p>
-      ) : null}
+      )}
+      {errors.size > 0 && (
+        <div className="agent-teams-runtime-note" role="status" data-testid="runtime-errors" style={S.error}>
+          {[...errors].map(error => <div key={error}>{error}</div>)}
+        </div>
+      )}
     </section>
   );
 }

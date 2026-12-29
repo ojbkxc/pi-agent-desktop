@@ -87,6 +87,27 @@ mod unix {
         }
         Ok(())
     }
+    fn validate_v2_identity(identity: &TeamIdentity) -> Result<(), StorageError> {
+        let Some(fixture) = identity.team_id.strip_suffix(":v2-team") else {
+            return Err(StorageError::InvalidIdentity);
+        };
+        let Some(fixture_token) = fixture.strip_prefix("fixture-") else {
+            return Err(StorageError::InvalidIdentity);
+        };
+        let prefix = format!("{fixture}:v2-inc:");
+        let Some(incarnation) = identity.incarnation_id.strip_prefix(&prefix) else {
+            return Err(StorageError::InvalidIdentity);
+        };
+        if !valid_id(fixture_token)
+            || fixture_token.len() > 48
+            || identity.team_id.len() > 64
+            || !valid_id(incarnation)
+            || incarnation.len() > 48
+        {
+            return Err(StorageError::InvalidIdentity);
+        }
+        Ok(())
+    }
     fn team_name(identity: &TeamIdentity) -> String {
         // Reversible lower-case hex, no separators/reserved names/Unicode
         // normalization or case-fold collisions. 5 + 2*64 bytes ≤ NAME_MAX.
@@ -214,8 +235,11 @@ mod unix {
             Ok(directory)
         }
         fn marker_file(&self, create: bool) -> Result<File, StorageError> {
+            self.private_file(MARKER_NAME, create)
+        }
+        fn private_file(&self, filename: &str, create: bool) -> Result<File, StorageError> {
             self.checked()?;
-            let marker = name(OsStr::new(MARKER_NAME))?;
+            let marker = name(OsStr::new(filename))?;
             if !create {
                 let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
                 // SAFETY: stat points to appropriately aligned writable storage;
@@ -316,7 +340,11 @@ mod unix {
                 return Err(StorageError::PathChanged);
             }
             self.checked()?;
-            Ok(MarkerPin { marker, metadata })
+            Ok(MarkerPin {
+                marker,
+                metadata,
+                _file: file,
+            })
         }
     }
 
@@ -342,6 +370,8 @@ mod unix {
     struct MarkerPin {
         marker: Marker,
         metadata: Metadata,
+        // Keep the inode live so unlink/recreate cannot reuse it while pinned.
+        _file: File,
     }
     impl MarkerPin {
         fn checked(&self, dir: &Directory) -> Result<(), StorageError> {
@@ -455,6 +485,19 @@ mod unix {
                 return Err(StorageError::ReadOnly);
             }
             validate_identity(identity)?;
+            self.create_team_inner(identity)
+        }
+        pub(crate) fn create_v2_team(
+            &self,
+            identity: &TeamIdentity,
+        ) -> Result<OwnedTeam, StorageError> {
+            if !self.allow_create {
+                return Err(StorageError::ReadOnly);
+            }
+            validate_v2_identity(identity)?;
+            self.create_team_inner(identity)
+        }
+        fn create_team_inner(&self, identity: &TeamIdentity) -> Result<OwnedTeam, StorageError> {
             self.scope.checked()?;
             let marker = self.scope.team_marker(identity);
             let dir = self.scope.namespace.create_child(&team_name(identity))?;
@@ -471,6 +514,16 @@ mod unix {
         }
         pub fn open_team(&self, identity: &TeamIdentity) -> Result<OwnedTeam, StorageError> {
             validate_identity(identity)?;
+            self.open_team_inner(identity)
+        }
+        pub(crate) fn open_v2_team(
+            &self,
+            identity: &TeamIdentity,
+        ) -> Result<OwnedTeam, StorageError> {
+            validate_v2_identity(identity)?;
+            self.open_team_inner(identity)
+        }
+        fn open_team_inner(&self, identity: &TeamIdentity) -> Result<OwnedTeam, StorageError> {
             self.scope.checked()?;
             let marker = self.scope.team_marker(identity);
             let dir = self.scope.namespace.open_child(&team_name(identity))?;
@@ -484,6 +537,47 @@ mod unix {
             };
             team.checked_directory()?;
             Ok(team)
+        }
+    }
+
+    const V2_PLAN_PIN: &str = "v2-plan-pin.json";
+    const V2_DATABASE: &str = "owned-v2.sqlite3";
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct V2PlanPin<'a> {
+        schema_version: u16,
+        profile_id: &'a str,
+        team_id: &'a str,
+        incarnation_id: &'a str,
+        plan_sha256: &'a str,
+        database: &'static str,
+        profile_file_id: String,
+        namespace_file_id: String,
+        team_file_id: String,
+        database_file_id: String,
+    }
+
+    fn file_id(metadata: &Metadata) -> String {
+        // Internal stable-on-rename Unix identity; hex avoids numeric wire
+        // precision issues and never discloses the path.
+        format!("{:016x}:{:016x}", metadata.dev(), metadata.ino())
+    }
+
+    /// Retains immutable on-disk plan pin and exact file identity evidence.
+    /// Only consumed by the crate-internal fixed V2 journal adapter.
+    pub(crate) struct V2Pin {
+        bytes: Vec<u8>,
+        metadata: Metadata,
+        _file: File,
+    }
+    pub(crate) struct V2DatabasePin {
+        metadata: Metadata,
+        _file: File,
+    }
+    impl V2DatabasePin {
+        pub(crate) fn matches(&self, metadata: &Metadata) -> bool {
+            same(&self.metadata, metadata)
         }
     }
 
@@ -508,6 +602,157 @@ mod unix {
             self.pin.checked(&self.dir)?;
             Ok(self.dir.path.clone())
         }
+        fn v2_pin_bytes(
+            &self,
+            digest: &str,
+            database: &V2DatabasePin,
+        ) -> Result<Vec<u8>, StorageError> {
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+            {
+                return Err(StorageError::InvalidIdentity);
+            }
+            serde_json::to_vec(&V2PlanPin {
+                schema_version: 1,
+                profile_id: &self.scope.profile_id,
+                team_id: &self.identity.team_id,
+                incarnation_id: &self.identity.incarnation_id,
+                plan_sha256: digest,
+                database: V2_DATABASE,
+                profile_file_id: file_id(
+                    &self
+                        .scope
+                        .root
+                        .file
+                        .metadata()
+                        .map_err(|_| StorageError::Unavailable)?,
+                ),
+                namespace_file_id: file_id(
+                    &self
+                        .scope
+                        .namespace
+                        .file
+                        .metadata()
+                        .map_err(|_| StorageError::Unavailable)?,
+                ),
+                team_file_id: file_id(
+                    &self
+                        .dir
+                        .file
+                        .metadata()
+                        .map_err(|_| StorageError::Unavailable)?,
+                ),
+                database_file_id: file_id(&database.metadata),
+            })
+            .map_err(|_| StorageError::CorruptMarker)
+        }
+        fn read_v2_pin(&self, expected: &[u8]) -> Result<V2Pin, StorageError> {
+            self.checked_directory()?;
+            let mut file = self.dir.private_file(V2_PLAN_PIN, false).map_err(|e| {
+                if e == StorageError::Missing {
+                    StorageError::Incomplete
+                } else {
+                    e
+                }
+            })?;
+            let metadata = file.metadata().map_err(|_| StorageError::Unavailable)?;
+            if metadata.len() > MAX_MARKER_BYTES as u64 {
+                return Err(StorageError::CorruptMarker);
+            }
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            (&mut file)
+                .take(MAX_MARKER_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| StorageError::Unavailable)?;
+            if bytes != expected {
+                return Err(StorageError::IdentityMismatch);
+            }
+            let second = self.dir.private_file(V2_PLAN_PIN, false)?;
+            if !same(
+                &metadata,
+                &second.metadata().map_err(|_| StorageError::Unavailable)?,
+            ) {
+                return Err(StorageError::PathChanged);
+            }
+            self.checked_directory()?;
+            Ok(V2Pin {
+                bytes,
+                metadata,
+                _file: file,
+            })
+        }
+        pub(crate) fn create_v2_plan_pin(
+            &self,
+            digest: &str,
+            database: &V2DatabasePin,
+        ) -> Result<V2Pin, StorageError> {
+            self.checked_write_directory()?;
+            self.check_v2_database(database)?;
+            let bytes = self.v2_pin_bytes(digest, database)?;
+            let mut file = self.dir.private_file(V2_PLAN_PIN, true)?;
+            file.write_all(&bytes)
+                .map_err(|_| StorageError::Unavailable)?;
+            file.sync_all().map_err(|_| StorageError::Unavailable)?;
+            self.dir
+                .file
+                .sync_all()
+                .map_err(|_| StorageError::Unavailable)?;
+            let metadata = file.metadata().map_err(|_| StorageError::Unavailable)?;
+            let pin = self.read_v2_pin(&bytes)?;
+            if !same(&metadata, &pin.metadata) {
+                return Err(StorageError::PathChanged);
+            }
+            Ok(pin)
+        }
+        pub(crate) fn open_v2_plan_pin(
+            &self,
+            digest: &str,
+            database: &V2DatabasePin,
+        ) -> Result<V2Pin, StorageError> {
+            self.check_v2_database(database)?;
+            self.read_v2_pin(&self.v2_pin_bytes(digest, database)?)
+        }
+        pub(crate) fn check_v2_plan_pin(&self, pin: &V2Pin) -> Result<(), StorageError> {
+            let current = self.read_v2_pin(&pin.bytes)?;
+            if !same(&pin.metadata, &current.metadata) {
+                return Err(StorageError::PathChanged);
+            }
+            Ok(())
+        }
+        /// Reserve the one fixed V2 journal name relative to the pinned
+        /// descriptor before SQLite sees a pathname. No arbitrary filename.
+        pub(crate) fn reserve_v2_database(&self) -> Result<File, StorageError> {
+            self.checked_write_directory()?;
+            let file = self.dir.private_file(V2_DATABASE, true)?;
+            self.dir
+                .file
+                .sync_all()
+                .map_err(|_| StorageError::Unavailable)?;
+            self.checked_directory()?;
+            Ok(file)
+        }
+        pub(crate) fn pin_v2_database(&self) -> Result<V2DatabasePin, StorageError> {
+            self.checked_directory()?;
+            let file = self.dir.private_file(V2_DATABASE, false)?;
+            let metadata = file.metadata().map_err(|_| StorageError::Unavailable)?;
+            self.checked_directory()?;
+            Ok(V2DatabasePin {
+                metadata,
+                _file: file,
+            })
+        }
+        pub(crate) fn check_v2_database(&self, pin: &V2DatabasePin) -> Result<(), StorageError> {
+            let current = self.pin_v2_database()?;
+            if !pin.matches(&current.metadata) {
+                return Err(StorageError::PathChanged);
+            }
+            Ok(())
+        }
+        pub(crate) fn v2_database_path(&self) -> Result<PathBuf, StorageError> {
+            Ok(self.checked_directory()?.join(V2_DATABASE))
+        }
         /// Fresh creation admission only; no reopening an existing active
         /// writer. Future journal adapter must still use its fixed file name
         /// and exclusive create, and not trust arbitrary child paths.
@@ -522,6 +767,8 @@ mod unix {
 
 #[cfg(unix)]
 pub use unix::{OwnedProfile, OwnedTeam};
+#[cfg(unix)]
+pub(crate) use unix::{V2DatabasePin, V2Pin};
 
 // No insecure path-based fallback on a platform without the equivalent
 // descriptor-relative no-follow implementation.

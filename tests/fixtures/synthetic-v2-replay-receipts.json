@@ -1,0 +1,72 @@
+{
+  "plan": {
+    "schemaVersion": 2,
+    "kind": "synthetic-team-plan-v2",
+    "fixtureId": "fixture-v2-dag",
+    "teamId": "fixture-v2-dag:v2-team",
+    "incarnationId": "fixture-v2-dag:v2-inc:round10",
+    "maxConcurrentTasks": 2,
+    "members": [
+      {
+        "memberId": "fixture-v2-dag:member:lead",
+        "role": "lead"
+      },
+      {
+        "memberId": "fixture-v2-dag:member:a",
+        "role": "worker"
+      },
+      {
+        "memberId": "fixture-v2-dag:member:b",
+        "role": "worker"
+      },
+      {
+        "memberId": "fixture-v2-dag:member:reviewer",
+        "role": "reviewer"
+      }
+    ],
+    "tasks": [
+      {
+        "taskId": "fixture-v2-dag:task:a",
+        "ownerId": "fixture-v2-dag:member:a",
+        "dependencyIds": []
+      },
+      {
+        "taskId": "fixture-v2-dag:task:b",
+        "ownerId": "fixture-v2-dag:member:b",
+        "dependencyIds": [
+          "fixture-v2-dag:task:a"
+        ]
+      },
+      {
+        "taskId": "fixture-v2-dag:task:c",
+        "ownerId": "fixture-v2-dag:member:a",
+        "dependencyIds": [
+          "fixture-v2-dag:task:b"
+        ]
+      },
+      {
+        "taskId": "fixture-v2-dag:task:d",
+        "ownerId": "fixture-v2-dag:member:b",
+        "dependencyIds": []
+      }
+    ]
+  },
+  "planSha256": "e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e",
+  "cases": [
+    {
+      "revision": 0,
+      "headSha256": "e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e",
+      "receiptJson": "{\"schemaVersion\":2,\"kind\":\"synthetic-v2-replay-receipt\",\"scope\":{\"fixtureId\":\"fixture-v2-dag\",\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"planSha256\":\"e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e\"},\"plan\":{\"schemaVersion\":2,\"kind\":\"synthetic-team-plan-v2\",\"fixtureId\":\"fixture-v2-dag\",\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"maxConcurrentTasks\":2,\"members\":[{\"memberId\":\"fixture-v2-dag:member:lead\",\"role\":\"lead\"},{\"memberId\":\"fixture-v2-dag:member:a\",\"role\":\"worker\"},{\"memberId\":\"fixture-v2-dag:member:b\",\"role\":\"worker\"},{\"memberId\":\"fixture-v2-dag:member:reviewer\",\"role\":\"reviewer\"}],\"tasks\":[{\"taskId\":\"fixture-v2-dag:task:a\",\"ownerId\":\"fixture-v2-dag:member:a\",\"dependencyIds\":[]},{\"taskId\":\"fixture-v2-dag:task:b\",\"ownerId\":\"fixture-v2-dag:member:b\",\"dependencyIds\":[\"fixture-v2-dag:task:a\"]},{\"taskId\":\"fixture-v2-dag:task:c\",\"ownerId\":\"fixture-v2-dag:member:a\",\"dependencyIds\":[\"fixture-v2-dag:task:b\"]},{\"taskId\":\"fixture-v2-dag:task:d\",\"ownerId\":\"fixture-v2-dag:member:b\",\"dependencyIds\":[]}]},\"revision\":0,\"headSha256\":\"e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e\",\"events\":[],\"taskStates\":[{\"taskId\":\"fixture-v2-dag:task:a\",\"ownerId\":\"fixture-v2-dag:member:a\",\"state\":{\"state\":\"pending\"}},{\"taskId\":\"fixture-v2-dag:task:b\",\"ownerId\":\"fixture-v2-dag:member:b\",\"state\":{\"state\":\"pending\"}},{\"taskId\":\"fixture-v2-dag:task:c\",\"ownerId\":\"fixture-v2-dag:member:a\",\"state\":{\"state\":\"pending\"}},{\"taskId\":\"fixture-v2-dag:task:d\",\"ownerId\":\"fixture-v2-dag:member:b\",\"state\":{\"state\":\"pending\"}}],\"occupiedSlots\":0,\"importAuthorized\":false,\"executionAuthorized\":false}"
+    },
+    {
+      "revision": 3,
+      "headSha256": "43eca139e2a640d2f4e837f5cfe1ab8bce78d26ab3e8dab138327bfd345a332d",
+      "receiptJson": "{\"schemaVersion\":2,\"kind\":\"synthetic-v2-replay-receipt\",\"scope\":{\"fixtureId\":\"fixture-v2-dag\",\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"planSha256\":\"e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e\"},\"plan\":{\"schemaVersion\":2,\"kind\":\"synthetic-team-plan-v2\",\"fixtureId\":\"fixture-v2-dag\",\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"maxConcurrentTasks\":2,\"members\":[{\"memberId\":\"fixture-v2-dag:member:lead\",\"role\":\"lead\"},{\"memberId\":\"fixture-v2-dag:member:a\",\"role\":\"worker\"},{\"memberId\":\"fixture-v2-dag:member:b\",\"role\":\"worker\"},{\"memberId\":\"fixture-v2-dag:member:reviewer\",\"role\":\"reviewer\"}],\"tasks\":[{\"taskId\":\"fixture-v2-dag:task:a\",\"ownerId\":\"fixture-v2-dag:member:a\",\"dependencyIds\":[]},{\"taskId\":\"fixture-v2-dag:task:b\",\"ownerId\":\"fixture-v2-dag:member:b\",\"dependencyIds\":[\"fixture-v2-dag:task:a\"]},{\"taskId\":\"fixture-v2-dag:task:c\",\"ownerId\":\"fixture-v2-dag:member:a\",\"dependencyIds\":[\"fixture-v2-dag:task:b\"]},{\"taskId\":\"fixture-v2-dag:task:d\",\"ownerId\":\"fixture-v2-dag:member:b\",\"dependencyIds\":[]}]},\"revision\":3,\"headSha256\":\"43eca139e2a640d2f4e837f5cfe1ab8bce78d26ab3e8dab138327bfd345a332d\",\"events\":[{\"revision\":1,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":0,\"commandId\":\"fixture-v2-dag:command:admit-a\",\"actorId\":\"fixture-v2-dag:member:lead\",\"command\":{\"type\":\"admit_task\",\"taskId\":\"fixture-v2-dag:task:a\"}}},{\"revision\":2,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":1,\"commandId\":\"fixture-v2-dag:command:admit-d\",\"actorId\":\"fixture-v2-dag:member:lead\",\"command\":{\"type\":\"admit_task\",\"taskId\":\"fixture-v2-dag:task:d\"}}},{\"revision\":3,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":2,\"commandId\":\"fixture-v2-dag:command:report-a\",\"actorId\":\"fixture-v2-dag:member:a\",\"command\":{\"type\":\"report_result\",\"taskId\":\"fixture-v2-dag:task:a\",\"resultId\":\"fixture-v2-dag:result:a\"}}}],\"taskStates\":[{\"taskId\":\"fixture-v2-dag:task:a\",\"ownerId\":\"fixture-v2-dag:member:a\",\"state\":{\"state\":\"reported\",\"resultId\":\"fixture-v2-dag:result:a\"}},{\"taskId\":\"fixture-v2-dag:task:b\",\"ownerId\":\"fixture-v2-dag:member:b\",\"state\":{\"state\":\"pending\"}},{\"taskId\":\"fixture-v2-dag:task:c\",\"ownerId\":\"fixture-v2-dag:member:a\",\"state\":{\"state\":\"pending\"}},{\"taskId\":\"fixture-v2-dag:task:d\",\"ownerId\":\"fixture-v2-dag:member:b\",\"state\":{\"state\":\"admitted\"}}],\"occupiedSlots\":2,\"importAuthorized\":false,\"executionAuthorized\":false}"
+    },
+    {
+      "revision": 9,
+      "headSha256": "89825b6e4df07de3d82ff4b9742129fc1b1c4b93ca6e94b0c9fbac9aea23e000",
+      "receiptJson": "{\"schemaVersion\":2,\"kind\":\"synthetic-v2-replay-receipt\",\"scope\":{\"fixtureId\":\"fixture-v2-dag\",\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"planSha256\":\"e07e8362d4e2f6b1b58d3351c0d03131ad9c6b6a614535a12c9c503e48f3d97e\"},\"plan\":{\"schemaVersion\":2,\"kind\":\"synthetic-team-plan-v2\",\"fixtureId\":\"fixture-v2-dag\",\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"maxConcurrentTasks\":2,\"members\":[{\"memberId\":\"fixture-v2-dag:member:lead\",\"role\":\"lead\"},{\"memberId\":\"fixture-v2-dag:member:a\",\"role\":\"worker\"},{\"memberId\":\"fixture-v2-dag:member:b\",\"role\":\"worker\"},{\"memberId\":\"fixture-v2-dag:member:reviewer\",\"role\":\"reviewer\"}],\"tasks\":[{\"taskId\":\"fixture-v2-dag:task:a\",\"ownerId\":\"fixture-v2-dag:member:a\",\"dependencyIds\":[]},{\"taskId\":\"fixture-v2-dag:task:b\",\"ownerId\":\"fixture-v2-dag:member:b\",\"dependencyIds\":[\"fixture-v2-dag:task:a\"]},{\"taskId\":\"fixture-v2-dag:task:c\",\"ownerId\":\"fixture-v2-dag:member:a\",\"dependencyIds\":[\"fixture-v2-dag:task:b\"]},{\"taskId\":\"fixture-v2-dag:task:d\",\"ownerId\":\"fixture-v2-dag:member:b\",\"dependencyIds\":[]}]},\"revision\":9,\"headSha256\":\"89825b6e4df07de3d82ff4b9742129fc1b1c4b93ca6e94b0c9fbac9aea23e000\",\"events\":[{\"revision\":1,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":0,\"commandId\":\"fixture-v2-dag:command:admit-a\",\"actorId\":\"fixture-v2-dag:member:lead\",\"command\":{\"type\":\"admit_task\",\"taskId\":\"fixture-v2-dag:task:a\"}}},{\"revision\":2,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":1,\"commandId\":\"fixture-v2-dag:command:admit-d\",\"actorId\":\"fixture-v2-dag:member:lead\",\"command\":{\"type\":\"admit_task\",\"taskId\":\"fixture-v2-dag:task:d\"}}},{\"revision\":3,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":2,\"commandId\":\"fixture-v2-dag:command:report-a\",\"actorId\":\"fixture-v2-dag:member:a\",\"command\":{\"type\":\"report_result\",\"taskId\":\"fixture-v2-dag:task:a\",\"resultId\":\"fixture-v2-dag:result:a\"}}},{\"revision\":4,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":3,\"commandId\":\"fixture-v2-dag:command:accept-a\",\"actorId\":\"fixture-v2-dag:member:reviewer\",\"command\":{\"type\":\"accept_result\",\"taskId\":\"fixture-v2-dag:task:a\",\"resultId\":\"fixture-v2-dag:result:a\"}}},{\"revision\":5,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":4,\"commandId\":\"fixture-v2-dag:command:report-d\",\"actorId\":\"fixture-v2-dag:member:b\",\"command\":{\"type\":\"report_result\",\"taskId\":\"fixture-v2-dag:task:d\",\"resultId\":\"fixture-v2-dag:result:d\"}}},{\"revision\":6,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":5,\"commandId\":\"fixture-v2-dag:command:accept-d\",\"actorId\":\"fixture-v2-dag:member:reviewer\",\"command\":{\"type\":\"accept_result\",\"taskId\":\"fixture-v2-dag:task:d\",\"resultId\":\"fixture-v2-dag:result:d\"}}},{\"revision\":7,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":6,\"commandId\":\"fixture-v2-dag:command:admit-b\",\"actorId\":\"fixture-v2-dag:member:lead\",\"command\":{\"type\":\"admit_task\",\"taskId\":\"fixture-v2-dag:task:b\"}}},{\"revision\":8,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":7,\"commandId\":\"fixture-v2-dag:command:report-b\",\"actorId\":\"fixture-v2-dag:member:b\",\"command\":{\"type\":\"report_result\",\"taskId\":\"fixture-v2-dag:task:b\",\"resultId\":\"fixture-v2-dag:result:b\"}}},{\"revision\":9,\"envelope\":{\"schemaVersion\":2,\"teamId\":\"fixture-v2-dag:v2-team\",\"incarnationId\":\"fixture-v2-dag:v2-inc:round10\",\"expectedRevision\":8,\"commandId\":\"fixture-v2-dag:command:reject-b\",\"actorId\":\"fixture-v2-dag:member:reviewer\",\"command\":{\"type\":\"reject_result\",\"taskId\":\"fixture-v2-dag:task:b\",\"resultId\":\"fixture-v2-dag:result:b\"}}}],\"taskStates\":[{\"taskId\":\"fixture-v2-dag:task:a\",\"ownerId\":\"fixture-v2-dag:member:a\",\"state\":{\"state\":\"accepted\",\"resultId\":\"fixture-v2-dag:result:a\",\"reviewerId\":\"fixture-v2-dag:member:reviewer\"}},{\"taskId\":\"fixture-v2-dag:task:b\",\"ownerId\":\"fixture-v2-dag:member:b\",\"state\":{\"state\":\"rejected\",\"resultId\":\"fixture-v2-dag:result:b\",\"reviewerId\":\"fixture-v2-dag:member:reviewer\"}},{\"taskId\":\"fixture-v2-dag:task:c\",\"ownerId\":\"fixture-v2-dag:member:a\",\"state\":{\"state\":\"pending\"}},{\"taskId\":\"fixture-v2-dag:task:d\",\"ownerId\":\"fixture-v2-dag:member:b\",\"state\":{\"state\":\"accepted\",\"resultId\":\"fixture-v2-dag:result:d\",\"reviewerId\":\"fixture-v2-dag:member:reviewer\"}}],\"occupiedSlots\":0,\"importAuthorized\":false,\"executionAuthorized\":false}"
+    }
+  ]
+}

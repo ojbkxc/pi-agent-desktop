@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { candidateRun } from "./independent-candidate-evidence.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 import { independentEnvironment, prepareIndependentStorage } from "./independent-dev.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
@@ -27,7 +28,8 @@ const safeReasons = new Set(["non-admitted trace path", "redirected trace path",
   "traced output differs from admitted original", "standalone trace exceeds size budget", "standalone trace scanner rejected content",
   "standalone server exited before identity", "standalone identity mismatch", "compiled independent update guard did not refuse",
   "standalone identity probe timed out", "standalone probe child failed to exit", "local configuration exists in source checkout",
-  "Next standalone build stopped for disk budget", "Next standalone build failed", "dedicated clean source checkout required", "insufficient isolated build disk space"]);
+  "Next standalone build stopped for disk budget", "Next standalone build failed", "dedicated clean source checkout required", "insufficient isolated build disk space",
+  "standalone build requires physical node_modules inside tracing root"]);
 const safeReason = error => safeReasons.has(error?.message) ? error.message : "unreadable-or-unavailable-rehearsal-input";
 const validPath = path => typeof path === "string" && path.split("/").every(x => x && x !== "." && x !== ".." && !/[\\/\p{Cc}]/u.test(x) && !forbidden.test(x));
 async function ordinary(root, rel, directory = false) {
@@ -217,6 +219,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const source = createIndependentInventory().source;
       if (source.status !== "clean") throw new Error("dedicated clean source checkout required");
       await refuseLocalConfig(root);
+      // Next's outputFileTracingRoot is this checkout. A shared dependency
+      // symlink outside it produces incomplete standalone output even when
+      // webpack compiles; widening the trace would admit other repositories.
+      try { await ordinary(root, "node_modules", true); }
+      catch { throw new Error("standalone build requires physical node_modules inside tracing root"); }
       // Refuse a prior build; only delete the directory this invocation creates.
       await mkdir(output); ownedOutput = true;
       const fs = await statfs(root);
@@ -227,8 +234,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       try { runtime = { status: "verified", ...await runtimeProbe(join(output, "standalone"), isolated) }; }
       catch (error) { runtime = { status: "blocked", reason: safeReason(error) }; process.exitCode = 1; }
       evidence.runtimePreflight = runtime;
-      const receipt = JSON.stringify(evidence, null, 2);
-      if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(process.env.RUNNER_TEMP, "independent-standalone-trace.json"), `${receipt}\n`, { flag: "wx" });
+      evidence.candidateRun = candidateRun();
+      const receipt = `${JSON.stringify(evidence, null, 2)}\n`;
+      if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(process.env.RUNNER_TEMP, "independent-standalone-trace.json"), receipt, { flag: "wx" });
       console.log(JSON.stringify({ scope: evidence.scope, source, files: evidence.files.length, bytes: evidence.bytes, packages: evidence.packages.length,
         runtimePreflight: runtime, releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
     } catch (error) { console.error(`Independent standalone build/inventory rehearsal blocked: ${safeReason(error)} (no installer attempted)`); process.exitCode = 1; }

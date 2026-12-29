@@ -7,6 +7,7 @@ import { lstat, realpath, readdir, readFile, writeFile, mkdir, mkdtemp, cp, copy
 import { tmpdir } from "node:os";
 import { dirname, resolve, relative, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { candidateRun } from "./independent-candidate-evidence.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 import { externalPackageSpecifiers, stageCompletePackage, stageResolvedClosure } from "./stage-package.mjs";
 import { SDK_BUNDLE_KEEP, SDK_BUNDLE_ENTRY, switchSdkToBundle } from "./sdk-bundle.mjs";
@@ -222,10 +223,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const replica = await stageIndependentRuntime({ destination: join(parent, "reproduction") });
       if (JSON.stringify(result) !== JSON.stringify(replica)) throw new Error("runtime input staging not reproducible");
       const output = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, "independent-runtime-inputs.json") : join(parent, "runtime-inputs.json");
-      await writeFile(output, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
+      const receipt = { ...result, candidateRun: candidateRun(), reproductionStatus: "verified-two-source-stages" };
+      const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
+      await writeFile(output, receiptBytes, { flag: "wx" });
       console.log(JSON.stringify({ scope: result.scope, files: result.files.length, bytes: result.bytes, packages: result.packages.length,
         reproducible: true, nodeLicense: result.runtime.node.status, releaseStatus: result.releaseStatus, licenseStatus: result.licenseStatus,
-        inventorySha256: hashBytes(Buffer.from(JSON.stringify(result))) }));
+        inventorySha256: hashBytes(receiptBytes) }));
     } catch { console.error("Independent runtime-input rehearsal failed (no existing app resources changed)"); process.exitCode = 1; }
     finally { await rm(parent, { recursive: true, force: true }); }
   }

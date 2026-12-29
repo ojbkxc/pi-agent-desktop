@@ -359,3 +359,9 @@ pub mod baseline_v2_store;
 
 /// Descriptor-anchored independent owned profile/team admission.
 pub mod owned_storage;
+
+/// Versioned synthetic V2 read/replay receipt evidence.
+pub mod baseline_v2_receipt;
+
+/// Fixed-path synthetic owned V2 journal adapter.
+pub mod owned_v2;

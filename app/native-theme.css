@@ -17911,3 +17911,13 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .agent-teams-member-remove .agent-teams-timeline-button,
   .agent-teams-remove-receipt .agent-teams-timeline-button { min-height: 44px; max-width: 100%; white-space: normal; }
 }
+
+/* Runtime controls keep one stable read-only focus target throughout a scoped transition. */
+.agent-teams-runtime-controls { min-width: 0; overflow-wrap: anywhere; }
+.agent-teams-runtime-controls .agent-teams-runtime-note { flex: 1 1 100%; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.agent-teams-runtime-controls .agent-teams-runtime-action { max-width: 100%; white-space: normal; }
+.agent-teams-runtime-controls .agent-teams-runtime-action[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.agent-teams-runtime-controls .agent-teams-runtime-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) {
+  .agent-teams-runtime-controls .agent-teams-runtime-action { min-height: 44px; }
+}

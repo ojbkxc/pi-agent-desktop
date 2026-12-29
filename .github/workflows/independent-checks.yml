@@ -249,3 +249,30 @@ jobs:
           name: independent-standalone-trace-evidence
           path: ${{ runner.temp }}/independent-standalone-trace.json
           retention-days: 14
+
+  candidate-evidence-readback:
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    needs: [attribution-readback, runtime-input-evidence, standalone-trace-evidence]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-attribution-candidate
+          path: ${{ runner.temp }}/independent-candidate-evidence/attribution
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-runtime-input-evidence
+          path: ${{ runner.temp }}/independent-candidate-evidence/runtime
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-standalone-trace-evidence
+          path: ${{ runner.temp }}/independent-candidate-evidence/trace
+      - name: Verify same-run source, receipt provenance, attribution bytes and blocked release status
+        run: node scripts/independent-candidate-evidence.mjs

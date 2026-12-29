@@ -158,3 +158,14 @@ test("standalone trace evidence uses a dedicated real build and only publishes a
   assert.equal(artifact.name, "independent-standalone-trace-evidence");
   assert.match(artifact.path, /independent-standalone-trace\.json$/);
 });
+
+
+test("candidate readback binds only same-run independent artifacts with required evidence jobs", () => {
+  const { config } = workflow("independent-checks");
+  const job = config.jobs["candidate-evidence-readback"];
+  assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence"]);
+  const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence"]);
+  assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
+  assert.deepEqual(commandList(job), ["node scripts/independent-candidate-evidence.mjs"]);
+});

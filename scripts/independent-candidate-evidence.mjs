@@ -1,0 +1,131 @@
+/** Same-run candidate evidence contract. Receipts are not signatures, artifact
+ * payload bytes (except attribution texts), an SBOM, or permission to release. */
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createIndependentInventory } from "./independent-release-inventory.mjs";
+import { createLicenseAudit } from "./independent-license-audit.mjs";
+import { verifyIndependentAttribution } from "./independent-attribution-verify.mjs";
+
+const sha = /^[a-f0-9]{64}$/;
+const commit = /^[a-f0-9]{40,64}$/;
+const id = /^[1-9]\d{0,19}$/;
+const digest = data => createHash("sha256").update(data).digest("hex");
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const sameAnchor = (a, b) => a?.status === "clean" && b?.status === "clean" && commit.test(a.commitSha) && commit.test(a.treeSha) && a.commitSha === b.commitSha && a.treeSha === b.treeSha;
+const invalid = code => ({ schemaVersion: 1, evidenceStatus: "invalid", releaseStatus: "blocked", licenseStatus: "unverified", code });
+const safePath = path => typeof path === "string" && path.length <= 4096 && path.split("/").every(part => part && part !== "." && part !== ".." && !/[\\\p{Cc}]/u.test(part));
+const isBytes = n => Number.isSafeInteger(n) && n >= 0 && n <= 1536 * 1024 * 1024;
+const fileEvidence = row => !!row && sha.test(row.sha256) && isBytes(row.bytes);
+function sameRun(actual, expected) {
+  return actual?.runId === expected?.runId && id.test(actual.runId) && id.test(actual.attempt) && id.test(expected.attempt)
+    && BigInt(actual.attempt) <= BigInt(expected.attempt);
+}
+export function candidateRun(env = process.env) {
+  if (env.GITHUB_ACTIONS !== "true") return null;
+  const runId = env.GITHUB_RUN_ID, attempt = env.GITHUB_RUN_ATTEMPT;
+  if (!id.test(runId) || !id.test(attempt)) throw new Error("invalid CI run identity");
+  return { runId, attempt };
+}
+
+export function verifyCandidateReceipts({ source, run, attribution, runtime, trace, lock }) {
+  try {
+    const expected = [[attribution, "candidate-original-attribution-texts-not-built-payload"], [runtime, "verified-partial-runtime-input-staging-not-app-payload"], [trace, "verified-next-standalone-trace-not-final-payload"]];
+    for (const [receipt, scope] of expected) {
+      if (receipt?.schemaVersion !== 1 || receipt.scope !== scope || receipt.releaseStatus !== "blocked" || receipt.licenseStatus !== "unverified") return invalid("candidate-scope-or-gate-mismatch");
+      if (!sameAnchor(receipt.source ?? receipt.sourceAudit?.source, source)) return invalid("candidate-source-anchor-mismatch");
+      if (!sameRun(receipt.candidateRun, run)) return invalid("candidate-run-mismatch");
+    }
+    if (runtime.reproductionStatus !== "verified-two-source-stages" || runtime.recipe !== "actual-desktop-runtime-inputs") return invalid("runtime-reproduction-not-verified");
+    if (trace.runtimePreflight?.status !== "verified" || trace.runtimePreflight.identity !== "verified-own-child" || trace.runtimePreflight.compiledIndependentUpdate !== "denied-stable-feed") return invalid("standalone-preflight-not-verified");
+    if (runtime.platform !== trace.platform || runtime.architecture !== trace.architecture || runtime.platform !== "linux"
+      || attribution.sourceAudit.platform !== runtime.platform || attribution.sourceAudit.architecture !== runtime.architecture) return invalid("candidate-platform-mismatch");
+    if (runtime.runtime?.node?.version !== attribution.runtime?.node?.version || runtime.runtime?.node?.status !== attribution.runtime?.node?.status) return invalid("candidate-runtime-source-mismatch");
+    const checkFiles = (receipt, verifier) => {
+      if (!Array.isArray(receipt.files) || receipt.files.length === 0 || receipt.files.length > 40000 || receipt.scan?.files !== receipt.files.length || receipt.scan?.prohibited !== 0) return false;
+      const paths = new Set(); let bytes = 0;
+      for (const file of receipt.files) {
+        if (!safePath(file.path) || paths.has(file.path) || !verifier(file)) return false;
+        paths.add(file.path); bytes += (file.staged ?? file).bytes;
+      }
+      return Array.isArray(receipt.packages) && receipt.packages.length > 0 && receipt.bytes === bytes && isBytes(bytes);
+    };
+    if (!checkFiles(runtime, file => {
+      if (!fileEvidence(file.original) || !fileEvidence(file.staged) || !safePath(file.sourcePath)) return false;
+      if (file.transform === "sdk-bundle-entry-rewrite") return file.path === "resources/server/node_modules/@earendil-works/pi-coding-agent/package.json";
+      if (file.transform !== null || file.original.sha256 !== file.staged.sha256 || file.original.bytes !== file.staged.bytes) return false;
+      return file.path.startsWith("resources/server/node_modules/") && file.sourcePath.startsWith("node_modules/") || file.path === "resources/node/node" && file.sourcePath === "node-distribution/executable";
+    })) return invalid("runtime-file-receipt-invalid");
+    if (!checkFiles(trace, file => {
+      if (!fileEvidence(file)) return false;
+      if (file.origin === "next-generated-standalone-entry") return file.path === "server.js" && file.sourcePath === null;
+      if (file.sourcePath !== file.path) return false;
+      if (file.origin === "locked-local-package-copy") return file.path.startsWith("node_modules/");
+      if (file.origin === "next-generated-build-copy") return file.path.startsWith(".next-desktop/") && !file.path.startsWith(".next-desktop/standalone/");
+      return file.origin === "tracked-project-source-copy";
+    })) return invalid("trace-file-receipt-invalid");
+    const runtimePackages = new Map();
+    for (const pkg of runtime.packages) {
+      if (!safePath(pkg.path) || runtimePackages.has(pkg.path) || !safePath(pkg.sourcePath) || !pkg.sourcePath.startsWith("node_modules/") || pkg.version !== lock.packages[pkg.sourcePath]?.version) return invalid("runtime-lock-identity-mismatch");
+      runtimePackages.set(pkg.path, pkg.sourcePath);
+    }
+    const tracePackages = new Set();
+    for (const pkg of trace.packages) {
+      if (!safePath(pkg.path) || tracePackages.has(pkg.path) || !pkg.path.startsWith("node_modules/") || pkg.version !== lock.packages[pkg.path]?.version || pkg.name !== (lock.packages[pkg.path].name || pkg.path.split("node_modules/").at(-1))) return invalid("trace-lock-identity-mismatch");
+      tracePackages.add(pkg.path);
+    }
+    const runtimePaths = [...runtimePackages.keys()].sort((a, b) => b.length - a.length);
+    const tracePaths = [...tracePackages].sort((a, b) => b.length - a.length);
+    const usedRuntime = new Set(), usedTrace = new Set();
+    for (const file of runtime.files) {
+      if (file.path === "resources/node/node") continue;
+      const relative = file.path.slice("resources/server/node_modules/".length);
+      const pkg = runtimePaths.find(path => relative.startsWith(`${path}/`));
+      if (!pkg || file.sourcePath !== `${runtimePackages.get(pkg)}/${relative.slice(pkg.length + 1)}`) return invalid("runtime-file-package-provenance-mismatch");
+      usedRuntime.add(pkg);
+    }
+    for (const file of trace.files) if (file.origin === "locked-local-package-copy") {
+      const pkg = tracePaths.find(path => file.path.startsWith(`${path}/`));
+      if (!pkg) return invalid("trace-file-package-provenance-mismatch");
+      usedTrace.add(pkg);
+    }
+    if (usedRuntime.size !== runtimePackages.size || usedTrace.size !== tracePackages.size || runtime.files.filter(file => file.transform === "sdk-bundle-entry-rewrite").length !== 1
+      || !runtime.files.some(file => file.path === "resources/node/node") || !trace.files.some(file => file.path === "server.js")) return invalid("candidate-essential-file-evidence-missing");
+    return { schemaVersion: 1, evidenceStatus: "verified-same-run-development-receipts", source, runId: run.runId,
+      producerAttempts: expected.map(([receipt, scope]) => ({ scope, attempt: receipt.candidateRun.attempt })), platform: runtime.platform, architecture: runtime.architecture,
+      runtimeFiles: runtime.files.length, runtimeBytes: runtime.bytes, traceFiles: trace.files.length, traceBytes: trace.bytes,
+      nodeLicenseObserved: attribution.runtime?.node?.status === "local-runtime-license-observed" && attribution.runtime.node.notices?.length > 0,
+      releaseStatus: "blocked", licenseStatus: "unverified", requiredBeforeRelease: ["owner-approved-identity-and-brand-rights", "assembled-platform-payload-and-installer-inspected", "complete-license-and-notice-audit", "separate-signed-update-feed-and-publication", "true-install-and-updater-acceptance"] };
+  } catch { return invalid("malformed-candidate-receipt"); }
+}
+function readEvidence(root, file) {
+  const path = resolve(root, file);
+  if (!path.startsWith(root + sep) || realpathSync(path) !== path) throw new Error("redirected candidate evidence");
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.size <= 0 || stat.size > 32 * 1024 * 1024) throw new Error("invalid candidate receipt file");
+  const bytes = readFileSync(path);
+  return { value: JSON.parse(bytes), sha256: digest(bytes) };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let result;
+  try {
+    if (process.argv.length !== 2 || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("same-run CI only");
+    const root = resolve(process.env.RUNNER_TEMP, "independent-candidate-evidence");
+    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "attribution|runtime|trace") throw new Error("invalid candidate readback layout");
+    for (const [dir, name] of [["runtime", "independent-runtime-inputs.json"], ["trace", "independent-standalone-trace.json"]]) {
+      if (realpathSync(resolve(root, dir)) !== resolve(root, dir) || readdirSync(resolve(root, dir)).join("|") !== name) throw new Error("unexpected candidate receipt files");
+    }
+    const a = readEvidence(root, "attribution/manifest.json"), r = readEvidence(root, "runtime/independent-runtime-inputs.json"), t = readEvidence(root, "trace/independent-standalone-trace.json");
+    const expectedAudit = createLicenseAudit();
+    const verifiedAttribution = verifyIndependentAttribution({ directory: resolve(root, "attribution"), expectedAudit });
+    if (verifiedAttribution.artifactStatus !== "verified-source-candidate" || verifiedAttribution.manifestSha256 !== a.sha256) result = invalid("attribution-byte-readback-failed");
+    else {
+      result = verifyCandidateReceipts({ source: createIndependentInventory().source, run: candidateRun(), attribution: a.value, runtime: r.value, trace: t.value,
+        lock: JSON.parse(readFileSync(new URL("../package-lock.json", import.meta.url), "utf8")) });
+      if (result.evidenceStatus === "verified-same-run-development-receipts") result.receiptSha256 = { attribution: a.sha256, runtime: r.sha256, trace: t.sha256 };
+    }
+  } catch { result = invalid("unreadable-same-run-evidence"); }
+  console.log(JSON.stringify(result));
+  process.exitCode = result.evidenceStatus === "verified-same-run-development-receipts" ? 0 : 1;
+}

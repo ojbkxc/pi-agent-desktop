@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { candidateRun } from "./independent-candidate-evidence.mjs";
 import { createLicenseAudit, auditBundledRuntime } from "./independent-license-audit.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -32,7 +33,7 @@ export function stageIndependentAttribution({ destination, auditOptions, runtime
   if (overflow || refs.some(ref => !texts.has(ref.sha256) || texts.get(ref.sha256).length !== ref.bytes)) throw new Error("Attribution capture incomplete");
   // Only referenced actual documents, no orphan capture from unreadable packages.
   const hashes = [...new Set(refs.map(x => x.sha256))].sort(compare);
-  const manifest = { schemaVersion: 1, sourceAudit, runtime,
+  const manifest = { schemaVersion: 1, candidateRun: candidateRun(), sourceAudit, runtime,
     scope: "candidate-original-attribution-texts-not-built-payload", licenseStatus: "unverified", releaseStatus: "blocked",
     files: hashes.map(hash => ({ path: `texts/${hash}.txt`, sha256: hash, bytes: texts.get(hash).length })),
     requiredBeforeRelease: ["verify-final-platform-payload-vs-source-and-attributions", "retain-applicable-original-notices-in-installer", "review-runtime-and-native-linked-licenses", "resolve-missing-and-ambiguous-evidence", "owner-approved-brand-and-independent-signing"],

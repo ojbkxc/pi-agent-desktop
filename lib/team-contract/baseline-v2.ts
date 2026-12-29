@@ -118,7 +118,11 @@ export function decodeSyntheticPlanV2(input:unknown):SyntheticPlanV2 {
 /** Validates exact wire fields & versioned identity. Not standing authority
  * and not equivalent to a successful native apply. */
 export function decodeSyntheticEnvelopeV2(planInput:unknown,input:unknown):SyntheticEnvelopeV2 {
-  const plan=decodeSyntheticPlanV2(planInput);
+  return decodeSyntheticEnvelopeForValidatedPlanV2(decodeSyntheticPlanV2(planInput), input);
+}
+
+/** Structural decoder for an already validated immutable plan; no authorization. */
+export function decodeSyntheticEnvelopeForValidatedPlanV2(plan:SyntheticPlanV2,input:unknown):SyntheticEnvelopeV2 {
   const raw=record(input,["schemaVersion","teamId","incarnationId","expectedRevision","commandId","actorId","command"]);
   if(raw.schemaVersion!==2 || raw.teamId!==plan.teamId || raw.incarnationId!==plan.incarnationId
     || !integer(raw.expectedRevision,0,8192) || !namespaced(raw.commandId,plan.fixtureId,"command")

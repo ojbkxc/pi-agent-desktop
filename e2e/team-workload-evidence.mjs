@@ -13,7 +13,8 @@ const bundle = await build({
     function Fixture() {
       const [stamp, setStamp] = useState(0);
       return <><button onClick={() => setStamp(s => s + 1)}>Poll fixture</button>
-        <DispatchPanel team="demo" snapshotStamp={String(stamp)} /></>;
+        <DispatchPanel team="demo" snapshotStamp={String(stamp)} addIdentity={{incarnationId:"demo-inc",leadSessionId:"lead"}}
+          assignmentTargets={Array.from({length:6},(_,i)=>({name:"worker"+i,memberId:"m"+i,expectedSessionId:"s"+i}))} /></>;
     }
     createRoot(document.getElementById("root")).render(<StrictMode><I18nProvider><Fixture /></I18nProvider></StrictMode>);
   `, resolveDir: process.cwd(), loader: "jsx" },
@@ -50,7 +51,9 @@ try {
       if (path.endsWith("/assignments")) {
         posts++;
         await gate;
-        return route.fulfill({ json: { ok: true, delivery: { outcome: "injected" } } });
+        const body=route.request().postDataJSON();
+        return route.fulfill({ json: { ...body,team:"demo",action:"assign",ok:true,
+          assignment:{id:"a-"+body.ticketId,assignee:body.toMember,status:"pending",updatedAt:1},delivery:{to:body.toMember,outcome:"buffered"} } });
       }
       return route.abort();
     });

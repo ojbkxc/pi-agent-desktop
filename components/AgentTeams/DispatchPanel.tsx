@@ -11,8 +11,8 @@
  * 一律用户两段式显式确认后才 POST；running（含 orphan-running）永不出现建议，
  * 面板底部固定说明「先等完成或先停旧任务」（如实禁用而非假成功）；按钮在途禁双击
  * （clientRequestId + 逐行在途闸）；消费 delivery.outcome 如实渲染——woken 只写
- * 「已投递，唤醒中」，绝不写「已执行」；仅 failed 给重试（同 clientRequestId 重发，
- * sidecar 幂等由后端兜底）；skipped 无重试；409 给「刷新」重取代际，不自动重发。
+ * 「已投递，唤醒中」，绝不写「已执行」；未确认回执保留工单级锁，不提供重试。
+ * 仅核对完整 echo 的 scope_changed 可手动成功刷新后重审；不自动重发。
  *
  * 并发口径（「多派成员、多并发」）：派发闸是**逐行**的，不是面板级的。
  * 以前 execute 与 submitMembers 共用一个面板级单飞 ref：任一行在途时，其他行的
@@ -29,6 +29,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "@/components/AppSelect";
 import type { TranslationParams } from "@/lib/i18n/types";
+import {
+  ASSIGNMENT_EVIDENCE_KEY, beginAssignmentEvidence, blockingEvidence, evidenceScope,
+  finishAssignmentEvidence, isEvidenceRunning, readAssignmentEvidence, reviewAssignmentConflict,
+  subscribeAssignmentEvidence, validAssignmentIdentity, validAssignmentTarget,
+  type AssignmentEvidence, type AssignmentIdentity, type AssignmentOutcome, type AssignmentReceiptEvidence, type AssignmentTarget,
+} from "./dispatch-evidence";
+export type { AssignmentTarget } from "./dispatch-evidence";
 
 /** v5 稳定契约（design-54.md §一.0）：workload 只读响应。 */
 export interface WorkloadMember {
@@ -65,6 +72,17 @@ export interface WorkloadResponse {
   orphans: WorkloadOrphan[];
   suggestions: DispatchSuggestion[];
   quota: WorkloadQuota;
+}
+
+export function validWorkload(value: unknown): value is WorkloadResponse {
+  const data=value as WorkloadResponse|null|undefined;
+  if(!data||!Array.isArray(data.members)||!Array.isArray(data.orphans)||!Array.isArray(data.suggestions)||
+    !data.quota||![data.quota.perTeamLimit,data.quota.globalLimit,data.quota.rosterWorkers,data.quota.globalWorkers].every(Number.isFinite))return false;
+  if(!data.members.every(m=>m&&typeof m.name==="string"&&!!m.name&&["running","pending","idle","orphan"].includes(m.state)))return false;
+  if(!data.suggestions.every(s=>s&&typeof s.ticketId==="string"&&!!s.ticketId&&
+    ["assign","reassign","add-member"].includes(s.kind)&&typeof s.reason==="string"&&
+    (s.kind!=="reassign"||(typeof s.assignmentId==="string"&&!!s.assignmentId&&Number.isFinite(s.expectedUpdatedAt)))))return false;
+  return new Set(data.suggestions.map(suggestionRowKey)).size===data.suggestions.length;
 }
 
 /** v5：成员名进邮箱文件路径，格式后端强校验；前端先同款校验避免无效请求。 */
@@ -302,27 +320,44 @@ export function createRequestGate(): RequestGate {
   };
 }
 
-export type AssignmentTarget = { name: string; memberId: string; expectedSessionId: string | null };
-type AssignmentIdentity = { incarnationId: string; leadSessionId: string };
-
 export function exactAssignmentTarget(targets: AssignmentTarget[] | undefined, name: string): AssignmentTarget | null {
-  const matches=(targets??[]).filter(target=>target.name===name && !!target.memberId);
-  if(matches.length!==1 || targets?.filter(target=>target.memberId===matches[0].memberId).length!==1)return null;
+  const matches=(targets??[]).filter(target=>target?.name===name);
+  if(matches.length!==1 || !validAssignmentTarget(matches[0]) ||
+      targets?.filter(target=>target?.memberId===matches[0].memberId).length!==1)return null;
   return matches[0];
 }
-
-export function assignmentReceiptMatches(payload: unknown, team: string, action: string, body: Record<string,unknown>): boolean {
-  if(!payload || typeof payload!=="object")return false;
+export function assignmentEchoMatches(payload: unknown, team: string, action: string, body: Record<string,unknown>): boolean {
+  if(!payload || typeof payload!=="object" || !validAssignmentIdentity(body.identity) || !validAssignmentTarget(body.target))return false;
   const receipt=payload as Record<string,unknown>;
-  const identity=body.identity as AssignmentIdentity,target=body.target as AssignmentTarget;
+  const identity=body.identity,target=body.target;
   const rIdentity=receipt.identity as AssignmentIdentity|undefined,rTarget=receipt.target as AssignmentTarget|undefined;
-  const assignment=receipt.assignment as {assignee?:string;id?:string}|undefined;
-  const delivery=receipt.delivery as {to?:string;outcome?:string;skipped?:string}|undefined;
-  return receipt.ok===true && receipt.team===team && receipt.action===action && receipt.clientRequestId===body.clientRequestId &&
+  return receipt.team===team && receipt.action===action && receipt.clientRequestId===body.clientRequestId &&
     receipt.ticketId===body.ticketId && rIdentity?.incarnationId===identity.incarnationId && rIdentity?.leadSessionId===identity.leadSessionId &&
-    rTarget?.name===target.name && rTarget?.memberId===target.memberId && rTarget?.expectedSessionId===target.expectedSessionId &&
-    assignment?.assignee===target.name && typeof assignment.id==="string" && !!assignment.id && delivery?.to===target.name &&
-    (delivery.skipped==="already-delivered" || ["buffered","woken","injected","revived","failed"].includes(delivery.outcome??""));
+    rTarget?.name===target.name && rTarget?.memberId===target.memberId && rTarget?.expectedSessionId===target.expectedSessionId;
+}
+export function assignmentReceiptMatches(payload: unknown, team: string, action: string, body: Record<string,unknown>): boolean {
+  if(!assignmentEchoMatches(payload,team,action,body))return false;
+  const receipt=payload as Record<string,unknown>;
+  const target=body.target as AssignmentTarget;
+  const assignment=receipt.assignment as {assignee?:string;id?:string;status?:string;updatedAt?:number}|undefined;
+  const delivery=receipt.delivery as {to?:string;outcome?:string;skipped?:string}|undefined;
+  return receipt.ok===true && receipt.error===undefined && assignment?.assignee===target.name &&
+    typeof assignment.id==="string" && !!assignment.id.trim() &&
+    ["pending","running","ended"].includes(assignment.status??"") &&
+    typeof assignment.updatedAt==="number" && Number.isFinite(assignment.updatedAt) && delivery?.to===target.name &&
+    (delivery.skipped==="already-delivered" && delivery.outcome===undefined ||
+      delivery.skipped===undefined && ["buffered","woken","injected","revived","failed"].includes(delivery.outcome??""));
+}
+export function assignmentConflictMatches(payload: unknown, team:string, action:string, body:Record<string,unknown>):boolean {
+  return assignmentEchoMatches(payload,team,action,body) &&
+    (payload as {ok?:unknown}).ok===false && (payload as {code?:unknown}).code==="team_scope_changed" &&
+    (payload as {assignment?:unknown}).assignment===undefined && (payload as {delivery?:unknown}).delivery===undefined;
+}
+function proposalSignature(s:DispatchSuggestion):string {
+  return JSON.stringify([s.kind,s.ticketId,s.assignmentId??null,s.expectedUpdatedAt??null,s.fromMember??null,s.toMember??null,s.reason]);
+}
+function confirmationSignature(s:DispatchSuggestion,target:AssignmentTarget):string {
+  return JSON.stringify([proposalSignature(s),target.name,target.memberId,target.expectedSessionId]);
 }
 
 /** POST /assignments 请求体（v5 §一.2）：改派必带 assignmentId+expectedUpdatedAt；
@@ -416,7 +451,7 @@ export function DispatchPanel({
   assignmentTargets,
 }: {
   team: string | null;
-  /** null = workbench cannot prove identity; undefined = legacy standalone consumer. */
+  /** null/undefined = workbench cannot prove identity; no write fallback. */
   addIdentity?: AssignmentIdentity | null;
   assignmentTargets?: AssignmentTarget[];
   /** workbench 快照的 generatedAt：快照更新即随节奏重拉建议（无独立定时器）。 */
@@ -433,7 +468,10 @@ export function DispatchPanel({
   const [selectedTo, setSelectedTo] = useState<Record<string, string>>({});
   // 逐行在途集合（不是单个 key）：多行并发时互相不能覆盖。
   const [pendingRows, setPendingRows] = useState<string[]>([]);
-  const [rowResults, setRowResults] = useState<Record<string, RowResult>>({});
+  const [evidence,setEvidence] = useState<AssignmentEvidence[]|null>(null);
+  const [evidenceWriteUnavailable,setEvidenceWriteUnavailable]=useState(false);
+  const confirmationRef = useRef<{ rowKey:string; scope:string; signature:string }|null>(null);
+  const batchConfirmationRef = useRef<string|null>(null);
   // 加成员表单（仅 add-member 建议行内展开）：名字支持一次多个（逗号/空格/换行分隔）。
   const [addNames, setAddNames] = useState("");
   const [addAgentType, setAddAgentType] = useState("");
@@ -449,10 +487,25 @@ export function DispatchPanel({
   const membersPendingRef = useRef(false);
   const aliveRef = useRef(true);
   const recommendationEpoch = useRef(0);
+  const scope = evidenceScope(team,addIdentity);
   const addScope = JSON.stringify([team, addIdentity?.incarnationId ?? null, addIdentity?.leadSessionId ?? null, addIdentity === null]);
   const targetSignature=JSON.stringify(assignmentTargets??[]);
   const targetsRef=useRef(targetSignature);
   targetsRef.current=targetSignature;
+  const suggestionsRef=useRef<DispatchSuggestion[]>([]);
+  suggestionsRef.current=workload?.suggestions??[];
+  const idleNamesRef=useRef<string[]>([]);
+  idleNamesRef.current=idleCandidateNames(workload);
+  const workloadErrorRef=useRef(loadError);
+  workloadErrorRef.current=loadError;
+  useEffect(()=>{
+    const reload=()=>setEvidence(readAssignmentEvidence());
+    reload();
+    const unsubscribe=subscribeAssignmentEvidence(reload);
+    const onStorage=(event:StorageEvent)=>{if(event.key===ASSIGNMENT_EVIDENCE_KEY||event.key===null)reload();};
+    window.addEventListener("storage",onStorage);
+    return ()=>{unsubscribe();window.removeEventListener("storage",onStorage);};
+  },[]);
   const addScopeRef = useRef(addScope);
   const addGeneration = useRef(0);
   if (addScopeRef.current !== addScope) {
@@ -487,7 +540,10 @@ export function DispatchPanel({
   useLayoutEffect(() => {
     recommendationEpoch.current++;
     setWorkload(null);
-    setRowResults({});
+    // Do not clear the durable journal: old in-flight/unknown receipts
+    // remain bound to their original incarnation and ticket.
+    confirmationRef.current=null;
+    batchConfirmationRef.current=null;
     setPendingRows([]);
     pendingRowsRef.current.clear();
     setConfirming(null);
@@ -505,6 +561,8 @@ export function DispatchPanel({
   }, [team, addScope]);
 
   useLayoutEffect(()=>{
+    confirmationRef.current=null;
+    batchConfirmationRef.current=null;
     setConfirming(null);
     setBatchConfirming(false);
   },[targetSignature]);
@@ -513,45 +571,49 @@ export function DispatchPanel({
     if (!team) {
       setWorkload(null);
       setLoadError(null);
-      return;
+      return false;
     }
     const gate = gateRef.current;
-    if (!gate) return;
+    if (!gate) return false;
     const requestId = gate.begin();
-    const current = () => aliveRef.current && addScopeRef.current === addScope && gate.isLatest(requestId);
+    const generation=addGeneration.current;
+    const current = () => aliveRef.current && addScopeRef.current === addScope && addGeneration.current===generation && gate.isLatest(requestId);
     setLoading(true);
     try {
       const response = await fetch(`/api/teams/${encodeURIComponent(team)}/workload`, { cache: "no-store" });
-      if (!current()) return;
+      if (!current()) return false;
       if (!response.ok) {
         const failure = await response.json().catch(() => null);
-        if (!current()) return;
+        if (!current()) return false;
         if (failure?.code === "workload_snapshot_unavailable") {
           // Explicit loss of assignment evidence invalidates all old candidates;
           // do not start the unsent portion of an already-confirmed batch either.
           recommendationEpoch.current++;
           setWorkload(null);
+          confirmationRef.current=null;
+          batchConfirmationRef.current=null;
           setConfirming(null);
           setBatchConfirming(false);
           setSelectedTo({});
           setLoadError(t("teams.dispatch.incompleteSnapshot"));
-          return;
+          return false;
         }
         throw new Error(`HTTP ${response.status}`);
       }
-      const data = await response.json() as WorkloadResponse;
-      if (!current()) return;
+      const data:unknown = await response.json();
+      if (!current()) return false;
+      if(!validWorkload(data))throw new Error(t("teams.dispatch.incompleteSnapshot"));
       setWorkload(data);
       setLoadError(null);
-      // 建议集合换代：清掉已消失/代际变化对应的行结果，避免旧文案串到新建议。
-      setRowResults((prev) => pruneRowResults(prev, data.suggestions));
+      return true;
     } catch (error) {
       // 只降级本面板：原画布（泳道/编队带/统计头）不消费本面板任何状态。
       // 关键：**不清空 workload**。快照节奏下每 2s 一拉，一次瞬时失败若把建议列表
       // 连同在途行的回执一起抹掉，用户会以为「建议消失了 / 派发丢了」，而且空态文案
       // 「当前没有调度建议」会撒谎（其实是加载失败）。保留上一份成功快照 + 错误条。
-      if (!current()) return;
+      if (!current()) return false;
       setLoadError(error instanceof Error ? error.message : String(error));
+      return false;
     } finally {
       if (current()) setLoading(false);
     }
@@ -561,166 +623,135 @@ export function DispatchPanel({
     void refresh();
   }, [refresh, snapshotStamp]);
 
-  /** 单条派发的核心（不碰焦点）：调用方负责在合适时机把焦点放到结果上。 */
+  /** The captured confirmation and a durable pending lock must both match
+   * before the HTTP effect. Completion writes evidence even if the panel has
+   * unmounted or A→B→A navigation has invalidated its React callbacks. */
   const executeOne = useCallback(async (
-    suggestion: DispatchSuggestion,
-    toMember: string,
-    reuseRequestId?: string,
+    suggestion: DispatchSuggestion, target: AssignmentTarget, reviewedSignature:string,
   ): Promise<void> => {
-    const rowKey = suggestionRowKey(suggestion);
-    if (!team || addScopeRef.current!==addScope || targetsRef.current!==targetSignature) return;
-    const body = dispatchBody(suggestion, toMember, reuseRequestId ?? newClientRequestId());
-    if (!body) return;
-    const scoped=addIdentity!==undefined;
-    if(scoped){
-      const target=exactAssignmentTarget(assignmentTargets,toMember);
-      if(!addIdentity || !target)return;
-      body.identity=addIdentity;body.target=target;
+    const rowKey=suggestionRowKey(suggestion);
+    if(!team || !scope || !validAssignmentIdentity(addIdentity) || addScopeRef.current!==addScope ||
+      targetsRef.current!==targetSignature || !aliveRef.current || workloadErrorRef.current) return;
+    const currentSuggestion=suggestionsRef.current.find(s=>suggestionRowKey(s)===rowKey);
+    const currentTarget=exactAssignmentTarget(assignmentTargets,target.name);
+    if(!currentSuggestion || !currentTarget || !idleNamesRef.current.includes(target.name) || evidenceWriteUnavailable || confirmationSignature(currentSuggestion,currentTarget)!==reviewedSignature ||
+      confirmationSignature(suggestion,target)!==reviewedSignature) return;
+    if(pendingRowsRef.current.has(rowKey))return;
+    const body=dispatchBody(suggestion,target.name,newClientRequestId());
+    if(!body || suggestion.kind==="add-member")return;
+    body.identity=addIdentity;
+    body.target=target;
+    const record:AssignmentEvidence={team,identity:{...addIdentity},ticketId:suggestion.ticketId,rowKey,
+      clientRequestId:body.clientRequestId as string,action:suggestion.kind,target:{...target},phase:"pending"};
+    if(!beginAssignmentEvidence(record)){
+      const records=readAssignmentEvidence();
+      setEvidence(records);
+      if(!records || !blockingEvidence(records,scope,suggestion.ticketId,rowKey))setEvidenceWriteUnavailable(true);
+      setConfirming(null);
+      return;
     }
     const generation=addGeneration.current;
     const current=()=>aliveRef.current && addScopeRef.current===addScope && addGeneration.current===generation;
-    const uncertain=()=>{
-      setConfirming(value=>value===rowKey?null:value);
-      setRowResults(prev=>({...prev,[rowKey]:{phase:"uncertain",text:t("teams.dispatch.assignmentUncertain")}}));
-    };
-    // 逐行单飞闸：同一行在途时不再发（防重复派活；后端 sidecar 幂等只是兜底）。
-    // 不同行互不阻塞——这是「多派成员、多并发」的落点（旧实现是面板级单飞）。
-    if (pendingRowsRef.current.has(rowKey)) return;
-    const requestId = body.clientRequestId as string;
     pendingRowsRef.current.add(rowKey);
-    setPendingRows((prev) => (prev.includes(rowKey) ? prev : [...prev, rowKey]));
+    setPendingRows(prev=>prev.includes(rowKey)?prev:[...prev,rowKey]);
+    setConfirming(value=>value===rowKey?null:value);
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),30000);
     try {
-      const response = await fetch(`/api/teams/${encodeURIComponent(team)}/assignments`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      const response=await fetch(`/api/teams/${encodeURIComponent(team)}/assignments`,{
+        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal,
       });
-      if (!current()) return;
-      const payload = await response.json().catch(() => ({})) as {
-        ok?: boolean;
-        code?: string;
-        error?: string;
-        delivery?: { to: string; outcome?: string; error?: string; skipped?: string };
-      };
-      if (!current())return;
-      if(scoped && (payload.code==="assignment_delivery_uncertain" || (!response.ok && payload.code!=="team_scope_changed") ||
-        (response.ok && !assignmentReceiptMatches(payload,team,suggestion.kind,body)))){uncertain();return;}
-      if (response.status === 409) {
-        // 代际过期/running/多主：不自动重发——给「刷新」重取代际，由用户重新确认。
-        // 同时收起确认区：留在展开态的「确认」按钮会以新的 clientRequestId 再 POST，
-        // 后端幂等拦不住（interaction.md P1）。
-        setConfirming((current) => (current === rowKey ? null : current));
-        setRowResults((prev) => ({
-          ...prev,
-          [rowKey]: { phase: "conflict", text: payload.error ?? t("teams.dispatch.conflict") },
-        }));
-        return;
+      const payload=await response.json().catch(()=>null);
+      if(response.status===409 && assignmentConflictMatches(payload,team,suggestion.kind,body)){
+        finishAssignmentEvidence(record,"conflict");
+      } else if(response.ok && assignmentReceiptMatches(payload,team,suggestion.kind,body)){
+        const delivery=payload.delivery as {outcome?:string;skipped?:string};
+        const receipt:AssignmentReceiptEvidence={assignmentId:payload.assignment.id,status:payload.assignment.status,updatedAt:payload.assignment.updatedAt};
+        if(delivery.skipped==="already-delivered")finishAssignmentEvidence(record,"skipped",undefined,undefined,receipt);
+        else if(delivery.outcome==="failed")finishAssignmentEvidence(record,"uncertain");
+        else finishAssignmentEvidence(record,"delivered",delivery.outcome as AssignmentOutcome,undefined,receipt);
+      } else {
+        // Wrong/missing echo, ambiguous network/protocol response, or a
+        // generic 409 can never permit a refresh/retry as a definite conflict.
+        finishAssignmentEvidence(record,"uncertain");
       }
-      if (!response.ok || payload.error) {
-        const text = payload.error ?? `HTTP ${response.status}`;
-        setRowResults((prev) => ({
-          ...prev,
-          [rowKey]: { phase: "failed", text, clientRequestId: requestId, body },
-        }));
-        return;
-      }
-      const delivery = payload.delivery;
-      if (delivery?.skipped) {
-        // 已投递过（幂等 sidecar 判定）——不重发，也不给重试按钮。确认区一并收起：
-        // 已投递的行不该再留一个可点的「确认」（再点就是重复派活）。
-        setConfirming((current) => (current === rowKey ? null : current));
-        setRowResults((prev) => ({ ...prev, [rowKey]: { phase: "skipped", text: t("teams.dispatch.skipped") } }));
-        return;
-      }
-      const outcome = delivery?.outcome ?? "failed";
-      const text = outcomeText(outcome, delivery?.error, t);
-      if (outcome === "failed") {
-        if(scoped){uncertain();return;}
-        setRowResults((prev) => ({
-          ...prev,
-          [rowKey]: { phase: "failed", text, clientRequestId: requestId, body },
-        }));
-        return;
-      }
-      // injected/woken/revived/buffered：如实渲染 outcome 文案——woken 只是「已投递，
-      // 唤醒中」，绝不宣称「已执行」。确认区收起，避免同一行被二次确认再次派活
-      // （interaction.md P1：成功分支此前只写 rowResults，确认面板仍在）。
-      setConfirming((current) => (current === rowKey ? null : current));
-      setRowResults((prev) => ({ ...prev, [rowKey]: { phase: "delivered", text } }));
-    } catch (error) {
-      // 网络层失败：票面变更（ended 不可逆）已发生后投递可能未达——按 failed 给
-      // 同 clientRequestId 重试出口，重复投递风险由后端 sidecar 幂等兜底并明示。
-      if (!current()) return;
-      if(scoped){uncertain();return;}
-      setRowResults((prev) => ({
-        ...prev,
-        [rowKey]: {
-          phase: "failed",
-          text: error instanceof Error ? error.message : String(error),
-          clientRequestId: requestId,
-          body,
-        },
-      }));
+    } catch {
+      finishAssignmentEvidence(record,"uncertain");
     } finally {
-      if (current()) {
+      clearTimeout(timeout);
+      if(current()){
         pendingRowsRef.current.delete(rowKey);
-        setPendingRows((prev) => prev.filter((key) => key !== rowKey));
+        setPendingRows(prev=>prev.filter(key=>key!==rowKey));
+        setFocusRequest({key:rowKey,target:"result",nonce:Date.now()});
       }
     }
-  }, [team,t,addIdentity,addScope,targetSignature,assignmentTargets]);
+  },[team,scope,addIdentity,addScope,targetSignature,assignmentTargets,evidenceWriteUnavailable]);
 
-  /** 用户点击触发的单条派发：结束后把焦点移到该行结果（键盘/读屏都跟得上）。 */
-  const execute = useCallback(async (
-    suggestion: DispatchSuggestion,
-    toMember: string,
-    reuseRequestId?: string,
-  ) => {
-    await executeOne(suggestion, toMember, reuseRequestId);
-    const rowKey = suggestionRowKey(suggestion);
-    if (aliveRef.current) {
-      setFocusRequest({ key: rowKey, target: "result", nonce: Date.now() });
+  const execute=useCallback(async(suggestion:DispatchSuggestion,toMember:string)=>{
+    const target=exactAssignmentTarget(assignmentTargets,toMember);
+    const reviewed=confirmationRef.current;
+    if(!scope || !target || !reviewed || reviewed.scope!==scope || reviewed.rowKey!==suggestionRowKey(suggestion) ||
+      reviewed.signature!==confirmationSignature(suggestion,target)) {
+      confirmationRef.current=null;setConfirming(null);return;
     }
-  }, [executeOne]);
+    confirmationRef.current=null;
+    await executeOne(suggestion,target,reviewed.signature);
+  },[assignmentTargets,scope,executeOne]);
 
   // 引用身份稳定：workload 每次 2s 刷新都是新对象，但 suggestions 缺省时的 `[]` 不能
   // 每次渲染都换一个新数组，否则下游 useMemo/子组件全部失效（lint exhaustive-deps 报警）。
   const suggestions = useMemo(() => workload?.suggestions ?? [], [workload]);
 
-  /** 可批量派发的行：非 add-member、已有接收者、请求体可构造、还没结果、当前不在途。 */
-  const batchTargets = useMemo(() => suggestions.flatMap((suggestion) => {
-    if (suggestion.kind === "add-member") return [];
-    const rowKey = suggestionRowKey(suggestion);
-    const toMember = selectedTo[rowKey] ?? suggestion.toMember ?? "";
-    if (!toMember || rowResults[rowKey] || pendingRows.includes(rowKey)) return [];
-    // dispatchBody 为 null 的行（缺 assignmentId/expectedUpdatedAt 的改派）不能进批量池：
-    // 否则按钮上写着 ×N，点下去有几行静默什么都不做。
-    if (!dispatchBody(suggestion, toMember, "probe") || (addIdentity!==undefined && (!addIdentity || !exactAssignmentTarget(assignmentTargets,toMember)))) return [];
-    return [{ suggestion, rowKey, toMember }];
-  }), [suggestions, selectedTo, rowResults, pendingRows,addIdentity,assignmentTargets]);
+  const scopedEvidence=useMemo(()=>evidence?.filter(record=>evidenceScope(record.team,record.identity)===scope)??[],[evidence,scope]);
+  const resultFor=(suggestion:DispatchSuggestion)=>scope && evidence
+    ? blockingEvidence(evidence,scope,suggestion.ticketId,suggestionRowKey(suggestion)) : undefined;
 
-  /**
-   * 批量派发：一次「全部派发」按钮展开的确认区就是第二段确认（硬边界不变：仍是
-   * 用户显式确认后才写），确认后按 DISPATCH_MAX_CONCURRENCY 扇出。逐行结果各自
-   * 落到自己的 RowResult（每条都可见），单行失败不影响其余行。
-   */
-  const runBatch = useCallback(async () => {
-    if (!team) return;
-    const work = batchTargets;
-    const epoch = recommendationEpoch.current;
+  const batchTargets=useMemo(()=>suggestions.flatMap(suggestion=>{
+    if(suggestion.kind==="add-member" || !scope || !evidence || loadError || evidenceWriteUnavailable)return [];
+    const rowKey=suggestionRowKey(suggestion);
+    const toMember=selectedTo[rowKey]??suggestion.toMember??"";
+    const target=exactAssignmentTarget(assignmentTargets,toMember);
+    if(!target || !idleCandidateNames(workload).includes(toMember) || blockingEvidence(evidence,scope,suggestion.ticketId,rowKey) || pendingRows.includes(rowKey) ||
+       !dispatchBody(suggestion,toMember,"probe"))return [];
+    return [{suggestion,rowKey,target,signature:confirmationSignature(suggestion,target)}];
+  }),[suggestions,selectedTo,evidence,scope,pendingRows,assignmentTargets,loadError,workload,evidenceWriteUnavailable]);
+  const batchSignature=JSON.stringify(batchTargets.map(item=>[item.rowKey,item.signature]));
+  useLayoutEffect(()=>{
+    if(batchConfirming && batchConfirmationRef.current!==batchSignature){
+      batchConfirmationRef.current=null;setBatchConfirming(false);
+    }
+    if(confirming && confirmationRef.current){
+      const item=suggestions.find(s=>suggestionRowKey(s)===confirming);
+      const target=item && exactAssignmentTarget(assignmentTargets,selectedTo[confirming]??item.toMember??"");
+      if(!item || !target || !idleCandidateNames(workload).includes(target.name) || loadError ||
+         evidence===null || evidenceWriteUnavailable || confirmationRef.current.signature!==confirmationSignature(item,target) ||
+         confirmationRef.current.scope!==scope || (scope && evidence && blockingEvidence(evidence,scope,item.ticketId,confirming))){
+        confirmationRef.current=null;setConfirming(null);
+      }
+    }
+  },[batchConfirming,batchSignature,confirming,suggestions,assignmentTargets,selectedTo,scope,evidence,workload,loadError,evidenceWriteUnavailable]);
+
+  const runBatch=useCallback(async()=>{
+    if(!team || !scope || batchConfirmationRef.current!==batchSignature)return;
+    batchConfirmationRef.current=null;
+    const work=batchTargets;
+    const epoch=recommendationEpoch.current;
+    const generation=addGeneration.current;
     setBatchConfirming(false);
-    if (work.length === 0) return;
-    await runWithConcurrency(
-      work,
-      DISPATCH_MAX_CONCURRENCY,
-      async (item) => {
-        if (aliveRef.current && recommendationEpoch.current === epoch) await executeOne(item.suggestion, item.toMember);
-      },
-      { gapMs: DISPATCH_GAP_MS },
-    );
-  }, [batchTargets, executeOne, team]);
+    await runWithConcurrency(work,DISPATCH_MAX_CONCURRENCY,async item=>{
+      if(aliveRef.current && recommendationEpoch.current===epoch && addGeneration.current===generation &&
+        addScopeRef.current===addScope)await executeOne(item.suggestion,item.target,item.signature);
+    },{gapMs:DISPATCH_GAP_MS});
+  },[batchTargets,batchSignature,executeOne,team,scope,addScope]);
+
+  const refreshConflict=useCallback(async(record:AssignmentEvidence)=>{
+    const generation=addGeneration.current;
+    if(await refresh() && aliveRef.current && addGeneration.current===generation &&
+       evidenceScope(record.team,record.identity)===scope)reviewAssignmentConflict(record);
+  },[refresh,scope]);
 
   const submitMembers = useCallback(async () => {
-    if (!team || addIdentity === null) return;
+    if (!team || !validAssignmentIdentity(addIdentity)) return;
     const parsedNow = parseMemberNames(addNames);
     if (parsedNow.names.length === 0 || parsedNow.invalid.length) return;
     if (membersPendingRef.current) return;
@@ -752,7 +783,7 @@ export function DispatchPanel({
           const members = chunk.map(name => ({ name, ...(role ? { agentType: role } : {}), ...(model ? { model } : {}) }));
           const response = await fetch(`/api/teams/${encodeURIComponent(team)}/members`, {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "add", members, ...(addIdentity ? { identity: addIdentity } : {}) }),
+            body: JSON.stringify({ action: "add", members, identity: addIdentity }),
           });
           const payload = await response.json().catch(() => null);
           if (!stillCurrent()) return;
@@ -794,7 +825,7 @@ export function DispatchPanel({
     }
   }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t]);
 
-  const candidates = idleCandidateNames(workload).filter(name=>addIdentity===undefined || (!!addIdentity && !!exactAssignmentTarget(assignmentTargets,name)));
+  const candidates = idleCandidateNames(workload).filter(name=>!!scope && !!evidence && !!exactAssignmentTarget(assignmentTargets,name));
   const parsedNames = useMemo(() => parseMemberNames(addNames), [addNames]);
   const nameInvalid = parsedNames.invalid.length > 0;
   // 剩余可加名额（per-team 与全局取小）：只做展示与 data 标记，判定仍以后端为准。
@@ -805,7 +836,7 @@ export function DispatchPanel({
     ))
     : null;
   const memberListBusy = membersPending;
-  const anyPending = pendingRows.length > 0;
+  const anyPending = scopedEvidence.some(record=>record.phase==="pending"&&isEvidenceRunning(record));
 
   return (
     <div
@@ -822,7 +853,10 @@ export function DispatchPanel({
             data-testid="agent-teams-dispatch-batch"
             disabled={loading || anyPending}
             aria-expanded={batchConfirming}
-            onClick={() => setBatchConfirming((current) => !current)}
+            onClick={() => {
+              if(batchConfirming){batchConfirmationRef.current=null;setBatchConfirming(false);}
+              else {batchConfirmationRef.current=batchSignature;setBatchConfirming(true);}
+            }}
           >
             {t("teams.dispatch.execute")}
             <span aria-hidden="true"> ×{batchTargets.length}</span>
@@ -851,6 +885,7 @@ export function DispatchPanel({
             event.stopPropagation();
             event.preventDefault();
             setBatchConfirming(false);
+            batchConfirmationRef.current=null;
           }}
         >
           <span className="agent-teams-dispatch-confirm-label">{t("teams.dispatch.confirm")}</span>
@@ -863,7 +898,7 @@ export function DispatchPanel({
             {t("teams.dispatch.execute")}
             <span aria-hidden="true"> ×{batchTargets.length}</span>
           </button>
-          <button type="button" className="agent-teams-dispatch-inline" onClick={() => setBatchConfirming(false)}>
+          <button type="button" className="agent-teams-dispatch-inline" onClick={() => {batchConfirmationRef.current=null;setBatchConfirming(false);}}>
             {t("i18n.cancel")}
           </button>
         </div>
@@ -871,6 +906,19 @@ export function DispatchPanel({
 
       {!team ? null : (
         <>
+          {(!scope || evidence===null || evidenceWriteUnavailable) && (
+            <p className="agent-teams-dispatch-error" role="alert" data-testid="agent-teams-assignment-scope-unavailable">
+              {t("teams.dispatch.incompleteSnapshot")}
+            </p>
+          )}
+          {/* A disappeared suggestion must not hide its unresolved ticket lock. */}
+          {scopedEvidence.filter(record=>["pending","uncertain","conflict"].includes(record.phase) &&
+            !suggestions.some(item=>item.ticketId===record.ticketId&&item.kind!=="add-member")).map(record=>(
+            <p key={record.clientRequestId} className="agent-teams-dispatch-result" role="status" data-testid="agent-teams-assignment-retained">
+              {ticketSubjects?.[record.ticketId]??record.ticketId}: {record.phase==="conflict"?t("teams.dispatch.conflict"):t("teams.dispatch.assignmentUncertain")}
+              {record.phase==="conflict"&&<button type="button" className="agent-teams-dispatch-inline" onClick={()=>void refreshConflict(record)}>{t("teams.dispatch.refresh")}</button>}
+            </p>
+          ))}
           {/* 加载失败只挂错误条：保留上一份成功快照（见 refresh 的 catch 注释）。 */}
           {loadError && (
             <p className="agent-teams-dispatch-error" role="alert">
@@ -887,9 +935,18 @@ export function DispatchPanel({
                 const rowKey = suggestionRowKey(suggestion);
                 const subject = ticketSubjects?.[suggestion.ticketId] ?? suggestion.ticketId;
                 const toMember = selectedTo[rowKey] ?? suggestion.toMember ?? "";
-                const result = rowResults[rowKey];
-                const inFlight = pendingRows.includes(rowKey);
                 const isAddMember = suggestion.kind === "add-member";
+                const record=isAddMember?undefined:resultFor(suggestion);
+                const inFlight=!!record && record.phase==="pending" && isEvidenceRunning(record);
+                const result=record&&!inFlight?{
+                  phase:record.phase==="pending"?"uncertain":record.phase,
+                  text:record.phase==="delivered"&&record.outcome?outcomeText(record.outcome,undefined,t):
+                    record.phase==="skipped"?t("teams.dispatch.skipped"):
+                    record.phase==="conflict"?t("teams.dispatch.conflict"):t("teams.dispatch.assignmentUncertain"),
+                }:null;
+                const target=exactAssignmentTarget(assignmentTargets,toMember);
+                const canAssign=!!scope && evidence!==null && !evidenceWriteUnavailable && !loadError && !!target && candidates.includes(toMember) && !record &&
+                  !!dispatchBody(suggestion,toMember,"probe");
                 const descKey = isAddMember
                   ? "teams.dispatch.addMemberHint"
                   : suggestion.kind === "reassign"
@@ -913,29 +970,21 @@ export function DispatchPanel({
                         ref={(node) => setRowNodes(rowKey, "result", node)}
                         className={`agent-teams-dispatch-result agent-teams-dispatch-result--${result.phase}`}
                         data-dispatch-result={result.phase}
+                        data-assignment-receipt-id={record?.receipt?.assignmentId}
+                        data-assignment-receipt-status={record?.receipt?.status}
                         tabIndex={-1}
                         role="status"
                         aria-live="polite"
                       >
                         {result.text}
-                        {result.phase === "conflict" && (
-                          <button type="button" className="agent-teams-dispatch-inline" onClick={() => { setRowResults((prev) => { const next = { ...prev }; delete next[rowKey]; return next; }); void refresh(); }}>
+                        {result.phase === "conflict" && record && (
+                          <button type="button" className="agent-teams-dispatch-inline" onClick={() => void refreshConflict(record)}>
                             {t("teams.dispatch.refresh")}
-                          </button>
-                        )}
-                        {result.phase === "failed" && (
-                          <button
-                            type="button"
-                            className="agent-teams-dispatch-inline"
-                            disabled={inFlight}
-                            onClick={() => void execute(suggestion, toMember, result.clientRequestId)}
-                          >
-                            {t("teams.dispatch.retry")}
                           </button>
                         )}
                       </span>
                     )}
-                    {confirming === rowKey && !isAddMember && (
+                    {confirming === rowKey && !isAddMember && canAssign && (
                       <div
                         className="agent-teams-dispatch-confirm"
                         role="group"
@@ -944,6 +993,7 @@ export function DispatchPanel({
                           if (event.key !== "Escape") return;
                           event.stopPropagation();
                           event.preventDefault();
+                          confirmationRef.current=null;
                           setConfirming(null);
                           // 焦点还给发起「执行」的按钮，别丢到 body。
                           setFocusRequest({ key: rowKey, target: "execute", nonce: Date.now() });
@@ -956,7 +1006,12 @@ export function DispatchPanel({
                           value={toMember}
                           placeholder={t("teams.dispatch.reassignTo")}
                           disabled={inFlight || candidates.length === 0}
-                          onValueChange={(next) => setSelectedTo((prev) => ({ ...prev, [rowKey]: next }))}
+                          onValueChange={(next) => {
+                            const chosen=exactAssignmentTarget(assignmentTargets,next);
+                            if(!scope || !chosen){confirmationRef.current=null;setConfirming(null);return;}
+                            confirmationRef.current={rowKey,scope,signature:confirmationSignature(suggestion,chosen)};
+                            setSelectedTo(prev=>({...prev,[rowKey]:next}));
+                          }}
                           options={candidates.map((name) => ({ value: name, label: name }))}
                         />
                         {candidates.length === 0 && (
@@ -966,7 +1021,8 @@ export function DispatchPanel({
                           type="button"
                           ref={(node) => setRowNodes(rowKey, "confirm", node)}
                           className="agent-teams-dispatch-execute"
-                          disabled={inFlight || !toMember || !candidates.includes(toMember)}
+                          disabled={inFlight || !toMember || !candidates.includes(toMember) || !canAssign ||
+                            confirmationRef.current?.signature!==confirmationSignature(suggestion,target!)}
                           onClick={() => void execute(suggestion, toMember)}
                         >
                           {inFlight ? t("teams.dispatch.inFlight") : t("teams.dispatch.confirm")}
@@ -976,6 +1032,7 @@ export function DispatchPanel({
                           className="agent-teams-dispatch-inline"
                           disabled={inFlight}
                           onClick={() => {
+                            confirmationRef.current=null;
                             setConfirming(null);
                             setFocusRequest({ key: rowKey, target: "execute", nonce: Date.now() });
                           }}
@@ -1046,7 +1103,7 @@ export function DispatchPanel({
                         <button
                           type="button"
                           className="agent-teams-dispatch-execute"
-                          disabled={memberListBusy || addIdentity === null || parsedNames.names.length === 0 || nameInvalid}
+                          disabled={memberListBusy || !validAssignmentIdentity(addIdentity) || parsedNames.names.length === 0 || nameInvalid}
                           data-batch-size={parsedNames.names.length || undefined}
                           onClick={() => void submitMembers()}
                         >
@@ -1066,7 +1123,7 @@ export function DispatchPanel({
                             {membersProgress.done}/{membersProgress.total}
                           </span>
                         )}
-                        {addIdentity === null && <span role="alert">{t("teams.memberModel.scopeUnavailable")}</span>}
+                        {!validAssignmentIdentity(addIdentity) && <span role="alert">{t("teams.memberModel.scopeUnavailable")}</span>}
                         {membersError && (
                           <span className="agent-teams-dispatch-result agent-teams-dispatch-result--failed" role="alert">
                             {membersError}
@@ -1101,9 +1158,13 @@ export function DispatchPanel({
                         type="button"
                         ref={(node) => setRowNodes(rowKey, "execute", node)}
                         className="agent-teams-dispatch-execute"
-                        disabled={inFlight || (!isAddMember && (!suggestion.toMember || (addIdentity!==undefined && (!addIdentity || !exactAssignmentTarget(assignmentTargets,suggestion.toMember)))))}
+                        disabled={inFlight || (!isAddMember && !canAssign)}
                         onClick={() => {
                           const next = confirming === rowKey ? null : rowKey;
+                          if(!isAddMember){
+                            if(!canAssign||!scope||!target)return;
+                            confirmationRef.current={rowKey,scope,signature:confirmationSignature(suggestion,target)};
+                          }
                           setConfirming(next);
                           // 展开确认区后，原来这个按钮会被替换掉：主动把焦点搬到
                           // 确认按钮上（否则焦点掉到 body，键盘用户直接迷路）。

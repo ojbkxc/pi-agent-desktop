@@ -45,9 +45,18 @@ const deps: RuntimeControlDeps = {
     const { getRpcSession } = await import("@/lib/rpc-manager");
     return getRpcSession(sessionId)?.isAlive() ?? false;
   },
-  async ensureLive(rawTeamName, memberName) {
-    const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
-    return await lifecycle.ensureLive(memberName);
+  async ensureLive(rawTeamName, memberName, scope) {
+    if (!scope) return getLifecycle(rawTeamName,resolveTeamHost()).ensureLive(memberName);
+    await scope.assertCurrent({sessionId:scope.expectedSessionId,generation:scope.expectedGeneration,status:scope.expectedStatus});
+    const lifecycle=getLifecycle(rawTeamName,resolveTeamHost());
+    return lifecycle.ensureLive(memberName,{scope:{
+      ...scope,
+      async assertCurrent(entry) {
+        await scope.assertCurrent(entry);
+        if(peekLifecycle(rawTeamName)!==lifecycle || (await lifecycle.get(memberName))!==entry ||
+          peekLifecycle(rawTeamName)!==lifecycle)throw new Error("成员生命周期实例已变化，恢复结果待核对");
+      },
+    }});
   },
 };
 
@@ -112,12 +121,17 @@ export async function POST(
     if (body.abortLead!==undefined && typeof body.abortLead!=="boolean") return NextResponse.json({error:"abortLead 不合法"},{status:400});
     if (scopedPause && (!Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision)<1))
       return NextResponse.json({error:"暂停需携带已审阅的运行时版本"},{status:400});
+    const scopedResume=action==="resume" && (body.expectedRevision!==undefined || body.requestId!==undefined);
+    if(scopedResume && (!Number.isSafeInteger(body.expectedRevision)||Number(body.expectedRevision)<1||
+      typeof body.requestId!=="string"||!(/^[A-Za-z0-9_-]{1,128}$/).test(body.requestId))){
+      return NextResponse.json({error:"恢复需携带已审阅的运行时版本及请求 ID"},{status:400});
+    }
     const view = await enqueueTeamMutation(`team:${teamDirFor(teamDirName)}`, async () => {
-      if (action==="resume") return resumeTeamRuntime(teamDirName,teamDirFor,deps,identity,newResumeRequestId());
-      if (!scopedPause) return pauseTeamRuntime(teamDirName,teamDirFor,deps,identity);
+      if (action==="resume" && !scopedResume) return resumeTeamRuntime(teamDirName,teamDirFor,deps,identity,newResumeRequestId());
+      if (action==="pause" && !scopedPause) return pauseTeamRuntime(teamDirName,teamDirFor,deps,identity);
       let planId:string;
       try { planId=await verifyTeamMemberOperationScope(teamDirName,identity); }
-      catch { throw new RuntimeControlError("无法确认团队或负责人身份，未发出暂停",409); }
+      catch { throw new RuntimeControlError("无法确认团队或负责人身份，未发出操作",409); }
       const scoped:RuntimeControlDeps={
         ...deps,
         assertPauseScope:async()=>{
@@ -142,6 +156,7 @@ export async function POST(
           return session.isAlive()&&!session.isRunning()?"stopped":"unknown";
         },
       };
+      if(scopedResume)return resumeTeamRuntime(teamDirName,teamDirFor,scoped,identity,String(body.requestId),{expectedRevision:Number(body.expectedRevision)});
       return pauseTeamRuntime(teamDirName,teamDirFor,scoped,identity,{abortLead:true,expectedRevision:Number(body.expectedRevision)});
     });
     return NextResponse.json(view, { headers: { "Cache-Control": "no-store" } });

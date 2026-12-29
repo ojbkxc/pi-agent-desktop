@@ -142,6 +142,7 @@ import {
   withoutAgentDelegation,
 } from "./chat-workspace-policy";
 import { ComposerQueue } from "./composer-queue";
+import { ScopedStopAdmission } from "./scoped-stop-admission";
 import { isBlockingExtensionUiRequest } from "./browser-notifications";
 import { isAutopilotDialogSession, readAutopilotSettings, resolveAutopilotDialogTimeout } from "./autopilot";
 import type { PendingComposerMessage } from "./composer-queue-types";
@@ -534,6 +535,7 @@ export class AgentSessionWrapper {
   private parkedDuringCompaction: ParkedPrompt[] = [];
   private pendingPromptPreview: { text: string; timestamp: number } | null = null;
   private activeMutatingCommands = 0;
+  private readonly scopedStopAdmission = new ScopedStopAdmission();
   private sessionReplacement: "fork" | "clone" | null = null;
   private agentRunNeedsCompletion = false;
   // Whether the last run ended because it was stopped (pi 1.1's `agent_settled.aborted`), not finished.
@@ -1866,6 +1868,7 @@ this.emit(this.promptDoneEvent());
       throw new Error(`Cannot ${type} while another session command is running`);
     }
 
+    const releaseScopedAdmission=this.scopedStopAdmission.enter(type,command.preserveQueued===true);
     const tracksMutation = !allowedDuringReplacement;
     if (tracksMutation) this.activeMutatingCommands += 1;
 
@@ -2134,24 +2137,32 @@ this.emit(this.promptDoneEvent());
         // still-running session down ten minutes later, losing that turn's output.
         let cleared: { steering: string[]; followUp: string[] } = { steering: [], followUp: [] };
         let recalled: { steering: string[]; followUp: string[]; images?: unknown } = { steering: [], followUp: [] };
-        try {
-          if (!preserveQueued) cleared = this.inner.clearQueue();
-        } catch (error) {
-          console.error(
-            "[pi-web] clearQueue failed during Stop; continuing with the abort:",
-            error instanceof Error ? error.message : error,
-          );
-        }
-        try {
-          if (!preserveQueued) recalled = this.recallParkedPrompts();
-        } catch (error) {
-          console.error(
-            "[pi-web] recalling parked prompts failed during Stop:",
-            error instanceof Error ? error.message : error,
-          );
+        if (!preserveQueued) {
+          try {
+            cleared = this.inner.clearQueue();
+          } catch (error) {
+            console.error(
+              "[pi-web] clearQueue failed during Stop; continuing with the abort:",
+              error instanceof Error ? error.message : error,
+            );
+          }
+          try {
+            recalled = this.recallParkedPrompts();
+          } catch (error) {
+            console.error(
+              "[pi-web] recalling parked prompts failed during Stop:",
+              error instanceof Error ? error.message : error,
+            );
+          }
         }
         try {
           await this.withFinalIdleReset(() => this.inner.abort());
+          if(preserveQueued){
+            const remaining=this.mergedQueuedMessages();
+            if(remaining.steering.length || remaining.followUp.length || this.composerQueue.snapshot().length || this.mcpPromptWait || this.isRunning()){
+              throw new Error("负责人暂停后的会话状态尚未确认，请在原会话核对。");
+            }
+          }
           const steering = [...cleared.steering, ...recalled.steering];
           const followUp = [...cleared.followUp, ...recalled.followUp];
           if (!steering.length && !followUp.length) return null;
@@ -2624,6 +2635,7 @@ this.emit(this.promptDoneEvent());
       }
     } finally {
       if (tracksMutation) this.activeMutatingCommands = Math.max(0, this.activeMutatingCommands - 1);
+      releaseScopedAdmission();
       this.checkExtensionShutdown();
     }
   }

@@ -322,7 +322,13 @@ platform-specific installer and verified signature/update feed remains gated.
 #### Actual Next standalone trace evidence
 
 `node scripts/independent-standalone-trace.mjs` requires a dedicated clean source
-checkout with no existing `.next-desktop` directory or ignored local config. It
+checkout with a physical `node_modules` directory inside its tracing root, no
+existing `.next-desktop` directory or ignored local config. Our shared cloud
+worktree compiled Next and TypeScript, generated all 21 static pages, but Next
+explicitly excluded 27 files from the shared symlinked dependency tree outside
+`outputFileTracingRoot`; the checker refused the incomplete trace. The rehearsal
+now rejects this layout before wasting a build. A fresh CI `npm ci` is used
+rather than expanding the tracing root to another checkout. It
 launches the actual Next webpack standalone build (`PI_WEB_DESKTOP_BUILD=1` plus
 independent edition marker) with an isolated temporary home, provider/signing
 credentials excluded, background scheduling/relay/tunnel/telemetry disabled, and a
@@ -346,3 +352,35 @@ checkout and uploads only the inventory/receipt JSON, never the traced executabl
 payload. It is not a signed or installable app and it does not stage static/public
 assets, supplement dynamic runtime closures, bundle Node/npm or native linked
 libraries into the trace. Full independent app payload and installer remain gated.
+
+#### Same-run candidate evidence contract (independent development only)
+
+The `candidate-evidence-readback` gate is separate from compatible releases. It
+requires the successful attribution readback, runtime-input staging and actual
+standalone trace/loopback preflight jobs, downloads their three **same-run**
+independent CI artifacts in a fresh checkout (no cross-run IDs, repositories or
+feeds), and records an evidence receipt only if all three agree on the clean exact
+source commit/tree, Linux platform/architecture, Node source identity and run ID.
+Producer attempt numbers are recorded and must not exceed the readback attempt;
+this permits retaining successful same-run evidence on a failed-job retry without
+mixing another run or source. Artifacts bind their source/run explicitly, and the
+runtime receipt records the successful two-stage reproducibility check. The
+readback verifies original attribution text bytes against the source/lock and
+compares receipt SHA-256s, path membership, unique file/byte counts, package lock
+identities, original-vs-staged hashes and the single allowed SDK manifest rewrite.
+It requires the actual standalone own-child identity and compiled independent
+updater refusal; a missing, partial, stale, incompatible, malformed or purported
+release-authorized receipt fails closed. No raw receipt path is used to open a
+source or user file.
+
+This is a consistency contract for development evidence from the same CI run, not
+an independently signed attestation, complete payload re-download or SBOM: only
+original attribution document bytes are present in the artifacts. Runtime and
+standalone inventories are verified receipts of the producer jobs, not final
+combined payload bytes. The candidate still has `licenseStatus: unverified` and
+`releaseStatus: blocked`, regardless of successful evidence. A final approved
+independent name/identifier, separate repository/feed and keys, complete
+platform-specific assembled payload/installer license audit, independent signed
+updates and actual installation/updater acceptance are separate release gates.
+No stable updater assets, compatible release run, signing credentials or stable
+publication workflows are used here.

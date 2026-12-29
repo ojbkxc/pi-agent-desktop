@@ -451,3 +451,40 @@ records/later reopens, dependency acceptance and rejection, transactional
 rollback, competing connection CAS, exact retry, V1 isolation, malformed
 schema/plan/log/chain, and rehashed-but-invalid events. No worker, model,
 legacy user directory, production database or desktop IPC is involved.
+
+### Synthetic V2 replay receipt contract
+
+`baseline_v2_store::inspect_receipt` obtains one verified committed SQLite
+read transaction, retaining the accepted event prefix only for this receipt
+query (ordinary read/apply does not retain another copy). Versioned
+`synthetic-v2-replay-receipt` v2 comprises the full immutable plan; fixture,
+team, incarnation and plan SHA-256 journal scope; revision and event-chain
+head SHA-256; exact accepted event records; plan-ordered task owner/state
+rows and occupied slots. Reported results remain reported unless the prefix
+contains the independent matching acceptance; rejection never unblocks a
+dependent task. The receipt is read-only evidence and both import/execution
+authorization flags are always false. It does not itself attest a profile
+directory or authenticate actors: the owned-storage adapter separately
+checks its profile capability, and any future transport needs that boundary.
+
+Rust `baseline_v2_receipt::verify_receipt_json` and TS
+`verifySyntheticReplayReceiptV2` require the *independently supplied* full
+expected genesis plan/pin plus expected committed revision and head digest.
+They check exact canonical compact JSON text (ambiguous duplicate/extra
+fields and unsupported schema fail), scope, per-event representation, chain,
+full V2 replay and derived state. TS uses Web Crypto and only independently
+verifies evidence; it does not become a writer/scheduler. Do not take the
+expected pins from the receipt being checked or interpret a matching old
+head as current. A receipt has no external signature, freshness proof,
+actor authentication or anti-rollback anchor.
+
+Shared fixture `synthetic-v2-replay-receipts.json` contains exact compact
+receipt bytes and separate pinned heads at revisions 0, 3 (reported but
+unreviewed) and 9 (accepted/rejected/blocked). Rust tests create an isolated
+SQLite journal and compare the actual committed read receipt byte-for-byte;
+TS verifies the same fixed bytes, including complete plan, event chain and
+derived state. Both reject a rehashed but domain-invalid dependency bypass,
+wrong expected scope/head, and fabricated acceptance. Bounded 20 MiB
+receipt text, at most 8,192 events, 64 KiB/event and 16 MiB accepted event
+payloads. No IPC endpoint, user file access, migration, real model call or
+production deployment is implemented by this contract.

@@ -14,6 +14,7 @@ const {
   dispatchBody,
   exactAssignmentTarget,
   assignmentReceiptMatches,
+  assignmentConflictMatches,
   outcomeText,
   idleCandidateNames,
   suggestionRowKey,
@@ -213,84 +214,23 @@ test("面板静态渲染：标题/运行中禁改派说明恒在（team=null 也
   assert.match(html, /data-testid="agent-teams-dispatch-running-note"/);
 });
 
-// 交互态（在途禁双击/failed 才有重试/skipped 无重试/409 只有刷新）由渲染流驱动的
-// 分支在 renderToStaticMarkup 下不可达，用源码结构断言钉住——后续重构移错分支即红。
-test("源码钉法：在途禁双击、仅 failed 有重试、conflict 只有刷新、skipped 无重试", () => {
-  // 在途：执行按钮与重试按钮都受 inFlight 禁用。
-  assert.match(source, /disabled=\{inFlight \|\| !toMember \|\| !candidates\.includes\(toMember\)\}/);
-  assert.match(source, /disabled=\{inFlight\}\s*\n\s*onClick=\{\(\) => void execute\(suggestion, toMember, result\.clientRequestId\)\}/);
-  // 在途闸（本轮修复：面板级单飞 → 逐行在途）：
-  // 同一行在途时不再发（防重复派活），但不同行之间不再互相阻塞——
-  // 旧的 `inFlightRef` 会让任一行在途时其他行的「确认/重试」静默 return，
-  // 20 条建议只能一条条串着点，正是「多派成员、多并发」被 UI 按死的地方。
-  assert.doesNotMatch(source, /inFlightRef/, "不得回退到面板级单飞闸");
-  assert.match(source, /if \(pendingRowsRef\.current\.has\(rowKey\)\) return;/, "同一行在途不再发");
-  assert.match(source, /if \(membersPendingRef\.current\) return;/, "加成员提交另有独立在途闸");
-  assert.match(source, /pendingRowsRef\.current\.add\(rowKey\);/, "在途记账");
-  assert.match(source, /pendingRowsRef\.current\.delete\(rowKey\);/, "落地即释放在途记账");
-  // conflict 行只有「刷新」（重取代际），没有重试投递按钮。
-  const conflictBlock = source.slice(source.indexOf('result.phase === "conflict"'), source.indexOf('result.phase === "failed"'));
-  assert.match(conflictBlock, /teams\.dispatch\.refresh/);
-  assert.doesNotMatch(conflictBlock, /teams\.dispatch\.retry/);
-  // failed 行有「重试投递」（截到**该行之后**的确认区；批量确认区在列表之前，
-  // 所以必须从 failed 分支的位置往后找，不能取文件里第一次出现的那个类名）。
-  const failedIndex = source.indexOf('result.phase === "failed"');
-  const failedBlock = source.slice(failedIndex, source.indexOf("agent-teams-dispatch-confirm", failedIndex));
-  assert.match(failedBlock, /teams\.dispatch\.retry/);
-  // skipped 落地只写 skipped 文案，整个响应处理里 skipped 不产生 failed 态。
-  assert.match(source, /phase: "skipped", text: t\("teams\.dispatch\.skipped"\)/);
+test("scoped actions require a durable pending evidence admission, no retry path or legacy assignment fallback", () => {
+  assert.match(source,/if\(!beginAssignmentEvidence\(record\)\)/);
+  assert.match(source,/body.identity=addIdentity/);
+  assert.match(source,/body.target=target/);
+  assert.match(source,/if\(pendingRowsRef.current.has\(rowKey\)\)return/);
+  assert.doesNotMatch(source,/teams\.dispatch\.retry/);
+  assert.match(source,/finishAssignmentEvidence\(record,"uncertain"\)/);
+  assert.match(source,/assignmentConflictMatches\(payload,team,suggestion.kind,body\)/);
+  assert.match(source,/reviewAssignmentConflict\(record\)/);
+  assert.doesNotMatch(source,/setInterval/);
 });
 
-// interaction.md P1：派活成功（delivered/skipped/conflict）后必须收起确认区，否则
-// 再点一次「确认」会以新的 clientRequestId 再 POST（后端幂等拦不住 → 成员收到两条）。
-// 三个分支的分支体不可达（renderToStaticMarkup 不驱动请求），用源码哨兵钉住。
-test("源码钉法：成功 / skipped / 冲突分支都收起确认区（setConfirming(null)）", () => {
-  const MARK = "setConfirming((current) => (current === rowKey ? null : current))";
-  const start = source.indexOf("// injected/woken/revived/buffered");
-  assert.ok(start > 0, "delivered 分支存在");
-  // 从「injected/woken」注释起，截到该分支结束（execute 的下一个 finally）。
-  const deliveredBlock = source.slice(start, source.indexOf("} finally {", start));
-  assert.ok(deliveredBlock.includes(MARK), "delivered 分支必须 setConfirming(null)");
-  assert.match(deliveredBlock, /phase: "delivered"/);
-
-  const skippedBlock = source.slice(source.indexOf("delivery?.skipped"), start);
-  assert.ok(skippedBlock.includes(MARK), "skipped 分支必须 setConfirming(null)");
-
-  const conflictStart = source.indexOf("response.status === 409");
-  const conflictBlock = source.slice(conflictStart, source.indexOf("if (!response.ok || payload.error)", conflictStart));
-  assert.ok(conflictBlock.includes(MARK), "409 冲突分支必须 setConfirming(null)");
-
-  // 渲染条件本身也保证「已完成行不再渲染确认区」：!result 才显示展开按钮，确认区只在
-  // confirming === rowKey 时渲染——配合上面的收起，重复派活没有入口。
-  assert.match(source, /\{confirming === rowKey && !isAddMember && \(/);
-  assert.match(source, /\{!result && confirming !== rowKey && \(/);
-});
-
-test("源码钉法：边界三件套——无定时器、workload 失败降级不抛出、outcome 不凭 ok 猜", () => {
-  // 无自动轮询定时器（刷新只随快照节奏 + 手动按钮）。
-  assert.doesNotMatch(source, /setInterval/);
-  // GET workload 失败只 setLoadError（面板内降级），不把错误抛给画布。
-  const catchBlock = source.slice(source.indexOf("} catch (error) {"), source.indexOf("} finally {"));
-  assert.match(catchBlock, /setLoadError\(/);
-  assert.doesNotMatch(catchBlock, /throw/);
-  // 投递结果必须消费 delivery.outcome/skipped，不得凭 payload.ok 宣称已唤醒。
-  assert.match(source, /delivery\?\.skipped/);
-  assert.match(source, /const outcome = delivery\?\.outcome \?\? "failed";/);
-});
-
-// T10：refresh 必须走自增请求闸（并发/乱序只认最新），成功后按建议集合修剪 rowResults。
-test("源码钉法：refresh 用 createRequestGate 自增序号 + 成功刷新后 pruneRowResults", () => {
-  assert.match(source, /createRequestGate/, "使用请求闸");
-  assert.match(source, /const requestId = gate\.begin\(\);/, "每次 refresh 取自增序号");
-  assert.match(source, /const current = \(\) => aliveRef.current && addScopeRef.current === addScope && gate\.isLatest\(requestId\)/, "只接受最新且同代际响应");
-  // 关键路径都过闸：成功落地、错误落地、loading 收尾。
-  const refreshBlock = source.slice(source.indexOf("const refresh = useCallback"), source.indexOf("const execute = useCallback"));
-  assert.ok(
-    (refreshBlock.match(/(?:if \(!current\(\)\)|if \(current\(\)\))/g) || []).length >= 3,
-    "成功 / 失败 / finally 三处都过闸",
-  );
-  assert.match(source, /setRowResults\(\(prev\) => pruneRowResults\(prev, data\.suggestions\)\);/,
-    "成功刷新后按建议集合修剪行结果");
+test("refresh request is scoped and generation gated; explicit successful reread is required for conflict review",()=>{
+  assert.match(source,/const requestId = gate\.begin\(\)/);
+  assert.match(source,/addGeneration\.current===generation && gate\.isLatest\(requestId\)/);
+  assert.match(source,/if\(!validWorkload\(data\)\)throw/);
+  assert.match(source,/if\(await refresh\(\) && aliveRef.current/);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -383,11 +323,11 @@ test("源码钉法：批量派发仍是两段式确认，确认后按并发池�
   // 批量按钮只切换确认区，绝不直接发请求（硬边界：用户显式确认后才写）。
   const batchIndex = source.indexOf('data-testid="agent-teams-dispatch-batch"');
   const batchButton = source.slice(batchIndex, source.indexOf("{batchConfirming && batchTargets.length > 0", batchIndex));
-  assert.match(batchButton, /onClick=\{\(\) => setBatchConfirming/);
+  assert.match(batchButton, /batchConfirmationRef\.current=batchSignature/);
   assert.doesNotMatch(batchButton, /fetch\(/);
   // 扇出走同一个并发池 + 节流；每行结果仍由 executeOne 各自写 rowResults。
   assert.match(source, /await runWithConcurrency\(\s*work,\s*DISPATCH_MAX_CONCURRENCY/);
-  assert.match(source, /const work = batchTargets;/);
+  assert.match(source, /const work\s*=\s*batchTargets;/);
 });
 
 test("批量加成员保留分块并发、准确回执，未知结果不自动重试", () => {
@@ -422,7 +362,7 @@ test("源码钉法：切团队清空上一队建议（防止把 A 队建议投�
   const effectBlock = source.slice(source.indexOf("// 切团队必须清空"), source.indexOf("const refresh = useCallback"));
   assert.match(effectBlock, /\}, \[team, addScope\]\);/);
   assert.match(effectBlock, /setWorkload\(null\);/);
-  assert.match(effectBlock, /setRowResults\(\{\}\);/);
+  assert.doesNotMatch(effectBlock, /setEvidence\(/, "scope switch cannot erase durable evidence");
   assert.match(effectBlock, /pendingRowsRef\.current\.clear\(\);/);
 });
 
@@ -432,7 +372,7 @@ test("源码钉法：异步结果可播报可聚焦，确认区展开/收起不�
   assert.match(source, /tabIndex=\{-1\}/, "结果节点可被程序聚焦");
   assert.match(source, /setFocusRequest\(\{ key: rowKey, target: "confirm"/, "展开确认区 → 焦点进确认按钮");
   assert.match(source, /setFocusRequest\(\{ key: rowKey, target: "execute"/, "收起确认区 → 焦点回执行按钮");
-  assert.match(source, /setFocusRequest\(\{ key: rowKey, target: "result"/, "派发落地 → 焦点到结果");
+  assert.match(source, /setFocusRequest\(\{\s*key:\s*rowKey,\s*target:\s*"result"/, "派发落地 → 焦点到结果");
   // 内联确认区的 Esc 不得冒泡到全局「Esc 停止运行中的 agent」。
   assert.match(source, /event\.stopPropagation\(\);\s*\n\s*event\.preventDefault\(\);\s*\n\s*setBatchConfirming\(false\)/);
 });
@@ -445,7 +385,7 @@ test("scoped assignment accepts only unique roster identity and exact delivery r
   assert.equal(exactAssignmentTarget([],"worker-one"),null);
   const identity={incarnationId:"inc-one",leadSessionId:"lead-one"};
   const body={...dispatchBody(assignSuggestion,target.name,"request-one"),identity,target};
-  const receipt={ok:true,team:"team-one",action:"assign",clientRequestId:body.clientRequestId,ticketId:body.ticketId,identity,target,assignment:{id:"a1",assignee:target.name},delivery:{to:target.name,outcome:"buffered"}};
+  const receipt={ok:true,team:"team-one",action:"assign",clientRequestId:body.clientRequestId,ticketId:body.ticketId,identity,target,assignment:{id:"a1",assignee:target.name,status:"pending",updatedAt:1},delivery:{to:target.name,outcome:"buffered"}};
   assert.equal(assignmentReceiptMatches(receipt,"team-one","assign",body),true);
   for(const invalid of [{...receipt,team:"other"},{...receipt,identity:{...identity,leadSessionId:"other"}},{...receipt,target:{...target,expectedSessionId:null}},{...receipt,assignment:{id:"a1",assignee:"other"}},{...receipt,delivery:{to:"other",outcome:"woken"}},{...receipt,delivery:{to:target.name,outcome:"unknown"}}]){
     assert.equal(assignmentReceiptMatches(invalid,"team-one","assign",body),false);
@@ -457,4 +397,17 @@ test("unknown delivery remains non-retryable if suggestions change",()=>{
   const key=suggestionRowKey(assignSuggestion);
   const results={[key]:{phase:"uncertain",text:"unconfirmed"}};
   assert.deepEqual(pruneRowResults(results,[]),results);
+});
+
+test("scope conflict requires exact echo; only correct identity and target can admit a fresh review",()=>{
+  const target={name:"worker-one",memberId:"m1",expectedSessionId:null};
+  const identity={incarnationId:"i1",leadSessionId:"lead"};
+  const body={...dispatchBody(assignSuggestion,target.name,"r"),identity,target};
+  const receipt={ok:false,code:"team_scope_changed",team:"demo",action:"assign",clientRequestId:"r",ticketId:"t1",identity,target};
+  assert.equal(assignmentConflictMatches(receipt,"demo","assign",body),true);
+  for(const invalid of [{...receipt,team:"wrong"},{...receipt,target:{...target,expectedSessionId:undefined}},
+    {...receipt,identity:{...identity,incarnationId:"other"}},{...receipt,clientRequestId:"wrong"},
+    {...receipt,code:"assignment_delivery_uncertain"},{...receipt,ok:true},{...receipt,delivery:{outcome:"woken"}}])
+    assert.equal(assignmentConflictMatches(invalid,"demo","assign",body),false);
+  assert.equal(exactAssignmentTarget([{...target,expectedSessionId:undefined}],"worker-one"),null);
 });

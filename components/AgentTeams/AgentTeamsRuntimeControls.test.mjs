@@ -73,8 +73,11 @@ test("渲染门：readOnly / scope 不全 / 无数据 ⇒ 不渲染", () => {
     "scope 缺 leadSessionId 不渲染",
   );
   assert.equal(render(React.createElement(AgentTeamsRuntimeControls, { team: null })), "", "无团队不渲染");
-  // 无视图且无 loading/error：不渲染（fetch 桩前 store 为空）
-  assert.equal(render(React.createElement(AgentTeamsRuntimeControls, { team: TEAM })), "", "无数据不渲染");
+  // Valid identity but no view: truthful loading state and read-only check only.
+  const loading = render(React.createElement(AgentTeamsRuntimeControls, { team: TEAM }));
+  assert.match(loading,/Checking team state/);
+  assert.match(loading,/runtime-check-status/);
+  assert.doesNotMatch(loading,/runtime-pause|runtime-resume/);
 });
 
 test("running：状态徽标 + 可恢复数 + 暂停按钮（无恢复按钮）", async () => {
@@ -111,7 +114,7 @@ test("paused：暂停按钮消失、恢复按钮出现、成员状态如实", as
 test("partial：Retry 文案 + 错误列表（含 member error）", async () => {
   await loadView(VIEW({
     status: "partial",
-    revision: 2,
+    revision: 2, partialOperation: "resume", resumeBlocked: false,
     error: "部分成员未确认停止",
     members: [{ agentId: "m-impl", sessionId: "sess-impl", name: "impl", status: "paused", error: "host.stop 爆了" }],
   }));
@@ -146,7 +149,7 @@ test("编辑成员入口：paused 可点（按钮可见、非 disabled）", asyn
     team: TEAM, onAbort: () => {}, onEditMembers: () => {},
   }));
   assert.match(html, /data-testid="runtime-edit-members"/, "按钮出现");
-  assert.match(html, /class="agent-teams-runtime-edit-members"/, "约定 class 名");
+  assert.match(html, /class="agent-teams-runtime-edit-members agent-teams-runtime-action"/, "约定 class 名");
   assert.match(html, /Edit members/, "文案走 i18n");
   assert.doesNotMatch(html, /data-testid="runtime-edit-members"[^>]*disabled/, "paused 时可点");
   assert.doesNotMatch(html, /Pause the team to edit members/, "paused 不显示暂停提示");
@@ -201,5 +204,8 @@ test("读取失败后不显示旧暂停态、运行中或任何操作，只显�
   }));
   assert.match(html, /role="alert"/);
   assert.match(html, /repair runtime-control.json/);
-  assert.doesNotMatch(html, /<button|data-testid="runtime-state"/);
+  assert.match(html, /runtime-check-status/);
+  assert.match(html, /State unavailable/);
+  assert.doesNotMatch(html, /data-testid="runtime-(pause|resume)"/);
+  assert.match(html, /data-testid="runtime-edit-members"[^>]*disabled/);
 });

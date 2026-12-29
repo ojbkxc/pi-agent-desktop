@@ -74,7 +74,7 @@ fn hash(bytes: &[u8]) -> String {
 }
 /// Domain-separated chain detects accidental record changes, including otherwise
 /// valid replacement events. Not an external signature or anti-rollback anchor.
-fn event_hash(previous: &str, payload: &str) -> String {
+pub(crate) fn event_hash(previous: &str, payload: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"pi-team-v2-event-chain\0");
     hash.update(previous.as_bytes());
@@ -257,10 +257,20 @@ fn verify_schema(tx: &Transaction<'_>) -> Result<(), StoreErrorV2> {
     }
     Ok(())
 }
+type Replay = (Team, usize, String, Vec<Event>);
+
 fn load_within(
     tx: &Transaction<'_>,
     expected: &Genesis,
 ) -> Result<(Team, usize, String), StoreErrorV2> {
+    let (team, bytes, digest, _) = load_replay(tx, expected, false)?;
+    Ok((team, bytes, digest))
+}
+fn load_replay(
+    tx: &Transaction<'_>,
+    expected: &Genesis,
+    retain_events: bool,
+) -> Result<Replay, StoreErrorV2> {
     verify_format(tx)?;
     verify_schema(tx)?;
     let (digest,plan_json,head,head_digest)=tx.query_row(
@@ -334,20 +344,35 @@ fn load_within(
     if events.len() != head || chain_digest != head_digest {
         return Err(StoreErrorV2::CorruptLog);
     }
-    let team =
-        Team::replay(expected.plan(), recorded, events).map_err(|_| StoreErrorV2::CorruptLog)?;
+    // Ordinary load/apply still consumes the bounded log without extra
+    // copies. Only the synthetic receipt query retains accepted events.
+    let (team, events) = if retain_events {
+        let team = Team::replay(expected.plan(), recorded, events.iter().cloned())
+            .map_err(|_| StoreErrorV2::CorruptLog)?;
+        (team, events)
+    } else {
+        let team = Team::replay(expected.plan(), recorded, events)
+            .map_err(|_| StoreErrorV2::CorruptLog)?;
+        (team, Vec::new())
+    };
     if team.revision() != head as u64 {
         return Err(StoreErrorV2::CorruptLog);
     }
-    Ok((team, bytes, chain_digest))
+    Ok((team, bytes, chain_digest, events))
 }
 
 /// Explicit independent store; no default path, migration, or external effects.
 pub struct TeamStoreV2 {
     connection: Connection,
     genesis: Genesis,
+    original: fs::Metadata,
 }
 impl TeamStoreV2 {
+    /// Anchor the adapter to the identity used to open this connection, not
+    /// a later pathname snapshot. Not protection against a hostile ABA race.
+    pub(crate) fn original_file_metadata(&self) -> &fs::Metadata {
+        &self.original
+    }
     pub fn create(path: &Path, genesis: Genesis) -> Result<Self, StoreErrorV2> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -356,8 +381,24 @@ impl TeamStoreV2 {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        options.open(path)?;
-        let original = file_metadata(path)?;
+        Self::create_reserved(path, genesis, options.open(path)?)
+    }
+
+    /// A trusted owned-storage adapter may reserve the fixed database file
+    /// with exclusive descriptor-relative creation and pass that file here.
+    /// No further filesystem creation occurs through `path`.
+    pub(crate) fn create_reserved(
+        path: &Path,
+        genesis: Genesis,
+        created: fs::File,
+    ) -> Result<Self, StoreErrorV2> {
+        // Pin the actual newly reserved empty file, rather than a subsequent
+        // path lookup that could identify an unexpected replacement.
+        let original = created.metadata()?;
+        if !original.is_file() || original.len() != 0 {
+            return Err(StoreErrorV2::InvalidPath);
+        }
+        ensure_same(path, &original)?;
         let mut connection = connect(path, true)?;
         ensure_same(path, &original)?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -374,6 +415,7 @@ impl TeamStoreV2 {
         Ok(Self {
             connection,
             genesis,
+            original,
         })
     }
 
@@ -385,9 +427,10 @@ impl TeamStoreV2 {
         let mut store = Self {
             connection,
             genesis,
+            original,
         };
         store.load()?;
-        ensure_same(path, &original)?;
+        ensure_same(path, store.original_file_metadata())?;
         Ok(store)
     }
 
@@ -464,14 +507,94 @@ impl TeamStoreV2 {
 /// Read-only replay, never creates a store, changes schema/PRAGMAs on disk,
 /// or recovers a hot journal. An unavailable/ambiguous snapshot is an error.
 pub fn inspect(path: &Path, genesis: &Genesis) -> Result<Team, StoreErrorV2> {
+    let (team, _, _, _) = inspect_replay(path, genesis, false)?;
+    Ok(team)
+}
+
+/// One committed synthetic read transaction supplies the plan, revision,
+/// chain head, accepted records and derived state together. No partial receipt.
+pub fn inspect_receipt(
+    path: &Path,
+    genesis: &Genesis,
+) -> Result<crate::baseline_v2_receipt::ReplayReceiptV2, StoreErrorV2> {
+    let (team, _, digest, events) = inspect_replay(path, genesis, true)?;
+    crate::baseline_v2_receipt::from_replay(genesis, &team, digest, events)
+        .map_err(|_| StoreErrorV2::CorruptLog)
+}
+
+fn inspect_replay(
+    path: &Path,
+    genesis: &Genesis,
+    retain_events: bool,
+) -> Result<Replay, StoreErrorV2> {
     let original = file_metadata(path)?;
     verify_header(path, &original)?;
     let mut connection = connect(path, false)?;
     ensure_same(path, &original)?;
     let tx = connection.transaction()?;
-    let (team, _, _) = load_within(&tx, genesis)?;
+    let replay = load_replay(&tx, genesis, retain_events)?;
     ensure_same(path, &original)?;
     tx.commit()?;
     ensure_same(path, &original)?;
-    Ok(team)
+    Ok(replay)
+}
+
+#[cfg(all(test, unix))]
+mod reserved_tests {
+    use super::*;
+    #[test]
+    fn reserved_file_must_be_empty_and_match_path_before_sqlite_open() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            plan: Plan,
+            plan_sha256: String,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/synthetic-v2-replay-receipts.json"
+        ))
+        .unwrap();
+        let genesis = Genesis::new(fixture.plan, &fixture.plan_sha256).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "synthetic-v2-reservation-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(directory.clone());
+        let first = directory.join("first");
+        let second = directory.join("second");
+        let reserved = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&first)
+            .unwrap();
+        fs::File::create(&second).unwrap();
+        assert!(matches!(
+            TeamStoreV2::create_reserved(&second, genesis.clone(), reserved),
+            Err(StoreErrorV2::InvalidPath)
+        ));
+        assert!(fs::read(&first).unwrap().is_empty());
+        assert!(fs::read(&second).unwrap().is_empty());
+        fs::write(&first, b"already occupied").unwrap();
+        let nonempty = fs::File::open(&first).unwrap();
+        assert!(matches!(
+            TeamStoreV2::create_reserved(&first, genesis.clone(), nonempty),
+            Err(StoreErrorV2::InvalidPath)
+        ));
+        assert_eq!(fs::read(&first).unwrap(), b"already occupied");
+        let reserved = fs::OpenOptions::new().write(true).open(&second).unwrap();
+        let store = TeamStoreV2::create_reserved(&second, genesis.clone(), reserved).unwrap();
+        drop(store);
+        assert_eq!(inspect(&second, &genesis).unwrap().revision(), 0);
+    }
 }
