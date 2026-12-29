@@ -352,6 +352,7 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           ok?: boolean;
           reason?: string;
           error?: string;
+          approvalDelivery?: string;
         };
         if (mountedRef.current) {
           // 无论成败都补拉一次：成功要看 launching，失败也要看磁盘上的真实状态（可能是
@@ -364,10 +365,10 @@ export function useTeamPlan(teamName: string | null, refreshKey: number = 0): Us
           const reason = data.reason ?? data.error ?? `批准失败（HTTP ${response.status}）`;
           if (mountedRef.current) {
             setApproveError(reason);
-            // 409 = 计划已变（revision / incarnation / state）。置 conflict 让编辑器出现
+            // 无投递回执的 409 = 计划已变（revision / incarnation / state）。置 conflict 让编辑器出现
             // 「重新载入」入口；否则用户只会反复点批准、每次都被 409 打回，而草稿基线
             // 一直是旧的。
-            if (response.status === 409) setConflict(true);
+            if (response.status === 409 && !data.approvalDelivery) setConflict(true);
           }
           return { ok: false, reason };
         }

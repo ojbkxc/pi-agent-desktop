@@ -133,15 +133,12 @@ export function isPinnedFrameExpired(
   return findPinnedIndex(snapshots, pinnedFrame) < 0;
 }
 
-/** 是否实时：跟随最新，或钉住的那一帧恰好就是末格。 */
+/** 真正的实时跟随：任何钉住的帧（包含末格）都属于只读回放。 */
 export function isLivePinnedFrame(
   snapshots: TeamWorkbenchSnapshot[],
   pinnedFrame: string | null,
 ): boolean {
-  const latestIndex = snapshots.length - 1;
-  if (latestIndex < 0) return false;
-  if (pinnedFrame === null) return true;
-  return findPinnedIndex(snapshots, pinnedFrame) === latestIndex;
+  return snapshots.length > 0 && pinnedFrame === null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -400,7 +397,7 @@ export function useTeamTimeline(teamName: string | null, reloadKey = 0): TeamTim
   // Effects run after render: a team switch must never expose A’s frame under B’s controls.
   const currentSnapshot = frame?.team.id === teamName ? frame : null;
   const isReplaying = pinnedFrame !== null;
-  const isLive = !isReplaying && !failed && currentSnapshot !== null;
+  const isLive = isLivePinnedFrame(snapshots, pinnedFrame) && !failed && currentSnapshot !== null;
   const frameExpired = isPinnedFrameExpired(snapshots, pinnedFrame);
   const historyIndex = pinnedFrame === null ? null : selectedIndex;
 

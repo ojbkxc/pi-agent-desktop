@@ -3,9 +3,10 @@ import {
   isAutopilotOriginatedSession,
   type AutopilotSettings,
 } from "./autopilot";
-import { buildUserApprovalPrompt, checkPlanIdentity } from "./agent-teams-plan";
+import { admitApproval } from "./agent-teams-plan-approval";
+import { buildUserApprovalPrompt, checkPlanIdentity, desktopApprovalRequestId, isApproveDisabled } from "./agent-teams-plan";
 import { readTeamPlanView } from "./agent-teams-plan-store";
-import { findTeamBySession, resolveTeamLeadSession } from "./agent-teams-swimlane-store";
+import { findTeamBySession, resolveTeamLeadSession, UNKNOWN_LEAD_SESSION } from "./agent-teams-swimlane-store";
 import { defaultDeliver, type DeliveryResult } from "./agent-teams-unattended-runtime";
 
 /**
@@ -20,8 +21,6 @@ import { defaultDeliver, type DeliveryResult } from "./agent-teams-unattended-ru
  */
 export { AUTOPILOT_SESSION_MARKERS, isAutopilotOriginatedSession } from "./autopilot";
 
-/** In-process idempotency: one delivery per plan revision. */
-const delivered = new Set<string>();
 
 /** Pure gate: both the master switch and the per-feature flag must be on. */
 export function shouldAutoApprove(settings: AutopilotSettings, customTypes: readonly string[]): boolean {
@@ -60,32 +59,48 @@ export async function autoApproveTeamPlanForSession(input: {
   if (!plan) return { approved: false, reason: "no-plan" };
   if (plan.state !== "review_pending") return { approved: false, reason: `state ${plan.state}` };
 
-  const key = `${input.sessionId}:${plan.planId}:${plan.revision}`;
-  if (delivered.has(key)) return { approved: false, reason: "already-delivered" };
+  const identity = {
+    planId: plan.planId, sessionId: plan.sessionId, incarnationId: plan.incarnationId, expectedRevision: plan.revision,
+  };
+  const resolvedLead = await resolveTeamLeadSession(team).catch(() => null);
+  const recordedLead = plan.sessionId === UNKNOWN_LEAD_SESSION ? null : plan.sessionId;
+  if (recordedLead && resolvedLead && recordedLead !== resolvedLead) return { approved: false, reason: "lead-mismatch" };
+  const deliverTo = recordedLead ?? resolvedLead;
+  // A child's scheduled marker cannot authorize a different session's plan.
+  if (!deliverTo || deliverTo !== input.sessionId) return { approved: false, reason: "lead-mismatch" };
 
-  const identity = checkPlanIdentity(plan, {
-    planId: plan.planId,
-    sessionId: plan.sessionId,
-    incarnationId: plan.incarnationId,
-    expectedRevision: plan.revision,
-  });
-  if (!identity.ok) return { approved: false, reason: identity.reason };
-
-  const leadSessionId = await resolveTeamLeadSession(team).catch(() => null);
-  const deliverTo = leadSessionId ?? plan.sessionId;
-  const deliver = input.deliver ?? defaultDeliver;
-  const result = await deliver(deliverTo, buildUserApprovalPrompt(plan));
-  if (!result.ok) return { approved: false, reason: result.reason ?? "delivery failed" };
-
-  delivered.add(key);
-  // The set only guards retries within this process. Evict the oldest key, not
-  // the whole set: clearing would drop the delivery just recorded, so the very
-  // next retry could deliver the same plan revision again.
-  while (delivered.size > 200) {
-    const oldest = delivered.values().next().value;
-    if (oldest === undefined) break;
-    delivered.delete(oldest);
+  const requestId = desktopApprovalRequestId(plan);
+  const current = await readTeamPlanView(team);
+  if (!current || !checkPlanIdentity(current, identity).ok || current.state !== "review_pending" || isApproveDisabled(current)) {
+    return { approved: false, reason: "plan-changed-or-invalid" };
   }
+  let admission: Awaited<ReturnType<typeof admitApproval>>;
+  try {
+    admission = await admitApproval(team, identity, deliverTo, requestId);
+  } catch {
+    return { approved: false, reason: "approval-admission-write-failed" };
+  }
+  if (!admission.admitted) return { approved: false, reason: "already-delivered" };
+
+  const latest = await readTeamPlanView(team);
+  if (!latest || !checkPlanIdentity(latest, identity).ok || latest.state !== "review_pending" || isApproveDisabled(latest)
+    || !shouldAutoApprove(readAutopilotSettings(input.settingsPath), input.customTypes)) {
+    await admission.finish("not-delivered").catch(() => undefined);
+    return { approved: false, reason: "plan-changed-or-disabled" };
+  }
+  const deliver = input.deliver ?? defaultDeliver;
+  let result: DeliveryResult;
+  try {
+    result = await deliver(deliverTo, buildUserApprovalPrompt(latest, "autopilot"));
+  } catch {
+    result = { ok: false, reason: "delivery failed" };
+  }
+  try {
+    await admission.finish(result.ok ? "delivered" : "unknown");
+  } catch {
+    return { approved: false, reason: "approval-receipt-unknown" };
+  }
+  if (!result.ok) return { approved: false, reason: result.reason ?? "delivery failed" };
   console.warn(`[pi-web] autopilot: auto-approved plan ${plan.planId} r${plan.revision} for team ${team}`);
   return { approved: true };
 }

@@ -5,6 +5,11 @@
  * 连续失败熔断提示与证据式 team_accept 防假交付。
  */
 import { existsSync } from "node:fs";
+import { hasApprovalAdmission } from "../agent-teams-plan-approval";
+import { desktopApprovalRequestId } from "../agent-teams-plan";
+import { getTeamPlanApprovalMode } from "../agent-teams-settings";
+import { approvalRequestId } from "../agent-teams-unattended";
+import { readUnattendedFile } from "../agent-teams-unattended-store";
 import {
   Type,
   defineCompatTool,
@@ -456,6 +461,10 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
             ? sessionInfo.sessionId || team.leadSessionId
             : (team.leadSessionId || sessionInfo.sessionId || "unknown-session");
 
+        if (params.operation !== "get" && team.leadSessionId && team.leadSessionId !== "unknown-session"
+          && team.leadSessionId !== sessionInfo.sessionId) {
+          return toolErrorResult("当前会话不是该团队负责人。");
+        }
         if (params.operation === "get") {
           const plan = await readTeamPlan(teamName);
           if (!plan) return toolTextResult(`团队 "${teamName}" 尚无计划。`);
@@ -519,9 +528,34 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           if (!requestId) return toolErrorResult("approve 需要 request_id（幂等键）。");
           const current = await readTeamPlan(teamName);
           if (!current) return toolErrorResult(`团队 "${teamName}" 尚无计划；请先 submit。`);
+          const identity = { planId: current.planId, sessionId: current.sessionId, incarnationId: current.incarnationId, expectedRevision: current.revision };
+          // A deterministic request id is not authorization. A desktop approval
+          // must correspond to the admitted reviewed version and actual lead.
+          // Preserve separately configured autonomous mode.
+          if (getTeamPlanApprovalMode() === "review" || requestId.startsWith("desktop-approve-") || requestId.startsWith("unattended-")) {
+            const reviewedRevision = current.approvedSnapshot?.requestId === requestId
+              ? current.approvedSnapshot.revision : current.revision;
+            const review = { ...identity, expectedRevision: reviewedRevision };
+            const reviewed = { planId: current.planId, revision: reviewedRevision };
+            let authorized = Boolean(sessionInfo.sessionId && requestId === desktopApprovalRequestId(reviewed)
+              && await hasApprovalAdmission(teamName, review, sessionInfo.sessionId, requestId));
+            // The existing timed-fallback path has its own durable admission
+            // and explicit policy. Do not grant it based on request-id text alone.
+            // Legacy placeholder lead is deliberately not trusted for automatic approval.
+            if (!authorized && requestId === approvalRequestId(reviewed)
+              && sessionInfo.sessionId && current.sessionId === sessionInfo.sessionId && team.leadSessionId === sessionInfo.sessionId) {
+              try {
+                const fallback = readUnattendedFile(undefined, { strict: true });
+                authorized = fallback.config.enabled && fallback.state.approvalNudges[current.planId] === reviewedRevision;
+              } catch { /* corrupted or inaccessible authorization is not approval */ }
+            }
+            if (!authorized) {
+              return toolErrorResult("没有与当前计划版本及负责人匹配的批准记录，请等待用户确认。");
+            }
+          }
           const { plan: next, committed } = await approveTeamPlan(
             teamName,
-            { planId: current.planId, sessionId: current.sessionId, incarnationId: current.incarnationId, expectedRevision: current.revision },
+            identity,
             requestId,
             current,
           );

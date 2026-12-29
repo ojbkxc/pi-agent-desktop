@@ -215,7 +215,7 @@ function describePlanMember(plan: TeamPlanView, member: PlanMemberView): string 
  * 计划里的成员名册也一并列出，避免它拿着 id 猜名字派错人。四件身份信息
  * （team 名 / planId / revision / request_id）缺一个它就找不到对应计划。
  */
-export function buildUserApprovalPrompt(plan: TeamPlanView): string {
+export function buildUserApprovalPrompt(plan: TeamPlanView, source: "human" | "autopilot" = "human"): string {
   const requestId = desktopApprovalRequestId(plan);
   const memberCount = plan.members.length;
   const taskCount = plan.tasks.length;
@@ -228,8 +228,9 @@ export function buildUserApprovalPrompt(plan: TeamPlanView): string {
       ? `3. launch 要**一次把计划里的全部 ${memberCount} 个成员一起派出去**（一次 launch 就是整批派发）：不要只派队长或前几个、不要漏人、不要为同一个成员反复 launch（会重复 spawn），也不要先等某个成员跑完再派下一个。目标是 ${memberCount} 个成员同时在跑。`
       : `3. 计划里没有成员：停止，不要自行补成员或 launch；请用户修正并重新审阅。`;
   return [
-    `这是用户在界面里手动批准的「计划评审」，不是你本人（模型）发起的——用户点了「批准」，不需要再向用户确认。`,
-    `团队「${plan.teamName}」的计划（team=${plan.teamName}，planId=${plan.planId}，revision=${plan.revision}）已获用户批准：成员 ${memberCount} 个、任务 ${taskCount} 个。请立刻收尾：`,
+    source === "human" ? `这是用户在界面里手动批准的「计划评审」，不是你本人（模型）发起的——用户点了「批准」，不需要再向用户确认。`
+      : `这份计划已按用户配置的无人值守审批规则获准，不是一次用户手动批准；仅适用于该计划版本。`,
+    `团队「${plan.teamName}」的计划（team=${plan.teamName}，planId=${plan.planId}，revision=${plan.revision}）已获批准：成员 ${memberCount} 个、任务 ${taskCount} 个。请立刻收尾：`,
     `1. 执行前重新读取计划。该授权只限 planId=${plan.planId}、incarnationId=${plan.incarnationId}、revision=${plan.revision} 的待审版本；如版本、身份或名册变化，停止并要求重新批准，不要批准最新版本代替。随后用 team_plan 的 approve 操作批准这份计划。批准必须带 request_id，且**只能**用这个值：${requestId}（系统按 planId + revision 生成）。不要自己另编 id——同 id 才幂等，编新 id 会导致重复批准。`,
     `2. approve 成功后**立刻**用 team_plan 的 launch 操作派发成员——上游 approve 只把计划置为 launching（launch.status=pending），不会自动派发；不 launch 计划会永远停在待派发。`,
     launchStep,

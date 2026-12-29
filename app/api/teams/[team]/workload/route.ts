@@ -63,9 +63,16 @@ async function readTickets(teamDir: string, teamName: string): Promise<WorkloadT
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
+  if (names.includes(".lifecycle.json")) {
+    const marker: unknown = JSON.parse(await readFile(join(dir, ".lifecycle.json"), "utf8"));
+    if (!record(marker) || typeof marker.generation !== "number" || !Number.isFinite(marker.generation)
+      || marker.generation < 1 || marker.deleted !== false) {
+      throw new Error("Ticket list closed or lifecycle evidence unavailable");
+    }
+  }
   const tickets: WorkloadTicket[] = [];
   for (const name of names.sort()) {
-    if (!name.endsWith(".json") || name.endsWith(".dispatch.json") || name.startsWith(".")) continue;
+    if (!name.endsWith(".json") || name.startsWith(".") || name.endsWith(".dispatch.json")) continue;
     tickets.push(readProjection(JSON.parse(await readFile(join(dir, name), "utf8")), name, teamName));
   }
   return tickets;
@@ -82,9 +89,13 @@ export async function GET(
   const teamDir = teamDirFor(teamDirName);
   // lead 排除走可靠判定链（readTeamConfigSnapshot+resolveLeadNames：leadSessionId 优先、
   // 无证据才回退首位；改名 lead 不再漏，已知 lead 身份时不误伤首位普通 worker）。
-  const snapshot = await readTeamConfigSnapshot(teamDirName);
+  const blocked = () => NextResponse.json(
+    { code: "workload_snapshot_unavailable", error: "团队快照不完整，已暂停调度建议。请检查名册及工单后刷新。" },
+    { status: 503, headers: { "Cache-Control": "no-store" } },
+  );
+  const snapshot = await readTeamConfigSnapshot(teamDirName, true).catch(() => null);
   if (!snapshot) {
-    return NextResponse.json({ error: "团队不存在" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+    return blocked();
   }
   const leadNames = resolveLeadNames(snapshot);
   const memberNames = snapshot.members.map((member) => member.name).filter((name) => !leadNames.has(name));
@@ -92,11 +103,14 @@ export async function GET(
   // 配额快照：只读路径**不进 withQuotaLock**（它会落占位文件——GET 必须零写盘）。
   // 无锁重读的短暂竞态对建议端点无害（建议本就只展示）；写者侧已由 quota.lock 串行。
   const limits = readTeamQuotaLimits();
-  const { total: globalWorkers } = await readGlobalRosterWorkers();
+  const global = await readGlobalRosterWorkers().catch(() => null);
+  if (!global) return blocked();
+  const globalWorkers = global.total;
   // `rosterWorkers` 必须与 `globalWorkers` 同源（都在 config ∪ plan，排 lead）：只数 config
   // 会让本队 plan 独有成员在两处一隐一现，用户看到「本队 4/16、全局 12/64」这种自相矛盾的
   // 组合（团队计数审计 P2-5）。plan 侧的过滤口径也在 readPlanRosterMembers 里（未派发不计）。
-  const planMembers = await readPlanRosterMembers(teamDir);
+  const planMembers = await readPlanRosterMembers(teamDir, true).catch(() => null);
+  if (!planMembers) return blocked();
   const rosterNames = new Set([
     ...memberNames,
     ...planMembers.map((member) => member.name).filter((name) => !leadNames.has(name)),

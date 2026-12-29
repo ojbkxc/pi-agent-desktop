@@ -15,7 +15,7 @@
  *   无 id 时回退成员名，同 buildRoster）；
  * - config.json 缺失/不可解析 ⇒ null（调用方按「团队不存在/不可读」处理，不静默当空名册）；
  * - plan.json 缺失/损坏 ⇒ 按「无 plan」处理（团队可能在计划功能出现前就存在；pi-team
- *   原子替换期间的短暂解析失败不应让停止/配额整体失败）。
+ *   原子替换期间的短暂解析失败不应让只读历史和旧恢复流程整体失败）。配额必须使用严格读取。
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -96,9 +96,29 @@ const UNDISPATCHED_PLAN_STATES: ReadonlySet<string> = new Set([
   "cancelled",
 ]);
 
-/** 读 plan.json 的成员（容错：缺失/损坏/无成员 ⇒ 空表；口径见文件头注释）。 */
-export async function readPlanRosterMembers(teamDir: string): Promise<PlanRosterMember[]> {
-  const plan = await readJson<{ members?: unknown; state?: unknown; approvedSnapshot?: unknown }>(join(teamDir, "plan.json"));
+/** Unknown evidence must not be presented as available capacity. */
+export class RosterEvidenceError extends Error {
+  constructor() {
+    super("Team roster evidence is unavailable; check config/plan records before adding members.");
+    this.name = "RosterEvidenceError";
+  }
+}
+
+/** Strict read is required for capacity decisions; legacy display/recovery callers
+ * may still use the best-effort projection. Missing plan alone is valid. */
+export async function readPlanRosterMembers(teamDir: string, strict = false): Promise<PlanRosterMember[]> {
+  let plan: { members?: unknown; state?: unknown; approvedSnapshot?: unknown } | null;
+  if (strict) {
+    try {
+      plan = JSON.parse(await readFile(join(teamDir, "plan.json"), "utf8"));
+      if (!plan || !Array.isArray(plan.members)) throw new RosterEvidenceError();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw new RosterEvidenceError();
+    }
+  } else {
+    plan = await readJson(join(teamDir, "plan.json"));
+  }
   const raw = plan?.members;
   if (!Array.isArray(raw)) return [];
   // 已批准的计划即使 state 还没流转（`approvedSnapshot` 已落盘）也要算：
@@ -107,14 +127,20 @@ export async function readPlanRosterMembers(teamDir: string): Promise<PlanRoster
   if (!plan?.approvedSnapshot && UNDISPATCHED_PLAN_STATES.has(state)) return [];
   const members: PlanRosterMember[] = [];
   for (const item of raw) {
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      if (strict) throw new RosterEvidenceError();
+      continue;
+    }
     const record = item as Record<string, unknown>;
     const rawName = typeof record.name === "string" ? record.name : "";
     const rawId = typeof record.id === "string" && record.id ? record.id : "";
     // 缺 name 用 id 兜底、缺 id 用 name 兜底：只有两者都空才丢——单边缺失的成员
     // 若直接跳过，会在配额/停止/ended 三处整层隐身（「派出去的成员不见」类故障）。
     const name = rawName || rawId;
-    if (!name) continue;
+    if (!name) {
+      if (strict) throw new RosterEvidenceError();
+      continue;
+    }
     const id = rawId || rawName;
     const runtimeRaw = record.runtime;
     const runtime = runtimeRaw && typeof runtimeRaw === "object" ? runtimeRaw as Record<string, unknown> : null;

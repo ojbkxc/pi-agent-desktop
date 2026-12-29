@@ -248,7 +248,7 @@ export async function POST(
     // `.quota.lock` 内原子完成（读盘名册 + 在途预留，不会超卖），**spawn 在锁外**按
     // PI_TEAM_MAX_SPAWN_CONCURRENCY 并行；批内单个成员失败只记 failed，不中止其余。
     const deps = buildMembersDeps(teamDirName, teamDir, config.rawName, limits.perTeamLimit, config.leadSessionId);
-    const { results, conflict } = await runGlobalQuotaGate(
+    const { results, conflict, unavailable } = await runGlobalQuotaGate(
       {
         globalLimit: limits.globalLimit,
         readTotal: async () => (await readGlobalRosterWorkers()).total,
@@ -267,8 +267,8 @@ export async function POST(
       // 409 只用于「全局名额耗尽」：整批里已成功的照实带出（results 非空 = 部分成功），
       // 用户据 status 只重派剩余成员即可，不必整批重发。
       return NextResponse.json(
-        { team: teamDirName, action, ok: false, results, quota, error: conflict },
-        { status: 409, headers: { "Cache-Control": "no-store" } },
+        { team: teamDirName, action, ok: false, results, quota, error: conflict, ...(unavailable ? { code: "roster_snapshot_unavailable" } : {}) },
+        { status: unavailable ? 503 : 409, headers: { "Cache-Control": "no-store" } },
       );
     }
     const ok = results.every((result) => result.status !== "failed");

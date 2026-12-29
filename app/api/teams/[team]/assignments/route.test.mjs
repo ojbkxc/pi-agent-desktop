@@ -32,7 +32,8 @@ test("POST assignments: wrong-recipient bus receipt remains uncertain across sam
     {name: "alice", agentId: "a", cwd: "", joinedAt: 1},
   ] }));
   await writeFile(join(dir, "tickets", "t.json"), JSON.stringify({
-    id: "t", teamName: team, subject: "test", status: "open", assignments: [],
+    schemaVersion: 2, id: "t", teamName: team, subject: "test", status: "open", createdAt: 1, updatedAt: 1,
+    createdBy: "lead", assignments: [], mandates: [], subscribers: [], thread: [], dependsOn: [], dependents: [],
   }));
   for (let i=0;i<2;i++) {
     const res = await POST(new Request("http://localhost/api/teams/test-team/assignments", {

@@ -197,6 +197,17 @@ export function AgentTeamsView({
   const canControlTeam = Boolean(selected && snapshot?.team.id === selected
     && !timeline.isReplaying && timeline.isLive && !failed && !loading);
 
+  // Receipts from a prior team/replay cannot reset the active timeline.
+  const teamIdentity = snapshot ? JSON.stringify([selected, snapshot.team.incarnationId]) : null;
+  const refreshScope = useRef<string | null>(null);
+  useEffect(() => {
+    refreshScope.current = canControlTeam ? teamIdentity : null;
+    return () => { refreshScope.current = null; };
+  }, [canControlTeam, teamIdentity]);
+  const refreshAfterAction = () => {
+    if (teamIdentity && refreshScope.current === teamIdentity) setRetryKey((key) => key + 1);
+  };
+
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, []);
 
   // 解析团队：硬钉 teamName > 名册里仍有效的当前选中 > initialTeamName（来源会话的
@@ -254,7 +265,7 @@ export function AgentTeamsView({
   // 渲染处的 key 兜底，这里只管跨团队残留）。
   useEffect(() => {
     setModelPanel(null);
-  }, [selected, canControlTeam]);
+  }, [selected, canControlTeam, teamIdentity]);
 
   // 切换团队时清掉成员检查器/任务抽屉/画布聚焦的选择，避免带着上一团队的 id 指向新团队。
   useEffect(() => {
@@ -684,12 +695,13 @@ export function AgentTeamsView({
             <p className="scheduled-hint">{t("teams.progress", { done: progress.done, total: progress.total })}</p>
 
             <AgentTeamsNeedsYou
+              key={teamIdentity ?? ""}
               snapshot={snapshot}
               teamName={selected}
               isLive={canControlTeam}
               onSelectMember={openMemberInspector}
               onSelectTicket={(ticketId) => setSelectedTicketId(ticketId)}
-              onActionDone={() => setRetryKey((key) => key + 1)}
+              onActionDone={refreshAfterAction}
             />
 
             <section className="agent-teams-section" aria-label={t("teams.membersHeading")}>
@@ -798,6 +810,7 @@ export function AgentTeamsView({
                   只降级面板本身，不阻断泳道/编队带/统计头。 */}
               {canControlTeam && selected && (
                 <DispatchPanel
+                  key={teamIdentity}
                   team={selected}
                   snapshotStamp={snapshot?.generatedAt ?? null}
                   ticketSubjects={ticketSubjects}
@@ -824,7 +837,7 @@ export function AgentTeamsView({
                 <h3 className="agent-teams-section-title">{t("teams.lifecycle.heading")}</h3>
                 <p className="scheduled-hint">{t("teams.lifecycle.memberCount", { count: currentMemberCount })}</p>
                 <TeamLifecycleActions
-                  key={selected}
+                  key={teamIdentity}
                   team={selected}
                   displayName={currentDisplayName}
                   memberCount={currentMemberCount}
@@ -870,6 +883,7 @@ export function AgentTeamsView({
         >
           {selectedMember ? (
             <AgentTeamsMemberInspector
+              key={`${teamIdentity}:${selectedMember.id}`}
               snapshot={snapshot}
               member={selectedMember}
               isLead={selectedMemberIsLead}
@@ -880,7 +894,7 @@ export function AgentTeamsView({
               selectedIndex={timeline.selectedIndex}
               teamName={selected}
               isLive={canControlTeam}
-              onActionDone={() => setRetryKey((key) => key + 1)}
+              onActionDone={refreshAfterAction}
             />
           ) : commOpen ? (
             <aside

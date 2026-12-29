@@ -116,7 +116,7 @@ test("stop：200、逐成员 stopped、不删目录、用原始团队名取实�
   assert.deepEqual(body.results.map((r) => r.status), ["stopped", "stopped"]);
 
   assert.deepEqual(lifecycle.calls.map((call) => call.name), ["impl", "qa"], "逐成员顺序停止");
-  assert.ok(lifecycle.calls.every((call) => call.options?.tombstone === false), "stop 用 release(tombstone:false)，保留可复活");
+  assert.ok(lifecycle.calls.every((call) => call.options?.tombstone === false && call.options?.strictStop === true), "stop 用 release(tombstone:false)，保留可复活");
   assert.ok((await readdir(dir)).includes("config.json"), "目录还在");
 });
 

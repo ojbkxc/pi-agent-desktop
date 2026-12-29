@@ -9,6 +9,7 @@ import {
   type DispatchAssignmentInput,
 } from "@/lib/agent-teams-assignments";
 import { readTeamConfigSnapshot, teamDirFor } from "@/lib/agent-teams-swimlane-store";
+import { TeamTicketError } from "@/lib/team-engine/teamTickets";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -125,6 +126,9 @@ export async function POST(
     const result = await dispatchAssignment(deps, input);
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof TeamTicketError) {
+      return NextResponse.json({ error: error.message }, { status: error.status, headers: { "Cache-Control": "no-store" } });
+    }
     if (error instanceof AssignmentNotFoundError) {
       return NextResponse.json({ error: error.message }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }

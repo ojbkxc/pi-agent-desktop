@@ -273,3 +273,20 @@ test("plan 独有成员投递失败：failed 且不追加名册", async (t) => {
   assert.equal(body.results[0].reason, "Model not found: ty/nope");
   assert.equal(memberOf(await readConfig(configPath), "p-carol"), undefined, "失败不落名册");
 });
+
+test("POST refuses to spawn when another team's capacity evidence is unreadable", async (t) => {
+  const { configPath } = await setup(t);
+  const before = await readFile(configPath, "utf8");
+  const broken = join(process.env.PI_TEAM_DIR, "broken");
+  await mkdir(broken);
+  await writeFile(join(broken, "config.json"), "{broken");
+  const response = await route.POST(new Request("http://localhost/api/teams/demo/members", {
+    method: "POST", headers: { "content-type": "application/json", Host: "localhost" },
+    body: JSON.stringify({ action: "add", members: [{ name: "new-worker" }] }),
+  }), { params: Promise.resolve({ team: "demo" }) });
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal(body.code, "roster_snapshot_unavailable");
+  assert.deepEqual(body.results, []);
+  assert.equal(await readFile(configPath, "utf8"), before);
+});

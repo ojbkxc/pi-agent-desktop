@@ -714,8 +714,8 @@ export function DispatchPanel({
   // 剩余可加名额（per-team 与全局取小）：只做展示与 data 标记，判定仍以后端为准。
   const quotaRemaining = workload
     ? Math.max(0, Math.min(
-      workload.quota.perTeamLimit - workload.quota.rosterWorkers,
-      workload.quota.globalLimit - workload.quota.globalWorkers,
+      workload.quota.perTeamLimit <= 0 ? Infinity : workload.quota.perTeamLimit - workload.quota.rosterWorkers,
+      workload.quota.globalLimit <= 0 ? Infinity : workload.quota.globalLimit - workload.quota.globalWorkers,
     ))
     : null;
   const memberListBusy = membersPending;
@@ -903,7 +903,7 @@ export function DispatchPanel({
                         {workload && (
                           <span
                             className="agent-teams-dispatch-quota"
-                            data-quota-remaining={quotaRemaining ?? undefined}
+                            data-quota-remaining={quotaRemaining !== null && Number.isFinite(quotaRemaining) ? quotaRemaining : undefined}
                           >
                             {t("teams.dispatch.quota", {
                               roster: workload.quota.rosterWorkers,

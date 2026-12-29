@@ -105,7 +105,7 @@ export interface TeamActionDeps {
   /**
    * reclaim 成功后 best-effort 清理该团队在本进程的残留实例（lifecycle + bus）。
    *
-   * 实现由 route 提供（宿主侧复刻 pi-team 未从根导出的 dropLifecycle / dropBus）。
+   * 实现由 route 提供（内建引擎 dropLifecycle / dropBus）。
    * 可选：不注入时跳过清理（stop 路径本就不清）。实现抛错也会被本模块兜住，绝不外泄。
    */
   dropInstances?: (rawTeamName: string) => Promise<TeamInstanceCleanup>;
@@ -143,16 +143,8 @@ export interface TeamActionDeps {
  *
  * 已停成员（parked/aborted）计入 already-stopped，不重复 release。
  *
- * ── 关于「idle 成员能否 reclaim」的结论（已核对 pi-team 源码）─────────────────────
- * 曾担心：idle 成员的 host.stop 会抛 `Subagent is not running`（lib/subagent-runtime.ts `abort`），
- * 使 reclaim 被误判 failed。**核对后此担忧不成立**，依据两段 pi-team 代码：
- *   1. teamLifecycle.js `#apply`：成员不在表里 / 已 parked / 从未派发，都会照样建/更新条目并把
- *      `generation` 无条件 +1（`next.generation = current.generation + 1`，expected 为 undefined 时不过滤）；
- *   2. teamLifecycle.js `release`：先 `#apply` 写 `status: 'parked'`，**之后**才
- *      `try { await host.stop(...) } catch (e) { if (PI_TEAM_DEBUG) console.error(...) }`
- *      —— 异常被吞、不外抛。
- * 所以 `release(name,{tombstone:false})` 对 idle / 已死 / 从未派发的成员都正常 resolve，
- * 回执为 parked 且代数前进，本模块判其 `stopped`。abort 抛错只发生在 host 内部，永不到达这里。
+ * 内建引擎的 release(strictStop:true) 会抛出真实宿主停止错误；但代数前进与
+ * parked 回执仍只是落盘证据。已有会话须额外探测运行态，缺失实例不可凭空创建。
  */
 export async function runTeamLifecycleAction(
   deps: TeamActionDeps,
@@ -270,12 +262,13 @@ export async function runTeamLifecycleAction(
         // release 内部吞异常，只看「没抛错」会把静默失败报成成功。
         const advanced = typeof before?.generation !== "number"
           || (typeof after.generation === "number" && after.generation > before.generation);
-        if (after.name !== member.name || after.status !== "parked" || !advanced) {
+        const sameSession = !before?.sessionId || after.sessionId === before.sessionId;
+        if (after.name !== member.name || after.status !== "parked" || !advanced || !sameSession) {
           results.push({
             memberId: member.agentId,
             name: member.name,
             status: "failed",
-            reason: `停止回执异常（name=${after.name}，status=${after.status}${advanced ? "" : "，代数未前进"}）`,
+            reason: `停止回执异常（name=${after.name}，status=${after.status}${advanced ? "" : "，代数未前进"}${sameSession ? "" : "，会话身份变化"}）`,
           });
           continue;
         }
@@ -453,7 +446,8 @@ export async function readLifecycleSnapshot(
     throw new Error("生命周期成员表无效");
   }
   for (const [name, entry] of Object.entries(file.members)) {
-    if (!name || !entry || entry.name !== name || typeof entry.status !== "string"
+    if (!name || !entry || entry.name !== name || !["idle", "running", "parked", "aborted"].includes(entry.status)
+        || (entry.generation !== undefined && (!Number.isSafeInteger(entry.generation) || entry.generation < 0))
         || (entry.sessionId !== undefined && typeof entry.sessionId !== "string")) {
       throw new Error("生命周期成员记录无效");
     }

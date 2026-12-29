@@ -33,7 +33,7 @@ import {
   type TeamFileLike,
   type TeamWorkbenchSnapshot,
 } from "./agent-teams-swimlane";
-import { mergeRosterMembers, readPlanRosterMembers } from "./agent-teams-roster";
+import { mergeRosterMembers, readPlanRosterMembers, RosterEvidenceError } from "./agent-teams-roster";
 
 /**
  * 团队数据根目录：与 pi-team constants.getTeamsDir 一致（PI_TEAM_DIR 覆盖）。
@@ -837,21 +837,24 @@ export async function tryReserveTeamWorkerSlot(options: {
 
 /**
  * 读全部团队名册的 worker 数（口径对齐 pi-team countActiveWorkers teamTools.js:34-50，
- * 但 lead 判定升级为 resolveLeadNames 可靠链——改名 lead 不再虚占全局配额）。坏目录
- * 跳过。名册是 **config ∪ plan** 的合并口径（与泳道 buildRoster 一致）：config.json
+ * 但 lead 判定升级为 resolveLeadNames 可靠链——改名 lead 不再虚占全局配额）。不可读团队目录阻断配额判定。名册是 **config ∪ plan** 的合并口径（与泳道 buildRoster 一致）：config.json
  * 只在 team_create 写一次，launch 派发的成员只进 plan——只数 config 会让 plan 独有
- * 成员在全局配额里隐身（叠加上游 A2 的跨团队超卖）。plan.json 缺失/损坏按「无 plan」
- * 容错。写路径（POST add）必须在 withQuotaLock 内使用；**只读路径（GET workload）直接
+ * 成员在全局配额里隐身（叠加上游 A2 的跨团队超卖）。仅缺失的 plan.json 算作无计划；损坏必须拒绝 admission。写路径（POST add）必须在 withQuotaLock 内使用；**只读路径（GET workload）直接
  * 调用、不得进 withQuotaLock**——它会落占位文件，GET 必须零写盘（lead 复核）。
  */
 export async function readGlobalRosterWorkers(excludeTeamDirName?: string): Promise<{ total: number }> {
-  let names: string[] = [];
+  let dirNames: string[];
   try {
-    names = await readdir(teamsRootDir());
-  } catch {
-    return { total: 0 };
+    const entries = await readdir(teamsRootDir(), { withFileTypes: true });
+    // Files (including the quota target) and its known lock directory are not
+    // teams. A symlink may be a team; do not silently ignore its evidence.
+    dirNames = entries.filter(entry => entry.name !== ".quota.lock.lock"
+      && entry.name !== excludeTeamDirName && (entry.isDirectory() || entry.isSymbolicLink()))
+      .map(entry => entry.name);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { total: 0 };
+    throw new RosterEvidenceError();
   }
-  const dirNames = excludeTeamDirName ? names.filter((name) => name !== excludeTeamDirName) : names;
   // 每团队要读 2 个文件（config.json + plan.json）。串行时 20 个团队 = 40 次 IO 全压在
   // `.quota.lock` 临界区里，锁尾延迟直接拖慢别人的派发；小并发（≤8）读盘把临界区压短，
   // 团队多/成员多时收益线性放大。顺序无关（只求和），并发不改语义。
@@ -861,10 +864,10 @@ export async function readGlobalRosterWorkers(excludeTeamDirName?: string): Prom
     for (;;) {
       const index = cursor++;
       if (index >= dirNames.length) return;
-      const snapshot = await readTeamConfigSnapshot(dirNames[index]!);
-      if (!snapshot) continue;
+      const snapshot = await readTeamConfigSnapshot(dirNames[index]!, true);
+      if (!snapshot) throw new RosterEvidenceError();
       const leads = resolveLeadNames(snapshot);
-      const planMembers = await readPlanRosterMembers(join(teamsRootDir(), dirNames[index]!));
+      const planMembers = await readPlanRosterMembers(join(teamsRootDir(), dirNames[index]!), true);
       counts[index] = mergeRosterMembers(snapshot.members, planMembers)
         .filter((member) => !leads.has(member.name)).length;
     }
@@ -981,19 +984,28 @@ export interface TeamConfigSnapshot {
  * 复用本函数的调用点（workload / assignments / 成员模型写入）都按 memberId↔name 两列
  * 一起用，单边缺失的条目补全后语义只会更完整，不会改变已有完整条目的取值。
  */
-export async function readTeamConfigSnapshot(dirName: string): Promise<TeamConfigSnapshot | null> {
+export async function readTeamConfigSnapshot(dirName: string, strict = false): Promise<TeamConfigSnapshot | null> {
   const config = await readJson<Record<string, unknown>>(join(teamsRootDir(), dirName, "config.json"));
-  if (!config || !Array.isArray(config.members)) return null;
+  if (!config || !Array.isArray(config.members)) {
+    if (strict) throw new RosterEvidenceError();
+    return null;
+  }
   const members: TeamConfigSnapshot["members"] = [];
   for (const item of config.members) {
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      if (strict) throw new RosterEvidenceError();
+      continue;
+    }
     const record = item as Record<string, unknown>;
     const rawId = typeof record.agentId === "string" ? record.agentId : "";
     const rawName = typeof record.name === "string" ? record.name : "";
     // 单边缺失用另一边兜底（与 readMergedRoster 逐字对齐）；两边都空才丢。
     const agentId = rawId || rawName;
     const name = rawName || rawId;
-    if (!agentId || !name) continue;
+    if (!agentId || !name) {
+      if (strict) throw new RosterEvidenceError();
+      continue;
+    }
     members.push({
       agentId,
       name,

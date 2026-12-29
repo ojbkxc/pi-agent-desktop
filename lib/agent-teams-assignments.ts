@@ -2,8 +2,7 @@
  * 工单首次分配 / 改派编排（#54，服务端可测核心）。
  *
  * 数据层事实（实现依据，勿凭印象改动）：
- * - pi-team 根导出只有 host/lifecycle/bus（index.d.ts），teamTickets 的带锁 API 不在
- *   exports ⇒ 桌面在宿主侧复刻**同路径锁**：`tickets/<id>.json.lock`（proper-lockfile，
+ * - 内建 team-engine 的列表级锁与票锁顺序一致，桌面先持列表锁再取**同路径票锁**：`tickets/<id>.json.lock`（proper-lockfile，
  *   选项照 teamTickets.js:127-133：retries {10, 5ms, 100ms}，先 wx 落空占位）——与
  *   pi-team 的 withTicketLock 跨进程互斥。
  * - writeTicket 每次写都 `ticketSchema.parse`（teamTickets.js:98）：非 schema 字段被
@@ -15,15 +14,18 @@
  * - assignment 三态 {pending, running, ended}；ticket 二态 {open, ended}。
  * - setAssignmentStatus 不能换 assignee ⇒ 「改派」= 结束旧 assignment + 新建。
  *
- * 幂等边界（如实，不宣称 exactly-once）：两段临界区——段一（归属变更 + sidecar 记
- * outcome="pending-send"）出锁；段二（短票锁）只回写对应 clientRequestId 的 outcome，
+ * 幂等边界（如实，不宣称 exactly-once）：两段临界区——段一先写 prepared 意图，
+ * 再写归属、最后写 outcome="pending-send" 后出锁；段二（短票锁）只回写对应 clientRequestId 的 outcome，
+ * prepared 只允许同请求精确匹配写入前/后票面时恢复；不自动重试，不覆盖外部变更。
  * 不触碰 assignment 业务字段。pending-send 可能是在途，也可能是崩溃后回执缺失：
  * 两者都须人工核对，不能凭 pending 归属重投。只有总线明确拒投且仍 pending 才能手动重试。
  */
 
-import { randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, rename, writeFile, readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { getTeamDir } from "./team-engine/teamHelpers";
+import { withTicketsListLock, bumpTicketsRevision, safeParseTicket } from "./team-engine/teamTickets";
 import * as lockfile from "proper-lockfile";
 
 const TICKET_LOCK_RETRIES = { retries: 10, minTimeout: 5, maxTimeout: 100 } as const;
@@ -89,6 +91,8 @@ interface DispatchRecord {
   expectedUpdatedAt: number | null;
   /** pending-send=已建归属未确认投递；其余为 bus 回执（injected/woken/revived/buffered/failed）。 */
   outcome: string;
+  /** Before any ticket rewrite, record the exact before/after fingerprints and times. */
+  prepared?: { before: string; after: string; assignedAt: number; replacedAt: number | null };
   error?: string;
 }
 
@@ -147,10 +151,17 @@ async function readSidecar(path: string, ticketId: string): Promise<DispatchSide
         !(r.action === "assign" && r.replacedAssignmentId === "" && r.expectedUpdatedAt === null ||
           r.action === "reassign" && typeof r.replacedAssignmentId === "string" && r.replacedAssignmentId &&
             Number.isFinite(r.expectedUpdatedAt)) ||
-        !(r.outcome === "pending-send" || busOutcomes.has(r.outcome)) ||
+        !(r.outcome === "prepared" || r.outcome === "pending-send" || busOutcomes.has(r.outcome)) ||
+        (r.outcome === "prepared" && (!r.prepared ||
+          typeof r.prepared.before !== "string" || typeof r.prepared.after !== "string" ||
+          !/^[a-f0-9]{64}$/.test(r.prepared.before) || !/^[a-f0-9]{64}$/.test(r.prepared.after) ||
+          r.prepared.before === r.prepared.after || !Number.isFinite(r.prepared.assignedAt) ||
+          !(r.action === "assign" ? r.prepared.replacedAt === null : Number.isFinite(r.prepared.replacedAt)))) ||
+        (r.outcome !== "prepared" && r.prepared !== undefined) ||
         (r.error !== undefined && typeof r.error !== "string")) throw invalid();
     ids.add(r.clientRequestId);
   }
+  if (data.records.filter((r) => r.outcome === "prepared").length > 1) throw invalid();
   return data;
 }
 
@@ -261,6 +272,103 @@ function assignmentViews(ticket: Record<string, unknown>): TicketAssignmentView[
   });
 }
 
+function ticketFingerprint(ticket: Record<string, unknown>): string {
+  return createHash("sha256").update(JSON.stringify(ticket)).digest("hex");
+}
+
+function applyPrepared(ticket: Record<string, unknown>, record: DispatchRecord, assignedAt: number, replacedAt: number | null) {
+  const views = assignmentViews(ticket);
+  if (views.some((view) => view.id === record.assignmentId)) throw new AssignmentConflictError("派单标识冲突。");
+  if (record.action === "reassign") {
+    const target = views.find((view) => view.id === record.replacedAssignmentId);
+    if (!target || target.status !== "pending" || target.updatedAt !== record.expectedUpdatedAt ||
+        target.assignee === record.toMember || replacedAt === null ||
+        views.some((view) => view.id !== target.id && view.status !== "ended")) throw preparedConflict();
+    target.raw.status = "ended";
+    target.raw.outcome = "cancelled";
+    target.raw.result = record.note || `改派至 ${record.toMember}（Pi Web 人工调度）`;
+    target.raw.updatedAt = replacedAt;
+  } else if (views.some((view) => view.status !== "ended")) {
+    throw preparedConflict();
+  }
+  ticket.updatedAt = assignedAt;
+  ticket.assignments = [...(ticket.assignments as unknown[]), {
+    id: record.assignmentId, assignee: record.toMember, status: "pending", createdAt: assignedAt, updatedAt: assignedAt,
+  }];
+}
+
+const preparedConflict = () => new AssignmentConflictError(
+  "存在未完成的工单归属写入。请使用原请求核对；工单已变化时必须人工处理，不会自动派发。",
+);
+
+/** Use the same dependency and running-member gate as claimTicket. Never infer
+ * a free slot from a partial/corrupt inventory. The caller holds the list lock. */
+async function verifyDispatchEligibility(teamDir: string, ticket: Record<string, unknown>, toMember: string): Promise<void> {
+  const dir = join(teamDir, "tickets");
+  const targets = new Map<string, Record<string, unknown>>();
+  for (const name of await readdir(dir)) {
+    if (!name.endsWith(".json") || name.startsWith(".") || name.endsWith(".dispatch.json")) continue;
+    const raw = await readTicketFile(join(dir, name));
+    if (!raw || raw.id !== name.slice(0, -5) || raw.teamName !== ticket.teamName || !safeParseTicket(raw).success ||
+        (raw.dependsOn !== undefined && (!Array.isArray(raw.dependsOn) || raw.dependsOn.some((id) => typeof id !== "string" || !id)))) {
+      throw new AssignmentConflictError("工单列表不可完整读取，未派发。");
+    }
+    assignmentViews(raw);
+    targets.set(String(raw.id), raw);
+  }
+  const parsed = safeParseTicket(ticket);
+  if (!parsed.success) throw new AssignmentConflictError("工单记录损坏，未派发。");
+  if (parsed.data.dependsOn.some((id) => targets.get(id)?.status !== "ended")) {
+    throw new AssignmentConflictError("工单仍有未完成的依赖，未派发。");
+  }
+  for (const [id, other] of targets) {
+    if (id !== ticket.id && other.status === "open" &&
+        assignmentViews(other).some((a) => a.assignee === toMember && a.status === "running")) {
+      throw new AssignmentConflictError("接手成员正在执行其他未结束工单，未派发。");
+    }
+  }
+}
+
+async function finishPrepared(
+  paths: ReturnType<typeof ticketPaths>,
+  ticket: Record<string, unknown>, sidecar: DispatchSidecar, record: DispatchRecord,
+): Promise<TicketAssignmentView> {
+  const prepared = record.prepared;
+  if (!prepared || record.outcome !== "prepared") throw preparedConflict();
+  const current = ticketFingerprint(ticket);
+  if (current === prepared.before) {
+    applyPrepared(ticket, record, prepared.assignedAt, prepared.replacedAt);
+    if (ticketFingerprint(ticket) !== prepared.after) throw preparedConflict();
+    // Reserve a monotonic list revision before exposing the new ticket; if a write fails
+    // the unused revision is harmless, unlike exposing a new ticket under the old revision.
+    await bumpTicketsRevision(String(ticket.teamName));
+    await writeTicketShallow(paths.ticket, ticket);
+  } else if (current !== prepared.after) {
+    throw preparedConflict();
+  }
+  const existing = assignmentViews(ticket).find((v) => v.id === record.assignmentId);
+  if (!existing || existing.assignee !== record.toMember || existing.status !== "pending" ||
+      existing.updatedAt !== prepared.assignedAt) throw preparedConflict();
+  // Until this marker is committed, bus delivery is impossible in this protocol.
+  record.outcome = "pending-send";
+  delete record.prepared;
+  await writeSidecar(paths.sidecar, sidecar);
+  return existing;
+}
+
+async function stagePrepared(
+  paths: ReturnType<typeof ticketPaths>,
+  ticket: Record<string, unknown>, sidecar: DispatchSidecar, record: DispatchRecord,
+  assignedAt: number, replacedAt: number | null,
+): Promise<TicketAssignmentView> {
+  const next = structuredClone(ticket);
+  applyPrepared(next, record, assignedAt, replacedAt);
+  record.prepared = { before: ticketFingerprint(ticket), after: ticketFingerprint(next), assignedAt, replacedAt };
+  sidecar.records.push(record);
+  await writeSidecar(paths.sidecar, sidecar);
+  return finishPrepared(paths, ticket, sidecar, record);
+}
+
 /** 票主题的安全读取（落盘缺 subject 时回退票 id）。 */
 function ticketSubject(ticket: Record<string, unknown>): string {
   return typeof ticket.subject === "string" && ticket.subject ? ticket.subject : String(ticket.id ?? "");
@@ -285,7 +393,9 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   const isReassign = input.action === "reassign";
 
   // 段一：票锁临界区。
-  const staged = await withTicketLock(deps.teamDir, input.ticketId, async () => {
+  if (resolve(deps.teamDir) !== resolve(getTeamDir(deps.rawTeamName))) throw new AssignmentConflictError("工单目录与团队不一致");
+  const lock = <T>(run: () => Promise<T>): Promise<T> => withTicketsListLock(deps.rawTeamName, () => withTicketLock(deps.teamDir, input.ticketId, run));
+  const staged = await lock(async () => {
     const paths = ticketPaths(deps.teamDir, input.ticketId);
     const ticket = await readTicketFile(paths.ticket);
     if (!ticket) throw new AssignmentNotFoundError(`工单 ${input.ticketId} 不存在`);
@@ -293,6 +403,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     if (ticket.teamName !== deps.rawTeamName) {
       throw new AssignmentConflictError(`工单 ${input.ticketId} 不属于团队「${deps.rawTeamName}」`);
     }
+    if (!safeParseTicket(ticket).success) throw new AssignmentConflictError("工单归属记录损坏或不一致，未派发。");
     if (ticket.status !== "open") {
       throw new AssignmentConflictError(`工单 ${input.ticketId} 已结束（${ticket.status}），不能再派活`);
     }
@@ -316,6 +427,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
 
     const sidecar = await readSidecar(paths.sidecar, input.ticketId);
     const mine = sidecar.records.find((record) => record.clientRequestId === clientRequestId);
+    if (sidecar.records.some((r) => r.outcome === "prepared" && r !== mine)) throw preparedConflict();
     if (mine) {
       // 同 clientRequestId 重试：指纹精确全等（含规范化 note 与 expectedUpdatedAt）。
       const sameFingerprint =
@@ -329,6 +441,14 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         throw new AssignmentConflictError(
           `clientRequestId "${clientRequestId}" 已用于同票的另一次调度（参数不同）。请换一个新的 clientRequestId。`,
         );
+      }
+      if (mine.outcome === "prepared") {
+        await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
+        const existing = await finishPrepared(paths, ticket, sidecar, mine);
+        return {
+          kind: "dispatch" as const, subject: ticketSubject(ticket),
+          assignment: { id: existing.id, assignee: existing.assignee, status: existing.status, updatedAt: existing.updatedAt },
+        };
       }
       const existing = assignmentViews(ticket).find((view) => view.id === mine.assignmentId);
       if (!existing || existing.assignee !== mine.toMember) {
@@ -357,6 +477,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         throw new AssignmentConflictError(`该派活已结束（${existing.status}），无需重发`);
       }
       // 在释放票锁之前为本次重试占位；其他进程不能同时消费同一失败回执。
+      await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
       mine.outcome = "pending-send";
       delete mine.error;
       await writeSidecar(paths.sidecar, sidecar);
@@ -368,6 +489,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       };
     }
 
+    await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
     if (isReassign) {
       const views = assignmentViews(ticket);
       const target = views.find((view) => view.id === input.assignmentId);
@@ -395,32 +517,14 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
           `工单还有其它未结束的派活（${otherActive.map((view) => view.id).join("、")}），先处理它们再改派，避免多主。`,
         );
       }
-      // 两步变更：结束旧 + 新建（照 teamTickets.js setAssignmentStatus/createTicket 形态）。
-      target.raw.status = "ended";
-      target.raw.outcome = "cancelled";
-      target.raw.result = note || `改派至 ${toMember}（Pi Web 人工调度）`;
-      target.raw.updatedAt = deps.now();
+      const replacedAt = deps.now();
       const assignmentId = `assign-${deps.uuid()}`;
       const now = deps.now();
-      ticket.assignments = [
-        ...(Array.isArray(ticket.assignments) ? ticket.assignments as unknown[] : []),
-        { id: assignmentId, assignee: toMember, status: "pending", createdAt: now, updatedAt: now },
-      ];
-      // 写序：先票后 sidecar——票写失败（rename 异常）⇒ sidecar 无痕，完整重试安全；
-      // 反序则票未变而记录已留，重试会撞「assignment 不在票上」死路。
-      await writeTicketShallow(paths.ticket, ticket);
-      sidecar.records.push({
-        clientRequestId,
-        action: "reassign",
-        ticketId: input.ticketId,
-        assignmentId,
-        toMember,
-        replacedAssignmentId: target.id,
-        note,
-        expectedUpdatedAt: input.expectedUpdatedAt ?? null,
-        outcome: "pending-send",
-      });
-      await writeSidecar(paths.sidecar, sidecar);
+      await stagePrepared(paths, ticket, sidecar, {
+        clientRequestId, action: "reassign", ticketId: input.ticketId,
+        assignmentId, toMember, replacedAssignmentId: target.id, note,
+        expectedUpdatedAt: input.expectedUpdatedAt ?? null, outcome: "prepared",
+      }, now, replacedAt);
       return {
         kind: "dispatch" as const,
         subject: ticketSubject(ticket),
@@ -438,24 +542,11 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     }
     const assignmentId = `assign-${deps.uuid()}`;
     const now = deps.now();
-    ticket.assignments = [
-      ...(Array.isArray(ticket.assignments) ? ticket.assignments as unknown[] : []),
-      { id: assignmentId, assignee: toMember, status: "pending", createdAt: now, updatedAt: now },
-    ];
-    // 写序同上：先票后 sidecar。
-    await writeTicketShallow(paths.ticket, ticket);
-    sidecar.records.push({
-      clientRequestId,
-      action: "assign",
-      ticketId: input.ticketId,
-      assignmentId,
-      toMember,
-      replacedAssignmentId: "",
-      note,
-      expectedUpdatedAt: null,
-      outcome: "pending-send",
-    });
-    await writeSidecar(paths.sidecar, sidecar);
+    await stagePrepared(paths, ticket, sidecar, {
+      clientRequestId, action: "assign", ticketId: input.ticketId,
+      assignmentId, toMember, replacedAssignmentId: "", note,
+      expectedUpdatedAt: null, outcome: "prepared",
+    }, now, null);
     return {
       kind: "dispatch" as const,
       subject: ticketSubject(ticket),
@@ -497,7 +588,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   }
 
   // 段二：短票锁回写 outcome（只改 sidecar 对应记录，不触碰 assignment 业务字段）。
-  await withTicketLock(deps.teamDir, input.ticketId, async () => {
+  await lock(async () => {
     const paths = ticketPaths(deps.teamDir, input.ticketId);
     const sidecar = await readSidecar(paths.sidecar, input.ticketId);
     const record = sidecar.records.find((item) => item.clientRequestId === clientRequestId);

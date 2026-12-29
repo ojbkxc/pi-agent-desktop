@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 import { deriveTeamAttentionItems, type TeamAttentionItem } from "@/lib/agent-teams-attention";
@@ -27,6 +27,7 @@ export function AgentTeamsNeedsYou({
   onActionDone,
 }: AgentTeamsNeedsYouProps) {
   const { t } = useI18n();
+  const mutationPending = useRef(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -34,12 +35,14 @@ export function AgentTeamsNeedsYou({
   if (items.length === 0) return null;
 
   const reviveMember = async (item: TeamAttentionItem, resetCircuit: boolean) => {
-    if (!teamName || !item.memberName) return;
+    if (!isLive || !teamName || teamName !== snapshot.team.id || !item.memberName || mutationPending.current) return;
+    mutationPending.current = true;
     setBusyId(item.id);
     setActionError(null);
     try {
       const response = await fetch(`/api/teams/${encodeURIComponent(teamName)}/members`, {
         method: "POST",
+        signal: AbortSignal.timeout(20_000),
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           action: "revive",
@@ -48,16 +51,19 @@ export function AgentTeamsNeedsYou({
         }),
       });
       const payload = (await response.json().catch(() => null)) as
-        | { ok?: boolean; error?: string; results?: Array<{ reason?: string }> }
+        | { ok?: boolean; team?: string; action?: string; error?: string; results?: Array<{ name?: string; status?: string; reason?: string }> }
         | null;
-      if (!response.ok || payload?.ok === false) {
-        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? `HTTP ${response.status}`;
+      if (!response.ok || payload?.ok !== true || payload.team !== teamName || payload.action !== "revive"
+        || payload.results?.length !== 1 || payload.results[0]?.name !== item.memberName || payload.results[0]?.status !== "revived") {
+        const reason = payload?.results?.[0]?.reason ?? payload?.error ?? t("teams.inspector.receiptUnconfirmed");
         throw new Error(reason);
       }
       onActionDone?.();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
+      setActionError(error instanceof Error && (error.name === "TimeoutError" || error.name === "TypeError")
+        ? t("teams.inspector.receiptUnconfirmed") : error instanceof Error ? error.message : String(error));
     } finally {
+      mutationPending.current = false;
       setBusyId(null);
     }
   };
@@ -126,11 +132,11 @@ export function AgentTeamsNeedsYou({
                   {t("teams.needsYou.inspectTicket")}
                 </button>
               )}
-              {isLive && teamName && item.memberName && (item.kind === "circuit_broken" || item.kind === "member_error") && (
+              {isLive && teamName === snapshot.team.id && item.memberName && (item.kind === "circuit_broken" || item.kind === "member_error") && (
                 <button
                   type="button"
                   className="agent-teams-timeline-button agent-teams-timeline-button--primary"
-                  disabled={busyId === item.id}
+                  disabled={busyId !== null}
                   onClick={() => void reviveMember(item, item.kind === "circuit_broken")}
                 >
                   {item.kind === "circuit_broken"

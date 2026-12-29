@@ -28,6 +28,7 @@ import {
   tryReserveTeamWorkerSlot,
   withTeamConfigLock,
 } from "./agent-teams-swimlane-store";
+import { readPlanRosterMembers, RosterEvidenceError } from "./agent-teams-roster";
 import { prunePlanRosterMember } from "./agent-teams-plan-write";
 import { syncPiTeamQuotaEnv } from "./pi-team-quota-env";
 
@@ -344,7 +345,11 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
     async (config) => {
       const members = config.members;
       if (!Array.isArray(members)) throw new MemberConflictError("config.json 的 members 不是数组");
-      const sameNameIndex = members.findIndex((item) => isMemberObject(item) && memberName(item) === name);
+      if (members.some(item => !isMemberObject(item) || !(memberName(item) || (typeof item.agentId === "string" && item.agentId)))) {
+        throw new RosterEvidenceError();
+      }
+      const planned = await readPlanRosterMembers(deps.teamDir, true);
+      const sameNameIndex = members.findIndex((item) => isMemberObject(item) && (memberName(item) || item.agentId) === name);
       const sameName = sameNameIndex >= 0 ? members[sameNameIndex] as Record<string, unknown> : undefined;
       if (sameName) {
         originalJson = deps.snapshotEntry(sameName);
@@ -362,7 +367,13 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       // per-team 配额在临界区内复核（并发 add 各自预检 11/12 都会通过 ⇒ 必须重读后再判）。
       // lead 排除走可靠链（lead 退回②）：不再只按固定名字——改名 lead 不虚占配额。
       const leadNames = deps.leadNamesOf(members.filter(isMemberObject));
-      const workers = members.filter((item) => isMemberObject(item) && !leadNames.has(memberName(item))).length;
+      const workers = new Set([
+        ...members.filter(isMemberObject).map(item => memberName(item) || String(item.agentId ?? "")),
+        ...planned.map(member => member.name),
+      ].filter(name => name && !leadNames.has(name))).size;
+      if (planned.some(member => member.name === name)) {
+        throw new MemberConflictError(`成员「${name}」已在团队计划名册，请使用既有成员操作。`);
+      }
       // `quotaPerTeamLimit <= 0` = 不限（操作者明确要求不设上限）。显式判 `> 0`：
       // 少了它，0 会让每次 add 都撞这条闸。
       if (deps.quotaPerTeamLimit > 0 && workers >= deps.quotaPerTeamLimit) {
@@ -497,6 +508,7 @@ export interface GlobalQuotaGateDeps {
 
 export interface GlobalQuotaGateResult {
   conflict: string | null;
+  unavailable?: boolean;
   results: AddMemberResult[];
 }
 
@@ -535,6 +547,7 @@ export async function runGlobalQuotaGate(deps: GlobalQuotaGateDeps, inputs: read
   const semaphore = createSemaphore(Math.min(deps.concurrency ?? DEFAULT_SPAWN_CONCURRENCY, inputs.length));
   let conflict: string | null = null;
   let stopped = false;
+  let unavailable = false;
   const inflight: Promise<void>[] = [];
 
   for (let index = 0; index < inputs.length; index += 1) {
@@ -542,11 +555,19 @@ export async function runGlobalQuotaGate(deps: GlobalQuotaGateDeps, inputs: read
     const input = inputs[index]!;
     // 先等一个并发位再占名额：等待中的成员不持预留，否则会把名额卡在排队上。
     await semaphore.acquire();
-    const slot = await tryReserveTeamWorkerSlot({
-      globalLimit: deps.globalLimit,
-      readTotal: deps.readTotal,
-      ...(deps.withLock ? { withLock: deps.withLock } : {}),
-    });
+    let slot;
+    try {
+      slot = await tryReserveTeamWorkerSlot({
+        globalLimit: deps.globalLimit,
+        readTotal: deps.readTotal,
+        ...(deps.withLock ? { withLock: deps.withLock } : {}),
+      });
+    } catch {
+      semaphore.release();
+      unavailable = true;
+      conflict = "团队配额证据不可用，未继续派发。请检查团队名册与计划后刷新。";
+      break;
+    }
     if (!slot.granted) {
       semaphore.release();
       stopped = true;
@@ -576,7 +597,7 @@ export async function runGlobalQuotaGate(deps: GlobalQuotaGateDeps, inputs: read
     })());
   }
   await Promise.all(inflight);
-  return { conflict, results: results.filter((result): result is AddMemberResult => result !== undefined) };
+  return { conflict, ...(unavailable ? { unavailable } : {}), results: results.filter((result): result is AddMemberResult => result !== undefined) };
 }
 
 /**

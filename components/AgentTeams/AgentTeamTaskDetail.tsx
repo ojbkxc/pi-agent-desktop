@@ -69,7 +69,7 @@ export function taskDetailDrawerGeometry(
 
 export interface AgentTeamTaskDetailProps {
   snapshot: TeamWorkbenchSnapshot;
-  /** 被选中的票 id；票已从快照消失时本组件返回 null。 */
+  /** 被选中的票 id；票已从快照消失时保留抽屉并告知用户。 */
   ticketId: string;
   /** 关闭抽屉。 */
   onClose: () => void;
@@ -108,13 +108,14 @@ export function AgentTeamTaskDetailBody({
     openerRef.current = (typeof document === "undefined"
       ? null
       : document.activeElement as HTMLElement | null);
-    asideRef.current?.focus({ preventScroll: true });
+    const openedAside = asideRef.current;
+    openedAside?.focus({ preventScroll: true });
     return () => {
       const opener = openerRef.current;
       if (!opener || !opener.isConnected) return;
       const active = typeof document === "undefined" ? null : document.activeElement;
       const stillOurs = active === null || active === document.body
-        || Boolean(asideRef.current && asideRef.current.contains(active));
+        || Boolean(openedAside?.contains(active));
       if (stillOurs) opener.focus({ preventScroll: true });
     };
   }, []);
@@ -146,10 +147,16 @@ export function AgentTeamTaskDetailBody({
     [snapshot.tickets, ticketId],
   );
 
-  if (!ticket) return null;
+  // Jumping within the same drawer can remove the focused dependency button.
+  // Move focus to the new task, not to body / the app's global keyboard handler.
+  useEffect(() => {
+    asideRef.current?.focus({ preventScroll: true });
+    const scroller = asideRef.current?.querySelector("[data-task-detail-body]");
+    if (scroller) scroller.scrollTop = 0;
+  }, [ticketId]);
 
-  const urgency = getTicketUrgency(ticket, ticketsById);
-  const deps = ticket.dependencies;
+  const urgency = ticket ? getTicketUrgency(ticket, ticketsById) : null;
+  const deps = ticket?.dependencies ?? [];
 
   const chip = (label: string, ids: string[]) => (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
@@ -162,19 +169,20 @@ export function AgentTeamTaskDetailBody({
               type="button"
               data-jump-ticket={id}
               onClick={() => onSelectTicket?.(id)}
-              disabled={!onSelectTicket}
-              aria-label={t("teams.task.jumpTo", { ticket: `#${id}` })}
+              disabled={!onSelectTicket || !ticketsById.has(id)}
+              title={!ticketsById.has(id) ? t("teams.task.missing") : undefined}
+              aria-label={ticketsById.has(id) ? t("teams.task.jumpTo", { ticket: `#${id}` }) : `#${id}: ${t("teams.task.missing")}`}
               style={{
                 border: "none",
                 background: "none",
                 padding: 0,
                 fontFamily: "var(--font-mono)",
-                color: onSelectTicket ? "var(--accent)" : "var(--text-muted)",
-                cursor: onSelectTicket ? "pointer" : "default",
+                color: onSelectTicket && ticketsById.has(id) ? "var(--accent)" : "var(--text-muted)",
+                cursor: onSelectTicket && ticketsById.has(id) ? "pointer" : "default",
                 font: "inherit",
               }}
             >
-              #{id}
+              #{id}{!ticketsById.has(id) && <> · {t("teams.task.missingReference")}</>}
             </button>
           ))}
         </span>
@@ -195,11 +203,12 @@ export function AgentTeamTaskDetailBody({
       ref={asideRef}
       className="agent-teams-task-detail"
       data-testid="agent-teams-task-detail"
-      data-task-id={ticket.id}
+      data-task-id={ticketId}
       aria-label={t("teams.task.heading")}
       tabIndex={-1}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
+          event.preventDefault();
           event.stopPropagation();
           onClose();
         }
@@ -216,6 +225,10 @@ export function AgentTeamTaskDetailBody({
         bottom: geometry.bottom,
         width: geometry.width,
         maxWidth: geometry.maxWidth,
+        maxHeight: "calc(100dvh - 32px)",
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
         zIndex: "var(--z-popover)",
         border: "var(--hairline) solid var(--border)",
         borderRadius: "var(--radius-lg)",
@@ -226,14 +239,11 @@ export function AgentTeamTaskDetailBody({
       }}
       role="dialog"
     >
-      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "flex-start", gap: 10, flex: "none" }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontFamily: "var(--font-mono)", color: "var(--text-dim)", fontSize: "var(--fs-micro)" }}>
-            #{ticket.id} · {t(ticketStateLabelKey(urgency))}
+          <div style={{ fontFamily: "var(--font-mono)", color: "var(--text-dim)", fontSize: "var(--fs-micro)", overflowWrap: "anywhere" }}>
+            #{ticketId}{urgency && <> · {t(ticketStateLabelKey(urgency))}</>}
           </div>
-          <h3 style={{ margin: "4px 0 0", fontSize: "var(--fs-body)", fontWeight: "var(--fw-semibold)", lineHeight: 1.35 }}>
-            {ticket.subject}
-          </h3>
         </div>
         <button
           type="button"
@@ -246,94 +256,100 @@ export function AgentTeamTaskDetailBody({
         </button>
       </div>
 
-      {ticket.description && (
-        <p
-          style={{
-            margin: "10px 0 0",
-            whiteSpace: "pre-wrap",
-            fontSize: "var(--fs-small)",
-            color: "var(--text-muted)",
-            overflowWrap: "anywhere",
-          }}
-        >
-          {ticket.description}
-        </p>
-      )}
+      <div data-task-detail-body style={{ overflowY: "auto", minHeight: 0, overflowWrap: "anywhere" }}>
+        {ticket ? (
+          <>
+            <h3 style={{ margin: "4px 0 0", fontSize: "var(--fs-body)", fontWeight: "var(--fw-semibold)", lineHeight: 1.35 }}>
+              {ticket.subject}
+            </h3>
+            {ticket.description && (
+              <p
+                style={{
+                  margin: "10px 0 0",
+                  whiteSpace: "pre-wrap",
+                  fontSize: "var(--fs-small)",
+                  color: "var(--text-muted)",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {ticket.description}
+              </p>
+            )}
 
-      <div
-        style={{
-          marginTop: 12,
-          paddingTop: 12,
-          borderTop: "var(--hairline) solid var(--border)",
-          display: "flex",
-          flexDirection: "column",
-          gap: 6,
-          fontSize: "var(--fs-small)",
-        }}
-      >
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-          <span className="agent-teams-member-role">{t("teams.task.owner")}:</span>
-          {ownerResolution?.memberId ? (
-            <button
-              type="button"
-              onClick={() => {
-                // 优先用解析到的成员实例（显式或回填）；名册里找不到时退回解析出的 id。
-                if (owner) {
-                  onSelectMember?.(owner.id);
-                } else if (ownerResolution.memberId) {
-                  onSelectMember?.(ownerResolution.memberId);
-                }
-              }}
-              disabled={!onSelectMember}
+            <div
               style={{
-                border: "none",
-                background: "none",
-                padding: 0,
-                color: "var(--accent)",
-                cursor: onSelectMember ? "pointer" : "default",
-                font: "inherit",
+                marginTop: 12,
+                paddingTop: 12,
+                borderTop: "var(--hairline) solid var(--border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                fontSize: "var(--fs-small)",
               }}
             >
-              {ownerResolution.memberName ?? ownerResolution.memberId}
-            </button>
-          ) : (
-            <span>{t("teams.unassigned")}</span>
-          )}
-          {ownerResolution?.inferred && (
-            <span
-              className="agent-teams-task-badge agent-teams-task-badge--inferred"
-              data-testid="agent-teams-task-inferred-owner"
-              style={{
-                border: "var(--hairline) solid var(--info)",
-                color: "var(--info)",
-                borderRadius: 999,
-                padding: "0 6px",
-                fontSize: "var(--fs-micro)",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {t("teams.task.inferredOwner")}
-            </span>
-          )}
-          {ownerStalled && (
-            <span
-              className="agent-teams-task-badge agent-teams-task-badge--stalled"
-              data-testid="agent-teams-task-stalled-owner"
-              style={{
-                border: "var(--hairline) solid var(--warning)",
-                color: "var(--warning)",
-                borderRadius: 999,
-                padding: "0 6px",
-                fontSize: "var(--fs-micro)",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {t("teams.task.stalledOwner")}
-            </span>
-          )}
-        </span>
-        {chip(t("teams.task.dependsOn"), deps)}
-        {chip(t("teams.task.unblocks"), unblocks)}
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                <span className="agent-teams-member-role">{t("teams.task.owner")}:</span>
+                {ownerResolution?.memberId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // Never navigate to a member absent from this snapshot.
+                      if (owner) onSelectMember?.(owner.id);
+                    }}
+                    disabled={!onSelectMember || !owner}
+                    title={!owner ? t("teams.task.missingMember") : undefined}
+                    style={{
+                      border: "none",
+                      background: "none",
+                      padding: 0,
+                      color: onSelectMember && owner ? "var(--accent)" : "var(--text-muted)",
+                      cursor: onSelectMember && owner ? "pointer" : "default",
+                      font: "inherit",
+                    }}
+                  >
+                    {ownerResolution.memberName ?? ownerResolution.memberId}{!owner && <> · {t("teams.task.missingReference")}</>}
+                  </button>
+                ) : (
+                  <span>{t("teams.unassigned")}</span>
+                )}
+                {ownerResolution?.inferred && (
+                  <span
+                    className="agent-teams-task-badge agent-teams-task-badge--inferred"
+                    data-testid="agent-teams-task-inferred-owner"
+                    style={{
+                      border: "var(--hairline) solid var(--info)",
+                      color: "var(--info)",
+                      borderRadius: 999,
+                      padding: "0 6px",
+                      fontSize: "var(--fs-micro)",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {t("teams.task.inferredOwner")}
+                  </span>
+                )}
+                {ownerStalled && (
+                  <span
+                    className="agent-teams-task-badge agent-teams-task-badge--stalled"
+                    data-testid="agent-teams-task-stalled-owner"
+                    style={{
+                      border: "var(--hairline) solid var(--warning)",
+                      color: "var(--warning)",
+                      borderRadius: 999,
+                      padding: "0 6px",
+                      fontSize: "var(--fs-micro)",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {t("teams.task.stalledOwner")}
+                  </span>
+                )}
+              </span>
+              {chip(t("teams.task.dependsOn"), deps)}
+              {chip(t("teams.task.unblocks"), unblocks)}
+            </div>
+          </>
+        ) : <p role="status">{t("teams.task.missing")}</p>}
       </div>
     </aside>
   );

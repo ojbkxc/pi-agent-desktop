@@ -4,10 +4,7 @@
  * 读：从 `~/.pi/agent/teams/<team>/`（PI_TEAM_DIR 覆盖）读 pi-team 落盘的 plan.json 与
  * tickets/*.json，投影成决策核心要的 AwaitingPlan / FailedAssignment。
  *
- * ⚠️ **不 import pi-team 包**。它的 package.json exports 只暴露 `.` / `./compat` / `./policy`，
- * `listTeamPlansAwaitingReview()` 在 root 上根本没有导出（只有 setInjectedHost /
- * resolveTeamHost / getLifecycle / getBus），internal 模块又不可达。桌面侧一贯做法就是
- * 按同名规则直接读盘（见 lib/agent-teams-swimlane-store.ts），这里沿用。
+ * 读取落盘文件并投影为无人值守决策输入，避免只读操作创建或启动内建团队引擎实例。
  *
  * 配置与账本（approvalNudges / failureNudges）合存在
  * `~/.pi/agent/pi-web/teams-fallback.json`，紧挨 Pi Web 的其它设置，省略 SDK 依赖。

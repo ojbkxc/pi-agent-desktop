@@ -244,11 +244,11 @@ test("null pin follows the newest frame; empty timelines have no cursor", () => 
   assert.equal(isPinnedFrameExpired([], frameKey(snapshot(at(1)))), false);
 });
 
-test("pinning the newest frame still reads as live", () => {
+test("pinning the newest frame remains read-only replay", () => {
   const snapshots = [snapshot(at(1)), snapshot(at(2)), snapshot(at(3))];
   const newest = frameKey(snapshots[2]);
   assert.equal(resolvePinnedIndex(snapshots, newest), 2);
-  assert.equal(isLivePinnedFrame(snapshots, newest), true);
+  assert.equal(isLivePinnedFrame(snapshots, newest), false);
 });
 
 test("step and clamp stay inside the timeline", () => {
