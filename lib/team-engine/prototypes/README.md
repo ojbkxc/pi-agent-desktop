@@ -42,8 +42,9 @@ controller would still need to reconcile actual host/session activity.
   Network filesystems, symlinked ancestors, uncooperative file mutation,
   power-loss testing, and Windows durability are not certified.
 - An orphaned lock is deliberately not stolen based on a PID, timestamp or
-  lease. It requires distinct manual reconciliation. An uncertain effect
-  cannot be fabricated into a receipt or cleared by this API.
+  lease. Linux supports an explicit reviewed recovery operation below; other
+  systems and unverifiable locks remain blocked. An uncertain effect cannot
+  be fabricated into a receipt or cleared by this API.
 - Full-snapshot rewrites are bounded (4096 intents, 2 MiB). They keep
   idempotency evidence without automatic pruning. A real system needs a
   durable compaction/indexing policy and recovery/backup procedure before
@@ -55,6 +56,46 @@ controller would still need to reconcile actual host/session activity.
 - No runtime-control schema changes, new scheduler, or second writer were
   introduced. Process-local production reservation code remains unchanged.
 
+## Explicit abandoned-lock review and recovery (Linux only)
+
+Normal Linux transactions now persist owner metadata before accessing the
+journal: process ID, procfs start ticks, boot ID, PID namespace and random
+nonce. The procfs PID view must match the caller (no host/container PID
+translation assumptions). Metadata and directory are synced before any
+journal operation. Other POSIX hosts retain the ownerless, unrecoverable lock
+behavior. Nothing attempts to signal the owner or infer death from age.
+
+1. reviewAbandonedLock() is read-only. It demands exact team/incarnation
+   journal evidence and proof that the specific owner is gone: same boot,
+   same PID namespace, and absent PID or a different process start time.
+   Permission failures, live/zombie owners, malformed or missing owner
+   metadata, unfamiliar PID views and other boots/namespaces fail closed.
+2. An operator explicitly reviews the returned nonce, directory/lock
+   device+inode, journal digest, revision and epoch, then passes that exact
+   object to recoverAbandonedLock(review). This is not a background
+   stale-lock sweeper. A competing recovery takes a short exclusive claim
+   under the old lock; stale review or changed identity fails closed.
+3. Recovery rechecks owner death and journal bytes immediately at commit,
+   increments the epoch and revision, forces an open journal to closing,
+   and cancels only reserved (never begun) intents. Started and explicitly
+   uncertain records are preserved. The replacement journal is synced
+   before the old lock directory is atomically archived. No old lock name
+   is removed after archive rename, so another owner's new lock is not
+   deleted. An existing closing/closed journal is fenced again as well.
+4. A separate successful drain and explicit reopen are necessary. If recovery
+   itself crashes after taking its claim, or the owner crashed before its
+   metadata became durable, this prototype intentionally blocks for manual
+   reconciliation. It does not recursively steal recovery claims.
+
+This is proof relative to trusted, cooperative local filesystem writers
+and Linux process identity evidence, not an adversarial security boundary.
+An operator cannot manufacture transport receipts through this API, and
+missing synthetic effect markers are not proof that a started intent never
+ran. Cross-host/process-namespace migration, Windows recovery, filesystem
+corruption attacks, and actual power-loss durability remain unverified.
+The extra owner fsyncs also increase cost; the previous benchmark is not a
+measurement of this recovery-enabled version.
+
 ## Repeatable offline checks
 
     node --test lib/team-engine/prototypes/durable-admission.test.mjs
@@ -63,7 +104,9 @@ controller would still need to reconcile actual host/session activity.
 Tests fork real local Node processes, use temporary directories, simulate
 a transport effect as a fixture-only line append, race duplicate reservations,
 close across a held start, kill only the fixture child after durable begin,
-reject abandoned-lock stealing, reject malformed/foreign state, and verify
+reject abandoned-lock stealing, race explicit death-proven recovery, reject
+ownerless/stale-review recovery and crash after durable begin, reject
+malformed/foreign state, and verify
 independent teams can progress. The microbenchmark measures complete
 reserve→begin→finish journal cycles in one process with serial or four
 independent concurrent teams. It excludes host latency and provides only

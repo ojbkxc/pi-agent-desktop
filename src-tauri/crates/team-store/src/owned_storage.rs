@@ -510,6 +510,37 @@ mod unix {
             }
             self.open_v2_team(identity)
         }
+        /// Read-only evidence of an existing trusted fresh-create profile.
+        pub(crate) fn review_prepare_profile(&self) -> Result<(String, String), StorageError> {
+            if !self.allow_create {
+                return Err(StorageError::ReadOnly);
+            }
+            self.scope.checked()?;
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new();
+            hash.update(b"pi-reviewed-profile-preparation\0");
+            hash.update(self.scope.profile_id.as_bytes());
+            for meta in [
+                self.scope
+                    .root
+                    .file
+                    .metadata()
+                    .map_err(|_| StorageError::Unavailable)?,
+                self.scope
+                    .namespace
+                    .file
+                    .metadata()
+                    .map_err(|_| StorageError::Unavailable)?,
+                self.scope.pin.metadata.clone(),
+            ] {
+                hash.update(meta.dev().to_be_bytes());
+                hash.update(meta.ino().to_be_bytes());
+            }
+            Ok((
+                self.scope.profile_id.clone(),
+                format!("{:x}", hash.finalize()),
+            ))
+        }
         pub fn create_team(&self, identity: &TeamIdentity) -> Result<OwnedTeam, StorageError> {
             if !self.allow_create {
                 return Err(StorageError::ReadOnly);
@@ -581,6 +612,8 @@ mod unix {
         team_id: &'a str,
         incarnation_id: &'a str,
         plan_sha256: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewed_snapshot_sha256: Option<&'a str>,
         database: &'static str,
         profile_file_id: String,
         namespace_file_id: String,
@@ -666,21 +699,25 @@ mod unix {
         fn v2_pin_bytes(
             &self,
             digest: &str,
+            review: Option<&str>,
             database: &V2DatabasePin,
         ) -> Result<Vec<u8>, StorageError> {
-            if digest.len() != 64
-                || !digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-            {
+            let valid_digest = |value: &str| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+            };
+            if !valid_digest(digest) || review.is_some_and(|value| !valid_digest(value)) {
                 return Err(StorageError::InvalidIdentity);
             }
             serde_json::to_vec(&V2PlanPin {
-                schema_version: 1,
+                schema_version: if review.is_some() { 2 } else { 1 },
                 profile_id: &self.scope.profile_id,
                 team_id: &self.identity.team_id,
                 incarnation_id: &self.identity.incarnation_id,
                 plan_sha256: digest,
+                reviewed_snapshot_sha256: review,
                 database: V2_DATABASE,
                 profile_file_id: file_id(
                     &self
@@ -747,11 +784,12 @@ mod unix {
         pub(crate) fn create_v2_plan_pin(
             &self,
             digest: &str,
+            review: Option<&str>,
             database: &V2DatabasePin,
         ) -> Result<V2Pin, StorageError> {
             self.checked_write_directory()?;
             self.check_v2_database(database)?;
-            let bytes = self.v2_pin_bytes(digest, database)?;
+            let bytes = self.v2_pin_bytes(digest, review, database)?;
             let mut file = self.dir.private_file(V2_PLAN_PIN, true)?;
             file.write_all(&bytes)
                 .map_err(|_| StorageError::Unavailable)?;
@@ -770,10 +808,11 @@ mod unix {
         pub(crate) fn open_v2_plan_pin(
             &self,
             digest: &str,
+            review: Option<&str>,
             database: &V2DatabasePin,
         ) -> Result<V2Pin, StorageError> {
             self.check_v2_database(database)?;
-            self.read_v2_pin(&self.v2_pin_bytes(digest, database)?)
+            self.read_v2_pin(&self.v2_pin_bytes(digest, review, database)?)
         }
         pub(crate) fn check_v2_plan_pin(&self, pin: &V2Pin) -> Result<(), StorageError> {
             let current = self.read_v2_pin(&pin.bytes)?;
@@ -885,6 +924,9 @@ mod unsupported {
         }
         pub fn open_for_resume(_: &Path, _: &str, opted_in: bool) -> Result<Self, StorageError> {
             denied(opted_in)
+        }
+        pub(crate) fn review_prepare_profile(&self) -> Result<(String, String), StorageError> {
+            Err(StorageError::UnsupportedPlatform)
         }
         pub fn create_team(&self, _: &TeamIdentity) -> Result<OwnedTeam, StorageError> {
             Err(StorageError::UnsupportedPlatform)

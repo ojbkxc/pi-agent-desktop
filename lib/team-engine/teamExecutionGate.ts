@@ -14,6 +14,8 @@ import { lstat, readFile } from "node:fs/promises";
 import { basename,dirname,join } from "node:path";
 import { getTeamDir,sanitizeName } from "./teamHelpers";
 import { isRuntimeRecord } from "./runtimeControlRecord";
+import type { ScheduledSessionScope } from "./scheduledSessionScope";
+type ExpectedScheduledScope=Extract<ScheduledSessionScope,{kind:"team"}>;
 
 type Kind="start"|"revive"|"wake"|"waiter"|"auto-prompt"|"auto-member";
 type Target={name?:string;sessionId?:string};
@@ -42,7 +44,7 @@ async function readObject(path:string):Promise<Record<string,unknown>|null>{
   if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw Error("Invalid runtime evidence");
   return parsed as Record<string,unknown>;
 }
-export async function teamExecutionDecision(teamName:string|undefined,kind:Kind,target:Target={},trustedDirectory?:string):Promise<TeamExecutionDecision>{
+export async function teamExecutionDecision(teamName:string|undefined,kind:Kind,target:Target={},trustedDirectory?:string,expected?:ExpectedScheduledScope):Promise<TeamExecutionDecision>{
   if(typeof teamName!=="string"||!teamName.trim()||!sanitizeName(teamName))return denied();
   const dir=trustedDirectory??getTeamDir(teamName);
   if(basename(dir)!==sanitizeName(teamName))return denied();
@@ -50,6 +52,11 @@ export async function teamExecutionDecision(teamName:string|undefined,kind:Kind,
   try{
     const beforeDir=await existsFile(dir);
     if(!beforeDir?.isDirectory()||beforeDir.isSymbolicLink())return denied();
+    // A scheduled effect is admitted only for the identity it originally
+    // resolved, never whichever team happens to occupy this name now.
+    if(expected&&(expected.teamName!==teamName||expected.sessionId!==target.sessionId||
+      (expected.lead?kind!=="auto-prompt":kind!=="auto-member"||expected.memberName!==target.name)||
+      expected.directoryIdentity!==`${beforeDir.dev}:${beforeDir.ino}`))return denied();
     const locked=!!await existsFile(path+".lock");
     const record=await readObject(path);
     const config=await readObject(join(dir,"config.json"));
@@ -60,6 +67,50 @@ export async function teamExecutionDecision(teamName:string|undefined,kind:Kind,
       const {resolveTeamLeadSession}=await import("../agent-teams-swimlane-store");
       return resolveTeamLeadSession(teamName,{...process.env,PI_TEAM_DIR:dirname(dir)});
     };
+    const matchesExpected=async(currentConfig:Record<string,unknown>,control:Record<string,unknown>|null)=>{
+      if(!expected)return true;
+      if(currentConfig.name!==expected.teamName||!Array.isArray(currentConfig.members)||
+        typeof currentConfig.createdAt!=="number"||!Number.isFinite(currentConfig.createdAt)||
+        (currentConfig.leadSessionId!==undefined&&typeof currentConfig.leadSessionId!=="string")||
+        createHash("sha256").update(JSON.stringify([currentConfig.name,currentConfig.leadSessionId??"",currentConfig.createdAt])).digest("hex")!==expected.incarnationId)return false;
+      const [plan,life,marker]=await Promise.all(["plan.json","lifecycle.json","desktop-lead.json"].map(file=>readObject(join(dir,file))));
+      const validString=(value:unknown)=>typeof value==="string"?value:null;
+      const validRevision=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)?value:null;
+      if(validString(plan?.planId)!==expected.planId||validString(plan?.incarnationId)!==expected.planIncarnationId||
+        validRevision(plan?.revision)!==expected.planRevision|| (control!==null&&!isRuntimeRecord(control)))return false;
+      const runtime=isRuntimeRecord(control)?control:null;
+      if((runtime?.revision??null)!==expected.runtimeRevision||(runtime?.epoch??null)!==expected.runtimeEpoch||
+        (runtime?.incarnationId??null)!==expected.runtimeIncarnationId)return false;
+      const leads=new Set([currentConfig.leadSessionId,marker?.leadSessionId,plan?.sessionId,runtime?.leadSessionId]
+        .filter((value):value is string=>typeof value==="string"&&!!value&&value!=="unknown-session"));
+      if(!leads.size){const lead=await resolveLead();if(lead)leads.add(lead);}
+      if(leads.size!==1||!leads.has(expected.leadSessionId))return false;
+      const members=currentConfig.members;
+      const names=new Set<string>(),sessionNames=new Set<string>();
+      for(const item of members){
+        if(!item||typeof item!=="object"||typeof item.name!=="string"||!item.name||names.has(item.name))return false;
+        names.add(item.name);if(item.sessionId===expected.sessionId)sessionNames.add(item.name);
+      }
+      const table=life?.members;
+      if(life&&(!table||typeof table!=="object"||Array.isArray(table)))return false;
+      for(const [name,item] of Object.entries(table??{})){
+        if(!item||typeof item!=="object"||item.name!==name)return false;
+        if(item.sessionId===expected.sessionId)sessionNames.add(name);
+      }
+      if(sessionNames.size>1)return false;
+      if(expected.lead)return expected.sessionId===expected.leadSessionId&&
+        [...sessionNames].every(name=>name==="team-lead"||name===members[0]?.name);
+      if(expected.sessionId===expected.leadSessionId||!expected.memberName||!sessionNames.has(expected.memberName))return false;
+      const member=members.find(item=>item.name===expected.memberName);
+      const proposed=Array.isArray(plan?.members)?plan.members.filter(item=>item&&typeof item==="object"&&item.name===expected.memberName):[];
+      if(proposed.length>1)return false;
+      const memberId=typeof member?.agentId==="string"&&member.agentId?member.agentId:typeof proposed[0]?.id==="string"?proposed[0].id:"";
+      const row=table&&typeof table==="object"?(table as Record<string,unknown>)[expected.memberName] as Record<string,unknown>|undefined:undefined;
+      return !!memberId&&memberId===expected.memberId&&
+        (row?row.sessionId===expected.sessionId&&validRevision(row.generation)===expected.memberGeneration&&typeof row.generation==="number"&&row.generation>=0:
+          expected.memberGeneration===null&&member?.sessionId===expected.sessionId);
+    };
+    if(!await matchesExpected(config,record))return denied();
     if(kind==="auto-prompt" && (!target.sessionId||await resolveLead()!==target.sessionId))return denied();
     // Reusable names are not membership evidence. At the actual revival or
     // wake boundary a concrete session must agree with the current roster
@@ -78,8 +129,14 @@ export async function teamExecutionDecision(teamName:string|undefined,kind:Kind,
     }
     const sameDirectory=async()=>{
       const now=await existsFile(dir);
-      return !!now&&now.isDirectory()&&!now.isSymbolicLink()&&now.dev===beforeDir.dev&&now.ino===beforeDir.ino&&
-        JSON.stringify(await readObject(join(dir,"config.json")))===JSON.stringify(config);
+      if(!now||!now.isDirectory()||now.isSymbolicLink()||now.dev!==beforeDir.dev||now.ino!==beforeDir.ino)return false;
+      const currentConfig=await readObject(join(dir,"config.json"));
+      if(!currentConfig||JSON.stringify(currentConfig)!==JSON.stringify(config))return false;
+      if(!expected)return true;
+      if(!await matchesExpected(currentConfig,await readObject(path)))return false;
+      // Finish the pinned comparison with a fresh directory identity read.
+      const end=await existsFile(dir);
+      return !!end&&end.isDirectory()&&!end.isSymbolicLink()&&end.dev===beforeDir.dev&&end.ino===beforeDir.ino;
     };
     if(!record){
       // Sidecar absence is only evidence for a real current team, not a

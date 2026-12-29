@@ -9,6 +9,15 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import { pinLocale } from "./helpers/locale.mjs";
 
+// Optional focused repetitions are for local reproduction; invalid values
+// must not produce a zero-case green run.
+const widthFilter=process.env.E2E_V2_DEVELOPER_WIDTH;
+const themeFilter=process.env.E2E_V2_DEVELOPER_THEME;
+const repeats=Number(process.env.E2E_V2_DEVELOPER_REPEATS??1);
+assert.ok(widthFilter===undefined||["1280","384","320"].includes(widthFilter),"E2E_V2_DEVELOPER_WIDTH must be 1280, 384 or 320");
+assert.ok(themeFilter===undefined||["light","dark"].includes(themeFilter),"E2E_V2_DEVELOPER_THEME must be light or dark");
+assert.ok(Number.isInteger(repeats)&&repeats>=1&&repeats<=20,"E2E_V2_DEVELOPER_REPEATS must be an integer in 1..20");
+
 const fixture=JSON.parse(await readFile("tests/fixtures/synthetic-v2-replay-receipts.json","utf8"));
 const source=`
 import React,{useState} from "react";
@@ -46,12 +55,16 @@ function Mock({scenario}){
 }
 function Fixture(){
  const {setLocale}=useI18n();window.setFixtureLocale=setLocale;
- const [scenario,setScenario]=useState("ordinary");window.setScenario=setScenario;
+ const [scenario,setScenario]=useState("ordinary");
+ // Deliberately allow stale previous-scenario DOM to survive the trigger.
+ // A scenario transition is asynchronous in React; waiting for any matching
+ // entry is insufficient when both old and new scenarios expose it.
+ window.setScenario=next=>setTimeout(()=>setScenario(next),next==="cancel"?120:0);
  return <main style={{padding:12,minWidth:0}}>
   <p data-testid="fixture-banner">Isolated browser fixture — native preflight and rehearsal bridge are simulated. No real native host invocation.</p>
   <input aria-label="Ordinary app input" defaultValue="Existing unmodified draft"/>
   <div data-testid="ordinary-root"><SyntheticV2DeveloperEntry/></div>
-  <Mock key={scenario} scenario={scenario}/>
+  <div data-testid="mock-scenario" data-scenario={scenario}><Mock key={scenario} scenario={scenario}/></div>
  </main>;
 }
 createRoot(document.getElementById("root")).render(<I18nProvider><Fixture/></I18nProvider>);
@@ -76,7 +89,9 @@ const copy={
 let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
- for(const width of [1280,384,320])for(const colorScheme of ["light","dark"]){
+ for(const width of [1280,384,320].filter(value=>widthFilter===undefined||String(value)===widthFilter))
+ for(const colorScheme of ["light","dark"].filter(value=>themeFilter===undefined||value===themeFilter))
+ for(let repeat=0;repeat<repeats;repeat++){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=384,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const errors=[],unexpected=[];
@@ -89,12 +104,27 @@ try{
   try{
    await page.goto(base);await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.documentElement.classList.toggle("dark",theme==="dark");},colorScheme);
    const entry=page.getByTestId("v2-developer-entry"),dialog=page.getByTestId("v2-developer-dialog"),run=dialog.getByTestId("v2-run-probe"),close=dialog.getByTestId("v2-developer-close"),accepted=dialog.getByTestId("v2-accepted");
-   const set=async scenario=>{await page.evaluate(scenario=>window.setScenario(scenario),scenario);};
+   const committedScenario=scenario=>page.locator(`[data-testid="mock-scenario"][data-scenario="${scenario}"]`);
+   const set=async scenario=>{
+    await page.evaluate(scenario=>window.setScenario(scenario),scenario);
+    // A visible entry belonging to the previous eligible capability is not
+    // evidence that the new React mount exists or has read native preflight.
+    await committedScenario(scenario).waitFor({state:"attached"});
+   };
    const events=()=>page.evaluate(()=>window.__events);
    const kinds=async scenario=>(await events()).filter(e=>e.scenario===scenario).map(e=>e.kind);
    const waitReads=(scenario,n)=>page.waitForFunction(({scenario,n})=>window.__events.filter(e=>e.scenario===scenario&&e.kind==="preflight").length>=n,{scenario,n});
    const activate=async locator=>{await locator.focus();await page.keyboard.press("Enter");};
-   const open=async scenario=>{await set(scenario);await entry.waitFor();await activate(entry);await dialog.waitFor();await close.waitFor();};
+   const open=async scenario=>{
+    await set(scenario);
+    await waitReads(scenario,1);
+    const scopedEntry=committedScenario(scenario).getByTestId("v2-developer-entry");
+    const scopedDialog=committedScenario(scenario).getByTestId("v2-developer-dialog");
+    await scopedEntry.waitFor();
+    await activate(scopedEntry);
+    await scopedDialog.waitFor();
+    await scopedDialog.getByTestId("v2-developer-close").waitFor();
+   };
    await page.getByTestId("fixture-banner").waitFor();
    assert.equal(await entry.count(),0);assert.deepEqual(await events(),[]);
    await set("wrong-root");await page.waitForTimeout(20);assert.equal(await entry.count(),0);assert.deepEqual(await events(),[]);

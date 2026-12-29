@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { createIndependentInventory, inputFiles, noticeFiles } from "./independent-release-inventory.mjs";
@@ -54,4 +57,23 @@ test("unaddressed dependency sources are visible; source URLs never enter output
   assert.ok(report.dependencyEvidence.npm.unpinnedSources.some(({ packagePath }) => packagePath === "node_modules/fixture-no-license"));
   assert.doesNotMatch(JSON.stringify(report), /INPUT_SECRET_SENTINEL|example\.invalid/);
   assert.equal(report.releaseStatus, "blocked");
+});
+
+
+test("normal Windows CRLF checkout is clean when its normalization is retained; actual edit remains dirty", t=>{
+  const root=mkdtempSync(join(tmpdir(),"pi-source-checkout-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const original=join(root,"original"),checkout=join(root,"checkout");mkdirSync(original);
+  const git=(cwd,...args)=>{const result=spawnSync("git",args,{cwd,encoding:"utf8"});
+    assert.equal(result.status,0,"fixture Git operation");return result.stdout.trim();};
+  git(original,"init","-q");writeFileSync(join(original,"plain.txt"),"source line\n");
+  git(original,"-c","core.autocrlf=false","add","--","plain.txt");
+  git(original,"-c","user.name=fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture");
+  git(root,"-c","core.autocrlf=true","clone","-q","--no-hardlinks",original,checkout);
+  assert.equal(readFileSync(join(checkout,"plain.txt"),"utf8"),"source line\r\n");
+  assert.equal(git(checkout,"-c","core.autocrlf=true","status","--porcelain"),"");
+  assert.match(git(checkout,"-c","core.autocrlf=false","status","--porcelain"),/M plain\.txt/);
+  assert.equal(git(checkout,"-c","core.autocrlf=true","status","--porcelain"),"");
+  writeFileSync(join(checkout,"plain.txt"),"changed line\r\n");
+  assert.match(git(checkout,"-c","core.autocrlf=true","status","--porcelain"),/M plain\.txt/);
 });

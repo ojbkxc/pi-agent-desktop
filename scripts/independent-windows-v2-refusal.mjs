@@ -1,7 +1,7 @@
 /** Real Windows Rust negative acceptance only, not a Windows desktop launch or
  * a substitute for secure non-Unix storage. No native V2 capability is enabled. */
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
@@ -53,25 +53,34 @@ export function windowsRefusalDiagnostics(test, inventory) {
       if (errors.length < 12) errors.push({ code, spans });
     } catch { /* not a Cargo compiler message */ }
   }
-  const errorCategory = /linker|link\.exe|LNK[0-9]{4}|MSVC|cl\.exe/i.test(stderr) ? "possible-msvc-linker" : /offline mode|no matching package/i.test(stderr) ? "possible-offline-dependency" : "unclassified";
+  const errorCategory = test?.status!==0 && /linker|link\.exe|LNK[0-9]{4}|MSVC|cl\.exe/i.test(stderr) ? "possible-msvc-linker" : /offline mode|no matching package/i.test(stderr) ? "possible-offline-dependency" : "unclassified";
   const lines = stdout.split(/\r?\n/);
-  return { phase: test?.status !== 0 ? "cargo-execution" : inventory?.sourceStatus !== "recorded" ? "source-inventory" : "exact-test-receipt",
+  return { phase: inventory?.sourceStatus !== "recorded" ? "source-inventory" : test?.status !== 0 ? "cargo-execution" : "exact-test-receipt",
     exitCode: Number.isInteger(test?.status) ? test.status : null,
     spawnError: ["ENOENT", "EACCES", "ENOBUFS", "ETIMEDOUT"].includes(test?.error?.code) ? test.error.code : null,
     compilerErrors: errors, errorCategory, sourceStatus: ["recorded", "unverified", "invalid"].includes(inventory?.sourceStatus) ? inventory.sourceStatus : "unavailable",
+    sourceAnchorStatus: ["clean","dirty","unavailable"].includes(inventory?.source?.status)?inventory.source.status:"unavailable",
+    unpinnedNpm: inventory?.dependencyEvidence?.npm?.unpinnedSources?.length??null,
+    unpinnedCargo: inventory?.dependencyEvidence?.cargo?.reduce((count,row)=>count+row.unpinnedSources.length,0)??null,
     runningOne: lines.filter(line => line === "running 1 test").length, exactTestPassed: lines.filter(line => line === `test ${windowsRefusalTest} ... ok`).length,
     exactSummaryPassed: lines.filter(line => /^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in /.test(line)).length };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  let test, inventory;
+  let test, inventory, targetDir;
   try {
     if (process.argv.length !== 2 || process.platform !== "win32" || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("actual Windows CI runner required");
+    const before=createIndependentInventory();
+    inventory=before;
+    if(before.sourceStatus!=="recorded"||before.source.status!=="clean")throw new Error("pre-test source state unavailable");
+    targetDir=mkdtempSync(join(process.env.RUNNER_TEMP,"independent-windows-v2-target-"));
     test = spawnSync("cargo", ["test", "--manifest-path", "src-tauri/crates/team-store/Cargo.toml", "--lib", "--locked", "--offline", "--message-format=json", windowsRefusalTest, "--", "--exact"],
-      { cwd: root, encoding: "utf8", env: { ...windowsCompilerEnvironment(), CARGO_TERM_COLOR: "never" }, maxBuffer: 4 * 1024 * 1024 });
+      { cwd: root, encoding: "utf8", env: { ...windowsCompilerEnvironment(), CARGO_TERM_COLOR: "never", CARGO_TARGET_DIR:targetDir }, maxBuffer: 4 * 1024 * 1024 });
     inventory = createIndependentInventory();
+    if(inventory.source.commitSha!==before.source.commitSha||inventory.source.treeSha!==before.source.treeSha||JSON.stringify(inventory.inputs)!==JSON.stringify(before.inputs))throw new Error("source anchor changed during refusal test");
     const receipt = confirmedWindowsRefusal({ platform: process.platform, exitCode: test.status, stdout: test.stdout, inventory, run: candidateRun() });
     writeFileSync(join(process.env.RUNNER_TEMP, "independent-windows-v2-refusal.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });
     console.log(JSON.stringify(receipt));
   } catch { console.error(JSON.stringify({ status: "windows-v2-refusal-not-verified", ...windowsRefusalDiagnostics(test, inventory), desktopVerified: false })); process.exitCode = 1; }
+  finally {if(targetDir)rmSync(targetDir,{recursive:true,force:true});}
 }

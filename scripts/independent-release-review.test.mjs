@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { load } from "js-yaml";
 import { createIndependentReleaseReview } from "./independent-release-review.mjs";
-import { createIndependentInventory } from "./independent-release-inventory.mjs";
+import { createIndependentInventory, sourceGitEnvironment } from "./independent-release-inventory.mjs";
 import { confirmedWindowsRefusal, windowsRefusalTest, windowsCompilerEnvironment, windowsRefusalDiagnostics } from "./independent-windows-v2-refusal.mjs";
 
 const source = { status: "clean", commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
@@ -71,4 +71,15 @@ test("Windows refusal failure diagnostics classify safe structured compiler erro
   assert.equal(result.errorCategory, "possible-msvc-linker");
   assert.doesNotMatch(JSON.stringify(result), /private-shaped-canary|users/);
   assert.equal(windowsRefusalDiagnostics({ status: 0, stdout: "running 0 tests" }, inventory).phase, "exact-test-receipt");
+});
+
+
+test("Windows source git retains bounded platform environment and refuses inherited credentials or git config",()=>{
+  const env=sourceGitEnvironment({Path:"git path",PATHEXT:".EXE",SystemRoot:"C:\\Windows",USERPROFILE:"C:\\runner",GIT_CONFIG_GLOBAL:"foreign",GITHUB_TOKEN:"secret",SSH_AUTH_SOCK:"secret"},"win32");
+  assert.equal(env.Path,"git path");assert.equal(env.SystemRoot,"C:\\Windows");assert.equal(env.PATHEXT,".EXE");
+  assert.equal(env.GIT_CONFIG_GLOBAL,"NUL");assert.equal(env.GIT_CONFIG_NOSYSTEM,"1");
+  assert.ok(!("GITHUB_TOKEN" in env)&&!("SSH_AUTH_SOCK" in env));
+  const unavailable=windowsRefusalDiagnostics({status:0,stdout}, {...inventory,sourceStatus:"unverified",source:{status:"unavailable"}});
+  assert.equal(unavailable.phase,"source-inventory");assert.equal(unavailable.sourceAnchorStatus,"unavailable");
+  assert.equal(unavailable.errorCategory,"unclassified");
 });

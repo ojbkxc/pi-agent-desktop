@@ -643,3 +643,79 @@ invalid candidates, modified snapshots and pending-only initialization.
 Ed25519 verification uses lock-pinned ring 0.17.14 (already present in
 the desktop resolver) and Web Crypto; no external signing service or
 real user identity is accessed.
+
+### Original-record synthetic migration inventory preview
+
+A verified legacy baseline is still not a faithful V2 draft: the current
+`legacy-projection.ts` uses a display-name correlation for its *read model*,
+and the clean baseline retains only projected worker IDs and task/dependency
+IDs. In the existing synthetic stage fixture, plan member `p-alice` and
+config worker `worker-a` have the same display name, so only `worker-a`
+is present in the projection, even though the plan task's original
+`ownerId` is `p-alice`. A ticket's `createdBy` is not an owner or a worker
+assignment. A name-only lead or an omitted plan owner also does not
+establish a V2 role. None of these is safe to silently repair by name.
+
+For the **explicit synthetic source namespace only**, the existing staged
+verifier now retains a separate sanitized in-memory structural inventory
+after its signature, stable file set, exact metadata, projection and clean
+baseline checks. A private WeakMap ties that inventory to the original
+verified report; JSON clones/lookalikes cannot establish provenance.
+Other (non-fixture) staged reports keep the previous baseline-only
+behavior. The inventory has original config/plan member IDs separately,
+plan/ticket task IDs, original owner/dependency fields, lead claim, plan
+and ticket revisions, count declarations and exact JSON pointers in the
+signed `metadata.json` document. It retains the SHA-256 of every staged
+payload and of the verified supplied signer's public SPKI DER. It never
+retains original display names, subjects, ticket creator names, runtime
+result bodies, session paths, credentials or file contents beyond these
+structural fields. It identifies equal-name/different-ID, same-ID
+multi-source, name-only lead, and projection-omitted records explicitly.
+
+`migration-inventory-preview.ts` is a pure synthetic review operation over
+that already verified provenance, requiring the complete expected source
+capture and generation/revisions/manifest SHA-256, each payload SHA-256,
+signer key SHA-256, and a separate scoped review ID/revision. No new
+filesystem reads or target creation occur. The result independently
+checks original task records against the legacy baseline, preserves
+provenance and conflicts, hashes the exact source snapshot (proof and
+inventory) and a deterministic reviewed preview body including its
+review revision. A different supplied signer, foreign/stale capture,
+missing/ambiguous source inventory, invalid request or oversized report
+fails closed without a partial inventory. Review preview verification
+re-derives exact bytes against independently supplied source snapshot and
+preview SHA-256 pins; matching a previous snapshot does not prove current
+source state or authorize anything.
+
+Even a valid preview is `review-blocked`, **not** a candidate or approved
+plan. It records unresolved role, reviewer, owner, identity and historical
+evidence blockers. Task rows use `pending-review-only` rather than
+invented acceptance, and both authority flags plus `candidateReady` are
+always false. The signed count declarations are not a live runtime
+verdict. No mapping based on display name, task creator or previous
+completion is made. The preview does not connect V2 ingress, reviewed
+plan, target journal, native IPC or migration writer.
+
+Reference source audit (cloud read-only checkouts):
+
+- Pi `d5c6ac0`, `packages/coding-agent/src/core/session-manager.ts`:
+  versioned SessionHeader includes ID and session file location context
+  (`cwd`, optional parentSession), not a migration/task identity proof;
+  those fields and transcript entries are deliberately not collected here.
+- Orca `816325ec`, `src/shared/orchestration-session-workers.ts`: dispatch
+  state, own agent activity and host liveness are independent, contact
+  loss is never presumed exit; `src/main/runtime/orchestration/db/dispatch-context/worker-report-settlement.ts`
+  validates task/dispatch scope before settlement. This supports retaining
+  exact origin and never claiming acceptance from migration inventory.
+- Hint source was not available in the checked cloud reference directory;
+  no compatibility or source-comparison claim is made for it.
+
+The fixed `synthetic-v2-migration-inventory-preview.json` contains an
+ephemeral fixture public key and signature (no saved private key) over
+the known staged manifest and independently constructed expected source
+and review preview bytes/pins. Tests exercise actual signed temp stage
+verification, original-field provenance, name alias/duplicate/source
+conflicts, missing owner and name-only lead, mismatched signer despite
+identical payload bytes, changed source/review revisions, unverified report
+clones and no writes. This is only a sustainable preview contract for
+future independent review; it is not migration or live execution.

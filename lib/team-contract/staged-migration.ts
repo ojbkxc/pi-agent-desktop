@@ -4,6 +4,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { assessLegacyMigration, type LegacyCaptureV1, type LegacyMigrationMetadataV1, type LegacyMigrationReportV1, type LegacyOfflineVerificationV1 } from "./migration-plan";
 import { StagedMigrationEvidenceReader, StagedEvidenceError } from "./staged-migration-reader";
+import { sanitizeVerifiedSourceInventory, type StagedSourceInventory } from "./staged-source-inventory";
 
 const PAYLOAD_FILES = ["metadata.json", "projection.json", "freeze.json"] as const;
 type PayloadName = typeof PAYLOAD_FILES[number];
@@ -39,6 +40,7 @@ export interface StagedMigrationReportV1 {
  * trust details private and the successful report immutable. This is not a
  * persisted authorization token, identity proof, or future importer API. */
 const verifiedBaselineReports = new WeakMap<StagedMigrationReportV1, { verifierId: string; evidenceId: string }>();
+const verifiedSourceInventories = new WeakMap<StagedMigrationReportV1, StagedSourceInventory>();
 
 function freezeReport(value: unknown): void {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
@@ -57,6 +59,15 @@ export function getVerifiedStagedBaseline(report: unknown): {
   const proof = verifiedBaselineReports.get(typed);
   if (!proof || !typed.assessment?.source || !typed.assessment.baseline) return null;
   return structuredClone({ source: typed.assessment.source, baseline: typed.assessment.baseline, ...proof });
+}
+
+/** Original structural field provenance for a pure offline review. Copies of
+ * reports cannot manufacture evidence. No names, subjects, paths or runtime
+ * bodies are retained or returned. The caller still has no import authority. */
+export function getVerifiedStagedSourceInventory(report: unknown): StagedSourceInventory | null {
+  if (typeof report !== "object" || report === null) return null;
+  const inventory = verifiedSourceInventories.get(report as StagedMigrationReportV1);
+  return inventory ? structuredClone(inventory) : null;
 }
 
 const fail = (code: string): never => { throw new StagedEvidenceError(code); };
@@ -247,6 +258,18 @@ function trustedKey(options: StagedMigrationOptions) {
   } catch { return fail("external_trust_required"); }
 }
 
+/** The extra provenance inventory is only for the explicitly synthetic review
+ * lane. Other staged reports keep their existing baseline-only behavior. */
+function syntheticInventorySource(source: LegacyCaptureV1): boolean {
+  const suffix = "-source-team";
+  if (!source.teamId.endsWith(suffix) || source.incarnationId === null) return false;
+  const fixtureId = source.teamId.slice(0, -suffix.length);
+  const prefix = `${fixtureId}-source-inc-`;
+  return /^fixture-[a-z0-9][a-z0-9_-]{0,47}$/u.test(fixtureId)
+    && source.incarnationId.startsWith(prefix)
+    && /^[a-z0-9][a-z0-9_-]{0,39}$/u.test(source.incarnationId.slice(prefix.length));
+}
+
 /** No default paths, no target DB option, no importer. A verified signature
  * authenticates bytes against the independently supplied key only, not consent.
  * A signed freeze declaration still needs independent offline confirmation. */
@@ -288,6 +311,12 @@ export async function assessStagedMigration(options: StagedMigrationOptions): Pr
     const projection = canonicalJson(payloads.get("projection.json")!);
     const verification = parseFreeze(canonicalJson(payloads.get("freeze.json")!), source, pinned.trustedSigner.verifierId);
     const assessment = assessLegacyMigration({ expectedSource: pinned.expectedSource, metadata, projection, verification });
+    const inventory = assessment.status === "baseline-review-required" && assessment.baseline && syntheticInventorySource(source)
+      ? sanitizeVerifiedSourceInventory(metadata, assessment.baseline.workerIds, {
+        metadataSha256: manifest.files.get("metadata.json")!.sha256,
+        projectionSha256: manifest.files.get("projection.json")!.sha256,
+        freezeSha256: manifest.files.get("freeze.json")!.sha256,
+      }, hash(key.export({ type: "spki", format: "der" }))) : null;
     await reader.verify();
     // Publish claims only after verifying the complete stable file inventory.
     report.integrity = "verified-bytes";
@@ -299,6 +328,10 @@ export async function assessStagedMigration(options: StagedMigrationOptions): Pr
     else {
       freezeReport(report);
       verifiedBaselineReports.set(report, { verifierId: verification.verifierId, evidenceId: verification.evidenceId });
+      if (inventory) {
+        freezeReport(inventory);
+        verifiedSourceInventories.set(report, inventory);
+      }
     }
   } catch (error) {
     report.blockers = [error instanceof StagedEvidenceError ? error.code : "staged_evidence_unavailable"];

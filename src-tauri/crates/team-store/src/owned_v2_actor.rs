@@ -193,7 +193,18 @@ pub struct Writer {
 }
 enum StartMode {
     Create,
-    Resume { revision: u64, head: String },
+    Resume {
+        revision: u64,
+        head: String,
+    },
+    CreateReviewed {
+        digest: String,
+    },
+    ResumeReviewed {
+        digest: String,
+        revision: u64,
+        head: String,
+    },
 }
 impl Writer {
     pub fn create(
@@ -229,6 +240,40 @@ impl Writer {
             },
         )
     }
+    pub(crate) fn create_reviewed(
+        profile: OwnedProfile,
+        genesis: Genesis,
+        digest: String,
+        queue_capacity: usize,
+    ) -> Result<Self, StartError> {
+        Self::start(
+            profile,
+            genesis,
+            true,
+            queue_capacity,
+            StartMode::CreateReviewed { digest },
+        )
+    }
+    pub(crate) fn resume_reviewed(
+        profile: OwnedProfile,
+        genesis: Genesis,
+        digest: String,
+        revision: u64,
+        head: String,
+        queue_capacity: usize,
+    ) -> Result<Self, StartError> {
+        Self::start(
+            profile,
+            genesis,
+            true,
+            queue_capacity,
+            StartMode::ResumeReviewed {
+                digest,
+                revision,
+                head,
+            },
+        )
+    }
     fn start(
         profile: OwnedProfile,
         genesis: Genesis,
@@ -254,6 +299,16 @@ impl Writer {
             .spawn(move || {
                 let store = match mode {
                     StartMode::Create => OwnedV2Writer::create(&profile, genesis, opted_in),
+                    StartMode::CreateReviewed { digest } => {
+                        OwnedV2Writer::create_reviewed(&profile, genesis, &digest, opted_in)
+                    }
+                    StartMode::ResumeReviewed {
+                        digest,
+                        revision,
+                        head,
+                    } => OwnedV2Writer::resume_reviewed(
+                        &profile, genesis, &digest, revision, &head, opted_in,
+                    ),
                     StartMode::Resume { revision, head } => {
                         OwnedV2Writer::resume(&profile, genesis, revision, &head, opted_in)
                     }

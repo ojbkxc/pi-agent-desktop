@@ -374,3 +374,6 @@ pub mod owned_v2_actor;
 
 /// Signed synthetic review evidence; never a production approval.
 pub mod baseline_v2_review;
+
+/// Explicit reviewed synthetic draft preparation and leased commit.
+pub mod owned_v2_reviewed_actor;

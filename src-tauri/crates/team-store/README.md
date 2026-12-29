@@ -571,3 +571,43 @@ SQLite writer-lock timeout triggering fail-closed queue drain, ordinary
 path replacement and shutdown racing producers. No real user profile,
 worker, model, dispatch, external side effect, production writer or IPC is
 opened by this module or its tests.
+
+### Reviewed synthetic plan preparation and leased commit
+
+The review adapter accepts only `VerifiedReviewedPlan::verify` from exact
+ingress/candidate/affirmative Ed25519 review and canonical reviewed snapshot
+plus independently supplied expected pins/key. It retains a bounded Genesis
+and digests, not the raw input or a user-authentication token. All
+human-identity, production approval, import and execution flags remain false.
+A newly signed review proving the same plan is still different evidence.
+
+`PreparedWriter::prepare` consumes the verified proof and a trusted *existing*
+fresh-create profile capability. It performs read-only verification and
+returns an immutable confirmation receipt including physical profile scope
+digest, team/incarnation/fixture, plan and review decision/snapshot SHA-256,
+initial revision zero and queue bound. The non-Clone, non-deserializable
+capability owns the original descriptor-pinned profile. Cancel/drop or
+incorrect confirmation consumes it without creating any team/database.
+Only `commit(self, exact_confirmation)` starts a fresh exclusive owned actor,
+with zero envelopes submitted automatically. Duplicate prepares can exist;
+only one can create the same team in the same pinned profile. No network
+coordination or global review-ID uniqueness across different profiles.
+
+Reviewed creation persists the exact reviewed snapshot digest inside the
+same synced physical `v2-plan-pin.json` (schema 2) before opening SQLite.
+Existing unreviewed schema 1 bytes are unchanged. Ordinary unreviewed read
+and resume reject a reviewed marker, as does another valid signed review of
+the same plan. Re-derive the exact original review for a reviewed read-only
+replay and then explicit restart with independently reconciled current head
+and revision. No automatic re-review, override, repair or migration.
+
+Filesystem scope reservation/marker sync and SQLite initialization are
+separate operations, not a distributed transaction. Interruption can leave
+an incomplete team; creation collision or failed/lost startup is not proof
+of rollback. Reopen verifies the entire pinned DB and journal, not just the
+marker. An incomplete tree stays unavailable without deletion or retry.
+A completed initialization/commit whose receipt was lost is recovered only
+by explicit verified replay and clean lease reacquisition. This remains a
+Linux-local synthetic prototype, not durable human approval, hostile
+same-user defense, anti-rollback across different profiles, a production
+writer, worker execution, external dispatch, source custody, or IPC.

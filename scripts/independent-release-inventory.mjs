@@ -42,6 +42,9 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "scripts/independent-evidence-run.mjs", "scripts/independent-native-evidence.mjs",
   "scripts/independent-release-review.mjs", "scripts/independent-windows-v2-refusal.mjs",
   "src-tauri/crates/team-store/src/native_probe.rs", "src-tauri/crates/team-store/src/owned_storage.rs", "src-tauri/crates/team-store/src/owned_v2.rs",
+  "src-tauri/crates/team-store/src/owned_v2_actor.rs", "src-tauri/crates/team-store/src/owned_v2_reviewed_actor.rs", "src-tauri/crates/team-store/src/baseline_v2_review.rs",
+  "lib/team-contract/baseline-v2-review.ts", "lib/team-contract/native-v2-capability.ts", "tests/fixtures/synthetic-v2-reviewed-plan.json",
+  "lib/team-contract/migration-inventory-preview.ts", "lib/team-contract/staged-source-inventory.ts", "tests/fixtures/synthetic-v2-migration-inventory-preview.json",
   "scripts/independent-native-smoke.mjs", "src-tauri/crates/team-store/tests/fixtures/native-command-probe-v1.json",
   "src-tauri/src/lib.rs", "src-tauri/capabilities/independent-team-v2-command-probe.json", "src-tauri/permissions/independent-team-v2-command-probe.toml",
   "tests/fixtures/synthetic-team-plan-v2.json", "tests/fixtures/synthetic-v2-replay-receipts.json",
@@ -72,19 +75,28 @@ function readFixedFile(path) {
   return readFileSync(candidate);
 }
 
+// Git for Windows needs its public OS search/runtime environment even when
+// Git user/system configuration and credential prompts are deliberately off.
+// Preserve only the documented process keys, never caller Git config or auth.
+export function sourceGitEnvironment(env=process.env,platform=process.platform) {
+  const windowsKeys=new Set(["PATH","PATHEXT","SYSTEMROOT","WINDIR","SYSTEMDRIVE","COMSPEC","TEMP","TMP","USERPROFILE","HOMEDRIVE","HOMEPATH","HOME"]);
+  const base=platform==="win32"?Object.fromEntries(Object.entries(env).filter(([key,value])=>windowsKeys.has(key.toUpperCase())&&typeof value==="string")):{PATH:env.PATH};
+  return {...base,GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:platform==="win32"?"NUL":"/dev/null",
+    GIT_TERMINAL_PROMPT:"0",LC_ALL:"C"};
+}
 function gitAnchor() {
-  const git = (args) => spawnSync("git", args, {
+  const git = (args) => spawnSync("git", [
+    // Trust this exact verified checkout only, not any other directory.
+    "-c", `safe.directory=${realpathSync(root).replaceAll("\\","/")}`,
+    "-c", "core.fsmonitor=false",
+    // The Windows checkout may have converted text to CRLF via its normal
+    // global Git settings. Match Git’s checkout normalization explicitly,
+    // rather than treating all those files as dirty when global config is off.
+    ...(process.platform==="win32"?["-c","core.autocrlf=true"]:[]), ...args
+  ], {
     cwd: root,
     encoding: "utf8",
-    env: {
-      PATH: process.env.PATH,
-      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
-      GIT_OPTIONAL_LOCKS: "0",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
-      GIT_TERMINAL_PROMPT: "0",
-      LC_ALL: "C",
-    },
+    env: sourceGitEnvironment(),
     maxBuffer: 4 * 1024 * 1024,
   });
   const commit = git(["rev-parse", "--verify", "HEAD"]);

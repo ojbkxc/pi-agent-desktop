@@ -18061,3 +18061,31 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .synthetic-v2-developer-entry, .synthetic-v2-developer-header button { min-height: 44px; }
   .synthetic-v2-developer-content { padding: 8px; }
 }
+
+/* A close/discard decision stays in the plan dialog's fixed footer, not at
+   the bottom of the roster. It replaces competing footer actions until the
+   user decides, preserving the visible draft and phone-sized touch targets. */
+.team-plan-dialog .team-plan-discard-decision {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+}
+.team-plan-dialog .team-plan-discard-message { overflow-wrap: anywhere; }
+.team-plan-dialog .team-plan-discard-actions {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.team-plan-dialog .team-plan-decision-footer button { max-width: 100%; white-space: normal; }
+.team-plan-dialog .team-plan-decision-footer button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .team-plan-dialog .team-plan-decision-footer button { min-height: 44px; }
+  .team-plan-dialog .team-plan-discard-actions > button { flex: 1 1 110px; }
+}

@@ -109,7 +109,7 @@ export async function canContinueScheduledSession(sessionId:string,scope:Schedul
   const fresh=await resolveScheduledSessionScope(sessionId);
   if(scope.kind==="unknown"||JSON.stringify(scope)!==JSON.stringify(fresh))return false;
   if(scope.kind==="ordinary")return true;
-  return (await teamExecutionDecision(scope.teamName,scope.lead?"auto-prompt":"auto-member",{sessionId,name:scope.memberName})).allowed;
+  return (await teamExecutionDecision(scope.teamName,scope.lead?"auto-prompt":"auto-member",{sessionId,name:scope.memberName},undefined,scope)).allowed;
 }
 
 export class ScheduledExecutionBlocked extends Error {

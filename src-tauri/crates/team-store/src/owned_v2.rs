@@ -111,11 +111,20 @@ mod unix {
             genesis: Genesis,
             opted_in: bool,
         ) -> Result<Self, AdapterError> {
-            Self::create_inner(profile, genesis, opted_in, |_| {})
+            Self::create_inner(profile, genesis, None, opted_in, |_| {})
+        }
+        pub(crate) fn create_reviewed(
+            profile: &OwnedProfile,
+            genesis: Genesis,
+            digest: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
+            Self::create_inner(profile, genesis, Some(digest), opted_in, |_| {})
         }
         fn create_inner(
             profile: &OwnedProfile,
             genesis: Genesis,
+            review: Option<&str>,
             opted_in: bool,
             after_create: impl FnOnce(&Path),
         ) -> Result<Self, AdapterError> {
@@ -132,7 +141,7 @@ mod unix {
             if !database.matches(&reserved_metadata) {
                 return Err(StorageError::PathChanged.into());
             }
-            let pin = team.create_v2_plan_pin(genesis.plan_sha256(), &database)?;
+            let pin = team.create_v2_plan_pin(genesis.plan_sha256(), review, &database)?;
             team.check_v2_plan_pin(&pin)?;
             team.check_v2_database(&database)?;
             let path = team.v2_database_path()?;
@@ -172,10 +181,44 @@ mod unix {
             expected_head_sha256: &str,
             opted_in: bool,
         ) -> Result<Self, AdapterError> {
+            Self::resume_inner(
+                profile,
+                genesis,
+                None,
+                expected_revision,
+                expected_head_sha256,
+                opted_in,
+            )
+        }
+        pub(crate) fn resume_reviewed(
+            profile: &OwnedProfile,
+            genesis: Genesis,
+            digest: &str,
+            expected_revision: u64,
+            expected_head_sha256: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
+            Self::resume_inner(
+                profile,
+                genesis,
+                Some(digest),
+                expected_revision,
+                expected_head_sha256,
+                opted_in,
+            )
+        }
+        fn resume_inner(
+            profile: &OwnedProfile,
+            genesis: Genesis,
+            review: Option<&str>,
+            expected_revision: u64,
+            expected_head_sha256: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
             require_synthetic(&genesis, opted_in)?;
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (profile, expected_revision, expected_head_sha256);
+                let _ = (profile, review, expected_revision, expected_head_sha256);
                 return Err(StorageError::UnsupportedPlatform.into());
             }
             #[cfg(target_os = "linux")]
@@ -183,7 +226,7 @@ mod unix {
                 let team = profile.resume_v2_team(&identity(&genesis))?;
                 let database = team.pin_v2_database()?;
                 database.acquire_writer_lease()?;
-                let pin = team.open_v2_plan_pin(genesis.plan_sha256(), &database)?;
+                let pin = team.open_v2_plan_pin(genesis.plan_sha256(), review, &database)?;
                 let scope = Scope {
                     team,
                     pin,
@@ -289,10 +332,26 @@ mod unix {
             genesis: Genesis,
             opted_in: bool,
         ) -> Result<Self, AdapterError> {
+            Self::open_inner(profile, genesis, None, opted_in)
+        }
+        pub(crate) fn open_reviewed(
+            profile: &OwnedProfile,
+            genesis: Genesis,
+            digest: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
+            Self::open_inner(profile, genesis, Some(digest), opted_in)
+        }
+        fn open_inner(
+            profile: &OwnedProfile,
+            genesis: Genesis,
+            review: Option<&str>,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
             require_synthetic(&genesis, opted_in)?;
             let team = profile.open_v2_team(&identity(&genesis))?;
             let database = team.pin_v2_database()?;
-            let pin = team.open_v2_plan_pin(genesis.plan_sha256(), &database)?;
+            let pin = team.open_v2_plan_pin(genesis.plan_sha256(), review, &database)?;
             let scope = Scope {
                 team,
                 pin,
@@ -333,6 +392,66 @@ mod unix {
         use team_domain::baseline_v2::Plan;
 
         #[test]
+        fn incomplete_reviewed_create_never_adopted_or_repaired() {
+            let base = std::env::temp_dir().join(format!(
+                "pi-v2-adapter-incomplete-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&base).unwrap();
+            let root = fs::canonicalize(&base).unwrap().join(PROFILE_BASENAME);
+            fs::create_dir(&root).unwrap();
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/synthetic-team-plan-v2.json"
+            ))
+            .unwrap();
+            let plan: Plan = serde_json::from_value(fixture["plan"].clone()).unwrap();
+            let genesis = Genesis::new(plan.clone(), &plan_sha256(&plan).unwrap()).unwrap();
+            let profile = OwnedProfile::create(&root, "profile", true).unwrap();
+            let digest = "a".repeat(64);
+            let team = profile.create_v2_team(&identity(&genesis)).unwrap();
+            let reserved = team.reserve_v2_database().unwrap();
+            let db = team.pin_v2_database().unwrap();
+            let pin = team
+                .create_v2_plan_pin(genesis.plan_sha256(), Some(&digest), &db)
+                .unwrap();
+            // Simulated interruption after durable marker, before any SQLite
+            // initialization. A partial tree is never interpreted as success.
+            let path = team.v2_database_path().unwrap();
+            let before = fs::read(path.parent().unwrap().join("v2-plan-pin.json")).unwrap();
+            drop((pin, db, reserved, team, profile));
+            let read = OwnedProfile::open_read_only(&root, "profile", true).unwrap();
+            assert!(OwnedV2Reader::open_reviewed(&read, genesis.clone(), &digest, true).is_err());
+            let fresh = OwnedProfile::open_for_create(&root, "profile", true).unwrap();
+            assert!(matches!(
+                OwnedV2Writer::create_reviewed(&fresh, genesis.clone(), &digest, true),
+                Err(AdapterError::Storage(StorageError::Collision))
+            ));
+            #[cfg(target_os = "linux")]
+            {
+                let resume = OwnedProfile::open_for_resume(&root, "profile", true).unwrap();
+                assert!(OwnedV2Writer::resume_reviewed(
+                    &resume,
+                    genesis.clone(),
+                    &digest,
+                    0,
+                    genesis.plan_sha256(),
+                    true
+                )
+                .is_err());
+            }
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+            assert_eq!(
+                fs::read(path.parent().unwrap().join("v2-plan-pin.json")).unwrap(),
+                before
+            );
+            fs::remove_dir_all(&base).unwrap();
+        }
+
+        #[test]
         fn replacement_between_core_create_and_adapter_pin_is_not_admitted() {
             let base = std::env::temp_dir().join(format!(
                 "pi-v2-adapter-create-race-{}-{}",
@@ -353,10 +472,11 @@ mod unix {
             let genesis = Genesis::new(plan.clone(), &plan_sha256(&plan).unwrap()).unwrap();
             let profile = OwnedProfile::create(&root, "profile", true).unwrap();
             let original = base.join("original.sqlite3");
-            let result = OwnedV2Writer::create_inner(&profile, genesis.clone(), true, |path| {
-                fs::rename(path, &original).unwrap();
-                fs::copy(&original, path).unwrap();
-            });
+            let result =
+                OwnedV2Writer::create_inner(&profile, genesis.clone(), None, true, |path| {
+                    fs::rename(path, &original).unwrap();
+                    fs::copy(&original, path).unwrap();
+                });
             assert!(matches!(
                 result,
                 Err(AdapterError::Storage(StorageError::PathChanged))
@@ -434,6 +554,24 @@ mod unsupported {
         pub fn create(_: &OwnedProfile, _: Genesis, opted_in: bool) -> Result<Self, AdapterError> {
             denied(opted_in)
         }
+        pub(crate) fn create_reviewed(
+            _: &OwnedProfile,
+            _: Genesis,
+            _: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
+            denied(opted_in)
+        }
+        pub(crate) fn resume_reviewed(
+            _: &OwnedProfile,
+            _: Genesis,
+            _: &str,
+            _: u64,
+            _: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
+            denied(opted_in)
+        }
         pub fn resume(
             _: &OwnedProfile,
             _: Genesis,
@@ -455,6 +593,14 @@ mod unsupported {
     }
     impl OwnedV2Reader {
         pub fn open(_: &OwnedProfile, _: Genesis, opted_in: bool) -> Result<Self, AdapterError> {
+            denied(opted_in)
+        }
+        pub(crate) fn open_reviewed(
+            _: &OwnedProfile,
+            _: Genesis,
+            _: &str,
+            opted_in: bool,
+        ) -> Result<Self, AdapterError> {
             denied(opted_in)
         }
         pub fn inspect(&self) -> Result<Team, AdapterError> {

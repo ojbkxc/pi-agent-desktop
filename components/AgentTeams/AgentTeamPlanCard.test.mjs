@@ -51,6 +51,7 @@ const FAKE = {
   "teams.plan.state.interrupted": "Interrupted",
   "teams.plan.saveBeforeApprove": "Save your changes before approving — otherwise the team launches with the old models.",
   "teams.plan.discardUnsaved": "Discard the unsaved changes?",
+  "teams.plan.keepEditing": "Keep editing",
   "teams.plan.discardAndClose": "Discard and close",
   "teams.plan.staleDraft": "The reviewed plan changed; draft preserved.",
   "teams.plan.discardAndReload": "Discard draft and load latest plan",
@@ -338,7 +339,7 @@ test("dirty 时关闭路径走 requestClose（遮罩 / Close / Esc 同一条）�
   assert.doesNotMatch(source, /if \(busy\) return;/, "busy 不再吞掉关闭请求");
   assert.match(
     source,
-    /if \(discardPrompt\) \{\s*\n\s*setDiscardPrompt\(false\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*if \(busy \|\| !dirty\) \{\s*\n\s*setOpen\(false\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*setDiscardPrompt\(true\);/,
+    /if \(discardPrompt\) \{\s*\n\s*setDiscardPrompt\(false\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*if \(busy \|\| !dirty\) \{\s*\n\s*setOpen\(false\);\s*\n\s*return;\s*\n\s*\}\s*\n\s*discardOriginRef\.current = document\.activeElement instanceof HTMLElement \? document\.activeElement : null;\s*setDiscardPrompt\(true\);/,
     "确认态撤销 → busy/非 dirty 直接关 → 否则进二次确认",
   );
   // busy 时 Close 按钮不再变灰（否则只有 Esc/遮罩能关，两个入口行为还不一致）。
@@ -409,6 +410,11 @@ test("二次确认行：dirty+discardPrompt 时出现，取消留在卡片、确
   });
   const prompt = byTestId(tree, "team-plan-discard-prompt");
   assert.ok(prompt, "确认行必须出现");
+  const footer = byTestId(tree, "team-plan-decision-footer");
+  assert.ok(byTestId(footer, "team-plan-discard-prompt"), "确认固定在 footer");
+  assert.equal(byTestId(byTestId(tree, "team-plan-scroll"), "team-plan-discard-prompt"), undefined, "确认不得藏在滚动内容");
+  assert.equal(byTestId(tree, "team-plan-approve"), undefined, "决定退出未完成前不可批准");
+  assert.equal(byTestId(tree, "team-plan-stop"), undefined, "决定退出未完成前不可执行其它动作");
   // 二次确认态下不再叠加旧的「先保存再批准」常驻告警（该告警已整体移除）。
   assert.equal(byTestId(tree, "team-plan-unsaved"), undefined);
   byTestId(tree, "team-plan-discard-cancel").props.onClick();

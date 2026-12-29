@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
@@ -294,6 +294,9 @@ export function planModalView(
     onDraftChange?: (edits: PlanEdits | null) => void;
     /** 关闭确认进行中（dirty 时点关闭进入此态，面板内出现二次确认行）。 */
     discardPrompt?: boolean;
+    discardMessageId?: string;
+    discardCancelRef?: Ref<HTMLButtonElement>;
+    closeRef?: Ref<HTMLButtonElement>;
     /** 二次确认：放弃未保存改动并关闭。 */
     onDiscard?: () => void;
     /** 二次确认里点「取消」：留在卡片里继续编辑。 */
@@ -316,14 +319,14 @@ export function planModalView(
 ) {
   const review = derivePlanReview(plan);
   const approveDisabled =
-    isApproveDisabled(plan) || !isPlanApprovable(plan) || Boolean(options.busy || options.saving || options.stale || options.conflict);
+    isApproveDisabled(plan) || !isPlanApprovable(plan) || Boolean(options.busy || options.saving || options.stale || options.conflict || options.discardPrompt);
   // cc-haha 同款口径：带 parentPlanId 的卡片（加入运行中团队的新增计划）才给停止按钮。
-  const canStop = Boolean(plan.parentPlanId) && Boolean(options.onStop) && !options.stale && !options.conflict;
+  const canStop = Boolean(plan.parentPlanId) && Boolean(options.onStop) && !options.stale && !options.conflict && !options.discardPrompt;
   // 三条关闭路径（遮罩 / Close / Esc）统一走 requestClose：dirty 时先进二次确认，
   // 不再静默卸载 PlanEditor 丢掉模型/负责人草稿（interaction.md P1）。没有可编辑
   // 区时 requestClose 就是 onClose 的同义词。
   const requestClose = options.onRequestClose ?? options.onClose;
-  const editable = options.editor === true && !options.stale && !options.conflict && !options.busy && !options.saving && (plan.state === "draft" || plan.state === "review_pending");
+  const editable = options.editor === true && !options.stale && !options.conflict && !options.busy && !options.saving && !options.discardPrompt && (plan.state === "draft" || plan.state === "review_pending");
   // 启动失败的错误信息：空串/纯空白不渲染（plan.json 里可能留着 " "）。
   const launchError = plan.launch?.error?.trim() ? plan.launch.error : null;
   return (
@@ -376,12 +379,12 @@ export function planModalView(
             <p>{t("teams.plan.staleDraft")}</p>
             {options.onReload ? (
               <button type="button" style={S.ghost} data-testid="team-plan-reload-draft"
-                disabled={!options.canReload || options.busy || options.saving}
+                disabled={!options.canReload || options.busy || options.saving || options.discardPrompt}
                 onClick={options.onReload}>{t("teams.plan.discardAndReload")}</button>
             ) : null}
             {!options.canReload && options.onRefresh ? (
               <button type="button" style={S.ghost} data-testid="team-plan-refresh-latest"
-                disabled={options.busy || options.saving}
+                disabled={options.busy || options.saving || options.discardPrompt}
                 onClick={options.onRefresh}>{t("teams.plan.reload")}</button>
             ) : null}
           </div>
@@ -452,29 +455,35 @@ export function planModalView(
           </>
         )}
 
-        {/* dirty 时点关闭 → 二次确认行（interaction.md P1：草稿不能被静默丢弃）。
-            Esc / 遮罩 / Close 三条路径都由 requestClose 走进这里，不再直接卸载。 */}
-        {options.discardPrompt ? (
-          <div style={S.confirmRow} data-testid="team-plan-discard-prompt">
-            <p style={{ ...S.alert, margin: 0, flex: 1, minWidth: 0 }} role="alert">
-              {t("teams.plan.discardUnsaved")}
-            </p>
-            <button type="button" data-testid="team-plan-discard-cancel" style={S.ghost} onClick={options.onCancelDiscard}>
-              {t("i18n.cancel")}
-            </button>
-            <button type="button" data-testid="team-plan-discard-confirm" style={S.stop} onClick={options.onDiscard}>
-              {t("teams.plan.discardAndClose")}
-            </button>
-          </div>
-        ) : null}
-
         </div>
 
-        <div style={S.footer}>
+        {/* The decision belongs in the fixed footer, not at the end of the
+            scrollable roster. Long plans/phones must show it immediately.
+            Keep the draft mounted, but don't offer competing mutations
+            until the user explicitly keeps editing or discards. */}
+        <div style={S.footer} className="team-plan-decision-footer" data-testid="team-plan-decision-footer">
+          {options.discardPrompt ? (
+            <div className="team-plan-discard-decision" style={{ ...S.confirmRow, margin: 0, flex: "1 1 100%", alignItems: "stretch" }}
+              data-testid="team-plan-discard-prompt" role="group" aria-labelledby={options.discardMessageId}>
+              <p id={options.discardMessageId} className="team-plan-discard-message" style={{ ...S.alert, margin: 0, minWidth: 0 }} role="alert">
+                {t("teams.plan.discardUnsaved")}
+              </p>
+              <div className="team-plan-discard-actions">
+                <button type="button" ref={options.discardCancelRef} data-testid="team-plan-discard-cancel" style={S.ghost}
+                  aria-describedby={options.discardMessageId} onClick={options.onCancelDiscard}>
+                  {t("teams.plan.keepEditing")}
+                </button>
+                <button type="button" data-testid="team-plan-discard-confirm" style={S.stop}
+                  aria-describedby={options.discardMessageId} onClick={options.onDiscard}>
+                  {t("teams.plan.discardAndClose")}
+                </button>
+              </div>
+            </div>
+          ) : <>
           {/* busy 不再禁用关闭：批准已投递出去，弹框只是展示层；把 Close 变灰、
               Esc/遮罩又「点了没反应」是用户报的那个死路。禁用只留给调用方显式传
               closeDisabled 的场景。 */}
-          <button type="button" data-testid="team-plan-close" style={S.ghost} onClick={requestClose} disabled={options.closeDisabled ?? false}>
+          <button type="button" ref={options.closeRef} data-testid="team-plan-close" style={S.ghost} onClick={requestClose} disabled={options.closeDisabled ?? false}>
             {t("teams.plan.close")}
           </button>
           <button
@@ -497,6 +506,7 @@ export function planModalView(
               {options.stopping ? t("teams.plan.stopping") : t("teams.plan.stop")}
             </button>
           ) : null}
+          </>}
         </div>
       </div>
     </div>
@@ -545,6 +555,11 @@ export function AgentTeamPlanCard({
   // dirty 时点关闭 → 停在卡片里问「放弃未保存的修改？」（interaction.md P1）。
   // 三条关闭路径（Esc / 遮罩 / Close）都先到这里，确认后才真关。
   const [discardPrompt, setDiscardPrompt] = useState(false);
+  const discardMessageId = useId();
+  const discardOriginRef = useRef<HTMLElement | null>(null);
+  const discardCancelRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const wasDiscardPrompt = useRef(false);
   // 正在执行停止的 planId（按钮禁用 + 「正在停止…」）。
   //
   // 旧实现「不主动复位」是死路：abort 并不保证带来计划状态变化（用户可能压根不在
@@ -624,6 +639,7 @@ export function AgentTeamPlanCard({
       setOpen(false);
       return;
     }
+    discardOriginRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setDiscardPrompt(true);
   };
   const discardAndClose = (): void => {
@@ -638,6 +654,32 @@ export function AgentTeamPlanCard({
   // 「审阅」按钮（a11y.md P1）。Esc 与遮罩/Close 走同一条 requestClose。
   // `enabled` 只取决于 open：dirty 切换不能重挂模态（否则模态栈被反复压入）。
   const panelRef = useModalDismiss<HTMLDivElement>(requestClose, open);
+  useLayoutEffect(() => {
+    if (!open) {
+      wasDiscardPrompt.current = false;
+      discardOriginRef.current = null;
+      return;
+    }
+    if (discardPrompt && !wasDiscardPrompt.current) {
+      wasDiscardPrompt.current = true;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === discardOriginRef.current || !panelRef.current?.contains(active)) {
+        discardCancelRef.current?.focus({ preventScroll: true });
+      }
+    } else if (!discardPrompt && wasDiscardPrompt.current) {
+      wasDiscardPrompt.current = false;
+      const origin = discardOriginRef.current;
+      discardOriginRef.current = null;
+      // Cancel returns to the interrupted editor control, or the fresh
+      // Close control if its original footer node was replaced. Don't
+      // steal an intentional focus change the user made elsewhere.
+      if (!document.activeElement || document.activeElement === document.body || !panelRef.current?.contains(document.activeElement)) {
+        const target = origin?.isConnected && !origin.matches(":disabled, [aria-disabled='true']") && origin.getClientRects().length
+          ? origin : closeRef.current;
+        target?.focus({ preventScroll: true });
+      }
+    }
+  }, [open, discardPrompt, panelRef]);
 
   // 无 plan 且拉取失败：不能再直接 return null 把错误吞掉——否则轮询失败时计划卡
   // 静默消失，用户不知道后台还在重试。给一条可见提示（teams.plan.loadFailed）。
@@ -665,7 +707,7 @@ export function AgentTeamPlanCard({
   const approveReview = (): void => {
     // Guard the handler as well as the button; no approval of a stale closure
     // or a draft compared against a newly-polled plan.
-    if (!review || !isPlanReviewCurrent(review, plan, defaultModelRef) || stale || conflict || busy || saving || error) return;
+    if (!review || !isPlanReviewCurrent(review, plan, defaultModelRef) || stale || conflict || busy || saving || error || discardPrompt) return;
     if (!isPlanApprovable(review.plan) || isApproveDisabled(review.plan)) return;
     onApprove?.(editsRef.current, reviewedIdentity(review.plan));
   };
@@ -725,6 +767,9 @@ export function AgentTeamPlanCard({
               onDiscard: discardAndClose,
               onCancelDiscard: () => setDiscardPrompt(false),
               discardPrompt,
+              discardMessageId,
+              discardCancelRef,
+              closeRef,
               panelRef,
               editor: true,
               cwd,
@@ -738,7 +783,7 @@ export function AgentTeamPlanCard({
               approveError,
               onDirtyChange: setDirty,
               onDraftChange,
-              ...(onStop && !stale && !conflict
+              ...(onStop && !stale && !conflict && !discardPrompt
                 ? {
                     onStop: () => {
                       setStoppingPlanId(review.plan.planId);
@@ -752,7 +797,7 @@ export function AgentTeamPlanCard({
               onReload: () => {
                 // Discard is explicit. A 409 must first be cleared by a
                 // successful explicit refresh; never retry the old draft.
-                if (!canReload || !plan || busy || saving) return;
+                if (!canReload || !plan || busy || saving || discardPrompt) return;
                 beginReview(plan);
               },
             }),
