@@ -14,7 +14,7 @@
  *    也走同一条路，避免「stop 后还收到一条 completed」。
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import { childProcessEnvironment } from "../project-command-env";
 import { defaultAgentDir } from "../agent-dir";
@@ -22,6 +22,7 @@ import { resolveJobShell, SHELL_COMMAND_ENV_VAR, type JobShell, type JobShellRes
 import {
   appendOutput,
   createOutputFile,
+  ensureJobsDir,
   forgetOutputBytes,
   isJobId,
   jobRecordPath,
@@ -538,11 +539,6 @@ export function isJobActive(id: string): boolean {
   return activeEntryForProfile(id, defaultAgentDir()) !== undefined;
 }
 
-/** 启动时清理：上次进程带着 job 一起死了，落盘的 running 要结算成 interrupted。 */
-export function ensureJobsDir(): void {
-  mkdirSync(jobsDir(), { recursive: true });
-}
-
 /** 测试/重启清理用：把所有活跃 job 杀掉并清空内存表。 */
 export function stopAllBackgroundJobs(): void {
   for (const id of [...activeJobs().keys()]) {
@@ -551,4 +547,4 @@ export function stopAllBackgroundJobs(): void {
   }
 }
 
-export { jobOutputPath, jobsDir };
+export { ensureJobsDir, jobOutputPath, jobsDir };

@@ -254,6 +254,8 @@ impl Connection {
                     }
                     "textDocument/hover"
                     | "textDocument/definition"
+                    | "textDocument/typeDefinition"
+                    | "textDocument/implementation"
                     | "textDocument/references"
                     | "textDocument/documentSymbol" => {
                         if self.tracker.phase() != Phase::Ready {
@@ -262,6 +264,8 @@ impl Connection {
                         let kind = match method.as_str() {
                             "textDocument/hover" => QueryKind::Hover,
                             "textDocument/definition" => QueryKind::Definition,
+                            "textDocument/typeDefinition" => QueryKind::TypeDefinition,
+                            "textDocument/implementation" => QueryKind::Implementation,
                             "textDocument/references" => QueryKind::References,
                             _ => QueryKind::DocumentSymbol,
                         };
@@ -1769,5 +1773,238 @@ mod tests {
             }]
         ));
         assert_eq!(c.pending_query_count(), 0);
+    }
+    fn nav_ready(capability_json: &str, encoding: &str) -> Connection {
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let reply = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"capabilities":{{"positionEncoding":"{encoding}",{capability_json}}}}}}}"#
+        );
+        let batch = feed(&mut c, &reply);
+        assert!(batch.terminal.is_none());
+        write(&mut c, INITIALIZED, None);
+        write(&mut c, OPEN, None);
+        c
+    }
+    fn prepare_nav(
+        c: &mut Connection,
+        method: &str,
+        id: i32,
+        line: u32,
+        character: u32,
+        deadline: u64,
+    ) -> Result<PreparedFrame, SessionError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": {
+                "textDocument": { "uri": URI },
+                "position": { "line": line, "character": character }
+            }
+        })
+        .to_string();
+        c.prepare_outgoing(e(1), &body, Some(deadline))
+    }
+    fn start_nav(c: &mut Connection, method: &str, id: i32, deadline: u64) {
+        let frame = prepare_nav(c, method, id, 0, 1, deadline).unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+    }
+    #[test]
+    fn type_definition_and_implementation_require_explicit_capabilities_and_strict_params() {
+        for (method, cap_key) in [
+            ("textDocument/typeDefinition", "typeDefinitionProvider"),
+            ("textDocument/implementation", "implementationProvider"),
+        ] {
+            let mut omitted = nav_ready(r#""definitionProvider":true"#, "utf-16");
+            assert_eq!(
+                prepare_nav(&mut omitted, method, 2, 0, 1, 10).err(),
+                Some(SessionError::UnsupportedOutgoing)
+            );
+            let mut disabled = nav_ready(&format!(r#""{cap_key}":false"#), "utf-16");
+            assert_eq!(
+                prepare_nav(&mut disabled, method, 2, 0, 1, 10).err(),
+                Some(SessionError::UnsupportedOutgoing)
+            );
+            // Options object advertises capability.
+            let mut options_advertised = nav_ready(&format!(r#""{cap_key}":{{}}"#), "utf-16");
+            let frame = prepare_nav(&mut options_advertised, method, 2, 0, 1, 10).unwrap();
+            assert_eq!(
+                options_advertised.confirm_written(e(1), frame.ticket()),
+                Ok(WriteConfirmation::Recorded)
+            );
+            assert_eq!(options_advertised.pending_query_count(), 1);
+
+            let mut c = nav_ready(&format!(r#""{cap_key}":true"#), "utf-16");
+            let extra = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": method,
+                "params": {
+                    "textDocument": { "uri": URI },
+                    "position": { "line": 0, "character": 1 },
+                    "context": { "includeDeclaration": true }
+                }
+            })
+            .to_string();
+            assert!(matches!(
+                c.prepare_outgoing(e(1), &extra, Some(10)).err(),
+                Some(SessionError::Query(QueryError::Schema(
+                    SchemaError::UnknownField
+                )))
+            ));
+            assert!(matches!(
+                prepare_nav(&mut c, method, 3, 0, 99, 10).err(),
+                Some(SessionError::Query(QueryError::Position(_)))
+            ));
+            assert_eq!(c.pending_query_count(), 0);
+        }
+    }
+    #[test]
+    fn type_definition_and_implementation_validate_single_array_null_link_cap_and_stale() {
+        use crate::query::{QueryResult, MAX_LOCATIONS};
+        for (method, cap_key, expected_kind) in [
+            (
+                "textDocument/typeDefinition",
+                "typeDefinitionProvider",
+                QueryKind::TypeDefinition,
+            ),
+            (
+                "textDocument/implementation",
+                "implementationProvider",
+                QueryKind::Implementation,
+            ),
+        ] {
+            let mut c = nav_ready(&format!(r#""{cap_key}":true"#), "utf-16");
+            // Single Location object.
+            start_nav(&mut c, method, 2, 10);
+            let single = query_reply(
+                &mut c,
+                "2",
+                r#"{"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}"#,
+            );
+            match single.events.as_slice() {
+                [Inbound::Query {
+                    id: Id::Number(2),
+                    context,
+                    disposition: QueryDisposition::Fresh(result),
+                }] => {
+                    assert_eq!(context.kind(), expected_kind);
+                    assert_eq!(context.include_declaration(), None);
+                    let locs = match (expected_kind, result) {
+                        (QueryKind::TypeDefinition, QueryResult::TypeDefinitions(locs)) => locs,
+                        (QueryKind::Implementation, QueryResult::Implementations(locs)) => locs,
+                        _ => panic!("unexpected QueryResult variant"),
+                    };
+                    assert_eq!(locs.len(), 1);
+                    assert!(locs[0].source_range_verified);
+                }
+                _ => panic!("expected fresh single location result"),
+            }
+            // Array mixing verified same-source range + opaque foreign URI.
+            start_nav(&mut c, method, 3, 10);
+            let arr = query_reply(
+                &mut c,
+                "3",
+                r#"[{"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},{"uri":"fixture:///other","range":{"start":{"line":10,"character":0},"end":{"line":10,"character":4}}}]"#,
+            );
+            match arr.events.as_slice() {
+                [Inbound::Query {
+                    id: Id::Number(3),
+                    context,
+                    disposition: QueryDisposition::Fresh(result),
+                }] => {
+                    assert_eq!(context.kind(), expected_kind);
+                    let locs = match (expected_kind, result) {
+                        (QueryKind::TypeDefinition, QueryResult::TypeDefinitions(locs)) => locs,
+                        (QueryKind::Implementation, QueryResult::Implementations(locs)) => locs,
+                        _ => panic!("unexpected QueryResult variant"),
+                    };
+                    assert_eq!(locs.len(), 2);
+                    assert!(locs[0].source_range_verified);
+                    assert!(!locs[1].source_range_verified);
+                }
+                _ => panic!("expected fresh location array result"),
+            }
+            // null -> NoResult.
+            start_nav(&mut c, method, 4, 10);
+            let null_batch = query_reply(&mut c, "4", "null");
+            assert!(matches!(
+                null_batch.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(4),
+                    disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+                    ..
+                }]
+            ));
+            // LocationLink object and array are rejected.
+            start_nav(&mut c, method, 5, 10);
+            let link_obj = query_reply(
+                &mut c,
+                "5",
+                r#"{"targetUri":"fixture:///other","targetRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"targetSelectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#,
+            );
+            assert!(matches!(
+                link_obj.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(5),
+                    disposition: QueryDisposition::InvalidResult(QueryError::UnsupportedResult),
+                    ..
+                }]
+            ));
+            start_nav(&mut c, method, 6, 10);
+            let link_arr = query_reply(
+                &mut c,
+                "6",
+                r#"[{"targetUri":"fixture:///other","targetRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"targetSelectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#,
+            );
+            assert!(matches!(
+                link_arr.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(6),
+                    disposition: QueryDisposition::InvalidResult(QueryError::UnsupportedResult),
+                    ..
+                }]
+            ));
+            // > MAX_LOCATIONS rejected.
+            start_nav(&mut c, method, 7, 10);
+            let too_many = format!(
+                "[{}]",
+                vec![
+                    r#"{"uri":"fixture:///other","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+                    MAX_LOCATIONS + 1
+                ]
+                .join(",")
+            );
+            let cap_batch = query_reply(&mut c, "7", &too_many);
+            assert!(matches!(
+                cap_batch.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(7),
+                    disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                    ..
+                }]
+            ));
+            // Document edit makes pending reply stale.
+            start_nav(&mut c, method, 8, 10);
+            write(&mut c, CHANGE, None);
+            let stale = query_reply(
+                &mut c,
+                "8",
+                r#"{"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#,
+            );
+            assert!(matches!(
+                stale.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(8),
+                    disposition: QueryDisposition::Stale,
+                    ..
+                }]
+            ));
+            assert_eq!(c.pending_query_count(), 0);
+        }
     }
 }

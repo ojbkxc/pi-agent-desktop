@@ -455,6 +455,18 @@ export function probeBackgroundJobPid(pid: number, probe: PidProbe = (value) => 
   }
 }
 
+export function ensureJobsDir(agentDir = defaultAgentDir()): void {
+  mkdirSync(jobsDir(agentDir), { recursive: true });
+}
+
+/**
+ * 启动期纯存储清理：只建目录并结算已确认不存在的遗留 `running` 记录，不加载运行时或 Pi SDK。
+ */
+export function initOrphanedBackgroundJobs(agentDir = defaultAgentDir()): BackgroundJob[] {
+  ensureJobsDir(agentDir);
+  return settleOrphanedJobs(agentDir, new Set());
+}
+
 /**
  * 遗留结算：把落盘仍是 `running`、且**进程确实已经不在了**的记录改成 `interrupted`。
  *

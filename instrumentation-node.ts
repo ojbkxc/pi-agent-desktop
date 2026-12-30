@@ -128,13 +128,13 @@ export function registerNodeInstrumentation(): void {
   // 后台命令（bash_background）：上个进程遗留的 `running` 记录随进程一起死了，
   // 这里结算成 interrupted —— 否则 UI 会把它们永远显示成「还在跑」。纯本地文件操作，
   // 与调度开关族无关（即使调度静默也要结算，否则状态是错的）。
-  // 惰性 import：service → runtime → pi-coding-agent（getShellConfig），
-  // 顶层引入会把整个 SDK 拖进 register()，而它必须返回得快（下方就有一条预热 import 的注释）。
+  // 惰性 import：直接走 store 而不是 service（service → runtime → shell → pi-coding-agent），
+  // 避免启动期把整个 Pi SDK 拖进主线程。
   markPrivateStartup("background-jobs-import-begin");
-  void import("@/lib/background-jobs/service")
-    .then(({ initBackgroundJobs }) => {
+  void import("@/lib/background-jobs/store")
+    .then(({ initOrphanedBackgroundJobs }) => {
       markPrivateStartup("background-jobs-import-end");
-      const settled = initBackgroundJobs();
+      const settled = initOrphanedBackgroundJobs();
       if (settled.length > 0) console.log(`[pi-web] 结算了 ${settled.length} 条遗留的后台命令记录`);
     })
     .catch((error) => {

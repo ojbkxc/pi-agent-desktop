@@ -19,6 +19,8 @@ const MAX_SYMBOL_DETAIL_BYTES: usize = 4096;
 pub enum QueryKind {
     Hover,
     Definition,
+    TypeDefinition,
+    Implementation,
     References,
     DocumentSymbol,
 }
@@ -41,6 +43,8 @@ pub enum QueryError {
 pub(crate) struct QueryCapabilities {
     hover: bool,
     definition: bool,
+    type_definition: bool,
+    implementation: bool,
     references: bool,
     document_symbol: bool,
 }
@@ -52,6 +56,8 @@ impl QueryCapabilities {
         Ok(Self {
             hover: provider(caps.field("hoverProvider"))?,
             definition: provider(caps.field("definitionProvider"))?,
+            type_definition: provider(caps.field("typeDefinitionProvider"))?,
+            implementation: provider(caps.field("implementationProvider"))?,
             references: provider(caps.field("referencesProvider"))?,
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
         })
@@ -60,6 +66,8 @@ impl QueryCapabilities {
         match kind {
             QueryKind::Hover => self.hover,
             QueryKind::Definition => self.definition,
+            QueryKind::TypeDefinition => self.type_definition,
+            QueryKind::Implementation => self.implementation,
             QueryKind::References => self.references,
             QueryKind::DocumentSymbol => self.document_symbol,
         }
@@ -158,7 +166,10 @@ pub(crate) fn admit(
         QueryKind::References => params
             .only(&["textDocument", "position", "context"])
             .map_err(QueryError::Schema)?,
-        QueryKind::Hover | QueryKind::Definition => params
+        QueryKind::Hover
+        | QueryKind::Definition
+        | QueryKind::TypeDefinition
+        | QueryKind::Implementation => params
             .only(&["textDocument", "position"])
             .map_err(QueryError::Schema)?,
     }
@@ -243,6 +254,8 @@ pub enum QueryResult {
     NoResult,
     Hover(HoverText),
     Definitions(Vec<OpaqueLocation>),
+    TypeDefinitions(Vec<OpaqueLocation>),
+    Implementations(Vec<OpaqueLocation>),
     References(Vec<OpaqueLocation>),
     DocumentSymbols(Vec<DocumentSymbol>),
 }
@@ -530,6 +543,25 @@ fn document_symbols(
     validate_positions(text, &endpoints, context.encoding).map_err(QueryError::Position)?;
     Ok(QueryResult::DocumentSymbols(symbols))
 }
+fn location_or_list(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<Vec<OpaqueLocation>, QueryError> {
+    let locations = if raw.get().starts_with('[') {
+        let LocationList(values) =
+            serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+        values
+    } else if raw.get().starts_with('{') {
+        vec![raw]
+    } else {
+        return Err(QueryError::InvalidResult);
+    };
+    locations
+        .into_iter()
+        .map(|raw| location(raw, context, documents))
+        .collect()
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -560,20 +592,13 @@ pub(crate) fn validate_result(
                 .map(QueryResult::References)
         }
         QueryKind::Definition => {
-            let locations = if raw.get().starts_with('[') {
-                let LocationList(values) =
-                    serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
-                values
-            } else if raw.get().starts_with('{') {
-                vec![raw]
-            } else {
-                return Err(QueryError::InvalidResult);
-            };
-            locations
-                .into_iter()
-                .map(|raw| location(raw, context, documents))
-                .collect::<Result<Vec<_>, _>>()
-                .map(QueryResult::Definitions)
+            location_or_list(raw, context, documents).map(QueryResult::Definitions)
+        }
+        QueryKind::TypeDefinition => {
+            location_or_list(raw, context, documents).map(QueryResult::TypeDefinitions)
+        }
+        QueryKind::Implementation => {
+            location_or_list(raw, context, documents).map(QueryResult::Implementations)
         }
     }
 }

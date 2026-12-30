@@ -664,6 +664,11 @@ mod containment {
         // No inherited handles, no shell and no arguments. Inherit only the
         // runner's explicitly constructed fixture environment. The primary
         // thread cannot execute the app/launch WebView before job admission.
+        let creation_flags = if fixed_server {
+            0x00000004 | 0x08000000
+        } else {
+            0x00000004
+        };
         if unsafe {
             CreateProcessW(
                 executable_wide.as_ptr(),
@@ -671,7 +676,7 @@ mod containment {
                 ptr::null(),
                 ptr::null(),
                 0,
-                0x00000004,
+                creation_flags,
                 ptr::null(),
                 cwd_wide.as_ptr(),
                 &startup,
