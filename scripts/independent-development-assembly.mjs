@@ -346,16 +346,31 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   const resolutionRows=[...new Set([...closure.loaded,...closure.resolved])].sort(compare).map(path=>({path,...expected.get(prefix+path)}));
   // Only separately admitted, still exact generated output is removed, after
   // the process is reaped. No source/artifact file can appear here.
-  const added=(await walk(root)).filter(path=>!expected.has(path));
-  const outputProofs=await Promise.all(added.map(async path=>({path,...await fileProof(join(root,path))})));
-  if(outputProofs.length!==generated.generatedFiles||digest(Buffer.from(JSON.stringify(outputProofs.map(({path,...proof})=>({...pathSignature(path),...proof})))))!==generated.outputInventorySha256)throw Error("development-assembly-owned-sdk-output-changed");
-  for(const {path,...proof} of outputProofs){const file=join(root,path);if(!isDeepStrictEqual(await fileProof(file),proof))throw Error("development-assembly-owned-sdk-output-changed");await rm(file,{force:false});}
+  async function removeGenerated(receipt){
+    const added=(await walk(root)).filter(path=>!expected.has(path));
+    const outputProofs=await Promise.all(added.map(async path=>({path,...await fileProof(join(root,path))})));
+    if(outputProofs.length!==receipt.generatedFiles||digest(Buffer.from(JSON.stringify(outputProofs.map(({path,...proof})=>({...pathSignature(path),...proof})))))!==receipt.outputInventorySha256)throw Error("development-assembly-owned-sdk-output-changed");
+    for(const {path,...proof} of outputProofs){const file=join(root,path);if(!isDeepStrictEqual(await fileProof(file),proof))throw Error("development-assembly-owned-sdk-output-changed");await rm(file,{force:false});}
+    await verifyExactRows(root,expected);
+  }
+  await removeGenerated(generated);
+  // A separate fresh private profile/process, following the original zero-call
+  // proof. One fixed loopback synthetic response only, not a public model.
+  const runProbe=await runtimeProbe(runtime,join(parent,"owned-sdk-prompt-isolated"),{executable:join(root,developmentLayout.node),verifySessionStartup:true,ownedClosure:true,ownedPromptFixture:true});
+  const runGenerated=await auditOwnedExecutionFiles({target:root,expected,layoutSha256:ownedLayoutSha256});
+  const runClosure=runProbe.ownedClosure,runRequired=[...required,ai+"dist/api/openai-completions.js","node_modules/openai/index.mjs"];
+  if(runProbe.identity!=="verified-own-child"||runProbe.appSessionStartup?.ownedSdkFactoryVerified!==true||runProbe.ownedPrompt?.status!=="verified-real-owned-app-loopback-prompt"||runClosure?.rejected!==0||!Array.isArray(runClosure.loaded)||!Array.isArray(runClosure.resolved)||runRequired.some(p=>!runClosure.loaded.includes(p))||[...runClosure.loaded,...runClosure.resolved].some(p=>!expected.has(prefix+p)||p.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-prompt-closure");
+  const runRows=[...new Set([...runClosure.loaded,...runClosure.resolved])].sort(compare).map(path=>({path,...expected.get(prefix+path)}));
+  await removeGenerated(runGenerated);
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
   if(inventory(issued.expected)!==issued.evidence.overlayLayoutSha256||!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw Error("development-assembly-owned-sdk-restoration");
   return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:inventory(issued.expected),changed,appSessionStartup:probe.appSessionStartup,
     observedClosure:{resolvedFiles:closure.resolved.length,loadedFiles:closure.loaded.length,requiredLoaded:required,inventorySha256:digest(Buffer.from(JSON.stringify(resolutionRows))),rejected:0,completeFutureDynamicClosure:false},
     generatedOutputs:{files:generated.generatedFiles,bytes:generated.generatedBytes,inventorySha256:generated.outputInventorySha256,removedAfterReap:true},
+    ownedPromptExecution:{schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256,appPrompt:runProbe.ownedPrompt,
+      observedClosure:{resolvedFiles:runClosure.resolved.length,loadedFiles:runClosure.loaded.length,requiredLoaded:runRequired,inventorySha256:digest(Buffer.from(JSON.stringify(runRows))),rejected:0,completeFutureDynamicClosure:false},
+      generatedOutputs:{files:runGenerated.generatedFiles,bytes:runGenerated.generatedBytes,inventorySha256:runGenerated.outputInventorySha256,removedAfterReap:true},separateFreshProfile:true,productionExecutionAuthorized:false},
     ownedCloneRestored:true,immutableSourceUnchanged:true,productionExecutionAuthorized:false};
 }
 

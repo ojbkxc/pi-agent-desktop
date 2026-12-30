@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   readSessionUiState,
+  projectIdentityUiState,
   SessionUiStateLockedError,
   SessionUiStateFullError,
   updateSessionUiState,
@@ -32,7 +33,7 @@ function refusal(status: number, reason: SessionUiStateRefusalReason, error: str
 
 // GET /api/sessions/ui-state
 export async function GET() {
-  return NextResponse.json({ state: readSessionUiState() } satisfies SessionUiStateResponse, { headers: NO_STORE });
+  return NextResponse.json({ state: projectIdentityUiState(readSessionUiState()) } satisfies SessionUiStateResponse, { headers: NO_STORE });
 }
 
 // POST /api/sessions/ui-state - one change; answers with the state after it.
@@ -64,7 +65,7 @@ export async function POST(req: Request) {
     if (request.action === "rename-project" && request.name !== null && storedProjectName(state, request.projectKey) !== request.name) {
       return refusal(409, "full", `No room for another project name (at most ${MAX_PROJECT_NAMES}, ${PROJECT_NAMES_MAX_BYTES / 1024} KiB in all)`);
     }
-    return NextResponse.json({ state } satisfies SessionUiStateResponse, { headers: NO_STORE });
+    return NextResponse.json({ state: projectIdentityUiState(state) } satisfies SessionUiStateResponse, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof SessionUiStateLockedError) return refusal(409, "locked", error.message);
     if (error instanceof SessionUiStateFullError) return refusal(409, "full", error.message);

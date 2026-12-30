@@ -39,20 +39,16 @@ fn owned_root(path: &Path, prefix: &str) -> io::Result<()> {
     Ok(())
 }
 
-// Admission and install/uninstall share an advisory flock on a fixed,
-// ordinary, never-replaced inode in this exact private root. Acquiring a
-// conflicting lease never blocks/retries or touches a live package.
+// Admission and install/uninstall share one *exclusive* advisory flock on
+// a fixed, ordinary, never-replaced inode in this exact private root. The
+// launch owner takes it before desktop PID-file admission, preventing two
+// simultaneous starts even before that file contains a PID. A conflicting
+// launch or install never blocks/retries or touches a live package.
 pub(crate) struct LaunchLease {
-    _file: File,
+    file: File,
 }
 impl LaunchLease {
-    pub(crate) fn shared(parent: &Path) -> io::Result<Self> {
-        Self::acquire(parent, libc::LOCK_SH)
-    }
-    fn exclusive(parent: &Path) -> io::Result<Self> {
-        Self::acquire(parent, libc::LOCK_EX)
-    }
-    fn acquire(parent: &Path, kind: libc::c_int) -> io::Result<Self> {
+    pub(crate) fn exclusive(parent: &Path) -> io::Result<Self> {
         use std::os::fd::AsRawFd;
         owned_root(parent, TARGET_PREFIX)?;
         let path = parent.join(LOCK);
@@ -72,7 +68,7 @@ impl LaunchLease {
         {
             return Err(reject("independent-install-lock"));
         }
-        if unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) } != 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(reject("independent-install-busy"));
         }
         // After acquiring, recheck the named inode to detect lock replacement.
@@ -80,7 +76,22 @@ impl LaunchLease {
         if metadata.dev() != named.dev() || metadata.ino() != named.ino() {
             return Err(reject("independent-install-lock"));
         }
-        Ok(Self { _file: file })
+        Ok(Self { file })
+    }
+
+    // Keep the parent descriptor CLOEXEC. Only the already-verified launcher
+    // may clear that flag in its forked child immediately before exact Node
+    // exec, sharing the same open file description until direct child exit.
+    pub(crate) fn child_fd(&self) -> io::Result<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd;
+        let fd = self.file.as_raw_fd();
+        // Stdio setup can overwrite 0/1/2 inside the spawned child. Refuse
+        // rather than clearing CLOEXEC on a potentially different file.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if fd < 3 || flags < 0 || flags & libc::FD_CLOEXEC == 0 {
+            return Err(reject("independent-launcher-lease-descriptor"));
+        }
+        Ok(fd)
     }
 }
 

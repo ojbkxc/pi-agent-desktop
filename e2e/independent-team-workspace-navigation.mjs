@@ -101,7 +101,7 @@ try{
    for(const [locale,copy] of Object.entries(copies)){
     await page.evaluate(locale=>window.setFixtureLocale(locale),locale);
     await page.waitForFunction(label=>document.querySelector('[data-testid="agent-teams-workspace-navigation"]')?.getAttribute("aria-label")===label,copy[0]);
-    const values=await nav.locator("button > span:first-of-type").allTextContents();
+    const values=await nav.locator("button.agent-teams-workspace-link > span:first-of-type").allTextContents();
     assert.deepEqual(values,copy.slice(1));
     assert.equal(await communication.getAttribute("aria-label"),copy.at(-1));
    }

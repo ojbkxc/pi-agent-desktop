@@ -1,6 +1,7 @@
 import { constants, copyFileSync, mkdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { defaultAgentDir } from "./agent-dir";
+import { projectIdentityKey } from "./project-identity";
 import lockfile from "proper-lockfile";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { serializeByKey } from "./key-serializer";
@@ -277,6 +278,57 @@ function editState(
   });
 }
 
+/** Historical clients sometimes used a display path as the state key. Match
+ * full project paths under the server's existing lexical identity rules, but
+ * do not reinterpret arbitrary opaque keys or relative roots as paths. */
+function canonicalStoredRoot(root: string): string | undefined {
+  if (!isAbsolute(root)) return undefined;
+  if (process.platform === "win32" && !/^(?:[A-Za-z]:[/\\]|[/\\]{2})/.test(root)) return undefined;
+  return projectIdentityKey(root);
+}
+
+/** Only explicit pin/archive actions reconcile their own identity. Reads
+ * never rewrite the file, old project labels/order/other flags remain intact,
+ * and a repeated pin through an alias preserves the original timestamp. */
+function applyProjectAliasRequest(state: SessionUiState, request: SessionUiStateRequest, now: number) {
+  if (request.action !== "pin-project" && request.action !== "archive-project") return applySessionUiStateRequest(state, request, now);
+  const canonical = canonicalStoredRoot(request.root);
+  if (!canonical) return applySessionUiStateRequest(state, request, now);
+  const entries = request.action === "pin-project" ? state.projects : state.archivedProjects ?? {};
+  const matching = Object.entries(entries).filter(([, entry]) => canonicalStoredRoot(entry.root) === canonical);
+  const enabled = request.action === "pin-project" ? request.pinned : request.archived;
+  // Preserve the established entry verbatim. In particular, don't change
+  // pin time by replacing an old root spelling with a newer equivalent one.
+  if (enabled && matching.length > 0) return { state, changed: false };
+  if (!enabled && matching.length > 0) {
+    let next = state;
+    let changed = false;
+    for (const [projectKey] of matching) {
+      const result = applySessionUiStateRequest(next, { ...request, projectKey }, now);
+      next = result.state;
+      changed ||= result.changed;
+    }
+    return { state: next, changed };
+  }
+  const projectKey = canonicalStoredRoot(request.projectKey) === canonical ? canonical : request.projectKey;
+  return applySessionUiStateRequest(state, { ...request, projectKey }, now);
+}
+
+/** A response-only root identity for legacy alias/opaque storage keys. The
+ * state file keeps its existing raw keys and root spellings unchanged. */
+export function projectIdentityUiState(state: SessionUiState): SessionUiState {
+  const project = <T extends { root: string }>(entries: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(entries).map(([key, entry]) => {
+      const rootIdentity = canonicalStoredRoot(entry.root);
+      return [key, rootIdentity && rootIdentity !== key ? { ...entry, rootIdentity } : entry];
+    }));
+  return {
+    ...state,
+    projects: project(state.projects),
+    ...(state.archivedProjects ? { archivedProjects: project(state.archivedProjects) } : {}),
+  };
+}
+
 export function updateSessionUiState(request: SessionUiStateRequest, path?: string): Promise<SessionUiState> {
   let target: string;
   try {
@@ -284,7 +336,7 @@ export function updateSessionUiState(request: SessionUiStateRequest, path?: stri
   } catch (error) {
     return Promise.reject(error);
   }
-  return editState(target, (state) => applySessionUiStateRequest(state, request, Date.now()));
+  return editState(target, (state) => applyProjectAliasRequest(state, request, Date.now()));
 }
 
 /** Removes those session entries; no-op (no write) if none present. */

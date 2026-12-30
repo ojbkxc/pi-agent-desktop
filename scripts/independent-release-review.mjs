@@ -12,9 +12,28 @@ const platformGates = [
   { platform: "linux-x64", nativeV2Policy: "synthetic-opt-in-only", developmentGate: "same-run Linux native-smoke and candidate-evidence-readback", required: ["exact-candidate-Linux-WebView-smoke", "complete-assembled-runtime-and-native-library-license-audit", "signed-install-coexistence-and-updater"] },
   { platform: "linux-arm64", nativeV2Policy: "unix-source-branch-not-platform-verified", developmentGate: "native ARM64 development build and real WebView smoke", required: ["ARM64-native-build-and-bounded-synthetic-rehearsal", "complete-ARM64-payload-license-audit", "signed-install-coexistence-and-updater"] },
   { platform: "macos-arm64", nativeV2Policy: "unix-source-branch-not-platform-verified", developmentGate: "real Apple Silicon macOS native runtime and WebView smoke", required: ["real-ARM64-native-build-and-synthetic-rehearsal", "bundle-runtime-and-helper-identity-and-notices", "signed-notarized-install-coexistence-and-updater"] },
-  { platform: "macos-x64", nativeV2Policy: "unix-source-branch-not-platform-verified", developmentGate: "real Intel macOS native runtime and WebView smoke", required: ["real-x64-native-build-and-synthetic-rehearsal", "bundle-runtime-and-helper-identity-and-notices", "signed-notarized-install-coexistence-and-updater"] },
+  { platform: "macos-x64", nativeV2Policy: "unix-source-branch-not-platform-verified", developmentGate: "actual macos-intel-native-preassembly and macOS x64 standalone byte/runtime gate; native WebView and full SDK remain required", required: ["real-x64-native-build-and-synthetic-rehearsal", "bundle-runtime-and-helper-identity-and-notices", "signed-notarized-install-coexistence-and-updater"] },
   { platform: "windows-x64", nativeV2Policy: "unsupported-platform-no-fallback", developmentGate: `actual Windows Rust ${windowsRefusalTest} and exact same-domain-run artifact readback`, required: ["actual-exact-Windows-Rust-refusal-test-and-receipt-readback", "Windows-desktop-build-and-UI-deny-without-native-v2", "secure-non-unix-storage-design-and-tests-before-enabling-v2", "complete-Windows-runtime-license-audit", "signed-install-coexistence-and-updater"] },
 ];
+// Exact GitHub check names are a source-level requirement, not observed CI
+// results. Different workflows have different run IDs; evidence must match
+// the same commit/tree across workflows and the exact run/attempt within each.
+export const platformDevelopmentChecks = Object.freeze({
+  "linux-x64": [
+    { workflow:".github/workflows/independent-checks.yml", job:"checks" },
+    { workflow:".github/workflows/independent-checks.yml", job:"e2e" },
+    { workflow:".github/workflows/independent-checks.yml", job:"native-smoke" },
+    { workflow:".github/workflows/independent-checks.yml", job:"candidate-evidence-readback" },
+  ],
+  "windows-x64": [
+    { workflow:".github/workflows/independent-checks.yml", job:"windows-native-preassembly" },
+    { workflow:".github/workflows/independent-domain.yml", job:"windows-v2-refusal-readback" },
+    { workflow:".github/workflows/independent-domain.yml", job:"windows-owned-fixture" },
+  ],
+  "macos-x64": [
+    { workflow:".github/workflows/independent-macos.yml", job:"macos-intel-native-preassembly" },
+  ],
+});
 export function createIndependentReleaseReview({ inventory = createIndependentInventory(), identity = inspectIndependentRelease() } = {}) {
   const sourceEvidence = reviewFiles.map(path => {
     const entry = inventory.inputs.find(row => row.path === path);
@@ -25,7 +44,12 @@ export function createIndependentReleaseReview({ inventory = createIndependentIn
     publicIdentityConfigurationStatus: identity.configurationStatus, sourceEvidence,
     // Historical CI evidence from another commit cannot satisfy current exact
     // candidate; no platform gets a verified release status here.
-    platforms: platformGates.map(row => ({ ...row, developmentEvidence: "exact-candidate-ci-required", installerStatus: "unverified", releaseStatus: "blocked" })),
+    ciEvidencePolicy: {
+      source:inventory.source, crossWorkflowBinding:"same-exact-commit-and-tree", withinWorkflowBinding:"exact-run-and-attempt",
+      acceptedConclusion:"completed-success-only", missingQueuedCancelledFailedOrStale:"not-verified",
+      priorRunSubstitution:false, sourceOnlyNoCiObservation:true, releaseAuthorization:false,
+    },
+    platforms: platformGates.map(row => ({ ...row, requiredWorkflowJobs:platformDevelopmentChecks[row.platform]??[], developmentEvidence: "exact-candidate-ci-required", installerStatus: "unverified", releaseStatus: "blocked" })),
     sourcePublicationGates: [
       { id: "owner-approved-new-brand-and-repository", state: "pending-owner" },
       { id: "preserve-upstream-mit-copyright-history-and-contributions", state: "review-required" },

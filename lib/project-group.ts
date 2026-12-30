@@ -6,7 +6,9 @@ import type { SessionInfo } from "./types";
  * the sessions that belong to it, plus the derived signal rows need.
  */
 export interface ProjectGroup {
-  /** Stable key: the project root path, or the cwd for orphan groups. */
+  /** Stable comparison identity from the server, never a display path. */
+  projectKey: string;
+  /** Representative real root spelling, used for display and navigation. */
   projectRoot: string;
   /** Display name: basename of projectRoot, or the full path for orphans. */
   displayName: string;
@@ -30,6 +32,53 @@ function basenameOf(path: string): string {
   return idx === -1 ? trimmed : trimmed.slice(idx + 1);
 }
 
+/** Choose one actually observed root spelling per server identity.
+ * Prefer the exact canonical spelling when present, then a deterministic
+ * shorter/lexical spelling. Never use a case-folded key as a filesystem path. */
+export function projectRootIndex(sessions: readonly SessionInfo[]) {
+  const rootByKey = new Map<string, string>();
+  const keyByRoot = new Map<string, string>();
+  for (const session of sessions) {
+    if (session.workspaceKind === "chat") continue;
+    const root = session.projectRoot || session.cwd;
+    if (root && session.projectKey) keyByRoot.set(root, session.projectKey);
+  }
+  // A known cwd alias can identify an older/transient row lacking projectKey.
+  for (const session of sessions) {
+    if (session.workspaceKind !== "chat" && session.projectKey && session.cwd && !keyByRoot.has(session.cwd)) keyByRoot.set(session.cwd, session.projectKey);
+  }
+  const keyOf = (session: SessionInfo) => session.projectKey || keyByRoot.get(session.projectRoot || session.cwd) || session.projectRoot || session.cwd;
+  for (const session of sessions) {
+    if (session.workspaceKind === "chat") continue;
+    const root = session.projectRoot || session.cwd;
+    if (!root) continue;
+    const key = keyOf(session);
+    const previous = rootByKey.get(key);
+    if (!previous || root === key || (previous !== key
+        && (root.length < previous.length || root.length === previous.length && root < previous))) rootByKey.set(key, root);
+    keyByRoot.set(root, key);
+  }
+  // Worktree cwd aliases resolve to their known project, but an actual
+  // project's own root wins over another session's cwd alias.
+  for (const session of sessions) {
+    if (session.workspaceKind !== "chat" && session.cwd && !keyByRoot.has(session.cwd)) keyByRoot.set(session.cwd, keyOf(session));
+  }
+  const keyFor = (root: string) => keyByRoot.get(root) ?? root;
+  const rootFor = (key: string, fallback = key) => rootByKey.get(key) ?? rootByKey.get(keyFor(fallback)) ?? fallback;
+  return { keyOf, keyFor, rootFor };
+}
+
+/** Canonicalise presentation only. Session cwd and server identity stay exact. */
+export function canonicalProjectSessions(sessions: SessionInfo[]): SessionInfo[] {
+  const index = projectRootIndex(sessions);
+  return sessions.map((session) => {
+    if (session.workspaceKind === "chat") return session;
+    const root = session.projectRoot || session.cwd;
+    const representative = index.rootFor(index.keyOf(session), root);
+    return representative && representative !== root ? { ...session, projectRoot: representative } : session;
+  });
+}
+
 /**
  * Group sessions by project root. Sessions without `projectRoot` (older records
  * built before the server started filling it) fall back to their cwd and are
@@ -49,15 +98,18 @@ export function groupByProject(
 ): ProjectGroup[] {
   const { runningIds, unreadIds } = options;
   const groups = new Map<string, ProjectGroup>();
+  const identity = projectRootIndex(sessions);
 
   for (const session of sessions) {
     if (session.workspaceKind === "chat") continue;
-    const key = session.projectRoot || session.cwd;
+    const key = identity.keyOf(session);
     let group = groups.get(key);
     if (!group) {
+      const root = identity.rootFor(key, session.projectRoot || session.cwd);
       group = {
-        projectRoot: key,
-        displayName: basenameOf(key),
+        projectKey: key,
+        projectRoot: root,
+        displayName: basenameOf(root),
         sessions: [],
         latestModified: session.modified,
         unreadIds: new Set<string>(),
@@ -98,8 +150,12 @@ export function listAvailableProjectRoots(
 ): string[] {
   const chatCwds = new Set(sessions.filter((session) => session.workspaceKind === "chat").map((session) => session.cwd));
   if (chatWorkspaceCwd) chatCwds.add(chatWorkspaceCwd);
-  const roots = groupByProject(sessions.filter((session) =>
+  const identity = projectRootIndex(sessions);
+  const archivedKeys = new Set([...archivedRoots].map(identity.keyFor));
+  const pinnedKeys = new Set([...pinnedRoots].map(identity.keyFor));
+  const groups = groupByProject(sessions.filter((session) =>
     session.relation?.kind !== "scheduled" && !chatCwds.has(session.cwd),
-  )).map((group) => group.projectRoot).filter((root) => !archivedRoots.has(root));
-  return [...roots.filter((root) => pinnedRoots.has(root)), ...roots.filter((root) => !pinnedRoots.has(root))];
+  )).filter((group) => !archivedKeys.has(group.projectKey));
+  return [...groups.filter((group) => pinnedKeys.has(group.projectKey)),
+    ...groups.filter((group) => !pinnedKeys.has(group.projectKey))].map((group) => group.projectRoot);
 }

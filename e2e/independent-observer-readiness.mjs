@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { pinLocale } from "./helpers/locale.mjs";
 
 const html = `<!doctype html><html class="native-desktop"><body>
 <div class="sidebar-project-tree" role="tree" aria-busy="true">
@@ -42,6 +43,7 @@ try{
  for(const name of ["packaged_workbench_observer.js","combined_workbench_probe.js"]){
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   try {
+   await pinLocale(page);
    await page.route("**/*",route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
    await page.addInitScript({content:await readFile(new URL("../src-tauri/src/"+name,import.meta.url),"utf8")});
    await page.goto(base);

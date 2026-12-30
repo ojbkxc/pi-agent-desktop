@@ -11,7 +11,7 @@ const refGuard = "github.ref == 'refs/heads/independent-dev' || (github.event_na
 const commandList = (job) => job.steps.flatMap((step) => step.run ? [step.run] : []);
 
 test("independent workflows have read-only permissions and branch-scoped triggers, including manual runs", () => {
-  for (const name of ["independent-checks", "independent-domain"]) {
+  for (const name of ["independent-checks", "independent-domain", "independent-macos"]) {
     const { text, config } = workflow(name);
     assert.deepEqual(config.on.push.branches, ["independent-dev"]);
     assert.deepEqual(config.on.pull_request.branches, ["independent-dev"]);
@@ -327,6 +327,7 @@ test("dedicated independent launcher performs actual pinned Node custody tests a
   assert.ok(fixture.includes("cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline -- --nocapture"));
   assert.ok(fixture.includes("owned child cleanup verified"));
   assert.ok(fixture.includes("5 passed; 0 failed"));
+  assert.ok(fixture.includes("independent-exclusive-launch-custody-v1: second admission refused before spawn; actual Node retains lease after parent descriptor drop; direct exit permits exact reopen"));
   assert.ok(fixture.includes("independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified"));
   const native=workflow("independent-checks").config.jobs["packaged-launcher-native"];
   const build=commandList(native).join("\n");
@@ -421,4 +422,28 @@ test("actual private RPC state boundary requires a real owned wrapper fixture",(
   assert.equal(step["continue-on-error"],undefined);
   assert.equal(step.env.NODE_ENV,"test");
   for(const marker of ["lib/rpc-local-owned-start.integration.test.mjs","# tests 1","# pass 1","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+});
+
+test("SDK26 Mac queue is isolated from core CI without weakening mandatory platform checks",()=>{
+  const {config:core}=workflow("independent-checks"),{config:mac,text}=workflow("independent-macos");
+  assert.equal(core.concurrency.group,"independent-core-checks-${{ github.ref }}");
+  assert.equal(mac.concurrency.group,"independent-macos-platform-${{ github.ref }}");
+  assert.equal(core.concurrency["cancel-in-progress"],false);
+  assert.equal(mac.concurrency["cancel-in-progress"],false);
+  assert.ok(core.jobs["windows-native-preassembly"]);
+  assert.ok(core.jobs["candidate-evidence-readback"]);
+  assert.equal(core.jobs["macos-intel-native-preassembly"],undefined);
+  assert.deepEqual(Object.keys(mac.jobs),["macos-intel-native-preassembly"]);
+  const gate=mac.jobs["macos-intel-native-preassembly"];
+  assert.equal(gate["runs-on"],"macos-26");
+  assert.equal(gate["continue-on-error"],undefined);
+  assert.deepEqual(commandList(gate),[
+    "cargo fetch --manifest-path src-tauri/Cargo.toml --locked --target x86_64-apple-darwin",
+    "node scripts/independent-macos-intel-preassembly.mjs",
+    "npm ci",
+    "node scripts/independent-standalone-trace.mjs --macos-intel-private",
+  ]);
+  assert.ok(gate.steps.every(step=>step.if===undefined&&step["continue-on-error"]===undefined));
+  assert.equal(gate.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@")).length,4);
+  assert.doesNotMatch(text,/gh release|secrets\.|workflow_run:|continue-on-error:/);
 });

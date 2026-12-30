@@ -82,6 +82,32 @@ push; GitHub's concurrency group can still consolidate pending runs, so the
 maintainer should wait for the current verified result before pushing another.
 Stable release workflows and the complete serial npm entry are unchanged.
 
+### Separate hosted macOS scheduling
+
+The actual SDK26 Intel-target macOS native and Next byte-readback job
+`macos-intel-native-preassembly` now runs unchanged in
+`.github/workflows/independent-macos.yml`, using the distinct
+`independent-macos-platform-${{ github.ref }}` concurrency group. Linux and
+Windows continue in `independent-checks.yml`, now using
+`independent-core-checks-${{ github.ref }}` so an earlier queued macOS runner
+cannot hold the new core group. Both groups keep `cancel-in-progress: false`;
+GitHub can still replace a pending run with a newer one. No prior run is
+cancelled by this change, no check is optional, and no fallback SDK or
+architecture is accepted.
+
+Core success is **not** full platform acceptance. For a development release
+candidate, the Windows native + Next job and Linux evidence must be verified
+on the exact candidate commit/tree, and the separate macOS workflow must
+complete successfully on that same commit/tree. Each platform's own native and
+standalone receipts must additionally bind its own exact workflow run/attempt
+(the run IDs across distinct workflows are not expected to match). A queued,
+cancelled, failed, missing or older-commit result is not evidence of success.
+The source-only review records this required-workflow policy but never claims
+CI observation or grants publication authorization. Native macOS WebView/app-
+owned server, complete SDK and signed/notarized installation remain separate
+unverified requirements; public packaging remains blocked.
+
+
 Measured serial reference (R19 run 52585512419, job 162713236545): 17m47s total,
 14m40s E2E command time for the then-existing 48 scripts. From the last-output
 timestamps, the four production scripts consumed roughly 2m10s combined; the
@@ -1500,3 +1526,22 @@ runtime packages. This is not a promise that every future dynamic extension
 can load; actual observed private application execution and all existing byte
 bounds still apply. Stable pruning and compatible bundle default remain intact.
 Producer and package transfer check target filesystem space before copying.
+
+### Actual private source-owned application prompt and receipt gate
+
+After the separate source-owned zero-provider startup/state proof and
+verified process teardown, the same exact transformed disposable clone
+starts a second process in a fresh isolated profile. A fixed local synthetic
+OpenAI-compatible stream is armed only after the actual application SSE
+connection confirms the exact idle session. The existing prompt route sends
+only a fixed fixture message. One loopback request is permitted, without
+tools or any external model or credential; other requests are rejected.
+The application must verify exact two-part answer content, actual assistant
+stop/usage, agent end plus settled and wrapper prompt_done, idle readback,
+and exact persisted user/assistant transcript inside the isolated profile.
+The receipt contains only sanitized digests/counters, not raw transcript,
+provider key, session ID or file path. Reaped-child checks, exact observed
+owned module closure, generated-byte audit and baseline restoration remain
+mandatory. Local tests prove the actual SDK wire transport and the receipt
+validator; actual compiled Next candidate execution is a separate CI gate.
+This does not authorize production execution or publication.

@@ -46,7 +46,7 @@ import { useProjectWorktreeActions } from "@/hooks/useProjectWorktreeActions";
 import { getRecentProjects, PathLabel } from "./path-ui";
 import { SESSION_NAME_MAX_LENGTH } from "@/lib/session-names";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
-import { groupByProject, listAvailableProjectRoots } from "@/lib/project-group";
+import { canonicalProjectSessions, groupByProject, listAvailableProjectRoots, projectRootIndex } from "@/lib/project-group";
 import { filterSidebarConversationFamilies } from "@/lib/sidebar-conversation-search";
 import { getProjectDisplayName, getProjectDisplayNames } from "@/lib/project-display";
 import type { CheckoutSnapshot } from "@/lib/chat-workspace-header";
@@ -308,7 +308,9 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
 
 export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onCheckoutSnapshotChange, onProjectsChange, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenAutofix, autofixOpen = false, onOpenCampaigns, campaignsOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false, onOpenMarket, marketOpen = false, onOpenTeams, teamsOpen = false }: Props) {
   const { t } = useI18n();
-  const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  const [rawSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  const allSessions = useMemo(() => canonicalProjectSessions(rawSessions), [rawSessions]);
+  const projectIdentity = useMemo(() => projectRootIndex(rawSessions), [rawSessions]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
   // Same fold model as a project: folding drops the extra pages, so the next
   // unfold starts again from the first five chats.
@@ -340,16 +342,16 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const uiFlags = useMemo(() => {
     const pinned = new Set<string>(legacyUiFlags.pinnedSessionIds);
     const archived = new Set<string>(legacyUiFlags.archivedSessionIds);
-    const projects = new Set<string>(legacyUiFlags.pinnedProjectRoots);
-    const archivedProjects = new Set<string>(legacyUiFlags.archivedProjectRoots);
+    const projects = new Set(legacyUiFlags.pinnedProjectRoots.map(root => projectIdentity.rootFor(projectIdentity.keyFor(root), root)));
+    const archivedProjects = new Set(legacyUiFlags.archivedProjectRoots.map(root => projectIdentity.rootFor(projectIdentity.keyFor(root), root)));
     for (const [id, entry] of Object.entries(sessionUi.state.sessions)) {
       if (entry.pinnedAt !== undefined) pinned.add(id);
       if (entry.archivedAt !== undefined) archived.add(id);
     }
-    for (const entry of Object.values(sessionUi.state.projects)) projects.add(entry.root);
-    for (const entry of Object.values(sessionUi.state.archivedProjects ?? {})) archivedProjects.add(entry.root);
+    for (const [key, entry] of Object.entries(sessionUi.state.projects)) projects.add(projectIdentity.rootFor(entry.rootIdentity ?? key, entry.root));
+    for (const [key, entry] of Object.entries(sessionUi.state.archivedProjects ?? {})) archivedProjects.add(projectIdentity.rootFor(entry.rootIdentity ?? key, entry.root));
     return { pinned, archived, projects, archivedProjects };
-  }, [legacyUiFlags, sessionUi.state]);
+  }, [legacyUiFlags, sessionUi.state, projectIdentity]);
   const pinnedChats = uiFlags.pinned;
   const archivedChats = uiFlags.archived;
   const pinnedSessions = uiFlags.pinned;
@@ -421,15 +423,15 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectRootFor = useCallback((cwd: string | null): string | null => {
     if (!cwd) return null;
     if (isChatCwd(cwd)) return null;
-    if (worktreeState && worktreeState.forCwd === cwd) return worktreeState.projectRoot;
+    if (worktreeState && worktreeState.forCwd === cwd) return projectIdentity.rootFor(worktreeState.projectKey, worktreeState.projectRoot);
     // Any path in the loaded worktree list belongs to that project — covers
     // worktrees without sessions, so switching to them keeps the row mounted.
     // Only for a top-level checkout: a repo subfolder's list also holds the
     // parent repo, which keeps its own project identity.
-    if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) return worktreeState.projectRoot;
+    if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) return projectIdentity.rootFor(worktreeState.projectKey, worktreeState.projectRoot);
     const match = allSessions.find((s) => s.cwd === cwd);
-    return match?.projectRoot ?? cwd;
-  }, [allSessions, isChatCwd, worktreeState]);
+    return match?.projectRoot ?? projectIdentity.rootFor(projectIdentity.keyFor(cwd), cwd);
+  }, [allSessions, isChatCwd, worktreeState, projectIdentity]);
   // Branch currently being checked out (name shown dimmed with a spinner)
   const [wtSwitchingBranch, setWtSwitchingBranch] = useState<string | null>(null);
   // Ticked by the poll/focus effect below so the worktree row reflects
@@ -757,9 +759,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [applySessionUiChange, uiFlags]);
   const toggleProjectPin = useCallback((root: string) => {
     // A file written by pi-web may key the project by another projectKey than its root.
-    const key = Object.entries(sessionUi.state.projects).find(([, entry]) => entry.root === root)?.[0] ?? root;
+    const key = Object.entries(sessionUi.state.projects).find(([key, entry]) => projectIdentity.rootFor(entry.rootIdentity ?? key, entry.root) === root)?.[0] ?? projectIdentity.keyFor(root);
     applySessionUiChange({ action: "pin-project", projectKey: key, root, pinned: !uiFlags.projects.has(root) });
-  }, [applySessionUiChange, sessionUi.state.projects, uiFlags]);
+  }, [applySessionUiChange, sessionUi.state.projects, uiFlags, projectIdentity]);
 
   // The project archive store (also read by AppShell) follows the server state.
   useEffect(() => {

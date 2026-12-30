@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { isImeComposing } from "@/lib/ime";
 
@@ -45,8 +45,34 @@ function revealWorkspaceLink(scroller: HTMLElement, link: HTMLElement) {
   if (delta) scroller.scrollBy({ left: delta, behavior: "auto" });
 }
 
+export interface TeamWorkspaceReturnAction {
+  onReturn: () => void;
+  buttonRef: Ref<HTMLButtonElement>;
+  onFocus: () => void;
+  onBlur: (relatedTarget: EventTarget | null) => void;
+}
+
+/** Same genuine return action in the loading header and the sticky navigation.
+ * It is independent of the section-arrow sequence and never changes team state. */
+export function TeamWorkspaceReturnButton({ action, fallback = false }: {
+  action: TeamWorkspaceReturnAction; fallback?: boolean;
+}) {
+  const { t } = useI18n();
+  return <button type="button" ref={action.buttonRef}
+    data-testid="agent-teams-return"
+    className={fallback ? "agent-teams-timeline-button agent-teams-workspace-return--fallback" : "agent-teams-workspace-return"}
+    aria-label={t("teams.view.back")} title={t("teams.view.back")}
+    onFocus={action.onFocus} onBlur={event => action.onBlur(event.relatedTarget)}
+    onClick={action.onReturn}>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m12 5-7 7 7 7M5 12h14" />
+    </svg>
+    <span className="agent-teams-workspace-return-label">{t("teams.view.back")}</span>
+  </button>;
+}
+
 export function TeamWorkspaceNavigation({
-  scope, sections, communicationOpen, communicationDisabled, messageCount, onCommunication,
+  scope, sections, communicationOpen, communicationDisabled, messageCount, onCommunication, returnAction,
 }: {
   scope: string | null;
   sections: readonly SectionLink[];
@@ -54,6 +80,7 @@ export function TeamWorkspaceNavigation({
   communicationDisabled: boolean;
   messageCount: number;
   onCommunication: (opener: HTMLButtonElement) => void;
+  returnAction?: TeamWorkspaceReturnAction;
 }) {
   const { t } = useI18n();
   const navRef = useRef<HTMLElement>(null);
@@ -221,6 +248,7 @@ export function TeamWorkspaceNavigation({
       data-testid="agent-teams-workspace-navigation"
       onKeyDown={handleNavigationKey}
     >
+      {returnAction && <TeamWorkspaceReturnButton action={returnAction} />}
       <div ref={scrollerRef} className="agent-teams-workspace-nav-scroll">
         {sections.map(section => (
           <button

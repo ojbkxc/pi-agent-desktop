@@ -36,9 +36,9 @@ export const ARCHIVED_PROJECTS_MAX_BYTES = 512 * 1024;
 /** Epoch ms, keyed by the FAMILY ROOT session id. */
 export interface SessionUiFamilyState { pinnedAt?: number; archivedAt?: number }
 /** Keyed by projectKey (`workspaceKeyOf`). */
-export interface SessionUiProjectState { pinnedAt: number; root: string }
+export interface SessionUiProjectState { pinnedAt: number; root: string; rootIdentity?: string }
 /** Fork: a project moved to the sidebar's Archive group, keyed by projectKey. */
-export interface SessionUiArchivedProjectState { archivedAt: number; root: string }
+export interface SessionUiArchivedProjectState { archivedAt: number; root: string; rootIdentity?: string }
 export interface SessionUiState {
   version: 1;
   /** Monotonic, bumped by the server on every changing write. */
@@ -215,18 +215,18 @@ function normalizeFamily(value: unknown): SessionUiFamilyState | null {
   return family.pinnedAt === undefined && family.archivedAt === undefined ? null : family;
 }
 
-function normalizeArchivedProject(value: unknown): SessionUiArchivedProjectState | null {
+function normalizeArchivedProject(value: unknown, includeRootIdentity = false): SessionUiArchivedProjectState | null {
   if (!isPlainObject(value) || !isTimestamp(value.archivedAt) || !isProjectString(value.root)) return null;
-  return { archivedAt: value.archivedAt, root: value.root };
+  return { archivedAt: value.archivedAt, root: value.root, ...(includeRootIdentity && isProjectString(value.rootIdentity) ? { rootIdentity: value.rootIdentity } : {}) };
 }
 
-function normalizeProject(value: unknown): SessionUiProjectState | null {
+function normalizeProject(value: unknown, includeRootIdentity = false): SessionUiProjectState | null {
   if (!isPlainObject(value) || !isTimestamp(value.pinnedAt) || !isProjectString(value.root)) return null;
-  return { pinnedAt: value.pinnedAt, root: value.root };
+  return { pinnedAt: value.pinnedAt, root: value.root, ...(includeRootIdentity && isProjectString(value.rootIdentity) ? { rootIdentity: value.rootIdentity } : {}) };
 }
 
 /** Tolerant: returns a clean state from unknown JSON, dropping malformed entries; null if the root shape is unusable. */
-export function normalizeSessionUiState(value: unknown): SessionUiState | null {
+export function normalizeSessionUiState(value: unknown, options: { includeRootIdentity?: boolean } = {}): SessionUiState | null {
   if (!isPlainObject(value)) return null;
   // Another version may mean other rules; it is not read as this one.
   if (value.version !== undefined && value.version !== SESSION_UI_STATE_VERSION) return null;
@@ -242,7 +242,7 @@ export function normalizeSessionUiState(value: unknown): SessionUiState | null {
   }
   for (const [key, entry] of Object.entries(value.projects ?? {})) {
     if (!isProjectString(key)) continue;
-    const project = normalizeProject(entry);
+    const project = normalizeProject(entry, options.includeRootIdentity);
     if (project) state.projects[key] = project;
   }
   // Anything but an array reads as no order: it is cheap to rebuild, and no
@@ -281,7 +281,7 @@ export function normalizeSessionUiState(value: unknown): SessionUiState | null {
     let count = 0;
     let bytes = 1;
     for (const [key, entry] of Object.entries(value.archivedProjects)) {
-      const project = normalizeArchivedProject(entry);
+      const project = normalizeArchivedProject(entry, options.includeRootIdentity);
       if (!isProjectString(key) || !project) continue;
       const size = archivedProjectEntryBytes(key, project);
       if (count + 1 > MAX_ARCHIVED_PROJECTS || bytes + size > ARCHIVED_PROJECTS_MAX_BYTES) continue;

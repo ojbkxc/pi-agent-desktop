@@ -36,8 +36,8 @@ test("private helper uses same independent development ID as parent, never reser
   assert.throws(()=>macTarInventory([row("PIXH Development Rehearsal.app/Contents/../file")]),/inventory-row/);
 });
 test("actual macOS26 x64 CI gate and archive custody use no public installer/signing/WebView claim",()=>{
-  const y=readFileSync(new URL("../.github/workflows/independent-checks.yml",import.meta.url),"utf8");
-  const job=y.slice(y.indexOf("  macos-intel-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const y=readFileSync(new URL("../.github/workflows/independent-macos.yml",import.meta.url),"utf8");
+  const job=y.slice(y.indexOf("  macos-intel-native-preassembly:"));
   assert.match(job,/runs-on: macos-26/);assert.match(job,/architecture: x64/);assert.match(job,/targets: x86_64-apple-darwin/);
   assert.match(job,/cargo fetch --manifest-path src-tauri\/Cargo.toml --locked --target x86_64-apple-darwin/);
   assert.match(job,/node scripts\/independent-macos-intel-preassembly\.mjs/);

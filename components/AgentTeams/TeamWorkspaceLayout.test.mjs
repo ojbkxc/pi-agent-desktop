@@ -48,3 +48,17 @@ test("focus-only arrows cancel a pending sticky alignment before moving focus",(
  const keys=source.slice(source.indexOf("const handleNavigationKey"),source.indexOf("const navigate ="));
  assert.match(keys,/if \(alignFrame.current\) \{\s*window.cancelAnimationFrame\(alignFrame.current\);\s*alignFrame.current = 0;\s*\}[\s\S]*next\?\.focus\(\{ preventScroll: true \}\)/);
 });
+
+test("single pinned return action has translated name and stays outside section keyboard/scroll navigation",()=>{
+ for(const [locale,label] of [["en","Back to session"],["zh-CN","返回会话"],["zh-TW","返回會話"]]){
+  const html=renderToStaticMarkup(React.createElement(I18nProvider,{initialLocale:locale},React.createElement(TeamWorkspaceNavigation,{
+   scope:"fixture",sections,communicationOpen:false,communicationDisabled:false,messageCount:0,onCommunication(){},
+   returnAction:{onReturn(){},buttonRef:()=>{},onFocus(){},onBlur(){}}
+  })));
+  assert.equal((html.match(/data-testid="agent-teams-return"/g)||[]).length,1);
+  assert.match(html,new RegExp('data-testid="agent-teams-return" class="agent-teams-workspace-return" aria-label="'+label+'"[^>]*>[\\s\\S]*?</button><div class="agent-teams-workspace-nav-scroll"'));
+  assert.equal((html.match(/data-team-workspace-link=/g)||[]).length,5);
+ }
+ assert.match(source,/onClick=\{action\.onReturn\}/);
+ assert.match(css,/@container team-workspace-nav \(max-width: 650px\) \{[^}]*44px/);
+});

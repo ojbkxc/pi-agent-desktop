@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -36,7 +36,7 @@ import { AgentTeamTaskDetail } from "@/components/AgentTeams/AgentTeamTaskDetail
 import { AgentTeamsCommunicationFeed } from "@/components/AgentTeams/AgentTeamsCommunicationFeed";
 import { AgentTeamsLiveClock } from "@/components/AgentTeams/AgentTeamsLiveClock";
 import { AgentTeamsReplayBar } from "@/components/AgentTeams/AgentTeamsReplayBar";
-import { TeamWorkspaceNavigation, TeamWorkspaceSection, type TeamWorkspaceSectionId } from "./TeamWorkspaceLayout";
+import { TeamWorkspaceNavigation, TeamWorkspaceReturnButton, TeamWorkspaceSection, type TeamWorkspaceSectionId, type TeamWorkspaceReturnAction } from "./TeamWorkspaceLayout";
 import { formationNaturalWidth } from "@/lib/agent-teams-formation-layout";
 import { deriveMemberWorkloads, idleMemberIds } from "./member-workload";
 import { formatTeamActivityDate, formatTeamBytes, hasDisplayableUsage, shouldNoticeIdleTeam } from "./team-usage-display";
@@ -190,6 +190,23 @@ export function AgentTeamsView({
   // Never show (or act on) a same-name replacement from a recorded creation
   // card. Explicit team selection can start a separate current workbench.
   const snapshot = openingMismatch?null:observedSnapshot;
+  const hasWorkspaceSnapshot = Boolean(snapshot);
+  const backButtonRef = useRef<HTMLButtonElement>(null);
+  const backFocusIntent = useRef(false);
+  const returnAction: TeamWorkspaceReturnAction | undefined = onRequestClose ? {
+    onReturn: onRequestClose,
+    buttonRef: backButtonRef,
+    onFocus: () => { backFocusIntent.current = true; },
+    onBlur: relatedTarget => { if (relatedTarget) backFocusIntent.current = false; },
+  } : undefined;
+  useLayoutEffect(() => {
+    // A loading/error header can exchange places with the sticky nav when
+    // exact data arrives (or is revoked). Preserve only genuine Back focus.
+    if (backFocusIntent.current && document.activeElement === document.body) {
+      backButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [hasWorkspaceSnapshot]);
+
   // 上一帧（同一时间线口径）：任务画布据此判定「上一帧 blocked、本帧 available」的刚解锁高亮。
   const previousSnapshot = timeline.selectedIndex > 0
     ? timeline.snapshots[timeline.selectedIndex - 1]
@@ -595,16 +612,7 @@ export function AgentTeamsView({
       <div className="scheduled-shell agent-teams-shell">
         <header className="scheduled-header agent-teams-header">
           <div>
-            {onRequestClose && (
-              <button
-                type="button"
-                className="agent-teams-timeline-button"
-                onClick={onRequestClose}
-                style={{ marginBottom: 6 }}
-              >
-                ← {t("teams.view.back")}
-              </button>
-            )}
+            {!snapshot && returnAction && <TeamWorkspaceReturnButton action={returnAction} fallback />}
             <h2 className="scheduled-title">{t("teams.overview.workspace")}</h2>
           </div>
           {teams.length > 1 && (
@@ -644,6 +652,7 @@ export function AgentTeamsView({
               communicationDisabled={!selectionCurrent || Boolean(selectedMember)}
               messageCount={messageCount}
               onCommunication={toggleCommunication}
+              returnAction={returnAction}
             />
             <TeamWorkspaceSection id="overview" label={t("teams.workspace.overview")}>
             <section className="agent-teams-overview" data-testid="agent-teams-overview" aria-label={t("teams.overview.heading")}>

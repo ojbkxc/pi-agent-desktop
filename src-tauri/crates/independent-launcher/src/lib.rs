@@ -549,7 +549,7 @@ impl Admission {
             .filter(|s| hex(s))
             .ok_or_else(|| reject("independent-launcher-manifest-digest"))?
             .to_owned();
-        let lease = install::LaunchLease::shared(parent)?;
+        let lease = install::LaunchLease::exclusive(parent)?;
         verify_manifest(package, &manifest_hash)?;
         Ok(Self {
             package: package.to_path_buf(),
@@ -610,7 +610,11 @@ impl Admission {
             command.env(key, path);
         }
         let parent = std::process::id() as i32;
-        // The child cannot outlive a sudden parent death in the synthetic mode.
+        let lease_fd = self.lease.child_fd()?;
+        // The direct child receives a death signal when its spawning parent
+        // dies. It also keeps the exclusive open-file-description lease
+        // across exec until the descriptor closes, so dropping the parent descriptor cannot race
+        // an install/remove against a still-running direct server.
         unsafe {
             command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
@@ -618,6 +622,18 @@ impl Admission {
                 }
                 if libc::getppid() != parent {
                     return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                // fcntl changes only the forked child's descriptor flags,
+                // not the parent's. Never opt any other descriptor into exec.
+                let flags = libc::fcntl(lease_fd, libc::F_GETFD);
+                if flags < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if flags & libc::FD_CLOEXEC == 0 {
+                    return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                }
+                if libc::fcntl(lease_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(io::Error::last_os_error());
                 }
                 Ok(())
             });
@@ -1353,6 +1369,41 @@ mod tests {
             manifest.clone().into(),
         );
         let admitted = || Admission::admit(&executable, &f.env);
+        // The private fixed-root launcher must hold one kernel admission
+        // before the ordinary desktop PID file or socket startup is attempted.
+        let first = admitted().unwrap();
+        assert_eq!(
+            admitted().err().map(|error| error.to_string()).as_deref(),
+            Some("independent-install-busy")
+        );
+        drop(first);
+        // Both racing paths retain their result until the caller collects it.
+        // Exactly one can own this fixed inode; no PID file is needed.
+        let (one, two) = thread::scope(|scope| {
+            let ready = std::sync::Barrier::new(3);
+            // A scoped barrier must outlive both child threads, so borrow it
+            // from the enclosing scope through an Arc.
+            let ready = std::sync::Arc::new(ready);
+            let a = ready.clone();
+            let b = ready.clone();
+            let admit = &admitted;
+            let one = scope.spawn(move || {
+                a.wait();
+                admit()
+            });
+            let two = scope.spawn(move || {
+                b.wait();
+                admit()
+            });
+            ready.wait();
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        match (one, two) {
+            (Ok(_), Err(error)) | (Err(error), Ok(_)) => {
+                assert_eq!(error.to_string(), "independent-install-busy")
+            }
+            _ => panic!("expected exactly one native launch owner"),
+        }
         // No raw provider configuration may influence launch.
         let mut wrong = f.env.clone();
         wrong.insert("HOME".into(), "/".into());
@@ -1420,8 +1471,33 @@ mod tests {
                 .to_string(),
             "independent-install-busy"
         );
+        // Exercise the actual child-held kernel lease, not merely a
+        // parent-side flag. Even loss of the parent's descriptor must leave
+        // both second admission and removal blocked while Node is live.
+        assert_eq!(
+            admitted().err().map(|error| error.to_string()).as_deref(),
+            Some("independent-install-busy")
+        );
+        let parent_lease = child.lease.take().unwrap();
+        let parent_fd = parent_lease.child_fd().unwrap();
+        assert!(unsafe { libc::fcntl(parent_fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0);
+        drop(parent_lease);
+        assert_eq!(
+            admitted().err().map(|error| error.to_string()).as_deref(),
+            Some("independent-install-busy")
+        );
+        assert_eq!(
+            install::remove_development_package(&f.parent, &manifest)
+                .unwrap_err()
+                .to_string(),
+            "independent-install-busy"
+        );
         child.stop().unwrap();
+        // Direct child exit releases its final inherited lock description.
+        // A fresh admission can now verify exactly the same installed root.
+        drop(admitted().unwrap());
         assert!(child.child.is_none());
+        println!("independent-exclusive-launch-custody-v1: second admission refused before spawn; actual Node retains lease after parent descriptor drop; direct exit permits exact reopen");
         assert_eq!(
             unsafe { libc::waitpid(owned_pid, std::ptr::null_mut(), libc::WNOHANG) },
             -1

@@ -60,7 +60,7 @@ function errorMessage(error: unknown): string {
 async function readState(response: Response): Promise<SessionUiState> {
   if (!response.ok) throw new Error(await responseError(response));
   const data: unknown = await response.json();
-  const state = data && typeof data === "object" ? normalizeSessionUiState((data as { state?: unknown }).state) : null;
+  const state = data && typeof data === "object" ? normalizeSessionUiState((data as { state?: unknown }).state, { includeRootIdentity: true }) : null;
   if (!state) throw new Error("Invalid session UI state response");
   return state;
 }

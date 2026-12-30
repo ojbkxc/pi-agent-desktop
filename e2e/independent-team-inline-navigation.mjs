@@ -78,7 +78,7 @@ try{
  for(const width of widths.filter(w=>!wf||w===Number(wf)))for(const theme of themes.filter(t=>!tf||t===tf)){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme:theme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
-  let current=snapshot(),failure=false,reads=0,replacedOverlay=false,resumeRead=null;
+  let current=snapshot(),failure=false,reads=0,replacedOverlay=false,resumeRead=null,overlayRead=null;
   const writes=[],external=[],errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -87,7 +87,7 @@ try{
     if(url.pathname==="/api/teams/session/one/workbench"){reads++;if(resumeRead){const gate=resumeRead;resumeRead=null;gate.entered.resolve();await gate.release.promise;}return route.fulfill(failure?{status:503,json:{}}:{json:current});}
     if(url.pathname==="/api/teams/session/two/workbench")return route.fulfill({json:{team:null}});
     if(url.pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"current-team",displayName:"Current team",createdAt:"2024-01-01",memberCount:2}]}});
-    if(url.pathname==="/api/teams/current-team/workbench")return route.fulfill({json:replacedOverlay?snapshot(1000020000,"replacement"):current});
+    if(url.pathname==="/api/teams/current-team/workbench"){if(overlayRead){const gate=overlayRead;overlayRead=null;gate.entered.resolve();await gate.release.promise;}return route.fulfill({json:replacedOverlay?snapshot(1000020000,"replacement"):current});}
     if(url.pathname.startsWith("/api/"))return route.fulfill({status:503,json:{}});
     return route.continue();
   });
@@ -113,14 +113,38 @@ try{
     assert.equal(await stop.getAttribute("data-action"),"stop");
     const initialMarker=await page.evaluate(()=>window.mountMarker);
     const team=page.locator(".agent-teams-view"),back=team.getByRole("button",{name:/Back to session/i});
+    const openedRead={entered:Promise.withResolvers(),release:Promise.withResolvers()};overlayRead=openedRead;
     if(width<=390){await button(2).scrollIntoViewIfNeeded();assert.ok((await button(2).boundingBox()).height>=44);await button(2).tap();}
     else{await button(2).focus();await button(2).press("Enter");}
+    await openedRead.entered.promise;
+    try {
+      await back.waitFor();
+      assert.equal(await back.count(),1,"loading must expose exactly one return action");
+      await back.focus();
+    } finally { openedRead.release.resolve(); }
     await team.getByTestId("agent-teams-overview").getByRole("heading",{name:"Current team",exact:true}).waitFor();
+    assert.equal(await back.count(),1,"loaded workspace must not duplicate return");
+    const nav=team.getByTestId("agent-teams-workspace-navigation");
+    assert.equal(await nav.getByRole("button",{name:"Back to session",exact:true}).count(),1,"deep team navigation needs a sticky return action");
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("data-testid")==="agent-teams-return");
+    const backLabels={en:"Back to session","zh-CN":"返回会话","zh-TW":"返回會話"};
+    for(const [locale,label] of Object.entries(backLabels)){
+      await page.evaluate(locale=>window.setFixtureLocale(locale),locale);
+      await nav.getByRole("button",{name:label,exact:true}).waitFor();
+    }
+    await page.evaluate(()=>window.setFixtureLocale("en"));
+    await nav.getByRole("button",{name:"Back to session",exact:true}).waitFor();
+    const settings=nav.locator('[data-team-workspace-link="settings"]');
+    await settings.scrollIntoViewIfNeeded();await settings.focus();await settings.press("Enter");
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("data-team-workspace-section")==="settings");
+    const geometry=await back.evaluate(el=>{const rect=el.getBoundingClientRect(),shell=el.closest(".agent-teams-shell"),body=shell.getBoundingClientRect();return {top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,height:rect.height,width:rect.width,scroll:shell.scrollTop,bodyTop:body.top,bodyBottom:body.bottom}});
+    assert.ok(geometry.scroll>100&&geometry.top>=geometry.bodyTop-1&&geometry.bottom<=geometry.bodyBottom&&geometry.left>=0&&geometry.right<=width,JSON.stringify(geometry));
+    if(width<=390)assert.ok(geometry.height>=44&&geometry.width>=44,JSON.stringify(geometry));
     assert.equal(await team.getAttribute("data-source-session-id"),"one");
     assert.equal(await page.evaluate(()=>window.mountMarker),initialMarker);assert.equal(new URL(page.url()).search,"");
     const resumed={entered:Promise.withResolvers(),release:Promise.withResolvers()};resumeRead=resumed;
     const resumedRequest=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/teams/session/one/workbench");
-    await back.focus();await back.press("Enter");await team.waitFor({state:"detached"});
+    if(width<=390)await back.tap();else{await back.focus();await back.press("Enter");}await team.waitFor({state:"detached"});
     await resumedRequest;await resumed.entered.promise;
     try {
     await page.waitForFunction(()=>document.activeElement?.hasAttribute("data-agent-team-inline-open"));

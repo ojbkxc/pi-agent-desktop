@@ -166,6 +166,9 @@ function fixture(){
     appSessionStartup:{...verifiedStandalone.appSessionStartup,status:"verified-real-owned-app-session-startup",factory:"owned-pinned-unbundled-sdk",ownedSdkFactoryVerified:true},
     observedClosure:{resolvedFiles:10,loadedFiles:8,requiredLoaded:[coding+"dist/index.js",coding+"dist/core/sdk.js",coding+"dist/core/agent-session.js",coding+"dist/core/agent-session-services.js",core+"dist/index.js",core+"dist/agent.js",ai+"dist/index.js"],inventorySha256:"b".repeat(64),rejected:0,completeFutureDynamicClosure:false},
     generatedOutputs:{files:0,bytes:0,inventorySha256:"c".repeat(64),removedAfterReap:true},ownedCloneRestored:true,immutableSourceUnchanged:true,productionExecutionAuthorized:false};
+  verifiedStandalone.ownedSdkStartup.ownedPromptExecution={schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256:verifiedStandalone.ownedSdkStartup.ownedLayoutSha256,
+    appPrompt:{schemaVersion:1,status:"verified-real-owned-app-loopback-prompt",factory:"owned-pinned-unbundled-sdk",fixedPromptSha256:"a22dc011e0f2248b36a18e7ee50061c229c9864b150b1209d1697198f084e0a4",fixedReplySha256:"d2e5ae1be7e5eab1d235745f1f4a30ae0d848f09d69cfd590c3d70e41e81c022",providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:2,assistantStopReason:"stop",usage:{input:11,output:3,totalTokens:14},agentSettled:true,promptDone:true,idleStateVerified:true,persistedTranscripts:1,transcriptSha256:"d".repeat(64),productionExecutionAuthorized:false,externalProviderCalls:0},
+    observedClosure:{resolvedFiles:11,loadedFiles:10,requiredLoaded:[...verifiedStandalone.ownedSdkStartup.observedClosure.requiredLoaded,ai+"dist/api/openai-completions.js","node_modules/openai/index.mjs"],inventorySha256:"a".repeat(64),rejected:0,completeFutureDynamicClosure:false},generatedOutputs:{files:0,bytes:0,inventorySha256:"c".repeat(64),removedAfterReap:true},separateFreshProfile:true,productionExecutionAuthorized:false};
   return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="package-lock.json")return readFileSync(new URL("../package-lock.json",import.meta.url));if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
@@ -181,6 +184,7 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.components.standalone.verifiedLoopbackStartup,true);
   assert.equal(r.components.standalone.ownedSdkStartup.appSessionStartup.ownedSdkFactoryVerified,true);
   assert.equal(r.components.standalone.ownedSdkStartup.productionExecutionAuthorized,false);
+  assert.equal(r.components.standalone.ownedSdkStartup.ownedPromptExecution.appPrompt.providerRequests,1);
   assert.equal(r.components.standalone.ownedSdkDependencyClosure.missingRequired,0);
   assert.deepEqual(r.components.standalone.appSessionStartup,{schemaVersion:1,status:"verified-real-compatible-app-session-startup",factory:"pi-compatible-packaged-sdk",freshSessions:2,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:false,productionExecutionAuthorized:false});
   assert.equal(r.components.native.actualPayloadReadback,true);
@@ -212,6 +216,13 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.changed[1].owned.sha256="0".repeat(64)],
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedCloneRestored=false],
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.productionExecutionAuthorized=true],
+    ["actual-owned-sdk-loopback-prompt-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution],
+    ["actual-owned-sdk-loopback-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.appPrompt.providerRequests=2],
+    ["actual-owned-sdk-loopback-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.appPrompt.agentSettled=false],
+    ["actual-owned-sdk-loopback-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.appPrompt.transcriptSha256="wrong"],
+    ["actual-owned-sdk-loopback-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.separateFreshProfile=false],
+    ["actual-owned-sdk-loopback-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.observedClosure.requiredLoaded.pop()],
+
     ["actual-native-probe-binary-proof-missing",f=>f.verifiedNativeBinary.nativeProbeBytesVerified=false],
     ["actual-nonprobe-native-proof-missing",f=>f.verifiedNonprobeNative.graph.teamStoreResolved=true],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],

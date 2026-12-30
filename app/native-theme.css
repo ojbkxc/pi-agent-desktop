@@ -19774,3 +19774,29 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 @media (max-width: 640px), (pointer: coarse) {
   .composer-history-edit-notice .composer-runtime-notice-action { min-height: 44px; }
 }
+
+
+/* Back to the originating conversation remains reachable during deep team
+   navigation. Keep the compact icon outside the swipeable section strip. */
+.agent-teams-workspace-return,
+.agent-teams-workspace-return--fallback {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: none; gap: 6px; min-height: 36px;
+}
+.agent-teams-workspace-return--fallback { margin-bottom: 6px; }
+.agent-teams-workspace-return {
+  min-width: 44px; padding: 6px 10px; border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-lg); background: transparent; color: var(--text-muted);
+  font: inherit; font-size: var(--fs-small); cursor: pointer; white-space: nowrap;
+}
+.agent-teams-workspace-return svg { flex: none; }
+.agent-teams-workspace-return:hover { background: var(--bg-hover); color: var(--text); }
+.agent-teams-workspace-return:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@container team-workspace-nav (max-width: 650px) {
+  .agent-teams-workspace-return { width: 44px; height: 44px; padding: 0; }
+  .agent-teams-workspace-return .agent-teams-workspace-return-label { display: none; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .agent-teams-workspace-return,
+  .agent-teams-workspace-return--fallback { min-height: 44px; min-width: 44px; }
+}

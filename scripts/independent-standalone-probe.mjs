@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { independentEnvironment,prepareIndependentStorage } from "./independent-dev.mjs";
 import { parseOwnedClosureEvidence } from "./independent-owned-closure-evidence.mjs";
+import { createOwnedPromptTrap } from "./owned-sdk-loopback-fixture.mjs";
+import { verifyActualOwnedPrompt,verifyOwnedPromptTranscript,verifyTrapCounts } from "./owned-sdk-app-prompt-proof.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url));
 
 async function verifyServedAsset(port,asset,token){
@@ -95,7 +97,8 @@ async function verifyActualAppSessionStartup(port,token,fixture,trap,owned=false
   return {schemaVersion:1,status:owned?"verified-real-owned-app-session-startup":"verified-real-compatible-app-session-startup",factory:owned?"owned-pinned-unbundled-sdk":"pi-compatible-packaged-sdk",freshSessions:ids.size,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:owned,productionExecutionAuthorized:false};
 }
 
-export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null }={}) {
+export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}) {
+  if(ownedPromptFixture&&(!ownedClosure||!verifySessionStartup||windowsCustody))throw Error("standalone-payload-owned-prompt-options");
   if(ownedClosure&&!verifySessionStartup)throw Error("standalone-payload-owned-probe-options");
   if(windowsCustody&&(process.platform!=="win32"||ownedClosure||verifySessionStartup))throw Error("standalone-payload-windows-custody-scope");
   const port = await vacantPort(), token = randomBytes(32).toString("hex"), instance = randomBytes(32).toString("hex");
@@ -106,7 +109,7 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
   await prepareIndependentStorage(isolated,env);
   let trap,fixture;
   try {
-  if(verifySessionStartup){trap=await fixtureTrap();fixture=await prepareSessionStartupFixture(isolated,env,trap);}
+  if(verifySessionStartup){trap=ownedPromptFixture?await createOwnedPromptTrap():await fixtureTrap();fixture=await prepareSessionStartupFixture(isolated,env,trap);}
   const child = windowsCustody
     ?spawn(windowsCustody.host,["--synthetic-standalone-server",windowsCustody.root,executable,standalone],
       {cwd:windowsCustody.root,env:{...env,PIXH_NATIVE_CUSTODY_FIXTURE:"1",PIXH_WINDOWS_STANDALONE_CUSTODY:"1",PIXH_WINDOWS_STANDALONE_BUILD_ROOT:windowsCustody.checkout},
@@ -136,8 +139,9 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
       const served=[];
       for(const asset of assetChecks)served.push(await verifyServedAsset(port,asset,token));
       const appSessionStartup=fixture?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure):undefined;
+      const ownedPrompt=ownedPromptFixture?await verifyActualOwnedPrompt(port,token,fixture,trap):undefined;
       probeCompleted=true;
-      return { ...(windowsCustody?{windowsNativeJobCustodyVerified:true}:{}), ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
+      return { ...(ownedPrompt?{ownedPrompt}:{}), ...(windowsCustody?{windowsNativeJobCustodyVerified:true}:{}), ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
     }
     throw new Error("standalone identity probe timed out");
   } finally {
@@ -160,8 +164,16 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
   }finally{
     if(trap){
       try{
-        const counts=trap.counts();if(counts.connections!==0||counts.requests!==0)throw Error("standalone-payload-app-session-provider-after-launch");
-        if(fixture&&(!fixture.settings.equals(await readFile(fixture.settingsPath))||!fixture.models.equals(await readFile(fixture.modelsPath))||await countJsonl(fixture.sessions)!==0))throw Error("standalone-payload-app-session-storage-after-launch");
+        if(ownedPromptFixture){
+          if(probeCompleted){
+            verifyTrapCounts(trap);
+            if(!fixture?.promptCustody||await verifyOwnedPromptTranscript(fixture,fixture.promptCustody)!==fixture.promptCustody.transcriptSha256)throw Error("standalone-payload-owned-prompt-transcript-after-launch");
+          }
+        }else{
+          const counts=trap.counts();if(counts.connections!==0||counts.requests!==0)throw Error("standalone-payload-app-session-provider-after-launch");
+          if(fixture&&await countJsonl(fixture.sessions)!==0)throw Error("standalone-payload-app-session-storage-after-launch");
+        }
+        if(fixture&&(!fixture.settings.equals(await readFile(fixture.settingsPath))||!fixture.models.equals(await readFile(fixture.modelsPath))))throw Error("standalone-payload-app-session-storage-after-launch");
       }finally{await trap.close();}
     }
   }

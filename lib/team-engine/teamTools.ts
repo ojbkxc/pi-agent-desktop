@@ -1350,28 +1350,68 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
     },
   }));
 
-  // --- team_cancel (A4 修复：仅一次 release，移除重复 host.stop) ---------
+  // --- team_cancel: explicit, scope-bound member cancellation ----------------
   compat.registerTool(defineCompatTool({
     name: "team_cancel",
     label: "取消成员",
     description:
-      "终止某成员的运行并保留其会话文件（tombstone），日后可用 team_message 触发复活。",
+      "仅已确认的团队负责人或当前成员自己可取消该成员的运行，保留会话文件（tombstone）；日后可用 team_message 触发复活。未确认的启动/复活不会被判定为已取消。",
     parameters: Type.Object({
       member: Type.String({ description: "成员名" }),
       reason: Type.Optional(Type.String({ description: "取消原因" })),
       team_name: Type.Optional(Type.String({ description: "团队名；缺省用当前团队上下文" })),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
         const name = params.team_name || resolveTeamContext(runtime.teamName);
         if (!name) throw new Error("未指定团队名，且当前会话没有团队上下文。");
-        const env = runtime.envFor(name);
-        const result = await env.lifecycle.release(params.member, { tombstone: true });
-        if (result.stopError) {
-          return toolErrorResult(
-            `取消成员 ${params.member} 时停止会话失败（${result.stopError}），已记为 aborted。`,
-          );
-        }
+        const self=resolveAgentName(runtime.agentName)||TEAM_LEAD_NAME;
+        if(params.member===TEAM_LEAD_NAME||(self!==TEAM_LEAD_NAME&&self!==params.member))
+          return toolErrorResult("仅负责人可取消其他成员，不可取消团队负责人。");
+        const caller=runtime.getSessionInfo(ctx as CompatToolContext).sessionId;
+        const actor=await captureTicketActor(runtime,name,self,ctx as CompatToolContext);
+        if(!(await readMergedMemberNames(name)).includes(params.member))
+          return toolErrorResult("成员不属于当前团队，未执行取消。");
+        const directory=await captureMailboxDirectoryScope(name,{observeRuntime:false});
+        const scope=await captureOrdinaryMailboxScope(directory,params.member);
+        await assertNoUnresolvedTeamMemberEffects(directory);
+        const env=runtime.envFor(name);
+        const boundDirectory=await env.directory;
+        if(!boundDirectory)return toolErrorResult("团队原始登记未确认，未执行取消。");
+        const entry=await env.lifecycle.get(params.member);
+        if(!entry?.sessionId||await env.lifecycle.hasReadFailure())
+          return toolErrorResult("成员会话尚未登记或无法核对，未执行取消。");
+        const stillCurrent=()=>peekLifecycle(name)===env.lifecycle&&runtime.getSessionInfo(ctx as CompatToolContext).sessionId===caller;
+        const verifyScope=async()=>{
+          await verifyMailboxDirectoryScope(boundDirectory,false);
+          await verifyOrdinaryMailboxScope(scope,false);
+          await assertNoUnresolvedTeamMemberEffects(directory);
+          if(!stillCurrent()||await env.lifecycle.hasReadFailure())
+            throw Error("成员会话或代际已变化，取消结果待确认。");
+          await assertPersistedFinishSnapshot(boundDirectory,env.lifecycle);
+        };
+        const assertBeforeStop=async()=>{
+          await actor.guard();
+          await verifyScope();
+          const current=await env.lifecycle.get(params.member);
+          if(!current||current.sessionId!==entry.sessionId||current.generation!==entry.generation||
+              current.executionId!==entry.executionId||current.sessionFile!==entry.sessionFile)
+            throw Error("目标成员会话或代际已变化，未执行取消。");
+        };
+        await assertBeforeStop();
+        const result=await env.lifecycle.release(params.member,{tombstone:true,strictStop:true,
+          expected:{generation:entry.generation,sessionId:entry.sessionId,executionId:entry.executionId},
+          stillCurrent,assertBeforeStop});
+        await verifyScope();
+        // Self-cancel intentionally ends the active actor. Revalidate the
+        // exact caller identity and new durable receipt, not active status.
+        if(self===TEAM_LEAD_NAME)await actor.guard();
+        const latest=await env.lifecycle.get(params.member);
+        if(result.stopError||result.name!==params.member||result.status!=="aborted"||
+          result.sessionId!==entry.sessionId||result.executionId!==entry.executionId||
+          result.sessionFile!==entry.sessionFile||result.generation!==entry.generation+1||
+          !latest||!isDeepStrictEqual(result,latest)||!stillCurrent())
+          throw Error("取消回执未确认，请刷新核对；不会自动重试。");
         return toolTextResult(
           `成员 ${params.member} 已取消${params.reason ? `（${params.reason}）` : ""}；会话已保留，可用 team_message 触发复活。`,
         );

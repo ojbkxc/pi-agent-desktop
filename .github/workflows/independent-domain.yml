@@ -65,6 +65,7 @@ jobs:
           cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline -- --nocapture | tee "$report"
           grep -Fx 'independent-packaged-launcher-v1: actual pinned Node fixture, isolated environment, fixed port, exact identity, symlink/digest/occupancy/early-exit refusal, owned child cleanup verified' "$report"
           grep -Fx 'independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified' "$report"
+          grep -Fx 'independent-exclusive-launch-custody-v1: second admission refused before spawn; actual Node retains lease after parent descriptor drop; direct exit permits exact reopen' "$report"
           grep -F 'test result: ok. 5 passed; 0 failed' "$report"
 
   session-runtime:
