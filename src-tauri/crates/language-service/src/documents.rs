@@ -2,6 +2,7 @@
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 //! This validates selected payload schemas, not permission to execute. No filesystem,
 //! process, provider or actual user document integration.
+use crate::positions::{apply_changes, Change, EditError, Position, Range, MAX_CONTENT_CHANGES};
 use crate::{jsonrpc::Message, lifecycle::Flow, MAX_BODY_BYTES};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -38,6 +39,8 @@ pub enum SchemaError {
     WrongMethod,
     NotNotification,
     InvalidChange,
+    InvalidRange,
+    RangeLengthMismatch,
     UnsupportedIncremental,
     UnsupportedChangeSet,
     DuplicateOpen,
@@ -178,6 +181,7 @@ struct Identity {
 /// registry only on a fresh transport if the peer resets its document version.
 pub struct Documents {
     epoch: NonZeroU64,
+    encoding: Option<PositionEncoding>,
     identities: BTreeMap<String, Identity>,
     open_count: usize,
 }
@@ -185,8 +189,16 @@ impl Documents {
     pub fn new(epoch: NonZeroU64) -> Self {
         Self {
             epoch,
+            encoding: None,
             identities: BTreeMap::new(),
             open_count: 0,
+        }
+    }
+    /// Only for an encoding negotiated by the caller's validated connection.
+    pub fn with_encoding(epoch: NonZeroU64, encoding: PositionEncoding) -> Self {
+        Self {
+            encoding: Some(encoding),
+            ..Self::new(epoch)
         }
     }
     pub fn open_count(&self) -> usize {
@@ -304,20 +316,34 @@ impl Documents {
         if !changes.get().starts_with('[') {
             return Err(SchemaError::InvalidChange);
         }
-        // Full-sync profile: exactly one complete text replacement, no ranges.
-        let [change] = serde_json::from_str::<[&RawValue; 1]>(changes.get())
-            .map_err(|_| SchemaError::UnsupportedChangeSet)?;
-        let change = Object::parse(change)?;
-        if change.field("range").is_some() || change.field("rangeLength").is_some() {
-            return Err(SchemaError::UnsupportedIncremental);
-        }
-        change.only(&["text"])?;
-        let text = string(change.require("text")?, MAX_TEXT_BYTES)?;
+        let encoding = self.encoding;
         let current = self.identities.get_mut(&key).ok_or(SchemaError::NotOpen)?;
         let open = current.open.as_mut().ok_or(SchemaError::NotOpen)?;
         if next <= current.version {
             return Err(SchemaError::ObsoleteVersion);
         }
+        let text = if let Some(encoding) = encoding {
+            let edits = parse_changes(changes)?;
+            apply_changes(&open.text, &edits, encoding).map_err(|error| match error {
+                EditError::TooLarge => SchemaError::TooLarge,
+                EditError::TooManyChanges | EditError::EmptyChanges => {
+                    SchemaError::UnsupportedChangeSet
+                }
+                EditError::RangeLengthMismatch => SchemaError::RangeLengthMismatch,
+                _ => SchemaError::InvalidRange,
+            })?
+        } else {
+            // Existing full-sync-only profile; never guess an encoding.
+            let [change] = serde_json::from_str::<[&RawValue; 1]>(changes.get())
+                .map_err(|_| SchemaError::UnsupportedChangeSet)?;
+            let change = Object::parse(change)?;
+            if change.field("range").is_some() || change.field("rangeLength").is_some() {
+                return Err(SchemaError::UnsupportedIncremental);
+            }
+            change.only(&["text"])?;
+            string(change.require("text")?, MAX_TEXT_BYTES)?
+        };
+        // Single commit point: no URI/version/text/diagnostic mutation above this line.
         current.version = next;
         open.text = text;
         open.diagnostics = None;
@@ -368,6 +394,72 @@ impl Documents {
         };
         Ok(DocumentEvent::Diagnostics(event))
     }
+}
+fn uinteger(raw: &RawValue) -> Result<u32, SchemaError> {
+    let value = serde_json::from_str::<i32>(raw.get()).map_err(|_| SchemaError::InvalidRange)?;
+    u32::try_from(value).map_err(|_| SchemaError::InvalidRange)
+}
+fn position(raw: &RawValue) -> Result<Position, SchemaError> {
+    let value = Object::parse(raw)?;
+    value.only(&["line", "character"])?;
+    Ok(Position {
+        line: uinteger(value.require("line")?)?,
+        character: uinteger(value.require("character")?)?,
+    })
+}
+fn range(raw: &RawValue) -> Result<Range, SchemaError> {
+    let value = Object::parse(raw)?;
+    value.only(&["start", "end"])?;
+    Ok(Range {
+        start: position(value.require("start")?)?,
+        end: position(value.require("end")?)?,
+    })
+}
+struct ChangeList<'a>(Vec<&'a RawValue>);
+impl<'de> Deserialize<'de> for ChangeList<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ChangeList<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bounded nonempty content changes")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element::<&'de RawValue>()? {
+                    if values.len() >= MAX_CONTENT_CHANGES {
+                        return Err(de::Error::custom("change count"));
+                    }
+                    values.push(value);
+                }
+                if values.is_empty() {
+                    return Err(de::Error::custom("empty changes"));
+                }
+                Ok(ChangeList(values))
+            }
+        }
+        d.deserialize_seq(V)
+    }
+}
+fn parse_changes(raw: &RawValue) -> Result<Vec<Change>, SchemaError> {
+    let ChangeList(values) =
+        serde_json::from_str(raw.get()).map_err(|_| SchemaError::UnsupportedChangeSet)?;
+    let mut edits = Vec::with_capacity(values.len());
+    for value in values {
+        let change = Object::parse(value)?;
+        change.only(&["range", "rangeLength", "text"])?;
+        let range = change.field("range").map(range).transpose()?;
+        let range_length = change.field("rangeLength").map(uinteger).transpose()?;
+        if range.is_none() && range_length.is_some() {
+            return Err(SchemaError::InvalidRange);
+        }
+        edits.push(Change {
+            range,
+            range_length,
+            text: string(change.require("text")?, MAX_TEXT_BYTES)?,
+        });
+    }
+    Ok(edits)
 }
 // Bounded list of minimally structured diagnostic objects. Raw range/content semantic
 // validation and renderer use remain separate future work; no display of unchecked data.
@@ -736,5 +828,139 @@ mod tests {
             Err(SchemaError::IdentityLimit)
         );
         assert_eq!(open(&mut d, e, URI, 2, "renew"), Ok(DocumentEvent::Opened));
+    }
+    fn changes(
+        d: &mut Documents,
+        e: NonZeroU64,
+        v: i32,
+        list: &str,
+    ) -> Result<DocumentEvent, SchemaError> {
+        apply(
+            d,
+            e,
+            C,
+            &format!(
+                r#"{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"{URI}","version":{v}}},"contentChanges":{list}}}}}"#
+            ),
+        )
+    }
+    #[test]
+    fn negotiated_incremental_sequence_is_atomic_with_diagnostic_receipt() {
+        use DiagnosticObservation as D;
+        let e = epoch(1);
+        let mut d = Documents::with_encoding(e, PositionEncoding::Utf16);
+        open(&mut d, e, URI, 1, "a😀b\r\nc").unwrap();
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), "[]"),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+        let bad = r#"[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"rangeLength":2,"text":"界"},{"range":{"start":{"line":0,"character":2},"end":{"line":9,"character":0}},"text":"x"}]"#;
+        assert_eq!(changes(&mut d, e, 2, bad), Err(SchemaError::InvalidRange));
+        assert_eq!(d.revision(e, URI), Some(1));
+        assert_eq!(d.text(e, URI), Some("a😀b\r\nc"));
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), "[]"),
+            Ok(DocumentEvent::Diagnostics(D::Duplicate))
+        );
+        let good = r#"[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"rangeLength":2,"text":"界"},{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"text":"X"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"rangeLength":3,"text":"\n尾"}]"#;
+        assert_eq!(
+            changes(&mut d, epoch(2), 2, good),
+            Err(SchemaError::WrongScope)
+        );
+        assert_eq!(changes(&mut d, e, 2, good), Ok(DocumentEvent::Changed));
+        assert_eq!(d.revision(e, URI), Some(2));
+        assert_eq!(d.text(e, URI), Some("a界X\n尾"));
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), "[]"),
+            Ok(DocumentEvent::Diagnostics(D::Obsolete))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(2), "[]"),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+        assert_eq!(
+            changes(&mut d, e, 2, good),
+            Err(SchemaError::ObsoleteVersion)
+        );
+    }
+    #[test]
+    fn explicit_encoding_controls_wire_ranges_and_default_never_guesses() {
+        let e = epoch(1);
+        for (enc, end, len) in [
+            (PositionEncoding::Utf8, 5, 4),
+            (PositionEncoding::Utf16, 3, 2),
+            (PositionEncoding::Utf32, 2, 1),
+        ] {
+            let mut d = Documents::with_encoding(e, enc);
+            open(&mut d, e, URI, 1, "a😀b").unwrap();
+            let edit = format!(
+                r#"[{{"range":{{"start":{{"line":0,"character":1}},"end":{{"line":0,"character":{end}}}}},"rangeLength":{len},"text":"X"}}]"#
+            );
+            assert_eq!(changes(&mut d, e, 2, &edit), Ok(DocumentEvent::Changed));
+            assert_eq!(d.text(e, URI), Some("aXb"));
+            let mut full_only = Documents::new(e);
+            open(&mut full_only, e, URI, 1, "a😀b").unwrap();
+            assert_eq!(
+                changes(&mut full_only, e, 2, &edit),
+                Err(SchemaError::UnsupportedIncremental)
+            );
+            assert_eq!(full_only.text(e, URI), Some("a😀b"));
+        }
+    }
+    #[test]
+    fn malformed_typed_ranges_limits_and_half_surrogate_refused() {
+        let e = epoch(1);
+        let mut d = Documents::with_encoding(e, PositionEncoding::Utf16);
+        open(&mut d, e, URI, 1, "a😀b").unwrap();
+        let bad = [
+            (
+                r#"[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"text":"x"}]"#,
+                SchemaError::InvalidRange,
+            ),
+            (
+                r#"[{"range":{"start":{"line":-1,"character":0},"end":{"line":0,"character":3}},"text":"x"}]"#,
+                SchemaError::InvalidRange,
+            ),
+            (
+                r#"[{"range":{"start":{"line":0,"character":1.0},"end":{"line":0,"character":3}},"text":"x"}]"#,
+                SchemaError::InvalidRange,
+            ),
+            (
+                r#"[{"range":{"start":{"line":0,"character":1,"characte\u0072":2},"end":{"line":0,"character":3}},"text":"x"}]"#,
+                SchemaError::InvalidObject,
+            ),
+            (
+                r#"[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"rangeLength":1,"text":"x"}]"#,
+                SchemaError::RangeLengthMismatch,
+            ),
+            (
+                r#"[{"rangeLength":0,"text":"x"}]"#,
+                SchemaError::InvalidRange,
+            ),
+            ("[]", SchemaError::UnsupportedChangeSet),
+        ];
+        for (list, error) in bad {
+            assert_eq!(changes(&mut d, e, 2, list), Err(error));
+            assert_eq!(d.text(e, URI), Some("a😀b"));
+            assert_eq!(d.revision(e, URI), Some(1));
+        }
+        let list = format!(
+            "[{}]",
+            vec![r#"{"text":"x"}"#; MAX_CONTENT_CHANGES + 1].join(",")
+        );
+        assert_eq!(
+            changes(&mut d, e, 2, &list),
+            Err(SchemaError::UnsupportedChangeSet)
+        );
+        assert_eq!(
+            changes(
+                &mut d,
+                e,
+                2,
+                r#"[{"text":"é😀"},{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"text":"z"}]"#
+            ),
+            Ok(DocumentEvent::Changed)
+        );
+        assert_eq!(d.text(e, URI), Some("éz"));
     }
 }

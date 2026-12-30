@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
@@ -41,6 +41,27 @@ function OutlineDialog({ turns, activeIndex, hasEarlier, returnFocusTarget, onCl
   const [pageIndex, setPageIndex] = useState(() => Math.floor(Math.max(0,activeIndex) / CONVERSATION_OUTLINE_PAGE_SIZE));
   const filtered = useMemo(() => filterConversationOutline(turns, filter), [turns, filter]);
   const { page,lastPage,rows } = conversationOutlinePage(filtered, pageIndex);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previousRef = useRef<HTMLButtonElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
+  const [navigation, setNavigation] = useState(0);
+  const pagerFocus = useRef<"previous" | "next" | null>(null);
+  const requestReset = () => setNavigation(value => value + 1);
+  // Keep reading position during ordinary history/streaming updates. A user
+  // explicitly selecting another page or query must instead see its first row.
+  useLayoutEffect(() => {
+    if (!navigation) return;
+    listRef.current?.scrollTo({ top: 0, behavior: "instant" });
+    const direction = pagerFocus.current;
+    pagerFocus.current = null;
+    if (!direction) return;
+    const origin = direction === "previous" ? previousRef.current : nextRef.current;
+    const alternate = direction === "previous" ? nextRef.current : previousRef.current;
+    if (origin?.disabled && alternate && !alternate.disabled &&
+      (document.activeElement === origin || document.activeElement === document.body)) {
+      alternate.focus({ preventScroll: true });
+    }
+  }, [navigation]);
   const panelRef = useModalDismiss<HTMLDivElement>(onClose, true, { returnFocusTarget });
 
   return createPortal(
@@ -55,13 +76,13 @@ function OutlineDialog({ turns, activeIndex, hasEarlier, returnFocusTarget, onCl
         <p className="conversation-outline-note">{t(hasEarlier ? "chat.conversationOutlinePartial" : "chat.conversationOutlineLoaded", { count: turns.length })}</p>
         <input type="search" data-autofocus value={filter} className="conversation-outline-search"
           aria-label={t("chat.conversationOutlineFilter")} placeholder={t("chat.conversationOutlineFilter")}
-          onChange={event => { setFilter(event.currentTarget.value); setPageIndex(0); }}
+          onChange={event => { setFilter(event.currentTarget.value); setPageIndex(0); requestReset(); }}
           onKeyDown={event => {
             if (event.key === "Escape" && filter && !isImeComposing(event)) {
-              event.preventDefault();event.stopPropagation();setFilter("");setPageIndex(Math.floor(activeIndex / CONVERSATION_OUTLINE_PAGE_SIZE));
+              event.preventDefault();event.stopPropagation();setFilter("");setPageIndex(Math.floor(activeIndex / CONVERSATION_OUTLINE_PAGE_SIZE));requestReset();
             }
           }} />
-        <div className="conversation-outline-list" aria-label={t("chat.conversationOutline")}>
+        <div ref={listRef} className="conversation-outline-list" aria-label={t("chat.conversationOutline")}>
           {rows.map(turn => (
             <button type="button" key={turn.index} className="conversation-outline-row"
               aria-current={turn.index === activeIndex ? "true" : undefined}
@@ -76,9 +97,15 @@ function OutlineDialog({ turns, activeIndex, hasEarlier, returnFocusTarget, onCl
           {rows.length===0 && <p role="status">{t("chat.conversationOutlineEmpty")}</p>}
         </div>
         <div className="conversation-outline-pagination">
-          <button type="button" disabled={page===0} onClick={()=>setPageIndex(page-1)}>{t("chat.conversationOutlinePrevious")}</button>
+          <button ref={previousRef} type="button" disabled={page===0} onClick={event=>{
+            pagerFocus.current = event.detail === 0 || document.activeElement === event.currentTarget ? "previous" : null;
+            setPageIndex(page-1);requestReset();
+          }}>{t("chat.conversationOutlinePrevious")}</button>
           <span role="status">{t("chat.conversationOutlinePage", { current: page+1, total: lastPage+1 })}</span>
-          <button type="button" disabled={page===lastPage} onClick={()=>setPageIndex(page+1)}>{t("chat.conversationOutlineNext")}</button>
+          <button ref={nextRef} type="button" disabled={page===lastPage} onClick={event=>{
+            pagerFocus.current = event.detail === 0 || document.activeElement === event.currentTarget ? "next" : null;
+            setPageIndex(page+1);requestReset();
+          }}>{t("chat.conversationOutlineNext")}</button>
         </div>
       </div>
     </div>,document.body);

@@ -53,7 +53,7 @@ const widths=[1280,390,320],themes=["light","dark"];
 const wf=process.env.CONVERSATION_OUTLINE_WIDTH,tf=process.env.CONVERSATION_OUTLINE_THEME;
 assert.ok(!wf||widths.includes(Number(wf)),"invalid conversation outline width");
 assert.ok(!tf||themes.includes(tf),"invalid conversation outline theme");
-const labels={en:{outline:"Conversation outline",rail:"Conversation navigation",next:"Next"}, "zh-CN":{outline:"对话提纲",rail:"对话定位",next:"下一页"}, "zh-TW":{outline:"對話大綱",rail:"對話定位",next:"下一頁"}};
+const labels={en:{outline:"Conversation outline",rail:"Conversation navigation",next:"Next",previous:"Previous"}, "zh-CN":{outline:"对话提纲",rail:"对话定位",next:"下一页",previous:"上一页"}, "zh-TW":{outline:"對話大綱",rail:"對話定位",next:"下一頁",previous:"上一頁"}};
 let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
@@ -80,8 +80,36 @@ try{
     await dialog.waitFor();await page.waitForFunction(()=>document.activeElement?.classList.contains("conversation-outline-search"));
     assert.equal(await dialog.locator(".conversation-outline-row").count(),30);
     assert.ok((await dialog.locator(".conversation-outline-note").textContent()).includes("100"));
-    await dialog.getByRole("button",{name:copy.next,exact:true}).click();
-    assert.ok(await dialog.locator("[data-outline-turn='30']").isVisible());
+    const list=dialog.locator(".conversation-outline-list");
+    const outerScroll=await page.locator(".chat-scroll-container").evaluate(el=>el.scrollTop);
+    const firstVisible=async index=>{
+      const target=dialog.locator(`[data-outline-turn="${index}"]`);await target.waitFor();
+      const geometry=await list.evaluate((el,index)=>{const r=el.getBoundingClientRect(),f=el.querySelector('[data-outline-turn="'+index+'"]').getBoundingClientRect();return {scrollTop:el.scrollTop,list:r.toJSON(),first:f.toJSON()};},index);
+      assert.ok(geometry.scrollTop<=1&&geometry.first.top>=geometry.list.top-1&&geometry.first.bottom<=geometry.list.bottom+1,"explicit paging must reveal first row of new page: "+JSON.stringify(geometry));
+      assert.equal(await page.locator(".chat-scroll-container").evaluate(el=>el.scrollTop),outerScroll,"outline paging must not move the conversation");
+    };
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);
+    const oldPosition=await list.evaluate(el=>el.scrollTop);assert.ok(oldPosition>0);
+    // An ordinary append to loaded history preserves current reading position.
+    await page.evaluate(()=>window.setFixtureCount(101));await page.waitForFunction(()=>document.querySelector(".conversation-outline-note").textContent.includes("101"));
+    assert.equal(await list.evaluate(el=>el.scrollTop),oldPosition);
+    await page.evaluate(()=>window.setFixtureCount(100));await page.waitForFunction(()=>document.querySelector(".conversation-outline-note").textContent.includes("100"));
+    assert.equal(await list.evaluate(el=>el.scrollTop),oldPosition);
+    const next=dialog.getByRole("button",{name:copy.next,exact:true}),previous=dialog.getByRole("button",{name:copy.previous,exact:true});
+    await next.focus();await next.press("Enter");await firstVisible(30);assert.equal(await next.evaluate(el=>el===document.activeElement),true);
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);await next.press("Enter");await firstVisible(60);
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);await next.press("Enter");await firstVisible(90);
+    assert.equal(await next.isDisabled(),true);assert.equal(await previous.evaluate(el=>el===document.activeElement),true,"last page retains usable keyboard navigation");
+    await previous.press("Enter");await firstVisible(60);
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);await previous.press("Enter");await firstVisible(30);
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);await previous.press("Enter");await firstVisible(0);
+    assert.equal(await previous.isDisabled(),true);assert.equal(await next.evaluate(el=>el===document.activeElement),true,"first page retains usable keyboard navigation");
+    // Search with many matching rows, not just a one-row result (which would
+    // clamp scrolling automatically even without an explicit transition).
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);await filter.fill("Question");await firstVisible(0);
+    assert.equal(await filter.evaluate(el=>el===document.activeElement),true);
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);await filter.press("Escape");await firstVisible(0);
+    assert.equal(await filter.inputValue(),"");
     await filter.fill("Needle");await dialog.locator("[data-outline-turn='77']").waitFor();
     assert.equal(await dialog.locator(".conversation-outline-row").count(),1);
     if(width<=390)assert.ok((await dialog.locator(".conversation-outline-row").boundingBox()).height>=44);

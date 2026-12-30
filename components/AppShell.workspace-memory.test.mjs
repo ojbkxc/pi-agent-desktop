@@ -629,7 +629,8 @@ test("two tabs park fresh drafts in the same project without borrowing one anoth
   const wait=()=>new Promise(resolve=>setTimeout(resolve,300));
   async function tab(tabValues, name, initialCwd=cwd){
     const sessionStorage=storage(tabValues);
-    Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage,sessionStorage}});
+    const browserWindow=Object.assign(new EventTarget(),{localStorage,sessionStorage});
+    Object.defineProperty(globalThis,"window",{configurable:true,value:browserWindow});
     const store=await createJiti(import.meta.url,{moduleCache:false}).import("../lib/draft-store.ts");
     const context=vm.createContext({
       ...store,window:{location:{pathname:"/",search:""}},router:{replace(){}},
@@ -644,8 +645,8 @@ test("two tabs park fresh drafts in the same project without borrowing one anoth
       context[setter]=value=>{context[state]=typeof value==="function"?value(context[state]):value;};
     }
     vm.runInContext(stripTypeScriptTypes(`${helpers}\n${callbacks}\nglobalThis.newSession=handleNewSession;`),context);
-    const makeActive=()=>Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage,sessionStorage}});
-    return {store,context,makeActive,open(id,path){makeActive();context.newSession(id,path,"project");},
+    const makeActive=()=>Object.defineProperty(globalThis,"window",{configurable:true,value:browserWindow});
+    return {store,context,makeActive,hide(){makeActive();browserWindow.dispatchEvent(new Event("pagehide"));},open(id,path){makeActive();context.newSession(id,path,"project");},
       key:()=>context.activeNewSessionDraftKeyRef.current};
   }
   try {
@@ -678,7 +679,9 @@ test("two tabs park fresh drafts in the same project without borrowing one anoth
     // Live A parks again, then reloads in the same tab. File content remains
     // in page memory only; persisted text/image survive the page boundary.
     a.open("a-other-again",other);
-    await wait();
+    // A real navigation callback may park immediately before same-tab reload.
+    // Dispatch the lifecycle event without waiting for the debounce.
+    a.hide();
     const reload=await tab(aValues,"a-reloaded",other);
     reload.open("a-resumed",cwd);
     assert.deepEqual(reload.store.getDraft(reload.key()),{value:aDraft.value,images:aDraft.images});

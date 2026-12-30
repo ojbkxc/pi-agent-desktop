@@ -37,6 +37,7 @@ const PARKED_PREFIX = "parked-new-v2:";
 const pending = new Set<string>();
 let migrated = false;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let pagehideListening = false;
 
 /** Park a fresh composer in this tab's cwd. Its text/images persist only in
  * sessionStorage, not in a shared per-cwd localStorage record. Old unscoped
@@ -97,46 +98,57 @@ function isTabParkedKey(key: string): boolean {
   return key.startsWith(PARKED_PREFIX);
 }
 
+function flushPendingDrafts(): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = null;
+  if (!pending.size || typeof window === "undefined") return;
+  const now = Date.now();
+  const count = pending.size;
+  let index = 0;
+  // Each destination has independent persistence failure handling. An
+  // unavailable tab store must not prevent saving other session drafts.
+  for (const tabScoped of [false, true]) {
+    if (![...pending].some(changed => isTabParkedKey(changed) === tabScoped)) continue;
+    try {
+      const storage = tabScoped ? window.sessionStorage : window.localStorage;
+      if (!storage) continue;
+      if (!tabScoped) migrateDrafts(storage);
+      for (const changed of pending) {
+        if (isTabParkedKey(changed) !== tabScoped) continue;
+        const draft = drafts.get(changed);
+        const target = STORAGE_PREFIX + changed;
+        try {
+          if (draft) {
+            const at = now + index++ / count;
+            storage.setItem(target, JSON.stringify({ ...storedFields(draft), at }));
+          } else {
+            storage.removeItem(target);
+          }
+          pending.delete(changed);
+        } catch {
+          // Retry this key on the next save; other drafts can still fit.
+        }
+      }
+      trimStoredDrafts(storage);
+    } catch {
+      // Storage may be full or unavailable. Keep unsaved edits in memory.
+    }
+  }
+}
+
 function schedulePersist(key: string): void {
   if (typeof window === "undefined") return;
   pending.delete(key);
   pending.add(key);
+  // A normal reload or page close can occur before the debounce. Flush
+  // pending text/image updates (or clears) synchronously at pagehide, without
+  // registering a beforeunload blocker or adding storage writes when idle.
+  if (!pagehideListening && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", flushPendingDrafts);
+    pagehideListening = true;
+  }
   if (persistTimer) clearTimeout(persistTimer);
-  persistTimer = setTimeout(() => {
-    persistTimer = null;
-    const now = Date.now();
-    const count = pending.size;
-    let index = 0;
-    // Each destination has independent persistence failure handling. An
-    // unavailable tab store must not prevent saving other session drafts.
-    for (const tabScoped of [false, true]) {
-      if (![...pending].some(changed => isTabParkedKey(changed) === tabScoped)) continue;
-      try {
-        const storage = tabScoped ? window.sessionStorage : window.localStorage;
-        if (!storage) continue;
-        if (!tabScoped) migrateDrafts(storage);
-        for (const changed of pending) {
-          if (isTabParkedKey(changed) !== tabScoped) continue;
-          const draft = drafts.get(changed);
-          const target = STORAGE_PREFIX + changed;
-          try {
-            if (draft) {
-              const at = now + index++ / count;
-              storage.setItem(target, JSON.stringify({ ...storedFields(draft), at }));
-            } else {
-              storage.removeItem(target);
-            }
-            pending.delete(changed);
-          } catch {
-            // Retry this key on the next save; other drafts can still fit.
-          }
-        }
-        trimStoredDrafts(storage);
-      } catch {
-        // Storage may be full or unavailable. Keep unsaved edits in memory.
-      }
-    }
-  }, 250);
+  persistTimer = setTimeout(flushPendingDrafts, 250);
 }
 
 export function getDraft(key: string): ChatDraft | null {
