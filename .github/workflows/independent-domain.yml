@@ -31,6 +31,7 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --offline --locked
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --features wire --offline --locked
+      - run: rustc --edition 2021 --test src-tauri/public-release-guard.rs -o "$RUNNER_TEMP/pixh-public-release-guard-test" && "$RUNNER_TEMP/pixh-public-release-guard-test"
 
   independent-launcher:
     # Actual isolated Linux packaged-launcher fixture; no installation or signing.
@@ -185,8 +186,23 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/queue-transport-sdk.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs | tee "$report"
-          grep -Fx '# tests 6' "$report"
-          grep -Fx '# pass 6' "$report"
+          grep -Fx '# tests 7' "$report"
+          grep -Fx '# pass 7' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
+      - name: Verify actual pinned SDK ownership overlay in disposable fixture
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs | tee "$report"
+          grep -Fx '# tests 14' "$report"
+          grep -Fx '# pass 14' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

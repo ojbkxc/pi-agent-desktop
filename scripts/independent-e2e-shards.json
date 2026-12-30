@@ -57,6 +57,7 @@
         "e2e/independent-conversation-outline.mjs",
         "e2e/chat-prompt-anchor.mjs",
         "e2e/option-controls.mjs",
+        "e2e/independent-model-selector.mjs",
         "e2e/appearance.mjs",
         "e2e/settings-controls.mjs",
         "e2e/plugin-discovery.mjs",

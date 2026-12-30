@@ -183,6 +183,18 @@ try {
   assert.equal(foreign.isError,true);
   assert.equal((await engine.readTicket(victim.team,victim.ticket.id)).assignments[0].status,"pending");
 
+  // A real worker knows the peer's exact ticket and assignment IDs; it
+  // cannot mutate the peer's actual progress, even within its own team.
+  const peer=workers[1];
+  const beforePeer=await engine.readTicket(peer.team,peer.ticket.id);
+  const beforeRevision=await engine.readTicketsRevision(peer.team);
+  const forged={operation:"progress",ticket_id:peer.ticket.id,
+    assignment_id:peer.assignment.id,status:"ended",outcome:"completed",result:"forged"};
+  assert.equal((await workers[0].tool("team_ticket",forged)).isError,true,"other owner progress denied");
+  assert.equal((await workers[3].tool("team_ticket",{...forged,team_name:peer.team})).isError,true,"foreign team denied");
+  assert.deepEqual(await engine.readTicket(peer.team,peer.ticket.id),beforePeer);
+  assert.equal(await engine.readTicketsRevision(peer.team),beforeRevision);
+
   const cancelled=workers[5];
   const progress=(w,status,extra={})=>w.tool("team_ticket",{operation:"progress",ticket_id:w.ticket.id,
     assignment_id:w.assignment.id,status,...extra});

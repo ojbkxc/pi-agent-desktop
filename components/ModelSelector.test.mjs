@@ -4,10 +4,9 @@ import test from "node:test";
 
 const source = await readFile(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
 
-test("does not autofocus the model filter on mobile", () => {
-  // Autofocus would open the on-screen keyboard as soon as the picker opens.
-  assert.match(source, /aria-label=\{t\("chat\.filterModels"\)\}[\s\S]*?autoFocus=\{!isMobile\}/);
-  assert.doesNotMatch(source, /^\s*autoFocus\s*$/m);
+test("desktop filter focus is deferred until the real portal mounts; touch never gets text autofocus", () => {
+  assert.match(source, /if\(showFilter&&!isMobile&&!openedByTouch\)\{filterRef.current\?\.focus/);
+  assert.doesNotMatch(source, /\bautoFocus\s*=/);
 });
 
 test("portals the fixed popup out of the settings dialog", () => {
@@ -37,4 +36,31 @@ test("groups show the provider's display name and the filter matches it, its id 
   assert.match(source, /label: option\.providerName \|\| option\.provider/);
   assert.match(source, /\{group\.label\}/);
   assert.doesNotMatch(source, /textTransform: "uppercase"/);
+});
+
+test("actual keyboard opening and focus restoration are scoped to the real option portal",()=>{
+  assert.match(source,/event.key==="ArrowDown"\|\|event.key==="ArrowUp"/);
+  assert.match(source,/querySelectorAll<HTMLButtonElement>\('\[role="option"\]:not\(:disabled\)'\)/);
+  assert.match(source,/if\(showFilter&&!isMobile&&!openedByTouch\)\{filterRef.current\?\.focus/);
+  assert.match(source,/event.key==="Escape"\)\{[\s\S]*?event.preventDefault\(\);event.stopPropagation\(\);close\(true\)/);
+  assert.match(source,/if\(locked\|\|!trigger\|\|trigger.disabled\)return;[\s\S]*?trigger.focus\(\{preventScroll:true\}\)/);
+  assert.match(source,/onChange\(option.provider, option.modelId\)/);
+  assert.match(source,/onSetDefault\?\.\(option.provider, option.modelId\)/);
+});
+
+test("fixed model menu observes live anchor and visual viewport instead of frozen click coordinates",()=>{
+  assert.match(source,/readModelSelectorGeometry\(trigger\)/);
+  assert.match(source,/visual\?\.addEventListener\("resize",sync\)/);
+  assert.match(source,/visual\?\.addEventListener\("scroll",sync\)/);
+  assert.match(source,/observer\?\.observe\(trigger\)/);
+  assert.match(source,/fitModelSelectorMenu\(geometry, placement, isMobile\)/);
+  assert.doesNotMatch(source,/const \[anchorRect,/);
+});
+
+
+test("a duplicate friendly model name keeps a distinct current provider/model label",()=>{
+ assert.match(source,/peersOf\(currentOption\)/);
+ assert.match(source,/peer.provider!==currentOption.provider/);
+ assert.match(source,/return `\$\{rowLabel\(currentOption\)\} · \$\{provider\}`/);
+ assert.match(source,/\{currentDisplayName\}<\/span>/);
 });

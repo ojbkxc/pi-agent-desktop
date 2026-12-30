@@ -143,6 +143,28 @@ function materializerCall({binary,sourceParent,manifestSha256,operation,expected
 async function absent(path){
   if(await lstat(path).then(()=>true,error=>{if(error.code==="ENOENT")return false;throw error;}))throw fail("materializer-target-present");
 }
+// The actual selected session maintains its SSE connection even when idle;
+// the pinned SDK's createAgentSession restores one missing thinking setting
+// in the existing transcript. This is runtime evolution, not an installer
+// write. Only that exact append on top of the original bytes is eligible.
+export const privateMaterializerSentinel=Buffer.from("PIXH private development materializer synthetic profile sentinel v1\n");
+export function classifySyntheticTranscriptEvolution({before,after,beforeMode,afterMode}){
+  const info={beforeBytes:before.length,afterBytes:after.length,modeUnchanged:beforeMode===afterMode,
+    originalPrefixPreserved:after.length>=before.length&&after.subarray(0,before.length).equals(before)};
+  const refused=reason=>({...info,status:"refused",reason});
+  if(!info.modeUnchanged||!info.originalPrefixPreserved||after.length>before.length+1024)return refused("mode-prefix-or-bound");
+  if(after.equals(before))return {...info,status:"unchanged",addedRecords:0};
+  const suffix=after.subarray(before.length).toString("utf8");
+  if(!suffix.endsWith("\n")||suffix.slice(0,-1).includes("\n"))return refused("not-single-record");
+  let row;
+  try{row=JSON.parse(suffix);}catch{return refused("invalid-record");}
+  if(!row||!equal(Object.keys(row).sort(),["id","parentId","thinkingLevel","timestamp","type"])||
+    row.type!=="thinking_level_change"||row.parentId!=="combined-assistant"||row.thinkingLevel!=="off"||
+    typeof row.id!=="string"||!/^[a-f0-9]{8}$/.test(row.id)||
+    typeof row.timestamp!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(row.timestamp)||
+    !Number.isFinite(Date.parse(row.timestamp))||new Date(row.timestamp).toISOString()!==row.timestamp)return refused("unapproved-runtime-record");
+  return {...info,status:"sdk-initial-thinking-metadata-appended",addedRecords:1};
+}
 async function assertDifferentFile(a,b){
   const [one,two]=await Promise.all([lstat(a),lstat(b)]);
   if(one.nlink!==1||two.nlink!==1||(one.dev===two.dev&&one.ino===two.ino))throw fail("materializer-file-alias");
@@ -205,15 +227,36 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,e
     await prepareIndependentStorage(root,profileEnv);
     await seedCombinedSession(profileEnv.PI_CODING_AGENT_DIR);
     const transcript=join(profileEnv.PI_CODING_AGENT_DIR,"sessions","combined-workbench-fixture","2026-01-01T00-00-00.000Z_independent-combined-workbench-fixture.jsonl");
-    const transcriptProof=await fileProof(transcript);
-    const preserved=async()=>{if(!equal(transcriptProof,await fileProof(transcript)))throw fail("materializer-profile-mutation");};
-    await invoke("remove");await absent(pkg);await preserved();
-    await invoke("install");await verifyInstalled();await preserved();
+    if((await lstat(transcript)).size>16*1024)throw fail("materializer-profile-mutation");
+    const transcriptProof=await fileProof(transcript),transcriptBefore=await readFile(transcript);
+    if(transcriptBefore.length>16*1024||transcriptBefore.length!==transcriptProof.bytes||digest(transcriptBefore)!==transcriptProof.sha256)throw fail("materializer-profile-mutation");
+    const sentinel=join(profileEnv.HOME,".pixh-materializer-rehearsal-sentinel");
+    await writeFile(sentinel,privateMaterializerSentinel,{flag:"wx",mode:0o600});
+    const sentinelProof=await fileProof(sentinel);
+    if(sentinelProof.sha256!==digest(privateMaterializerSentinel))throw fail("materializer-profile-mutation");
+    const sentinelPreserved=async()=>{if(!equal(sentinelProof,await fileProof(sentinel)))throw fail("materializer-profile-sentinel-mutation");};
+    const prelaunchPreserved=async()=>{await sentinelPreserved();if(!equal(transcriptProof,await fileProof(transcript)))throw fail("materializer-profile-mutation");};
+    await invoke("remove");await absent(pkg);await prelaunchPreserved();
+    await invoke("install");await verifyInstalled();await prelaunchPreserved();
     console.log("Independent actual packaged native materializer verified install, occupancy refusal, exact remove, retained synthetic profile and reinstall");
     // Rust admission independently rehashes the installed package before
     // spawning the exact bundled Node. Its synthetic transcript is preexisting.
     const launchProof=await launch({base,binary,node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256});
-    await preserved();
+    await sentinelPreserved();
+    const transcriptAfterSize=(await lstat(transcript)).size;
+    if(transcriptAfterSize>transcriptBefore.length+1024){
+      console.error(JSON.stringify({phase:"packaged-runtime-transcript-evolution",status:"refused",reason:"size-bound",beforeBytes:transcriptBefore.length,afterBytes:transcriptAfterSize}));
+      throw fail("materializer-profile-mutation");
+    }
+    const transcriptAfterProof=await fileProof(transcript),transcriptAfter=await readFile(transcript);
+    if(transcriptAfter.length>transcriptBefore.length+1024||transcriptAfter.length!==transcriptAfterProof.bytes||digest(transcriptAfter)!==transcriptAfterProof.sha256)throw fail("materializer-profile-mutation");
+    const evolution=classifySyntheticTranscriptEvolution({before:transcriptBefore,after:transcriptAfter,beforeMode:transcriptProof.mode,afterMode:transcriptAfterProof.mode});
+    if(evolution.status==="refused"){
+      console.error(JSON.stringify({phase:"packaged-runtime-transcript-evolution",...evolution}));
+      throw fail("materializer-profile-mutation");
+    }
+    console.log(JSON.stringify({phase:"packaged-runtime-transcript-evolution",status:evolution.status,addedRecords:evolution.addedRecords}));
+    const postlaunchPreserved=async()=>{await sentinelPreserved();if(!equal(transcriptAfterProof,await fileProof(transcript)))throw fail("materializer-profile-mutation");};
     const auditExpected=new Map(expected);auditExpected.set("manifest.json",manifestRow);
     const audit=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});await verifyMaterializerSource();
     // Runtime-generated output is never deleted to manufacture successful
@@ -228,10 +271,11 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,e
       if(!equal(audit,unchanged))throw fail("materializer-refusal-mutated-package");
       postLaunchRemoval="refused-unadmitted-runtime-output";
     }
-    await preserved();await verifyMaterializerSource();
+    await postlaunchPreserved();await verifyMaterializerSource();
     const materializer={schemaVersion:1,scope:"private-development-materializer-not-system-install",sourceManifestSha256:manifestSha256,
       sourceBinarySha256:proof.binary.sha256,guardBytes:guardBytes.length,guardSha256:digest(guardBytes),manifestBytes:manifest.length,installedFiles,installedBytes,installCount:2,successfulPreLaunchRemoval:true,reinstallVerified:true,
-      optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,syntheticProfileSha256:transcriptProof.sha256,
+      optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,syntheticProfileSha256:sentinelProof.sha256,syntheticTranscriptBeforeSha256:transcriptProof.sha256,syntheticTranscriptAfterSha256:transcriptAfterProof.sha256,
+      runtimeTranscriptEvolution:evolution.status,runtimeTranscriptAddedRecords:evolution.addedRecords,originalTranscriptPrefixPreserved:true,
       syntheticProfilePreservedBeforeLaunch:true,syntheticProfilePreservedAfterLaunch:true,postLaunchRemoval,
       runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
     return {schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:independentIdentifier,port:independentPort,overlayLayoutSha256:overlaySha256,

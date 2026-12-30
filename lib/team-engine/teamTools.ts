@@ -372,6 +372,43 @@ function requireTeamLead(runtime: TeamRuntime): string | null {
   return null;
 }
 
+/** Pin the actual team-tool caller to its roster, session and observed
+ * lifecycle generation. Read-only discovery uses the legacy projection. */
+async function captureTicketActor(runtime: TeamRuntime, teamName: string, self: string, ctx?: CompatToolContext) {
+  if (runtime.teamName && runtime.teamName !== teamName) throw new Error("当前会话不属于该团队。");
+  const sessionId = runtime.getSessionInfo(ctx).sessionId;
+  if (!sessionId || sessionId === "unknown-session") throw new Error("当前会话身份未确认。");
+  const directory = await captureMailboxDirectoryScope(teamName);
+  if (self === TEAM_LEAD_NAME) {
+    const guard = async () => {
+      if (await readScopedReviewerSession(directory) !== sessionId || runtime.getSessionInfo(ctx).sessionId !== sessionId) {
+        throw new Error("负责人身份已变化，工单写入待确认。");
+      }
+    };
+    await guard();
+    return guard;
+  }
+  if (runtime.teamName !== teamName || !(await readMergedMemberNames(teamName)).includes(self)) {
+    throw new Error("成员归属未确认。");
+  }
+  const scope = await captureOrdinaryMailboxScope(directory, self);
+  const env = runtime.envFor(teamName);
+  const original = await env.lifecycle.get(self);
+  const guard = async () => {
+    await verifyOrdinaryMailboxScope(scope, false);
+    const current = await env.lifecycle.get(self);
+    if (!original || original.sessionId !== sessionId || !current || current.sessionId !== sessionId ||
+        !["running", "idle"].includes(current.status) || current.generation !== original.generation ||
+        current.executionId !== original.executionId || current.sessionFile !== original.sessionFile ||
+        peekLifecycle(teamName) !== env.lifecycle || await env.lifecycle.hasReadFailure() ||
+        runtime.getSessionInfo(ctx).sessionId !== sessionId) {
+      throw new Error("成员会话或代际已变化，工单写入待确认。");
+    }
+  };
+  await guard();
+  return guard;
+}
+
 function formatReceipt(receipt: {
   to: string;
   outcome: string;
@@ -1326,13 +1363,28 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         }),
       )),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
         const name = params.team_name || resolveTeamContext(runtime.teamName);
         if (!name) return toolErrorResult("未指定团队名，且当前会话没有团队上下文。");
         const team = await readTeamFileAsync(name);
         if (!team) return toolErrorResult(`团队 "${name}" 不存在。`);
         const self = resolveAgentName(runtime.agentName) || TEAM_LEAD_NAME;
+        const readOnly = params.operation === "list" || params.operation === "show" || params.operation === "unacked";
+        const isLead = self === TEAM_LEAD_NAME;
+        const guard = !readOnly ? await captureTicketActor(runtime, name, self, ctx as CompatToolContext) : undefined;
+        if (guard && !isLead) {
+          const control = ["assign", "end", "depend", "undepend", "mandate"].includes(params.operation);
+          if (control) return toolErrorResult("此工单管理操作仅限当前团队负责人。");
+          if ((params.operation === "claim" && params.assignee?.trim() && params.assignee.trim() !== self)
+              || (params.operation === "create" && params.assignees?.some(assignee => assignee !== self))) {
+            return toolErrorResult("成员只能为自己领取或创建派活。");
+          }
+        }
+        const validateAssignees = async (names: string[]) => {
+          const currentMembers = await readMergedMemberNames(name);
+          if (names.some(member => !currentMembers.includes(member))) throw new Error("派活目标不属于当前团队。");
+        };
         const ticketId = params.ticket_id?.trim();
         const needTicket = (): string => {
           if (!ticketId) throw new Error(`${params.operation} 需要 ticket_id。`);
@@ -1342,7 +1394,9 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         switch (params.operation) {
           case "create": {
             if (!params.subject?.trim()) return toolErrorResult("create 需要 subject。");
+            await validateAssignees(params.assignees ?? []);
             const ticket = await tickets.createTicket({
+              guard,
               teamName: name,
               subject: params.subject,
               ...(params.description ? { description: params.description } : {}),
@@ -1381,7 +1435,9 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "claim": {
             const claimant = params.assignee?.trim() || self;
+            await validateAssignees([claimant]);
             const res = await tickets.claimTicket(name, needTicket(), claimant, {
+              guard,
               ...(params.mark_in_progress !== undefined ? { markInProgress: params.mark_in_progress } : {}),
               ...(params.allow_busy !== undefined ? { allowBusy: params.allow_busy } : {}),
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
@@ -1402,6 +1458,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
             const depId = params.depends_on_id?.trim();
             if (!depId) return toolErrorResult("depend 需要 depends_on_id。");
             const res = await tickets.addDependency(name, needTicket(), depId, {
+              guard,
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
             });
             return toolTextResult(`已添加依赖：${res.ticket.id} 依赖 ${depId}（revision ${res.revision}）。`, res);
@@ -1411,6 +1468,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
             const depId = params.depends_on_id?.trim();
             if (!depId) return toolErrorResult("undepend 需要 depends_on_id。");
             const res = await tickets.removeDependency(name, needTicket(), depId, {
+              guard,
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
             });
             return toolTextResult(`已移除依赖：${res.ticket.id} 不再依赖 ${depId}（revision ${res.revision}）。`, res);
@@ -1419,6 +1477,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           case "mandate": {
             if (!params.mandate?.trim()) return toolErrorResult("mandate 需要 mandate 内容。");
             const { ticket, mandate } = await tickets.addMandate(name, needTicket(), {
+              guard,
               statement: params.mandate,
               issuedBy: self,
               ...(params.revokes ? { revokes: params.revokes } : {}),
@@ -1431,8 +1490,9 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "assign": {
             if (!params.assignee?.trim()) return toolErrorResult("assign 需要 assignee。");
+            await validateAssignees([params.assignee]);
             const { ticket, assignment } = await tickets.addAssignment(name, needTicket(), {
-              assignee: params.assignee,
+              guard, assignee: params.assignee,
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
             });
             return toolTextResult(`已派活：${assignment.id} → ${assignment.assignee}（pending）。工单现有 ${ticket.assignments.length} 个 assignment。`);
@@ -1447,6 +1507,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
               return toolErrorResult("outcome 必须是 completed / failed / cancelled。");
             }
             const { assignment } = await tickets.setAssignmentStatus(name, needTicket(), params.assignment_id, {
+              guard, ...(!isLead ? { expectedAssignee: self } : {}),
               status,
               ...(params.result !== undefined ? { result: params.result } : {}),
               ...(outcome ? { outcome: outcome as "completed" | "failed" | "cancelled" } : {}),
@@ -1457,13 +1518,14 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "end": {
             const ticket = await tickets.endTicket(name, needTicket(), {
+              guard,
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
             });
             return toolTextResult(`工单 ${ticket.id} 已结束（ended）。`);
           }
 
           case "subscribe": {
-            const ticket = await tickets.setSubscribers(name, needTicket(), params.subscribers ?? []);
+            const ticket = await tickets.setSubscribers(name, needTicket(), params.subscribers ?? [], guard);
             const allMembers = await readMergedMemberNames(name);
             const unknown = ticket.subscribers.filter((subscriber) => !allMembers.includes(subscriber));
             return toolTextResult(
@@ -1474,10 +1536,11 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "post": {
             if (!params.text?.trim()) return toolErrorResult("post 需要 text。");
-            const { ticket, fanout } = await tickets.postToThread(name, needTicket(), { from: self, text: params.text });
+            const { ticket, fanout } = await tickets.postToThread(name, needTicket(), { from: self, text: params.text, guard });
             const env = runtime.envFor(name);
             const receipts: string[] = [];
             for (const recipient of fanout) {
+              await guard?.();
               const receipt = await env.bus.send({
                 from: self,
                 to: recipient,
@@ -1494,7 +1557,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "ack": {
             if (!params.message_id?.trim()) return toolErrorResult("ack 需要 message_id。");
-            const receipt = await tickets.recordAck(name, params.message_id, self);
+            const receipt = await tickets.recordAck(name, params.message_id, self, guard);
             return toolTextResult(`已回执：${receipt.messageId} 被 ${receipt.reader} 于 ${new Date(receipt.ackedAt).toISOString()} 确认。`);
           }
 

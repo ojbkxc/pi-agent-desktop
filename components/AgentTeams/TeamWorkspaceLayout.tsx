@@ -168,6 +168,13 @@ export function TeamWorkspaceNavigation({
     }
     event.preventDefault();
     event.stopPropagation();
+    // Focus-only navigation starts a new user interaction. Do not let an old
+    // explicit jump's deferred sticky alignment scroll the conversation while
+    // the keyboard is choosing another section.
+    if (alignFrame.current) {
+      window.cancelAnimationFrame(alignFrame.current);
+      alignFrame.current = 0;
+    }
     next?.focus({ preventScroll: true });
     if (next && scrollerRef.current) revealWorkspaceLink(scrollerRef.current, next);
   };

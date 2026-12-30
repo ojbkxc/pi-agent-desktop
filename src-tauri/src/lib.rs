@@ -22,6 +22,8 @@ mod edition_identity;
 mod logging;
 mod native_prefs;
 mod native_team_projection;
+#[path = "../public-release-guard.rs"]
+mod public_release_guard;
 mod shell;
 
 use logging::{
@@ -2026,6 +2028,14 @@ pub fn run() {
     }
     let context = tauri::generate_context!();
     let independent_identifier = context.config().identifier == INDEPENDENT_DEV_IDENTIFIER;
+    if public_release_guard::reserved_pixh_identity(
+        Some(context.config().identifier.as_str()),
+        context.config().product_name.as_deref(),
+        context.config().main_binary_name.as_deref(),
+    ) {
+        eprintln!("PIXH public runtime is unavailable; no compatible fallback permitted");
+        std::process::exit(2);
+    }
     if materializer_requested {
         #[cfg(feature = "independent-packaged-launch-rehearsal")]
         if INDEPENDENT_DEV && independent_identifier {

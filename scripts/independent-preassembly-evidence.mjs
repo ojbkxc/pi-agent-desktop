@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { packagedCapabilities } from "./independent-packaged-native.mjs";
+import { privateMaterializerSentinel } from "./independent-packaged-workbench.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
@@ -203,7 +204,11 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       materializer.installedBytes!==overlay.bytes-verifiedNativeBinary.binary.bytes+verifiedPackagedNative.binary.bytes+materializer.guardBytes+materializer.manifestBytes||
       materializer.installedBytes>1568*1024*1024||materializer.installCount!==2||
       !["successfulPreLaunchRemoval","reinstallVerified","optOutRefused","arbitraryTargetRefused","occupiedTargetRefused","syntheticProfilePreservedBeforeLaunch","syntheticProfilePreservedAfterLaunch","sourceUnchanged","scratchCleanupIsNotInstaller","actualPrivateDevelopmentMaterializationVerified"].every(k=>materializer[k]===true)||
-      materializer.systemInstallationPerformed!==false||materializer.runtimeOutputDeletedToPass!==false||!sha.test(materializer.syntheticProfileSha256)||
+      materializer.systemInstallationPerformed!==false||materializer.runtimeOutputDeletedToPass!==false||
+      materializer.syntheticProfileSha256!==digest(privateMaterializerSentinel)||!sha.test(materializer.syntheticTranscriptBeforeSha256)||!sha.test(materializer.syntheticTranscriptAfterSha256)||
+      materializer.originalTranscriptPrefixPreserved!==true||
+      !((materializer.runtimeTranscriptEvolution==="unchanged"&&materializer.runtimeTranscriptAddedRecords===0&&materializer.syntheticTranscriptBeforeSha256===materializer.syntheticTranscriptAfterSha256)||
+        (materializer.runtimeTranscriptEvolution==="sdk-initial-thinking-metadata-appended"&&materializer.runtimeTranscriptAddedRecords===1&&materializer.syntheticTranscriptBeforeSha256!==materializer.syntheticTranscriptAfterSha256))||
       materializer.postLaunchRemoval!==(launcherAudit.generatedFiles===0?"verified-exact-removal":"refused-unadmitted-runtime-output"))return invalid("actual-private-materializer-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,

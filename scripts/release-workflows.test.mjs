@@ -299,7 +299,7 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
     "lib/default-cwd.ts",
     "lib/settings-path-display.ts",
     "lib/linked-directory.ts",
-    "app/api/skills/route.ts",
+    "lib/skill-control-runtime.ts",
     "lib/chat-workspace-policy.ts",
     "lib/chat-file-access.ts",
     "lib/cc-haha-skills.ts",
@@ -315,6 +315,15 @@ test("nothing reintroduces a literal homedir() into an fs call", async () => {
     );
     assert.match(code, /userHome\s*\(/, `${file} should resolve the home directory via userHome()`);
   }
+
+  // The real skill catalogue and home resolution moved to the reviewed
+  // app-owned control port. Guard both the new runtime and its caller.
+  const skillRoute = (await readText(join(root, "app/api/skills/route.ts"), "utf8"))
+    .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+  assert.doesNotMatch(skillRoute, /\bhomedir\s*\(/);
+  assert.match(skillRoute, /import\s*\{\s*skillControl\s*\}\s*from\s*["']@\/lib\/skill-control-runtime["']/);
+  assert.match(skillRoute, /\bskillControl\.read\s*\(/);
+  assert.match(skillRoute, /\bskillControl\.toggle\s*\(/);
 
   // Display logic is now shared by both model settings callers. Keep the
   // original consumer guarded as well: neither may reintroduce its own

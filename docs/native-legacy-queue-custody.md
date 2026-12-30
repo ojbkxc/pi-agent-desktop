@@ -82,3 +82,31 @@ legacy no-option behavior in the compatible edition. Activation requires
 actual late-hook, reentrant-recall, duplicate-text, attachment, custom-row,
 transfer and retirement tests. Extension effects that may have occurred
 remain uncertain. The underlying SDK is unmodified in this round.
+
+## PIXH pinned SDK isolation experiment
+
+The test-only overlay now patches a **disposable** copy of the exact installed
+1.10.0 SDK module, verifying SHA-256 of the original agent-session.js, sdk.js,
+package metadata and agent-core module and of the deterministic patched bytes.
+The fixture importer rewires only those copies to the pinned existing
+dependencies; it does not write shared node_modules or the upstream reference.
+The reference MIT notice is retained alongside the patch; exact source-release
+provenance and public distribution clearance remain part of the release audit.
+
+Actual pinned SDK/faux-provider tests reproduce both late steer/followUp after
+Stop and synchronous queue-update/Recall hidden-native-row defects on the
+original SDK. On the isolated overlay they instead prove opt-in cancellation at
+the final native enqueue, actual native/display append before notification,
+stable captured ticket/proof despite caller object mutation, normalized
+attachment preservation, and no stale message in the next faux request.
+Queue-only prompt admission cannot start an idle run or create a hidden
+settlement deferral. Missing or handled effects do not imply cancellation of
+extension side effects. A queued receipt is only historical native enqueue
+evidence and may describe an entry already recalled before later processing.
+
+The actual Rust proof-binding protocol and disposable SDK overlay pass
+separately. Connecting a committed exact native proof to the final SDK
+guard and explicit reconciliation, stable IDs for complete queue retirement
+including custom rows, and production owner/cutover/packaging remain open.
+The overlay is not an active SDK replacement, production import or live
+model path, and stable/compatible behavior is unchanged.

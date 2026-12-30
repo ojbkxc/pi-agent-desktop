@@ -1771,6 +1771,16 @@
     }
   },
   "forkOwnedPaths": [
+    "e2e/independent-model-selector.mjs",
+    "lib/model-selector-placement.ts",
+    "lib/model-selector-placement.test.mjs",
+    "scripts/pixh-packaging-preflight.mjs",
+    "scripts/pixh-packaging-preflight.test.mjs",
+    "src-tauri/public-release-guard.rs",
+    "lib/owned-sdk-queue-overlay.test.mjs",
+    "scripts/fixtures/pinned-owned-queue-sdk-overlay.mjs",
+    "scripts/fixtures/pinned-owned-queue-sdk-overlay.NOTICE",
+    "docs/team-worker-prompt-v1.md",
     "scripts/fixtures/pixh-release-public-plan.draft.json",
     "lib/sidebar-conversation-search.ts",
     "lib/sidebar-conversation-search.test.mjs",

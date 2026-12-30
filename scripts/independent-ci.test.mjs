@@ -64,6 +64,7 @@ test("Rust domain fetches the exact lockfile and tests default and wire on MSRV 
     "cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked",
     "cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --offline --locked",
     "cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --features wire --offline --locked",
+    'rustc --edition 2021 --test src-tauri/public-release-guard.rs -o "$RUNNER_TEMP/pixh-public-release-guard-test" && "$RUNNER_TEMP/pixh-public-release-guard-test"',
   ]);
 });
 
@@ -370,7 +371,16 @@ test("real synthetic queue custody and SDK fixture are mandatory on stable Linux
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 6','# pass 6','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
+  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 7','# pass 7','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
   assert.ok(steps.indexOf(step)>steps.findIndex(s=>s.env?.PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST==="1"));
   assert.ok(steps.indexOf(step)<steps.findIndex(s=>s.name==="Verify real opt-in native loopback provider HTTP framing and cancellation"));
+});
+
+test("pinned SDK before/after actual queue overlay fixture must pass with no skips",()=>{
+  const {config}=workflow("independent-domain");
+  const step=config.jobs["session-runtime"].steps.find(s=>s.name==="Verify actual pinned SDK ownership overlay in disposable fixture");
+  assert.equal(step.if,"matrix.toolchain == 'stable'");
+  assert.equal(step.env.NODE_ENV,"test");
+  assert.equal(step["continue-on-error"],undefined);
+  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs","# tests 14","# pass 14","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });

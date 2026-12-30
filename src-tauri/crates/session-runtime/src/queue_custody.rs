@@ -93,6 +93,73 @@ pub enum Disposition {
     ConfirmedUnsent,
     Uncertain,
 }
+/// Exact admission provenance, not an authenticated SDK receipt or execution
+/// capability. Head is the predecessor to avoid circular event hashing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdmissionBinding {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub previous_head_sha256: String,
+    pub request_id: String,
+    pub message_id: String,
+    pub ticket_id: String,
+    pub attempt_id: String,
+    pub mode: Mode,
+    pub normalized_sha256: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdmissionProof {
+    pub binding: AdmissionBinding,
+    pub proof_sha256: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdmissionObservation {
+    /// Native queue append observed, not provider execution/whole-run success.
+    Queued,
+    /// Authoritative exact native admission did not enqueue this message.
+    NotQueued,
+    Unknown,
+}
+impl AdmissionObservation {
+    fn disposition(self) -> Disposition {
+        match self {
+            Self::Queued => Disposition::Accepted,
+            Self::NotQueued => Disposition::ConfirmedUnsent,
+            Self::Unknown => Disposition::Uncertain,
+        }
+    }
+}
+
+/// Canonical normalized payload digest including attachment bytes/order,
+/// IDs, media types and their individual digests.
+pub fn normalized_sha256(input: &Input) -> Result<String, QueueError> {
+    if !input.valid() {
+        return Err(QueueError::Invalid);
+    }
+    Ok(hash(
+        b"pi-independent-queue-normalized-v1\0",
+        &[json(input)?.as_bytes()],
+    ))
+}
+impl AdmissionProof {
+    fn new(binding: AdmissionBinding) -> Result<Self, QueueError> {
+        let proof_sha256 = hash(
+            b"pi-independent-queue-admission-proof-v1\0",
+            &[json(&binding)?.as_bytes()],
+        );
+        Ok(Self {
+            binding,
+            proof_sha256,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
@@ -105,6 +172,9 @@ pub struct Entry {
     pub phase: Phase,
     pub attempt_id: Option<String>,
     pub evidence_id: Option<String>,
+    // Preserve exact legacy custody wire hashes when no proof is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_proof_sha256: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -134,6 +204,28 @@ pub enum Command {
         message_id: String,
         ticket_id: String,
         attempt_id: String,
+    },
+    BeginProvenHandoff {
+        message_id: String,
+        ticket_id: String,
+        attempt_id: String,
+        normalized_sha256: String,
+    },
+    ObserveProven {
+        message_id: String,
+        ticket_id: String,
+        attempt_id: String,
+        proof_sha256: String,
+        evidence_id: String,
+        observation: AdmissionObservation,
+    },
+    ReconcileProven {
+        message_id: String,
+        ticket_id: String,
+        attempt_id: String,
+        proof_sha256: String,
+        evidence_id: String,
+        observation: AdmissionObservation,
     },
     Observe {
         message_id: String,
@@ -201,6 +293,13 @@ pub enum Effect {
     },
     Stopped,
     HandoffPending,
+    HandoffProven {
+        proof: AdmissionProof,
+    },
+    ObservedProven {
+        observation: AdmissionObservation,
+        disposition: Disposition,
+    },
     Observed {
         disposition: Disposition,
     },
@@ -231,6 +330,7 @@ pub struct QueueState {
     requests: BTreeMap<String, Event>,
     tickets: BTreeSet<String>,
     attempts: BTreeSet<String>,
+    admission_proofs: BTreeMap<String, AdmissionProof>,
     evidence: BTreeSet<String>,
     owners: BTreeSet<String>,
 }
@@ -286,6 +386,7 @@ impl QueueState {
             requests: BTreeMap::new(),
             tickets: BTreeSet::new(),
             attempts: BTreeSet::new(),
+            admission_proofs: BTreeMap::new(),
             evidence: BTreeSet::new(),
             owners: BTreeSet::from([owner_id]),
         })
@@ -369,6 +470,7 @@ impl QueueState {
                     phase: Phase::Preparing,
                     attempt_id: None,
                     evidence_id: None,
+                    admission_proof_sha256: None,
                 });
                 Effect::Prepared
             }
@@ -423,6 +525,12 @@ impl QueueState {
                 message_id,
                 ticket_id,
                 attempt_id,
+            }
+            | Command::BeginProvenHandoff {
+                message_id,
+                ticket_id,
+                attempt_id,
+                ..
             } => {
                 if !valid_id(attempt_id) || self.attempts.contains(attempt_id) {
                     return Err(QueueError::Invalid);
@@ -442,10 +550,44 @@ impl QueueState {
                 {
                     return Err(QueueError::Transition);
                 }
+                let proof = if let Command::BeginProvenHandoff {
+                    normalized_sha256: expected,
+                    ..
+                } = &e.command
+                {
+                    let normalized = entry.normalized.as_ref().ok_or(QueueError::Transition)?;
+                    let actual = normalized_sha256(normalized)?;
+                    if expected != &actual {
+                        return Err(QueueError::Conflict);
+                    }
+                    Some(AdmissionProof::new(AdmissionBinding {
+                        schema_version: 1,
+                        scope: e.scope.clone(),
+                        owner_id: e.owner_id.clone(),
+                        generation: e.generation,
+                        revision: e.expected_revision + 1,
+                        previous_head_sha256: self.projection.head_sha256.clone(),
+                        request_id: e.request_id.clone(),
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        attempt_id: attempt_id.clone(),
+                        mode: entry.mode,
+                        normalized_sha256: actual,
+                    })?)
+                } else {
+                    None
+                };
                 self.attempts.insert(attempt_id.clone());
                 entry.attempt_id = Some(attempt_id.clone());
                 entry.phase = Phase::HandoffPending;
-                Effect::HandoffPending
+                if let Some(proof) = proof {
+                    entry.admission_proof_sha256 = Some(proof.proof_sha256.clone());
+                    self.admission_proofs
+                        .insert(attempt_id.clone(), proof.clone());
+                    Effect::HandoffProven { proof }
+                } else {
+                    Effect::HandoffPending
+                }
             }
             Command::Observe {
                 message_id,
@@ -472,7 +614,10 @@ impl QueueState {
                 } else {
                     entry.phase == Phase::HandoffPending && entry.ticket_generation == e.generation
                 };
-                if !phase_allowed || entry.attempt_id.as_ref() != Some(attempt_id) {
+                if !phase_allowed
+                    || entry.attempt_id.as_ref() != Some(attempt_id)
+                    || entry.admission_proof_sha256.is_some()
+                {
                     return Err(QueueError::Transition);
                 }
                 // Explicit trusted observation, never derived from timeout,
@@ -486,6 +631,80 @@ impl QueueState {
                 self.evidence.insert(evidence_id.clone());
                 Effect::Observed {
                     disposition: *disposition,
+                }
+            }
+            Command::ObserveProven {
+                message_id,
+                ticket_id,
+                attempt_id,
+                proof_sha256,
+                evidence_id,
+                observation,
+            }
+            | Command::ReconcileProven {
+                message_id,
+                ticket_id,
+                attempt_id,
+                proof_sha256,
+                evidence_id,
+                observation,
+            } => {
+                let reconcile = matches!(e.command, Command::ReconcileProven { .. });
+                if !valid_id(evidence_id)
+                    || self.evidence.contains(evidence_id)
+                    || !digest(proof_sha256)
+                {
+                    return Err(QueueError::Invalid);
+                }
+                let index = self.entry(message_id, ticket_id)?;
+                let entry = &mut self.projection.entries[index];
+                let phase_allowed = if reconcile {
+                    matches!(entry.phase, Phase::HandoffPending | Phase::HeldUncertain)
+                } else {
+                    entry.phase == Phase::HandoffPending && entry.ticket_generation == e.generation
+                };
+                if !phase_allowed
+                    || entry.attempt_id.as_ref() != Some(attempt_id)
+                    || entry.admission_proof_sha256.as_ref() != Some(proof_sha256)
+                {
+                    return Err(QueueError::Transition);
+                }
+                let proof = self
+                    .admission_proofs
+                    .get(attempt_id)
+                    .ok_or(QueueError::Corrupt)?;
+                let binding = &proof.binding;
+                let normalized = entry.normalized.as_ref().ok_or(QueueError::Corrupt)?;
+                if proof.proof_sha256 != *proof_sha256
+                    || binding.scope != e.scope
+                    || binding.message_id != *message_id
+                    || binding.ticket_id != *ticket_id
+                    || binding.attempt_id != *attempt_id
+                    || binding.generation != entry.ticket_generation
+                    || binding.mode != entry.mode
+                    || binding.normalized_sha256 != normalized_sha256(normalized)?
+                {
+                    return Err(QueueError::Corrupt);
+                }
+                // Automatic observation requires exact original live owner.
+                // Only an explicit reconciliation may bring an older proof
+                // to the current owner; neither path verifies SDK authenticity.
+                if !reconcile
+                    && (binding.owner_id != e.owner_id || binding.generation != e.generation)
+                {
+                    return Err(QueueError::StaleOwner);
+                }
+                let disposition = observation.disposition();
+                entry.phase = match disposition {
+                    Disposition::Accepted => Phase::Accepted,
+                    Disposition::ConfirmedUnsent => Phase::HeldUnsent,
+                    Disposition::Uncertain => Phase::HeldUncertain,
+                };
+                entry.evidence_id = Some(evidence_id.clone());
+                self.evidence.insert(evidence_id.clone());
+                Effect::ObservedProven {
+                    observation: *observation,
+                    disposition,
                 }
             }
             Command::ReviewUnsent {
@@ -506,6 +725,7 @@ impl QueueState {
                 entry.ticket_generation = e.generation;
                 entry.attempt_id = None;
                 entry.evidence_id = None;
+                entry.admission_proof_sha256 = None;
                 entry.phase = if entry.normalized.is_some() {
                     Phase::Queued
                 } else {
@@ -920,6 +1140,37 @@ mod persisted {
                 ticket_id,
                 attempt_id,
             } => message_and_ticket(message_id, ticket_id) && is_fixture_id(attempt_id),
+            Command::BeginProvenHandoff {
+                message_id,
+                ticket_id,
+                attempt_id,
+                normalized_sha256,
+            } => {
+                message_and_ticket(message_id, ticket_id)
+                    && is_fixture_id(attempt_id)
+                    && digest(normalized_sha256)
+            }
+            Command::ObserveProven {
+                message_id,
+                ticket_id,
+                attempt_id,
+                proof_sha256,
+                evidence_id,
+                ..
+            }
+            | Command::ReconcileProven {
+                message_id,
+                ticket_id,
+                attempt_id,
+                proof_sha256,
+                evidence_id,
+                ..
+            } => {
+                message_and_ticket(message_id, ticket_id)
+                    && is_fixture_id(attempt_id)
+                    && digest(proof_sha256)
+                    && is_fixture_id(evidence_id)
+            }
             Command::Observe {
                 message_id,
                 ticket_id,
@@ -1563,6 +1814,310 @@ mod persisted {
             assert_eq!(p.entries.len(), 8);
             assert_eq!(p.revision, 32);
             session.shutdown().unwrap();
+        }
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn maximal_proven_projection_and_full_receipt_fit_bound() {
+            let mut session = SyntheticQueueSession::new();
+            let mut p = session.open().unwrap();
+            let long = |prefix: &str, n: u8| {
+                format!("fixture-{prefix}-{n}-")
+                    .chars()
+                    .chain(std::iter::repeat('x'))
+                    .take(128)
+                    .collect::<String>()
+            };
+            let transfer = Command::Retire {
+                next_owner_id: long("owner", 0),
+                custody_sha256: p.custody_sha256.clone(),
+            };
+            p = session
+                .apply(envelope(&p, &long("request", 0), transfer))
+                .unwrap()
+                .1;
+            for n in 1..=8 {
+                let message_id = format!("fixture-message-{n}");
+                let ticket_id = long("ticket", n);
+                let attempt_id = long("attempt", n);
+                let normalized = transport_input(n, true);
+                let digest = normalized_sha256(&normalized).unwrap();
+                let mut proof = None;
+                for command in [
+                    Command::Begin {
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        mode: Mode::FollowUp,
+                        original: transport_input(n, false),
+                    },
+                    Command::Enqueue {
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        normalized,
+                    },
+                    Command::BeginProvenHandoff {
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        attempt_id: attempt_id.clone(),
+                        normalized_sha256: digest,
+                    },
+                ] {
+                    let id = long("request", p.revision as u8);
+                    let (receipt, next) = session.apply(envelope(&p, &id, command)).unwrap();
+                    if let Effect::HandoffProven { proof: admission } = &receipt.effect {
+                        proof = Some(admission.proof_sha256.clone());
+                    }
+                    let reply = serde_json::json!({"schemaVersion":1,"requestId":long("transport",p.revision as u8),"phase":"open","status":"reply","code":null,"data":{"receipt":receipt,"projection":next}});
+                    assert!(serde_json::to_vec(&reply).unwrap().len() <= 16 * 1024);
+                    p = next;
+                }
+                let obs = Command::ObserveProven {
+                    message_id,
+                    ticket_id,
+                    attempt_id,
+                    proof_sha256: proof.unwrap(),
+                    evidence_id: long("evidence", n),
+                    observation: AdmissionObservation::Queued,
+                };
+                let id = long("request", p.revision as u8);
+                let (receipt, next) = session.apply(envelope(&p, &id, obs)).unwrap();
+                let reply = serde_json::json!({"schemaVersion":1,"requestId":long("transport",p.revision as u8),"phase":"open","status":"reply","code":null,"data":{"receipt":receipt,"projection":next}});
+                assert!(serde_json::to_vec(&reply).unwrap().len() <= 16 * 1024);
+                p = next;
+            }
+            assert_eq!(p.entries.len(), 8);
+            assert_eq!(p.revision, 33);
+            session.shutdown().unwrap();
+        }
+        #[test]
+        fn proven_admission_binds_exact_input_owner_ticket_and_historical_receipt() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            apply(&mut store, "enqueue1", enqueue(1)).unwrap();
+            let before = store.inspect().unwrap();
+            let input = before.entries[0].normalized.as_ref().unwrap();
+            let expected = normalized_sha256(input).unwrap();
+            let admission = |digest: String| Command::BeginProvenHandoff {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "fixture-attempt-1".into(),
+                normalized_sha256: digest,
+            };
+            assert_eq!(
+                apply(&mut store, "wrong-digest", admission("0".repeat(64))),
+                Err(QueueError::Conflict)
+            );
+            assert_eq!(store.inspect().unwrap(), before);
+            let request = envelope(&before, "handoff-proven", admission(expected.clone()));
+            let receipt = store.apply(request.clone()).unwrap();
+            let Effect::HandoffProven { proof } = receipt.effect.clone() else {
+                panic!("missing proof")
+            };
+            assert_eq!(
+                proof.binding,
+                AdmissionBinding {
+                    schema_version: 1,
+                    scope: scope(),
+                    owner_id: "owner1".into(),
+                    generation: 1,
+                    revision: 3,
+                    previous_head_sha256: before.head_sha256,
+                    request_id: "handoff-proven".into(),
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                    attempt_id: "fixture-attempt-1".into(),
+                    mode: Mode::Steer,
+                    normalized_sha256: expected
+                }
+            );
+            assert_eq!(AdmissionProof::new(proof.binding.clone()).unwrap(), proof);
+            assert_eq!(
+                store.inspect().unwrap().entries[0].admission_proof_sha256,
+                Some(proof.proof_sha256.clone())
+            );
+            drop(store);
+            let mut store = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();
+            let duplicate = store.apply(request.clone()).unwrap();
+            assert!(duplicate.duplicate);
+            assert_eq!(duplicate.effect, receipt.effect);
+            assert_eq!(store.inspect().unwrap().revision, 3);
+            let legacy = Command::Observe {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "fixture-attempt-1".into(),
+                evidence_id: "legacy".into(),
+                disposition: Disposition::ConfirmedUnsent,
+            };
+            assert_eq!(
+                apply(&mut store, "legacy", legacy),
+                Err(QueueError::Transition)
+            );
+            let observe = |digest: String, observation| Command::ObserveProven {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "fixture-attempt-1".into(),
+                proof_sha256: digest,
+                evidence_id: "observe".into(),
+                observation,
+            };
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "wrong-proof",
+                    observe("0".repeat(64), AdmissionObservation::NotQueued)
+                ),
+                Err(QueueError::Transition)
+            );
+            let effect = apply(
+                &mut store,
+                "unknown",
+                observe(proof.proof_sha256.clone(), AdmissionObservation::Unknown),
+            )
+            .unwrap()
+            .effect;
+            assert_eq!(
+                effect,
+                Effect::ObservedProven {
+                    observation: AdmissionObservation::Unknown,
+                    disposition: Disposition::Uncertain
+                }
+            );
+            apply(&mut store, "stop", Command::Stop {}).unwrap();
+            let held = store.inspect().unwrap();
+            apply(
+                &mut store,
+                "retire",
+                Command::Retire {
+                    next_owner_id: "owner2".into(),
+                    custody_sha256: held.custody_sha256,
+                },
+            )
+            .unwrap();
+            assert!(
+                store.apply(request).unwrap().duplicate,
+                "historical receipt remains historical"
+            );
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "stale-auto",
+                    observe(proof.proof_sha256.clone(), AdmissionObservation::Queued)
+                ),
+                Err(QueueError::Invalid)
+            ); // reused evidence
+            let late = Command::ObserveProven {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "fixture-attempt-1".into(),
+                proof_sha256: proof.proof_sha256.clone(),
+                evidence_id: "late-auto-new".into(),
+                observation: AdmissionObservation::Queued,
+            };
+            assert_eq!(
+                apply(&mut store, "late-auto-new", late),
+                Err(QueueError::Transition)
+            );
+            let reconcile = Command::ReconcileProven {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "fixture-attempt-1".into(),
+                proof_sha256: proof.proof_sha256.clone(),
+                evidence_id: "trusted-fixture-reconcile".into(),
+                observation: AdmissionObservation::Queued,
+            };
+            apply(&mut store, "explicit-reconcile", reconcile).unwrap();
+            let p = store.inspect().unwrap();
+            assert_eq!(p.owner_id, "owner2");
+            assert_eq!(p.entries[0].phase, Phase::Accepted);
+            assert_eq!(
+                p.entries[0].admission_proof_sha256,
+                Some(proof.proof_sha256)
+            );
+            assert!(!p.execution_authorized);
+        }
+        #[test]
+        fn not_queued_proof_requires_explicit_fresh_ticket_and_preserves_bytes() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            apply(&mut store, "enqueue1", enqueue(1)).unwrap();
+            let queued = store.inspect().unwrap().entries[0].clone();
+            let digest = normalized_sha256(queued.normalized.as_ref().unwrap()).unwrap();
+            let command = Command::BeginProvenHandoff {
+                message_id: queued.message_id.clone(),
+                ticket_id: queued.ticket_id.clone(),
+                attempt_id: "attempt1".into(),
+                normalized_sha256: digest.clone(),
+            };
+            let Effect::HandoffProven { proof } =
+                apply(&mut store, "proof", command).unwrap().effect
+            else {
+                panic!()
+            };
+            let observed = Command::ObserveProven {
+                message_id: queued.message_id.clone(),
+                ticket_id: queued.ticket_id.clone(),
+                attempt_id: "attempt1".into(),
+                proof_sha256: proof.proof_sha256,
+                evidence_id: "notqueued".into(),
+                observation: AdmissionObservation::NotQueued,
+            };
+            let effect = apply(&mut store, "observed", observed.clone())
+                .unwrap()
+                .effect;
+            assert_eq!(
+                effect,
+                Effect::ObservedProven {
+                    observation: AdmissionObservation::NotQueued,
+                    disposition: Disposition::ConfirmedUnsent
+                }
+            );
+            assert_eq!(store.inspect().unwrap().entries[0].phase, Phase::HeldUnsent);
+            apply(
+                &mut store,
+                "review",
+                Command::ReviewUnsent {
+                    message_id: queued.message_id.clone(),
+                    ticket_id: queued.ticket_id,
+                    new_ticket_id: "ticket2".into(),
+                },
+            )
+            .unwrap();
+            let refreshed = store.inspect().unwrap().entries[0].clone();
+            assert_eq!(refreshed.phase, Phase::Queued);
+            assert_eq!(refreshed.original, queued.original);
+            assert_eq!(refreshed.normalized, queued.normalized);
+            assert!(refreshed.admission_proof_sha256.is_none());
+            assert!(apply(&mut store, "late-old", observed).is_err());
+            let new = |attempt: &str| Command::BeginProvenHandoff {
+                message_id: refreshed.message_id.clone(),
+                ticket_id: refreshed.ticket_id.clone(),
+                attempt_id: attempt.into(),
+                normalized_sha256: digest.clone(),
+            };
+            assert_eq!(
+                apply(&mut store, "reused-attempt", new("attempt1")),
+                Err(QueueError::Invalid)
+            );
+            let Effect::HandoffProven { proof: newproof } =
+                apply(&mut store, "new-attempt", new("attempt2"))
+                    .unwrap()
+                    .effect
+            else {
+                panic!()
+            };
+            assert_eq!(newproof.binding.attempt_id, "attempt2");
+            assert_eq!(newproof.binding.ticket_id, "ticket2");
+        }
+        #[test]
+        fn normalized_digest_binds_order_and_attachment_bytes() {
+            let mut two = input(1);
+            two.attachments.extend(input(2).attachments);
+            let first = normalized_sha256(&two).unwrap();
+            two.attachments.reverse();
+            assert_ne!(first, normalized_sha256(&two).unwrap());
+            two.attachments[0].bytes[0] ^= 1;
+            assert_eq!(normalized_sha256(&two), Err(QueueError::Invalid));
         }
         #[test]
         fn wrong_scope_tamper_attachment_reuse_and_stale_transfer_refused() {

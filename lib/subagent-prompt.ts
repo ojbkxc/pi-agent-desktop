@@ -1,3 +1,5 @@
+/** App-owned composition. The compatibility host supplies the role; the profile
+ * controls replacement of upstream boilerplate, not the team's own role/context. */
 export interface SubagentPromptPlan {
   chatOnly: boolean;
   appendSystemPrompt: string[];
@@ -51,7 +53,18 @@ export function buildSubagentPromptPlan(options: {
     delegatedTask: options.inheritedParentContext && chatOnly
       ? `${options.task}\n\n${options.inheritedParentContext}`
       : options.task,
-    ...(chatOnly || replacePrompt ? { exactSystemPrompt: options.profileSystemPrompt } : {}),
+    ...(chatOnly || replacePrompt
+      ? {
+          // The SDK forceSystemPrompt hook discards the loader's append sections.
+          // For a worker those sections carry our host role and, where explicitly
+          // requested, inherited context. Keep them in the exact snapshot too.
+          // Nonteam profiles keep their historical byte-for-byte replacement
+          // behavior. Chat-only context still travels in the delegated task.
+          exactSystemPrompt: identityPrompt
+            ? appendSystemPrompt.join("\n\n")
+            : options.profileSystemPrompt,
+        }
+      : {}),
   };
 }
 

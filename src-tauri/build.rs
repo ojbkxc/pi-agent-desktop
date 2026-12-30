@@ -1,4 +1,48 @@
+#[path = "public-release-guard.rs"]
+mod public_release_guard;
+
+fn contains_reserved_public_identity(raw: &str) -> bool {
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return false; // Tauri itself rejects malformed configuration.
+    };
+    // Check aliases supported by the actual Tauri Config deserializer too.
+    let identifier = config.get("identifier").and_then(|value| value.as_str());
+    let product = config.get("productName").and_then(|value| value.as_str());
+    let product_alias = config.get("product-name").and_then(|value| value.as_str());
+    let binary = config
+        .get("mainBinaryName")
+        .and_then(|value| value.as_str());
+    let binary_alias = config
+        .get("main-binary-name")
+        .and_then(|value| value.as_str());
+    public_release_guard::reserved_pixh_identity(identifier, product, binary)
+        || public_release_guard::reserved_pixh_identity(identifier, product_alias, binary_alias)
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=public-release-guard.rs");
+    // No public PIXH identity may enter the existing stable/dev build path,
+    // even solely through a name or binary override. Check each configuration
+    // source before Tauri merges it rather than trusting a final overlay.
+    let reserved_base = contains_reserved_public_identity(include_str!("tauri.conf.json"));
+    let reserved_overlay =
+        std::env::var("TAURI_CONFIG").is_ok_and(|raw| contains_reserved_public_identity(&raw));
+    let reserved_platform = ["windows", "linux", "macos", "android", "ios"]
+        .into_iter()
+        .any(|platform| {
+            let path = format!("tauri.{platform}.conf.json");
+            if std::path::Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
+                let raw =
+                    std::fs::read_to_string(&path).expect("Tauri platform config must be readable");
+                contains_reserved_public_identity(&raw)
+            } else {
+                false
+            }
+        });
+    if reserved_base || reserved_overlay || reserved_platform {
+        panic!("PIXH public packaging is blocked; no compatible or development build may use its reserved identity");
+    }
     println!("cargo:rerun-if-env-changed=PI_AGENT_INDEPENDENT_DEV");
     println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
     println!("cargo:rustc-check-cfg=cfg(pi_agent_independent_dev)");

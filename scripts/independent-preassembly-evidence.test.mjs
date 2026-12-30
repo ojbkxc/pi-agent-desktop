@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-nonprobe.mjs";
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
+import {privateMaterializerSentinel} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -70,7 +71,8 @@ function fixture(){
     guardBytes:guard.length,guardSha256:sha(guard),manifestBytes:123,installedFiles:developmentAssembly.runtimeOverlay.files+2,
     installedBytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes+verifiedPackagedNative.binary.bytes+guard.length+123,
     installCount:2,successfulPreLaunchRemoval:true,reinstallVerified:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
-    syntheticProfileSha256:"7".repeat(64),syntheticProfilePreservedBeforeLaunch:true,syntheticProfilePreservedAfterLaunch:true,
+    syntheticProfileSha256:sha(privateMaterializerSentinel),syntheticTranscriptBeforeSha256:"7".repeat(64),syntheticTranscriptAfterSha256:"8".repeat(64),
+    runtimeTranscriptEvolution:"sdk-initial-thinking-metadata-appended",runtimeTranscriptAddedRecords:1,originalTranscriptPrefixPreserved:true,syntheticProfilePreservedBeforeLaunch:true,syntheticProfilePreservedAfterLaunch:true,
     postLaunchRemoval:"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,
     actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
@@ -126,6 +128,8 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.guardSha256="0".repeat(64)],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.postLaunchRemoval="verified-exact-removal"],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeOutputDeletedToPass=true],
+    ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.originalTranscriptPrefixPreserved=false],
+    ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeTranscriptAddedRecords=2],
     ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],

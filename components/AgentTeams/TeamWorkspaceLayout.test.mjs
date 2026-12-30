@@ -42,3 +42,9 @@ test("deferred sticky navigation alignment never overwrites newer scroll intent"
   assert.match(navigate,/const firstAlignedOffset = container.scrollTop;/);
   assert.match(navigate,/Math.abs\(container.scrollTop - firstAlignedOffset\) > 1[\s\S]*?requestedSection.current = null;[\s\S]*?return;[\s\S]*?align\(\);/);
 });
+
+
+test("focus-only arrows cancel a pending sticky alignment before moving focus",()=>{
+ const keys=source.slice(source.indexOf("const handleNavigationKey"),source.indexOf("const navigate ="));
+ assert.match(keys,/if \(alignFrame.current\) \{\s*window.cancelAnimationFrame\(alignFrame.current\);\s*alignFrame.current = 0;\s*\}[\s\S]*next\?\.focus\(\{ preventScroll: true \}\)/);
+});

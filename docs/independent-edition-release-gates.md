@@ -1020,3 +1020,93 @@ native compilation, same-run materialization and WebView end-to-end CI
 evidence are still required; the standalone Rust tests exercise the private
 filesystem materializer, fixed CLI request admission and actual pinned Node
 process, not the complete Tauri invocation.
+
+#### Materializer preservation versus expected selected-session runtime metadata
+
+R33's actual same-run native materializer successfully installed, refused
+occupancy, exactly removed, retained the synthetic transcript and reinstalled
+before the workbench launched. The remaining post-launch byte check failed:
+the real selected-session page automatically maintains its idle event stream,
+whose server handler starts the runtime. The pinned SDK's
+`createAgentSession` restores a missing `thinking_level_change` setting for
+an existing session (the fixed synthetic transcript has no such record).
+An isolated actual SDK regression test now reproduces **exactly one** such
+append, with a fresh home, no model prompt and a non-loopback socket guard.
+
+The installer's preservation proof remains byte-exact. Before native launch,
+both the transcript and a separate immutable synthetic profile sentinel must
+survive the actual remove/reinstall unchanged. At native shutdown, the
+sentinel must still be exact, and the transcript may be unchanged or may
+contain only the SDK's single bounded `off` thinking-level metadata record
+appended to the original byte prefix, with exact parent, generated-ID shape,
+timestamp, fields, newline and original mode. A message/model/usage append,
+changed original byte, extra record or permission change fails. After the
+actual final materializer removal/refusal, the **post-launch** transcript
+bytes/mode and sentinel are again compared exactly. Source/package byte
+audit and unknown-runtime-output refusal remain unchanged. This distinguishes
+an observed SDK state initialization from any unauthorized installer write;
+the new full native candidate must still pass CI.
+
+### PIXH public packaging projection (brand selected, public build still denied)
+
+The approved public draft is **PIXH**, app identifier
+`com.ojbkxc.pixh`, package/binary `pixh`, planned repository
+`ojbkxc/PIXH`, and tag prefix `pixh-v`. The currently exercised
+development app identifier and scratch profile remain unchanged. The current
+compatible publisher remains unchanged. Neither the final version, public
+key provenance nor an actual separate repository/feed is verified yet.
+
+A reserved-identity check shared by `build.rs` and native startup now refuses
+any public PIXH identifier, product name or main binary override (including
+case variants and Tauri's alternate field aliases), even if the remaining
+config points at the compatible edition. It checks the actual base, known
+platform config files and supplied Tauri overlay before invoking the builder;
+the native context is independently refused before either existing launch
+path. Thus a name-only overlay cannot accidentally produce a stable-runtime
+PIXH app. The existing development/custom-protocol hard refusal remains.
+
+Run the read-only public packaging preflight after locked npm installation:
+
+```sh
+node scripts/pixh-packaging-preflight.mjs
+# Optional explicit public-material input only (no secrets):
+node scripts/pixh-packaging-preflight.mjs --stdin < public-plan.json
+```
+
+This projects **inactive** configuration in memory and validates it against
+the actual lock-pinned Tauri CLI schema (and locked Ajv validator), using
+the current compatible platform config, launcher, stager, installer hook,
+helper plist and existing target matrix as checked source anchors. It covers
+Windows x64 NSIS, Linux x64 DEB, macOS ARM64 and macOS Intel app/DMG. The
+product and main binary identities project the exact future installed names.
+Distinct source resource staging maps to the intended app-owned server,
+Node/npm and component manifest destinations; the projected macOS
+background helper shares the new PIXH parent ID (the current compatible
+helper deliberately shares its own parent ID for TCC).
+
+The preflight never writes a Tauri config, stages files, runs a build,
+signs, creates a repository or publishes. Its schema-only `0.0.0`
+placeholder is expressly rejected as a chosen public release version.
+Every projection has bundling and updater artifacts disabled, no signing
+identity, no actual update endpoint/key, no stable installer hook or
+build commands, no selected brand icon or frontend assets, and one
+explicit inline **zero-authority** capability. This is intentional: the
+actual Tauri schema states that an empty capability list otherwise grants
+all capability files. The projection rejects schema-valid modifications
+as well as schema errors by recomputing the complete inactive config.
+Public identity/feed inputs must match the approved PIXH draft exactly;
+structural public-key validation does not read signing private keys or prove
+ownership. The output is status codes, target/layout facts and config/schema
+hashes, not usable config files or supplied keys, and release remains blocked
+even if public input becomes complete. Missing version/public keys returns
+a nonzero exit while still reporting validated inactive schema projections.
+
+The dedicated future signing namespace is explicitly distinct
+(`PIXH_RELEASE_UPDATER_PUBLIC_KEY`, `PIXH_RELEASE_SIGNING_PRIVATE_KEY`,
+`PIXH_RELEASE_SIGNING_PRIVATE_KEY_PASSWORD`); it is not configured or used.
+Actual production launcher/storage/port/locks without stable fallback,
+the independent platform resource stager and mutable cache placement,
+brand assets, source/notice and native closure audit, real installers,
+coexistence/upgrade/rollback and independently signed feed publication
+remain mandatory gates. Only an explicit authorized public release
+implementation can remove the public identity refusal.

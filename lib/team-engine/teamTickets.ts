@@ -94,6 +94,8 @@ export type ClaimTicketResult =
 
 const VALID_ASSIGNMENT_STATUSES = new Set(["pending", "running", "ended"]);
 const VALID_OUTCOMES = new Set(["completed", "failed", "cancelled"]);
+type TicketWriteGuard = () => Promise<void>;
+
 const LOCK_RETRIES = { retries: 10, minTimeout: 5, maxTimeout: 100 } as const;
 
 function isObj(value: unknown): value is Record<string, unknown> {
@@ -308,7 +310,7 @@ async function assertTicketListWritable(teamName: string): Promise<void> {
 export async function withTicketsListLock<T>(
   teamName: string,
   run: () => Promise<T>,
-  options: { allowMissingTeam?: boolean; guard?: () => Promise<void> } = {},
+  options: { allowMissingTeam?: boolean; guard?: TicketWriteGuard; createIfMissing?: boolean } = {},
 ): Promise<T> {
   const dir = ticketsDir(teamName);
   if (options.guard) await options.guard();
@@ -316,6 +318,13 @@ export async function withTicketsListLock<T>(
     await assertTicketListWritable(teamName);
   }
   if (!options.guard) await mkdir(dir, { recursive: true });
+  else if (options.createIfMissing) {
+    // A guarded creation may create the tickets directory, never the parent
+    // team. Re-check on either side of the non-recursive mkdir.
+    await options.guard();
+    await mkdir(dir).catch(error => { if (error.code !== "EEXIST") throw error; });
+    await options.guard();
+  }
   const target = listLockTarget(teamName);
   if (options.guard) await options.guard();
   await writeFile(target, "{}", { encoding: "utf-8", flag: "wx" }).catch(() => {});
@@ -359,27 +368,49 @@ export async function markTicketListDeleted(teamName: string, assertCurrent?: ()
   }
 }
 
-async function writeTicketUnlocked(ticket: Ticket): Promise<void> {
+async function writeTicketUnlocked(ticket: Ticket, guard?: TicketWriteGuard): Promise<void> {
   const dir = ticketsDir(ticket.teamName);
-  await mkdir(dir, { recursive: true });
+  if (!guard) await mkdir(dir, { recursive: true });
   const target = ticketPath(ticket.teamName, ticket.id);
-  await writeAtomicFile(target, JSON.stringify(parseTicket(ticket), null, 2));
+  await writeAtomicFile(target, JSON.stringify(parseTicket(ticket), null, 2), guard);
+}
+
+/** Scoped mutations reserve the revision before writing tickets. If a
+ * scope changes between files, a reserved-but-unused revision is safer than
+ * a committed edit hidden beneath an old revision. This is not a multi-file
+ * crash transaction; a partial/uncertain write must be reconciled. */
+async function commitTicketWrites(teamName: string, records: readonly Ticket[], guard?: TicketWriteGuard): Promise<number> {
+  if (guard && records.some(record => record.teamName !== teamName)) throw new TeamTicketError("工单归属不匹配", 409);
+  const reserved = guard ? await bumpTicketsRevision(teamName, guard) : undefined;
+  try {
+    for (const record of records) await writeTicketUnlocked(record, guard);
+    await guard?.();
+  } catch (error) {
+    if (!guard) throw error;
+    throw new TeamTicketError("工单写入结果待核对，请勿自动重试。", 409);
+  }
+  return reserved ?? await bumpTicketsRevision(teamName);
 }
 
 async function withTicketLockUnlocked<T>(
   teamName: string,
   ticketId: string,
   run: () => Promise<T>,
+  guard?: TicketWriteGuard,
 ): Promise<T> {
   const path = ticketPath(teamName, ticketId);
-  await mkdir(ticketsDir(teamName), { recursive: true });
-  await writeFile(path, "{}", { encoding: "utf-8", flag: "wx" }).catch(() => {});
+  if (guard) await guard();
+  else {
+    await mkdir(ticketsDir(teamName), { recursive: true });
+    await writeFile(path, "{}", { encoding: "utf-8", flag: "wx" }).catch(() => {});
+  }
   const release = await lockfile.lock(path, {
     lockfilePath: `${path}.lock`,
     realpath: false,
     retries: { ...LOCK_RETRIES },
   });
   try {
+    await guard?.();
     return await run();
   } finally {
     await release().catch(() => {});
@@ -456,6 +487,7 @@ export async function createTicket(params: {
   assignees?: Array<{ assignee: string }>;
   dependsOn?: string[];
   expectedRevision?: number;
+  guard?: TicketWriteGuard;
 }): Promise<Ticket> {
   return withTicketsListLock(params.teamName, async () => {
     const rev = await readTicketsRevision(params.teamName);
@@ -494,12 +526,12 @@ export async function createTicket(params: {
       subscribers: [],
       thread: [],
     };
-    await writeTicketUnlocked(ticket);
+    const writes = [ticket];
     // 双向边同步
     for (const depId of deps) {
       const dep = byId.get(depId)!;
       if (!dep.dependents.includes(ticket.id)) {
-        await writeTicketUnlocked({
+        writes.push({
           ...dep,
           schemaVersion: 2,
           dependents: [...dep.dependents, ticket.id],
@@ -507,9 +539,9 @@ export async function createTicket(params: {
         });
       }
     }
-    await bumpTicketsRevision(params.teamName);
+    await commitTicketWrites(params.teamName, writes, params.guard);
     return ticket;
-  });
+  }, { guard: params.guard, createIfMissing: true });
 }
 
 /** U1: 添加运行时依赖（ticketId depends on dependsOnId），双向落盘并拒环。 */
@@ -517,7 +549,7 @@ export async function addDependency(
   teamName: string,
   ticketId: string,
   dependsOnId: string,
-  options: { expectedRevision?: number } = {},
+  options: { expectedRevision?: number; guard?: TicketWriteGuard } = {},
 ): Promise<{ ticket: Ticket; dependency: Ticket; revision: number }> {
   if (ticketId === dependsOnId) {
     throw new TeamTicketError("工单不能依赖自己", 400);
@@ -529,6 +561,7 @@ export async function addDependency(
     const byId = new Map(all.map((item) => [item.id, item]));
     const ticket = byId.get(ticketId);
     if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+    if (options.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
     const dep = byId.get(dependsOnId);
     if (!dep) throw new TeamTicketError(`依赖工单 ${dependsOnId} 不存在`, 404);
 
@@ -557,11 +590,9 @@ export async function addDependency(
       dependents: [...new Set([...dep.dependents, ticketId])],
       updatedAt: now,
     };
-    await writeTicketUnlocked(nextTicket);
-    await writeTicketUnlocked(nextDep);
-    const nextRev = await bumpTicketsRevision(teamName);
+    const nextRev = await commitTicketWrites(teamName, [nextTicket, nextDep], options.guard);
     return { ticket: nextTicket, dependency: nextDep, revision: nextRev };
-  });
+  }, { guard: options.guard });
 }
 
 /** U1: 移除运行时依赖，双向原子更新。 */
@@ -569,13 +600,14 @@ export async function removeDependency(
   teamName: string,
   ticketId: string,
   dependsOnId: string,
-  options: { expectedRevision?: number } = {},
+  options: { expectedRevision?: number; guard?: TicketWriteGuard } = {},
 ): Promise<{ ticket: Ticket; revision: number }> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
     assertExpectedRevision(rev, options.expectedRevision);
     const ticket = await readTicket(teamName, ticketId);
     if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+    if (options.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
     const dep = await readTicket(teamName, dependsOnId);
     const now = Date.now();
     const nextTicket: Ticket = {
@@ -584,18 +616,18 @@ export async function removeDependency(
       dependsOn: ticket.dependsOn.filter((id) => id !== dependsOnId),
       updatedAt: now,
     };
-    await writeTicketUnlocked(nextTicket);
+    const writes = [nextTicket];
     if (dep && dep.dependents.includes(ticketId)) {
-      await writeTicketUnlocked({
+      writes.push({
         ...dep,
         schemaVersion: 2,
         dependents: dep.dependents.filter((id) => id !== ticketId),
         updatedAt: now,
       });
     }
-    const nextRev = await bumpTicketsRevision(teamName);
+    const nextRev = await commitTicketWrites(teamName, writes, options.guard);
     return { ticket: nextTicket, revision: nextRev };
-  });
+  }, { guard: options.guard });
 }
 
 /** U2: 原子领取工单（列表锁内完成依赖检查 + 冲突检查 + 忙检查 + 写入）。 */
@@ -603,7 +635,7 @@ export async function claimTicket(
   teamName: string,
   ticketId: string,
   assignee: string,
-  options: { markInProgress?: boolean; allowBusy?: boolean; expectedRevision?: number } = {},
+  options: { markInProgress?: boolean; allowBusy?: boolean; expectedRevision?: number; guard?: TicketWriteGuard } = {},
 ): Promise<ClaimTicketResult> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -612,6 +644,7 @@ export async function claimTicket(
     const byId = new Map(all.map((item) => [item.id, item]));
     const ticket = byId.get(ticketId);
     if (!ticket) return { ok: false, reason: "task_not_found", revision: rev };
+    if (options.guard && ticket.teamName !== teamName) throw new TeamTicketError("工单归属不匹配", 409);
     if (ticket.status === "ended") return { ok: false, reason: "already_ended", revision: rev };
 
     // 幂等：自己已经持有活跃 assignment。
@@ -661,16 +694,15 @@ export async function claimTicket(
       updatedAt: now,
       assignments: [...ticket.assignments, assignment],
     };
-    await writeTicketUnlocked(next);
-    const nextRev = await bumpTicketsRevision(teamName);
+    const nextRev = await commitTicketWrites(teamName, [next], options.guard);
     return { ok: true, ticket: next, assignment, revision: nextRev, alreadyMine: false };
-  });
+  }, { guard: options.guard });
 }
 
 export async function addMandate(
   teamName: string,
   ticketId: string,
-  params: { statement: string; issuedBy: string; revokes?: string; expectedRevision?: number },
+  params: { statement: string; issuedBy: string; revokes?: string; expectedRevision?: number; guard?: TicketWriteGuard },
 ): Promise<{ ticket: Ticket; mandate: Mandate }> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -678,6 +710,7 @@ export async function addMandate(
     return withTicketLockUnlocked(teamName, ticketId, async () => {
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+      if (params.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       const now = Date.now();
       if (params.revokes) {
         const old = ticket.mandates.find((mandate) => mandate.id === params.revokes);
@@ -700,11 +733,10 @@ export async function addMandate(
           mandate,
         ],
       };
-      await writeTicketUnlocked(next);
-      await bumpTicketsRevision(teamName);
+      await commitTicketWrites(teamName, [next], params.guard);
       return { ticket: next, mandate };
-    });
-  });
+    }, params.guard);
+  }, { guard: params.guard });
 }
 
 export async function updateMandate(): Promise<never> {
@@ -714,7 +746,7 @@ export async function updateMandate(): Promise<never> {
 export async function addAssignment(
   teamName: string,
   ticketId: string,
-  params: { assignee: string; expectedRevision?: number },
+  params: { assignee: string; expectedRevision?: number; guard?: TicketWriteGuard },
 ): Promise<{ ticket: Ticket; assignment: Assignment }> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -722,6 +754,7 @@ export async function addAssignment(
     return withTicketLockUnlocked(teamName, ticketId, async () => {
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+      if (params.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       if (ticket.status === "ended") throw new TeamTicketError("工单已结束，不能再派活", 409);
       const now = Date.now();
       const assignment: Assignment = {
@@ -732,18 +765,17 @@ export async function addAssignment(
         updatedAt: now,
       };
       const next: Ticket = { ...ticket, updatedAt: now, assignments: [...ticket.assignments, assignment] };
-      await writeTicketUnlocked(next);
-      await bumpTicketsRevision(teamName);
+      await commitTicketWrites(teamName, [next], params.guard);
       return { ticket: next, assignment };
-    });
-  });
+    }, params.guard);
+  }, { guard: params.guard });
 }
 
 export async function setAssignmentStatus(
   teamName: string,
   ticketId: string,
   assignmentId: string,
-  params: { status: Assignment["status"]; result?: string; outcome?: Assignment["outcome"]; expectedRevision?: number },
+  params: { status: Assignment["status"]; result?: string; outcome?: Assignment["outcome"]; expectedRevision?: number; guard?: TicketWriteGuard; expectedAssignee?: string },
 ): Promise<{ ticket: Ticket; assignment: Assignment }> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -751,8 +783,12 @@ export async function setAssignmentStatus(
     return withTicketLockUnlocked(teamName, ticketId, async () => {
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+      if (params.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       const current = ticket.assignments.find((assignment) => assignment.id === assignmentId);
       if (!current) throw new TeamTicketError(`Assignment ${assignmentId} 不存在`, 404);
+      if (params.expectedAssignee !== undefined && current.assignee !== params.expectedAssignee) {
+        throw new TeamTicketError("仅派活所属成员或当前负责人可更新进度", 403);
+      }
       if (current.status === "ended") throw new TeamTicketError(`Assignment ${assignmentId} 已结束`, 409);
       const now = Date.now();
       const updated: Assignment = {
@@ -767,17 +803,16 @@ export async function setAssignmentStatus(
         updatedAt: now,
         assignments: ticket.assignments.map((assignment) => (assignment.id === assignmentId ? updated : assignment)),
       };
-      await writeTicketUnlocked(next);
-      await bumpTicketsRevision(teamName);
+      await commitTicketWrites(teamName, [next], params.guard);
       return { ticket: next, assignment: updated };
-    });
-  });
+    }, params.guard);
+  }, { guard: params.guard });
 }
 
 export async function endTicket(
   teamName: string,
   ticketId: string,
-  options: { expectedRevision?: number } = {},
+  options: { expectedRevision?: number; guard?: TicketWriteGuard } = {},
 ): Promise<Ticket> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -785,54 +820,55 @@ export async function endTicket(
     return withTicketLockUnlocked(teamName, ticketId, async () => {
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+    if (options.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       if (ticket.status === "ended") return ticket;
       const now = Date.now();
       const next: Ticket = { ...ticket, status: "ended", endedAt: now, updatedAt: now };
-      await writeTicketUnlocked(next);
-      await bumpTicketsRevision(teamName);
+      await commitTicketWrites(teamName, [next], options.guard);
       return next;
-    });
-  });
+    }, options.guard);
+  }, { guard: options.guard });
 }
 
 export async function setSubscribers(
   teamName: string,
   ticketId: string,
   subscribers: string[],
+  guard?: TicketWriteGuard,
 ): Promise<Ticket> {
   return withTicketsListLock(teamName, async () => {
     return withTicketLockUnlocked(teamName, ticketId, async () => {
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+      if (guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       const unique = [...new Set(subscribers.map((name) => name.trim()).filter(Boolean))];
       const next: Ticket = { ...ticket, subscribers: unique, updatedAt: Date.now() };
-      await writeTicketUnlocked(next);
-      await bumpTicketsRevision(teamName);
+      await commitTicketWrites(teamName, [next], guard);
       return next;
-    });
-  });
+    }, guard);
+  }, { guard: guard });
 }
 
 export async function postToThread(
   teamName: string,
   ticketId: string,
-  params: { from: string; text: string },
+  params: { from: string; text: string; guard?: TicketWriteGuard },
 ): Promise<{ ticket: Ticket; fanout: string[] }> {
   return withTicketsListLock(teamName, async () => {
     return withTicketLockUnlocked(teamName, ticketId, async () => {
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
+      if (params.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       const now = Date.now();
       const next: Ticket = {
         ...ticket,
         updatedAt: now,
         thread: [...ticket.thread, { id: `post-${randomUUID()}`, from: params.from, text: params.text, at: now }],
       };
-      await writeTicketUnlocked(next);
-      await bumpTicketsRevision(teamName);
+      await commitTicketWrites(teamName, [next], params.guard);
       return { ticket: next, fanout: next.subscribers.filter((name) => name !== params.from) };
-    });
-  });
+    }, params.guard);
+  }, { guard: params.guard });
 }
 
 // ---------------------------------------------------------------------------
@@ -842,16 +878,22 @@ export async function postToThread(
 const acksDir = (teamName: string) => join(getTeamDir(teamName), "acks");
 const acksPath = (teamName: string) => join(acksDir(teamName), "receipts.jsonl");
 
-export async function recordAck(teamName: string, messageId: string, reader: string): Promise<Receipt> {
+export async function recordAck(teamName: string, messageId: string, reader: string, guard?: TicketWriteGuard): Promise<Receipt> {
+  await guard?.();
   await assertTicketListWritable(teamName);
   const dir = acksDir(teamName);
-  await mkdir(dir, { recursive: true });
+  if (guard) {
+    await guard();
+    await mkdir(dir).catch(error => { if (error.code !== "EEXIST") throw error; });
+    await guard();
+  } else await mkdir(dir, { recursive: true });
   const path = acksPath(teamName);
   const release = await lockfile.lock(path, {
     lockfilePath: `${path}.lock`,
     realpath: false,
     retries: { ...LOCK_RETRIES },
   }).catch(async () => {
+    await guard?.();
     await writeFile(path, "", { encoding: "utf-8", flag: "wx" }).catch(() => {});
     return lockfile.lock(path, {
       lockfilePath: `${path}.lock`,
@@ -860,11 +902,12 @@ export async function recordAck(teamName: string, messageId: string, reader: str
     });
   });
   try {
+    await guard?.();
     const existing = await readReceipts(teamName);
     const receipt: Receipt = { messageId, reader, ackedAt: Date.now() };
     const merged = existing.filter((entry) => !(entry.messageId === messageId && entry.reader === reader));
     merged.push(receipt);
-    await writeAtomicFile(path, merged.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    await writeAtomicFile(path, merged.map((entry) => JSON.stringify(entry)).join("\n") + "\n", guard);
     return receipt;
   } finally {
     await release().catch(() => {});

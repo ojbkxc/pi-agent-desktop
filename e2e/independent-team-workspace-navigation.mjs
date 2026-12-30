@@ -108,7 +108,25 @@ try{
    await page.evaluate(()=>window.setFixtureLocale("en"));
    await jump("overview");
    const shell=page.locator(".agent-teams-shell");
-   const beforeKeyboard=await shell.evaluate(el=>el.scrollTop);
+   // A new keyboard-focus navigation can occur before the sticky second
+   // alignment frame. It must preserve the vertical scroll at that moment.
+   const immediateKeyboard=await link("overview").evaluate(button=>{
+     const el=button.closest(".agent-teams-shell");el.scrollTop=0;button.click();
+     const before=el.scrollTop;
+     button.focus({preventScroll:true});
+     button.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}));
+     return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve({before,after:el.scrollTop}))));
+   });
+   assert.equal(immediateKeyboard.after,immediateKeyboard.before,`keyboard focus supersedes queued sticky alignment: ${JSON.stringify(immediateKeyboard)}`);
+   await jump("overview");
+   // The explicit jump's two finite alignment frames must complete before
+   // measuring a new independent keyboard navigation. No scroll tolerance.
+   const settledAlignment=await shell.evaluate(el=>{
+     const before=el.scrollTop;
+     return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve({before,after:el.scrollTop}))));
+   });
+   if(settledAlignment.before!==settledAlignment.after) console.log(`Sticky alignment settled ${settledAlignment.before} → ${settledAlignment.after}`);
+   const beforeKeyboard=settledAlignment.after;
    await link("overview").focus();await page.keyboard.press("End");
    assert.equal(await communication.evaluate(el=>document.activeElement===el),true);
    assert.equal(await communication.getAttribute("aria-pressed"),"false");

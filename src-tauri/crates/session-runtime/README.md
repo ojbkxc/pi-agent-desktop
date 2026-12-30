@@ -497,3 +497,81 @@ while the durable owner rolled over. Stale receipt cannot be auto-applied
 to replacement scope; explicit exact reconciliation is required. There is
 no production SDK queue admission or retirement integration, no actual
 worker/model execution, and no verified fix of the legacy SDK late-queue bug.
+
+### Exact per-attempt admission proof (synthetic v1)
+
+The optional **explicit** proof-bearing queue commands use the existing
+synthetic process protocol; legacy BeginHandoff/Observe/Reconcile remain
+unverified synthetic compatibility paths, not proof-bearing admission.
+They cannot observe/reconcile a proven attempt. Legacy queue entries retain
+exact prior JSON/custody hashes when no proof is present.
+
+After Begin and Enqueue, calculate normalizedSha256 as SHA-256 of domain
+`pi-independent-queue-normalized-v1\0` followed by canonical normalized
+Input JSON (Rust field order text, textSha256, attachments; each attachment
+id, mediaType, sha256, byteLength, bytes). This binds exact transformed
+UTF-8 text and ordered attachment bytes/metadata, not only a content label.
+Then apply the normal exact owner/generation/revision envelope with:
+
+```json
+{"kind":"begin_proven_handoff","messageId":"fixture-message-1","ticketId":"fixture-ticket-1","attemptId":"fixture-attempt-1","normalizedSha256":"<exact SHA-256>"}
+```
+
+Wrong normalized digest is a conflict before the queue transition. A new
+committed receipt has effect `{kind:"handoff_proven",proof:{binding,proofSha256}}`.
+The binding's canonical Rust field order is
+schemaVersion, scope, ownerId, generation, revision, previousHeadSha256,
+requestId, messageId, ticketId, attemptId, mode, normalizedSha256.
+revision is the admission event's revision; previousHeadSha256 pins the
+predecessor to avoid circular event hashing. proofSha256 is SHA-256 of
+`pi-independent-queue-admission-proof-v1\0` followed by exact binding JSON.
+The new event, including proof, is committed by SQLite and verified by
+normal replay. The projection appends just the optional
+`admissionProofSha256` to its entry, so the full proof stays in the durable
+event/receipt/replay index while custody SHA binds that digest; the complete
+eight-entry maximum-ID projection and full proof receipt fit the unchanged
+16 KiB response cap. A repeated exact request returns the original proof
+with duplicate=true: it is **historical evidence**, never a new admission
+or permission to invoke anything, irrespective of current owner.
+
+Proof-bearing observation commands
+`observe_proven` and `reconcile_proven` carry messageId, ticketId,
+attemptId, proofSha256, evidenceId and observation of exactly queued,
+not_queued or unknown. In the fixture contract these become
+`{kind:"observed_proven",observation,disposition}`:
+
+* queued: recipient's exact queue append/custody acknowledged (accepted);
+  not a model/provider/run/agent success or tool execution.
+* not_queued: exact native admission did not append the input
+  (confirmed_unsent); not proof that earlier SDK/extension hooks or an
+  external service had no other effects. Requires an affirmative exact
+  observation, not a timeout, failed promise or guessed result.
+* unknown: custody may have escaped (uncertain); held until explicit
+  reconciliation and no automatic retry/replay.
+
+Ordinary observe_proven is allowed only for the pending exact original
+owner/generation/ticket/attempt/proof. A stale original-owner command is
+rejected, and rewriting it with new owner/gen does not make it admissible
+against a held attempt. Explicit reconcile_proven uses the current owner
+and revision CAS, exact persisted older binding and a fresh evidence ID
+to settle a pending/held-uncertain attempt. Wrong proof/attempt,
+unproven legacy observation against a proven entry, or reuse after review
+are refused. Only known not_queued may be explicitly reviewed into a new
+ticket/attempt; original/normalized bytes remain, prior digest is preserved
+in the event history and removed from the current reviewed entry. The
+receipt's observed proof ID is an integrity correlation, **not** proof of
+an external receipt's authenticity or capability to execute. A future
+trusted application bridge must independently bind the actual SDK receipt
+to the exact prepared bytes and synchronous native queue admission, verify
+current ownership and one-shot authorization, preserve late historical
+receipt as distinct from current mutation authority, and only then
+explicitly reconcile. No actual SDK/provider/user data or live writer is
+enabled here.
+
+The Rust fixture tests use real SQLite restart/replay, wrong normalized
+digest/proof/epoch, legacy bypass denial, unique evidence/attempt/ticket,
+known-unsent review, exact attachment order/bytes and maximum reply size.
+The raw Node protocol test independently reconstructs the normalized SHA,
+admission binding/proof SHA, event chain and custody digest across writer
+stop/reopen and explicit stale reconciliation. This does not claim that
+the existing SDK's native steer/follow_up race is fixed in production.

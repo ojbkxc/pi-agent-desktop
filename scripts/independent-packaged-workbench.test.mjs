@@ -1,7 +1,14 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
-import {launcherManifest,materializerReceipt} from "./independent-packaged-workbench.mjs";
+import {readFile,lstat,mkdtemp,rm} from "node:fs/promises";
+import {spawnSync} from "node:child_process";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {seedCombinedSession} from "./independent-combined-workbench.mjs";
+import {rehearsalEnvironment} from "./independent-standalone-probe.mjs";
+import {prepareIndependentStorage} from "./independent-dev.mjs";
+import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution} from "./independent-packaged-workbench.mjs";
 import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
@@ -80,4 +87,49 @@ test("native CLI is feature-only, fixed paired source path, and cannot take a de
   assert.match(install,/format!\("\{TARGET_PREFIX\}\{suffix\}"\)/);
   assert.match(candidate,/await invoke\("remove",\{refusal:"unadmitted-file-set"\}\)/);
   assert.match(candidate,/runtimeOutputDeletedToPass:false/);
+});
+
+test("runtime transcript proof accepts only exact append-only pinned SDK missing-thinking metadata",()=>{
+  const before=Buffer.from('{"type":"session"}\n{"type":"message","id":"combined-assistant"}\n');
+  const record={type:"thinking_level_change",id:"1234abcd",parentId:"combined-assistant",timestamp:"2026-01-01T00:00:00.000Z",thinkingLevel:"off"};
+  const result=after=>classifySyntheticTranscriptEvolution({before,after,beforeMode:0o600,afterMode:0o600});
+  const append=row=>Buffer.concat([before,Buffer.from(JSON.stringify(row)+"\n")]);
+  assert.equal(result(before).status,"unchanged");
+  assert.equal(result(append(record)).status,"sdk-initial-thinking-metadata-appended");
+  for(const row of [{...record,type:"message"},{...record,type:"model_change"},{...record,parentId:"wrong"},{...record,thinkingLevel:"high"},{...record,id:"arbitrary"},{...record,extra:true}]){
+    assert.equal(result(append(row)).status,"refused");
+  }
+  assert.equal(result(Buffer.concat([append(record),Buffer.from(JSON.stringify(record)+"\n")])).status,"refused");
+  assert.equal(result(Buffer.from("changed existing bytes\n")).status,"refused");
+  assert.equal(classifySyntheticTranscriptEvolution({before,after:before,beforeMode:0o600,afterMode:0o644}).status,"refused");
+});
+test("actual pinned SDK restores exactly one missing thinking record when selected idle session initializes",{skip:process.platform!=="linux",timeout:45000},async()=>{
+  const root=await mkdtemp(join(tmpdir(),"pixh-sdk-metadata-rehearsal-"));
+  try{
+    const profile=join(root,".pi-agent-independent-development");
+    const env=rehearsalEnvironment(process.env,profile);
+    env.PI_INDEPENDENT_STRICT_LOOPBACK="1";
+    await prepareIndependentStorage(profile,env);await seedCombinedSession(env.PI_CODING_AGENT_DIR);
+    const path=join(env.PI_CODING_AGENT_DIR,"sessions","combined-workbench-fixture","2026-01-01T00-00-00.000Z_independent-combined-workbench-fixture.jsonl");
+    const before=await readFile(path),beforeMode=(await lstat(path)).mode&0o777;
+    const worker=`
+      import {SessionManager,createAgentSession} from "@earendil-works/pi-coding-agent";
+      import {join} from "node:path";
+      try{
+        const agentDir=process.env.PI_CODING_AGENT_DIR;
+        const file=join(agentDir,"sessions","combined-workbench-fixture","2026-01-01T00-00-00.000Z_independent-combined-workbench-fixture.jsonl");
+        const manager=SessionManager.open(file);
+        const result=await createAgentSession({cwd:manager.getCwd(),agentDir,sessionManager:manager,noTools:"all"});
+        await result.session.dispose();
+        console.log("PINNED_SDK_IDLE_SESSION_INITIALIZED");
+        process.exit(0);
+      }catch{console.log("PINNED_SDK_IDLE_SESSION_FAILED");process.exit(2);}
+    `;
+    const result=spawnSync(process.execPath,["--input-type=module","-e",worker],{cwd:fileURLToPath(new URL("../",import.meta.url)),env,
+      encoding:"utf8",timeout:35000,killSignal:"SIGKILL",maxBuffer:1024*1024});
+    assert.equal(result.status,0,"isolated SDK idle initialization must exit without a provider request");
+    assert.ok(result.stdout.includes("PINNED_SDK_IDLE_SESSION_INITIALIZED"));
+    const after=await readFile(path),afterMode=(await lstat(path)).mode&0o777;
+    assert.equal(classifySyntheticTranscriptEvolution({before,after,beforeMode,afterMode}).status,"sdk-initial-thinking-metadata-appended");
+  }finally{await rm(root,{recursive:true,force:true,maxRetries:5});}
 });
