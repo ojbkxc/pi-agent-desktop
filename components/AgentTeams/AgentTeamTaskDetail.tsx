@@ -200,8 +200,13 @@ export function AgentTeamTaskDetailBody({
 
   // Jumping within the same drawer can remove the focused dependency button.
   // Move focus to the new task, not to body / the app's global keyboard handler.
+  // Skip the initial mount because the mount useLayoutEffect already focuses
+  // the drawer; a delayed passive effect can steal focus from user actions.
+  const prevTicketIdRef = useRef(ticketId);
   useEffect(() => {
-    asideRef.current?.focus({ preventScroll: true });
+    if (prevTicketIdRef.current === ticketId) return;
+    prevTicketIdRef.current = ticketId;
+    if (!suspendedRef.current) asideRef.current?.focus({ preventScroll: true });
     const scroller = asideRef.current?.querySelector("[data-task-detail-body]");
     if (scroller) scroller.scrollTop = 0;
   }, [ticketId]);

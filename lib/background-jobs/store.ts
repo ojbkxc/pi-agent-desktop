@@ -459,12 +459,24 @@ export function ensureJobsDir(agentDir = defaultAgentDir()): void {
   mkdirSync(jobsDir(agentDir), { recursive: true });
 }
 
+/** Read active job IDs for this profile from globalThis without importing runtime.ts or the SDK. */
+function activeProfileJobIds(agentDir: string): Set<string> {
+  const registry = (globalThis as { __piBackgroundJobs?: ReadonlyMap<string, { agentDir?: string }> }).__piBackgroundJobs;
+  const activeIds = new Set<string>();
+  if (!registry) return activeIds;
+  const target = resolve(agentDir);
+  for (const [id, entry] of registry) {
+    if (!entry.agentDir || resolve(entry.agentDir) === target) activeIds.add(id);
+  }
+  return activeIds;
+}
+
 /**
  * 启动期纯存储清理：只建目录并结算已确认不存在的遗留 `running` 记录，不加载运行时或 Pi SDK。
  */
 export function initOrphanedBackgroundJobs(agentDir = defaultAgentDir()): BackgroundJob[] {
   ensureJobsDir(agentDir);
-  return settleOrphanedJobs(agentDir, new Set());
+  return settleOrphanedJobs(agentDir, activeProfileJobIds(agentDir));
 }
 
 /**
