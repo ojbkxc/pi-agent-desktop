@@ -8,7 +8,8 @@ import { observeAssignmentCustody, persistedCustodyCurrent, type ObservedAssignm
  */
 import { assertTeamExecutionAllowed } from "./teamExecutionGate";
 import { constants, existsSync } from "node:fs";
-import { captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope, readScopedReviewerSession } from "./ordinaryMailboxScope";
+import { isDeepStrictEqual } from "node:util";
+import { captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope, readScopedReviewerSession, verifyMailboxDirectoryScope, readScopedPersistedLifecycle, type MailboxDirectoryScope } from "./ordinaryMailboxScope";
 import { hasApprovalAdmission } from "../agent-teams-plan-approval";
 import { desktopApprovalRequestId } from "../agent-teams-plan";
 import { getTeamPlanApprovalMode } from "../agent-teams-settings";
@@ -148,6 +149,7 @@ export interface TeamEnv {
   host: TeamHost;
   lifecycle: TeamLifecycle;
   bus: TeamBus;
+  directory: Promise<MailboxDirectoryScope|null>;
   readTeam(): Promise<TeamFile | null>;
   memberNames(): Promise<string[]>;
 }
@@ -172,11 +174,11 @@ export function createTeamRuntime(
   const capturedAgentName = identity?.agentName ?? process.env.PI_AGENT_NAME;
   const capturedTeamName = identity?.teamName ?? process.env.PI_TEAM_NAME;
   const envCache = new Map<string, TeamEnv>();
-  const bindings = new Map<string, { lifecycle: TeamLifecycle; unsubscribe: () => void }>();
+  const bindings = new Map<string, Binding>();
   const pendingStarts = new Map<string, Map<string, { receipt?: MemberRunHandle; ambiguous?: boolean }>>();
   let closed = false;
 
-  type Binding = { lifecycle: TeamLifecycle; unsubscribe: () => void };
+  type Binding = { lifecycle: TeamLifecycle; unsubscribe: () => void; directory: Promise<MailboxDirectoryScope|null> };
   const detach = (teamName: string, binding: Binding) => {
     if (bindings.get(teamName) !== binding) return;
     bindings.delete(teamName);
@@ -190,7 +192,10 @@ export function createTeamRuntime(
     const old = bindings.get(teamName);
     if (old?.lifecycle === lifecycle) return;
     if (old) detach(teamName, old);
-    const binding: Binding = { lifecycle, unsubscribe: () => {} };
+    // Pin the original on-disk incarnation when the completion listener is
+    // registered, not when a late callback happens after directory reuse.
+    const binding: Binding = { lifecycle, unsubscribe: () => {},
+      directory:env.directory };
     const isCurrent = () => !closed && bindings.get(teamName) === binding && peekLifecycle(teamName) === lifecycle;
     const offHost = host.onFinish(handle => {
       if (!isCurrent()) return;
@@ -221,7 +226,10 @@ export function createTeamRuntime(
       return cached;
     }
     const lifecycle = getLifecycle(teamName, host);
+    const previousBinding=bindings.get(teamName);
     const env: TeamEnv = {
+      directory:previousBinding?.lifecycle===lifecycle?previousBinding.directory:
+        captureMailboxDirectoryScope(teamName,{observeRuntime:false}).catch(()=>null),
       teamName,
       self: resolveAgentName(capturedAgentName) || TEAM_LEAD_NAME,
       host,
@@ -265,11 +273,13 @@ export function createTeamRuntime(
     async handleFinish(teamName, handle, notify, isCurrent = () => !closed) {
       // Do not create or consult a retired cached environment for a late
       // host event. Host listeners may see sessions outside this team.
-      if (!isCurrent() || (handle.teamName !== undefined && handle.teamName !== teamName)) return;
+      if (!isCurrent() || handle.settlementUnconfirmed || (handle.teamName !== undefined && handle.teamName !== teamName)) return;
       const lifecycle = peekLifecycle(teamName);
       const bus = peekBus(teamName);
-      const team = await readTeamFileAsync(teamName);
-      if (!lifecycle || !bus || !team || team.name !== teamName) return;
+      const binding=bindings.get(teamName);
+      const directory=await binding?.directory;
+      if(!lifecycle||!bus||!binding||binding.lifecycle!==lifecycle||!directory)return;
+      try{await verifyMailboxDirectoryScope(directory,false);}catch{return;}
       const matches = [];
       for (const name of await readMergedMemberNames(teamName)) {
         const entry = await lifecycle.get(name);
@@ -283,7 +293,30 @@ export function createTeamRuntime(
       const [member] = matches;
       if (!isCurrent() || matches.length !== 1 || !member ||
           peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus) return;
-      const finished = await lifecycle.onRunFinished(member.name, handle, member.generation);
+      let scope;
+      try{scope=await captureOrdinaryMailboxScope(directory,member.name);}catch{return;}
+      const stillBound=async()=>{
+        if(!isCurrent()||bindings.get(teamName)!==binding||peekLifecycle(teamName)!==lifecycle||peekBus(teamName)!==bus)
+          throw Error("Completion scope changed");
+        await verifyOrdinaryMailboxScope(scope,false);
+      };
+      const beforeCommit=async()=>{
+        await stillBound();
+        const current=await lifecycle.get(member.name);
+        if(!current||current.sessionId!==member.sessionId||current.executionId!==member.executionId||
+          current.generation!==member.generation||current.sessionFile!==member.sessionFile||await lifecycle.hasReadFailure())
+          throw Error("Completion owner changed");
+        // #persist replaces the whole snapshot. Do not overwrite a durable
+        // sibling registration that changed outside this stale cache.
+        await assertPersistedFinishSnapshot(directory,lifecycle);
+        await stillBound();
+      };
+      let finished:MemberLifecycleEntry|undefined;
+      try{
+        await beforeCommit();
+        finished=await lifecycle.onRunFinished(member.name,handle,member.generation,beforeCommit);
+        await stillBound();
+      }catch{return;}
       if (!finished || (await lifecycle.get(member.name))?.generation !== finished.generation ||
           !isCurrent() || peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus) return;
       const from = member.name;
@@ -299,9 +332,10 @@ export function createTeamRuntime(
       // evidence before resolving a waiting tool: a caller must not observe
       // its result ahead of the corresponding bus completion event now that
       // waiter delivery has an asynchronous scope gate.
+      try{await stillBound();}catch{return;}
       await bus.notifyFinished(handle, notify);
       for(const who of notify){
-        if(!isCurrent()||peekLifecycle(teamName)!==lifecycle||peekBus(teamName)!==bus)return;
+        try{await stillBound();}catch{return;}
         await bus.deliverSyntheticReply(who, from, body);
       }
     },
@@ -361,6 +395,31 @@ export function createTeamRuntime(
     },
   };
   return runtime;
+}
+
+async function assertPersistedFinishSnapshot(directory:MailboxDirectoryScope,lifecycle:TeamLifecycle):Promise<void>{
+  if(!isLifecyclePersisted())return;
+  const durable=await readScopedPersistedLifecycle(directory);
+  const members=await lifecycle.list();
+  if(!durable||Object.keys(durable).length!==members.length)throw Error("Completion snapshot unavailable");
+  for(const current of members){
+    const raw=durable[current.name];
+    if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Completion registration unavailable");
+    const observed=raw as Partial<MemberLifecycleEntry>;
+    // Compare actual persisted identity, lifecycle, and evidence for all
+    // roster rows, ignoring only optional historic default representation.
+    if((observed.name??current.name)!==current.name||(observed.status??"idle")!==current.status||
+      (observed.generation??0)!==current.generation||(observed.updatedAt??0)!==current.updatedAt||
+      observed.sessionId!==current.sessionId||observed.sessionFile!==current.sessionFile||
+      observed.executionId!==current.executionId||observed.parkedAt!==current.parkedAt||
+      observed.lastError!==current.lastError||(observed.consecutiveFailures??0)!==(current.consecutiveFailures??0)||
+      (observed.circuitBroken??false)!==(current.circuitBroken??false)||
+      observed.completionEvidenceInvalid!==current.completionEvidenceInvalid||
+      observed.scopedReviveIntentInvalid!==current.scopedReviveIntentInvalid||
+      !isDeepStrictEqual(observed.completionReceipt,current.completionReceipt)||
+      !isDeepStrictEqual(observed.scopedReviveIntent,current.scopedReviveIntent))
+      throw Error("Completion snapshot changed");
+  }
 }
 
 function requireTeamLead(runtime: TeamRuntime): string | null {
@@ -1075,6 +1134,25 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         if (await env.lifecycle.hasReadFailure()) return toolTextResult("成员生命周期记录损坏或不可读，完成状态未知。");
         if (!entry?.sessionId) return toolTextResult(`成员 ${params.member}：暂无运行记录（当前团队归属未确认，完成状态未知）。`);
         const sessionId = entry.sessionId;
+        const original=entry;
+        const directory=await env.directory;
+        const unknown=()=>toolTextResult(`成员会话 ${sessionId}：完成回执未确认（unknown）。成员登记或持久记录已变化，完成状态未知。`);
+        if(!directory)return unknown();
+        let scope;
+        try{scope=await captureOrdinaryMailboxScope(directory,entry.name);}catch{return unknown();}
+        const currentResultScope=async(exactGeneration:boolean)=>{
+          try{
+            await verifyOrdinaryMailboxScope(scope,false);
+            const current=await env.lifecycle.get(original.name);
+            if(!current||peekLifecycle(name)!==env.lifecycle||current.sessionId!==sessionId||
+              current.executionId!==original.executionId||current.sessionFile!==original.sessionFile||
+              (exactGeneration&&current.generation!==original.generation)||await env.lifecycle.hasReadFailure())return false;
+            await assertPersistedFinishSnapshot(directory,env.lifecycle);
+            await verifyOrdinaryMailboxScope(scope,false);
+            return true;
+          }catch{return false;}
+        };
+        if(!await currentResultScope(!original.executionId))return unknown();
         if (entry.executionId || entry.completionEvidenceInvalid) {
           const expected = entry;
           if (params.wait && !entry.completionEvidenceInvalid && !entry.completionReceipt) {
@@ -1099,7 +1177,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
             } catch { /* Historical receipt remains valid without live result access. */ }
           }
           const current = await env.lifecycle.get(entry.name);
-          if (peekLifecycle(name) !== env.lifecycle || current?.executionId !== receipt.executionId ||
+          if (!await currentResultScope(false) || peekLifecycle(name) !== env.lifecycle || current?.executionId !== receipt.executionId ||
               current.sessionId !== sessionId || current.completionReceipt?.generation !== receipt.generation || current.completionEvidenceInvalid) {
             return toolTextResult(`成员会话 ${sessionId}：读取期间成员归属已变更，完成状态未知。`);
           }
@@ -1110,15 +1188,22 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           });
         }
 
-        const handle = await host.get(sessionId, ctx as CompatToolContext);
+        const get=()=>host.get(sessionId,ctx as CompatToolContext);
+        const matches=(handle:MemberRunHandle)=>handle.sessionId===sessionId&&
+          (!original.sessionFile||handle.sessionFile===original.sessionFile)&&
+          (handle.teamName===undefined||handle.teamName===name)&&
+          (handle.agentName===undefined||handle.agentName===original.name)&&!handle.executionId;
+        const handle=await get();
+        if(!await currentResultScope(true)||handle&&!matches(handle))return unknown();
         if (handle?.settlementUnconfirmed) return toolTextResult(`成员会话 ${sessionId}：宿主运行记录中断，完成状态未知（未确认终态）。`);
-        if (!params.wait) {
+        if (!params.wait || handle&&["completed","failed","aborted"].includes(handle.status)) {
           if (!handle) return toolTextResult(`成员 ${params.member}：暂无运行记录（会话 ${sessionId}）。`);
           return toolTextResult(renderHandle(handle));
         }
 
         const timeout = params.timeout_ms === undefined ? 300_000 : params.timeout_ms;
-        const finished = await waitForFinish(host, sessionId, timeout, signal);
+        const finished = await waitForFinish(host, sessionId, timeout, signal, matches,get);
+        if(!await currentResultScope(true))return unknown();
         if (!finished) return toolTextResult(`成员 ${params.member}：等待超时（${timeout}ms）。`);
         return toolTextResult(renderHandle(finished));
       } catch (error) {
@@ -1180,6 +1265,9 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         }
         const scope = await captureOrdinaryMailboxScope(directory, params.member);
         const env = runtime.envFor(name);
+        const boundDirectory=await env.directory;
+        if(!boundDirectory)return toolErrorResult("团队原始登记未确认，不能验收。");
+        await verifyMailboxDirectoryScope(boundDirectory,false);
         const entry = await env.lifecycle.get(params.member);
         if (!entry?.sessionId || await env.lifecycle.hasReadFailure()) {
           return toolErrorResult("成员运行归属未确认，不能验收。");
@@ -1188,6 +1276,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         const receipt = entry.completionReceipt;
         const current = async () => {
           await assertReviewer();
+          await verifyMailboxDirectoryScope(boundDirectory,false);
           await verifyOrdinaryMailboxScope(scope, false);
           const latest = await env.lifecycle.get(params.member);
           if (peekLifecycle(name) !== env.lifecycle || await env.lifecycle.hasReadFailure() ||
@@ -1195,7 +1284,9 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
               latest.executionId !== entry.executionId || latest.sessionFile !== entry.sessionFile) {
             throw new Error("成员归属或代际已变化，验收未确认。");
           }
+          await assertPersistedFinishSnapshot(boundDirectory,env.lifecycle);
         };
+        await current();
         let handle: MemberRunHandle | null = null;
         try {
           handle = await host.get(sessionId, ctx as CompatToolContext);
@@ -1656,6 +1747,8 @@ function waitForFinish(
   sessionId: string,
   timeoutMs: number,
   signal?: AbortSignal,
+  matches: (handle:MemberRunHandle)=>boolean = ()=>true,
+  readCurrent?:()=>Promise<MemberRunHandle|null>,
 ): Promise<MemberRunHandle | undefined> {
   return new Promise((resolve) => {
     let settled = false;
@@ -1670,9 +1763,13 @@ function waitForFinish(
       if (signal) signal.removeEventListener("abort", onAbort);
       resolve(value);
     };
-    unsubscribe = host.onFinish((handle) => {
-      if (handle.sessionId === sessionId) finish(handle);
-    });
+    const observe=(handle:MemberRunHandle|null)=>{
+      if(handle&&handle.sessionId===sessionId&&matches(handle)&&!handle.settlementUnconfirmed&&
+        ["completed","failed","aborted"].includes(handle.status))finish(handle);
+    };
+    unsubscribe=host.onFinish(observe);
+    if(settled){unsubscribe();return;}
+    if(readCurrent)void readCurrent().then(observe,()=>finish(undefined));
     if (timeoutMs > 0) {
       timer = setTimeout(() => finish(undefined), timeoutMs);
       timer.unref?.();

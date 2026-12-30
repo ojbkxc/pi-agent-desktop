@@ -25,10 +25,11 @@ function fixture(){
   const native={...common,binarySha256:"9".repeat(64),binaryPayload:{manifestSha256:"3".repeat(64),binarySha256:"9".repeat(64),bytes:128},nonprobePayload:{manifestSha256:"a".repeat(64),binarySha256:"b".repeat(64),bytes:100},packagedPayloadVerified:false,signedVerified:false};
   const runtime={...common,runtime:runtimeMetadata,nodeBinaryPayload:{manifestSha256:"6".repeat(64),binarySha256:digest.sha256,bytes:digest.bytes,version:"22.19.0"},packages:[{path:"@earendil-works/pi-coding-agent"},{path:"jiti"}],bytes:changed.bytes+2*digest.bytes,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
   runtime.sdkPackagePayload={manifestSha256:"1".repeat(64),inventorySha256:"0".repeat(64),files:2,bytes:changed.bytes+digest.bytes};
-  runtime.npmRuntimePayload={manifestSha256:"a".repeat(64),inventorySha256:"b".repeat(64),npmVersion:"10.9.3",files:100,bytes:1000};
+  const npmInventory=["bin/npm-cli.js","bin/npx-cli.js","package.json"].map(path=>({path,...digest}));
+  runtime.npmRuntimePayload={manifestSha256:"a".repeat(64),inventorySha256:sha(JSON.stringify(npmInventory)),npmVersion:"10.9.3",files:npmInventory.length,bytes:npmInventory.reduce((n,r)=>n+r.bytes,0)};
   const verifiedNpmRuntime={schemaVersion:1,status:"verified-actual-pinned-npm-runtime-offline-cli",scope:"actual-pinned-node-npm-runtime-bytes-not-installer",
-    ...common,...runtime.npmRuntimePayload,nodeVersion:"22.19.0",packageCount:1,npmAuditSha256:sha(JSON.stringify(runtimeMetadata.npm)),actualBytesVerified:true,
-    trustedPinnedDistributionMatched:true,npmVersionExecuted:true,npxVersionExecuted:true,privateCopyRemoved:true,packageInstallPerformed:false,materializedInNativePackage:false};
+    ...common,...runtime.npmRuntimePayload,inventory:npmInventory,nodeVersion:"22.19.0",packageCount:1,npmAuditSha256:sha(JSON.stringify(runtimeMetadata.npm)),actualBytesVerified:true,
+    trustedPinnedDistributionMatched:true,npmVersionExecuted:true,npxVersionExecuted:true,privateCopyRemoved:true,packageInstallPerformed:false,materializedInNativePackage:true};
   const verifiedSdkPackages={status:"verified-actual-sdk-runtime-package-byte-readback",...common,...runtime.sdkPackagePayload,
     platform:"linux",architecture:"x64",packages:2,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
     mergedIntoExecutableAssembly:false,payloadVerified:false};
@@ -91,6 +92,11 @@ function fixture(){
       ...(stagedRuntime.get(path)??{bytes:row.bytes,sha256:row.sha256}),sourceMode:0o600,stagedMode:0o600};
   });
   inventory.push({category:"verified-runtime",sourcePath:"resources/node/node",stagePath:mappedResourcePath("resources/node/node",resources),destinationPath:"resources/node/node",...digest,sourceMode:0o700,stagedMode:0o600});
+  for(const row of npmInventory){
+    const path="resources/node/node_modules/npm/"+row.path;
+    inventory.push({category:"verified-npm-runtime",sourcePath:path,stagePath:mappedResourcePath(path,resources),destinationPath:path,
+      bytes:row.bytes,sha256:row.sha256,sourceMode:0o600,stagedMode:0o600});
+  }
   inventory.push({category:"verified-attribution",sourcePath:"attribution/manifest.json",stagePath:mappedResourcePath("resources/notices/source-attribution-manifest.json",resources),destinationPath:"resources/notices/source-attribution-manifest.json",
     bytes:93,sha256:verifiedAttribution.manifestSha256,sourceMode:0o600,stagedMode:0o600});
   inventory.push({category:"verified-attribution",sourcePath:`attribution/texts/${digest.sha256}.txt`,stagePath:mappedResourcePath(`resources/notices/texts/${digest.sha256}.txt`,resources),destinationPath:`resources/notices/texts/${digest.sha256}.txt`,...digest,sourceMode:0o600,stagedMode:0o600});
@@ -99,25 +105,30 @@ function fixture(){
   developmentAssembly.pixhResourceStage={schemaVersion:1,status:"verified-actual-pixh-private-resource-stage",scope:"linux-x64-resources-and-macos-plist-only-not-installer",
     source,readbackRun:run,overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,linuxLayoutSha256:pixhResourceLayoutSha256("linux"),macLayoutSha256:pixhResourceLayoutSha256("macos"),
     resourceInventorySha256:sha(inventoryBytes),resourceInventoryBytes:inventoryBytes.length,inventory,resourceFiles:inventory.length,resourceBytes:inventory.reduce((n,r)=>n+r.bytes,0),
-    runtimeFiles:developmentAssembly.runtimeOverlay.files-1,runtimeBytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes,actualNodeSha256:digest.sha256,
+    runtimeFiles:developmentAssembly.runtimeOverlay.files-1,runtimeBytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes,npmFiles:verifiedNpmRuntime.files,npmBytes:verifiedNpmRuntime.bytes,npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,actualNodeSha256:digest.sha256,
     attributionManifestSha256:verifiedAttribution.manifestSha256,attributionManifestBytes:93,attributionTextFiles:1,attributionTextBytes:digest.bytes,
     compatibleComponentEvidence:{path:"rehearsal-evidence/compatible-component-versions.json",...file(componentEvidence),mode:0o600,sourcePath:"src-tauri/resources/component-versions.json",sourceSha256:sha(componentEvidence),publicComponentManifestProduced:false},
     macHelperMetadata:{path:"macos-metadata-only/resources/pixh-candidate/PIXH Server.app/Contents/Info.plist",...file(helperProjection),mode:0o600,templatePath:"desktop/server-helper-Info.plist",templateSha256:sha(helperTemplate),identifier:"com.ojbkxc.pixh",bundleName:"PIXH Server",executableField:"node",versionPlaceholder:"0.0.0",actualPlistParsed:true,executablePresent:false,npmPresent:false},
     stagedNonExecutable:true,ownershipVerified:true,privateDirectoryModesVerified:true,noAliasedFiles:true,exactStageReadbackVerified:true,runtimeResourceScanVerified:true,immutableSourceUnchanged:true,
-    attributionArtifactUnchanged:true,temporaryStageRemoved:true,nativePublicBinaryPresent:false,npmRuntimeStaged:false,publicVersionSelected:false,windowsPayloadStaged:false,macosPayloadStaged:false,
+    attributionArtifactUnchanged:true,temporaryStageRemoved:true,nativePublicBinaryPresent:false,npmRuntimeStaged:true,publicVersionSelected:false,windowsPayloadStaged:false,macosPayloadStaged:false,
     publicPayloadVerified:false,installerVerified:false,signedVerified:false,updateFeedConfigured:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const stage=developmentAssembly.pixhResourceStage,launcher=developmentAssembly.packagedLauncher;
-  launcher.resourceSource={scope:"physical-pixh-linux-stage-with-notices",resourceInventorySha256:stage.resourceInventorySha256,
-    linuxLayoutSha256:stage.linuxLayoutSha256,runtimeFiles:stage.runtimeFiles,runtimeBytes:stage.runtimeBytes,noticeFiles:stage.attributionTextFiles+1,noticeBytes:stage.attributionTextBytes+stage.attributionManifestBytes,attributionManifestSha256:stage.attributionManifestSha256,stagedMode:0o600,noticesInstalled:true,publicIdentityActivated:false};
+  launcher.resourceSource={scope:"physical-pixh-linux-stage-with-npm-and-notices",resourceInventorySha256:stage.resourceInventorySha256,
+    linuxLayoutSha256:stage.linuxLayoutSha256,runtimeFiles:stage.runtimeFiles,runtimeBytes:stage.runtimeBytes,npmFiles:stage.npmFiles,npmBytes:stage.npmBytes,npmArtifactManifestSha256:stage.npmArtifactManifestSha256,npmInventorySha256:stage.npmInventorySha256,noticeFiles:stage.attributionTextFiles+1,noticeBytes:stage.attributionTextBytes+stage.attributionManifestBytes,attributionManifestSha256:stage.attributionManifestSha256,stagedMode:0o600,noticesInstalled:true,publicIdentityActivated:false};
   const mapped=new Map(stage.inventory.map(r=>[r.destinationPath,{bytes:r.bytes,sha256:r.sha256,mode:r.category==="verified-runtime"?r.sourceMode:0o600}]));
   mapped.set("bin/pi-agent-independent-dev",{...verifiedPackagedNative.binary,mode:0o700});
   mapped.set("resources/server/independent-standalone-network.cjs",{...file(guard),mode:0o600});
   const physicalManifest=launcherManifest(mapped);
   launcher.packageManifestSha256=sha(physicalManifest);launcher.byteAudit.preLaunchLayoutSha256=launcher.packageManifestSha256;
   launcher.materializer.sourceManifestSha256=launcher.packageManifestSha256;
-  launcher.materializer.installedFiles+=stage.attributionTextFiles+1;
-  launcher.materializer.installedBytes+=physicalManifest.length-launcher.materializer.manifestBytes+stage.attributionTextBytes+stage.attributionManifestBytes;
+  launcher.materializer.installedFiles+=stage.attributionTextFiles+1+stage.npmFiles;
+  launcher.materializer.installedBytes+=physicalManifest.length-launcher.materializer.manifestBytes+stage.attributionTextBytes+stage.attributionManifestBytes+stage.npmBytes;
   launcher.materializer.manifestBytes=physicalManifest.length;
+  launcher.installedNpmProbe={schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:launcher.packageManifestSha256,
+    npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,npmVersion:verifiedNpmRuntime.npmVersion,
+    files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,
+    npxVersionExecuted:true,installedFilesUnchanged:true,privateProbeConfigRemoved:true,packageInstallPerformed:false};
+  verifiedNpmRuntime.installedProbe=structuredClone(launcher.installedNpmProbe);
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
@@ -139,7 +150,7 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.developmentAssembly.nativeExecutionInAssembly,false);
   assert.equal(r.components.runtime.actualPayloadReadback,true);
   assert.equal(r.components.runtime.sdkPackages.mergedIntoExecutableAssembly,false);
-  assert.ok(r.requiredMissingPayload.includes("integrate-verified-npm-runtime-into-private-native-package"));
+  assert.ok(r.requiredMissingPayload.includes("verify-release-grade-cross-platform-npm-runtime-and-install-command-policy"));
   assert.equal(r.payloadVerified,false);assert.equal(r.installerVerified,false);assert.equal(r.releaseStatus,"blocked");
 });
 test("preassembly refuses mixed receipts, shared-original mismatch, absent attribution/entry and forbidden paths",()=>{
@@ -176,6 +187,7 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-npm-runtime-proof-missing",f=>delete f.verifiedNpmRuntime],
     ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.packageInstallPerformed=true],
     ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.manifestSha256="0".repeat(64)],
+    ["actual-installed-npm-proof-missing",f=>f.verifiedNpmRuntime.installedProbe.npxVersionExecuted=false],
     ["actual-pixh-stage-consumption-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource],
     ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.resourceInventorySha256="0".repeat(64)],
     ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.noticesInstalled=false],

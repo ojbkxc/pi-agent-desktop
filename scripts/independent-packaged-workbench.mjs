@@ -10,6 +10,7 @@ import {isDeepStrictEqual as equal} from "node:util";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
+import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
 import {seedCombinedSession,combinedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
 const guard=fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url));
 const marker="INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1";
@@ -20,8 +21,13 @@ const rootUrl="http://127.0.0.1:30142";
 const digest=b=>createHash("sha256").update(b).digest("hex");
 const fail=code=>new Error("development-assembly-packaged-"+code);
 const cmp=(a,b)=>a<b?-1:a>b?1:0;
+const npmRoot="resources/node/node_modules/npm/";
 const binaryRel="bin/pi-agent-independent-dev",guardRel="resources/server/independent-standalone-network.cjs",noticeRoot="resources/notices/",noticeManifest=noticeRoot+"source-attribution-manifest.json";
 export function launcherManifest(expected){
+  const npmRows=[...expected].filter(([path])=>path.toLowerCase().startsWith(npmRoot));
+  if(npmRows.length<3||npmRows.length>20000||!["package.json","bin/npm-cli.js","bin/npx-cli.js"].every(path=>expected.has(npmRoot+path))||
+    npmRows.some(([path,row])=>!path.startsWith(npmRoot)||path.split("/").some(part=>part.toLowerCase()===".npmrc")||row.mode!==0o600||row.bytes>16*1024*1024)||
+    npmRows.reduce((n,[,row])=>n+row.bytes,0)>128*1024*1024)throw fail("manifest-bound");
   const noticeRows=[...expected].filter(([path])=>path.toLowerCase().startsWith(noticeRoot));
   if(!expected.has(noticeManifest)||noticeRows.length<2||noticeRows.length>10001||
     noticeRows.some(([path,row])=>row.mode!==0o600||row.bytes<1||row.bytes>8*1024*1024||!(path===noticeManifest||path===noticeRoot+"texts/"+row.sha256+".txt"))||
@@ -174,9 +180,9 @@ async function assertDifferentFile(a,b){
   if(one.nlink!==1||two.nlink!==1||(one.dev===two.dev&&one.ino===two.ino))throw fail("materializer-file-alias");
 }
 
-export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof}){
+export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof,npmSourceHandle}){
   if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||
-    expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-with-notices")throw fail("scope");
+    expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-with-npm-and-notices")throw fail("scope");
   await stagedResourceSource.verifyStage();
   const temp=await realpath("/tmp"),fs=await statfs(temp),bytes=[...expected.values()].reduce((n,r)=>n+r.bytes,0)+proof.binary.bytes;
   // Immutable materializer source + independently materialized target.
@@ -246,6 +252,9 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,s
     await invoke("remove");await absent(pkg);await prelaunchPreserved();
     await invoke("install");await verifyInstalled();await prelaunchPreserved();
     console.log("Independent actual packaged native materializer verified install, occupancy refusal, exact remove, retained synthetic profile and reinstall");
+    const installedNpmProbe=await probeInstalledNpmRuntime({handle:npmSourceHandle,packageDirectory:pkg,manifestSha256});
+    await verifyInstalled();await prelaunchPreserved();
+    console.log("PIXH actual installed pinned Node/npm/npx fixed offline version proof verified");
     // Rust admission independently rehashes the installed package before
     // spawning the exact bundled Node. Its synthetic transcript is preexisting.
     const launchProof=await launch({base,binary,node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256});
@@ -287,7 +296,7 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,s
       runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
     return {schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:independentIdentifier,port:independentPort,overlayLayoutSha256:overlaySha256,
       launcherManifestSha256:proof.manifestSha256,launcherBinarySha256:proof.binary.sha256,nodeSha256:expected.get("resources/node/node").sha256,packageManifestSha256:manifestSha256,
-      ...launchProof,resourceSource:stagedResourceSource.binding,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
+      ...launchProof,resourceSource:stagedResourceSource.binding,installedNpmProbe,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
   }finally{
     // These are the two newly created CI-only scratch roots, not a product
     // uninstall, even when the strict native removal refused runtime outputs.

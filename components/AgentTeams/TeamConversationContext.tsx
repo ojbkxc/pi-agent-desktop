@@ -26,6 +26,16 @@ export function teamOpeningIdentity(snapshot:TeamWorkbenchSnapshot):TeamOpeningI
     !Number.isFinite(Date.parse(team.createdAt)))return null;
   return {teamId:team.id,incarnationId:team.incarnationId,leadSessionId:team.leadSessionId,createdAt:team.createdAt};
 }
+/** The header can be shown from a real member conversation as well as the
+ * lead. A foreign or ambiguous snapshot cannot become an opening action. */
+export function teamOpeningIdentityForSession(snapshot:TeamWorkbenchSnapshot|null,sessionId:string|null):TeamOpeningIdentity|null {
+  if(!snapshot||!sessionId||sessionId==="unknown-session")return null;
+  const identity=teamOpeningIdentity(snapshot);
+  if(!identity)return null;
+  if(identity.leadSessionId===sessionId)return identity;
+  const matches=snapshot.members.filter(member=>member.sessionId===sessionId);
+  return matches.length===1&&!matches[0].isLead?identity:null;
+}
 export function matchesTeamOpeningIdentity(snapshot:TeamWorkbenchSnapshot,expected:TeamOpeningIdentity):boolean {
   const actual=teamOpeningIdentity(snapshot);
   return !!actual&&actual.teamId===expected.teamId&&actual.incarnationId===expected.incarnationId&&

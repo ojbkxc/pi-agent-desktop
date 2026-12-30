@@ -189,7 +189,7 @@ export function AssignmentCustodyRecoveryPanel({request,ticket,members,onActionD
           <button ref={confirmRef} type="button" className="agent-teams-timeline-button agent-teams-timeline-button--primary"
             disabled={blocked||state!=="ready"||candidateSignature(candidate)!==candidateSignature(review)}
             onClick={()=>void confirm()}>{t("teams.recovery.confirm")}</button>
-          <button type="button" className="agent-teams-timeline-button" onClick={cancelReview}>{t("common.cancel")}</button>
+          <button type="button" className="agent-teams-timeline-button" onClick={cancelReview}>{t("i18n.cancel")}</button>
         </div>
       </div>}
     </div>}

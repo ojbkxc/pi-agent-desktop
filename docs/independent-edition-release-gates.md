@@ -1121,7 +1121,8 @@ without installing Node dependencies a second time or mistaking a
 schema check for actual resource bytes.
 
 Before the app-owned development materializer/workbench rehearsal,
-the same-run accepted physical SDK/Next/static/Node overlay
+the same-run accepted physical SDK/Next/static/Node overlay and separately
+verified pinned Node/npm distribution
 is copied into a newly owned mode-0700 scratch
 `linux-x64/resources/pixh-candidate/{server,node,notices}` layout.
 The separate verified original attribution manifest/text byte artifact
@@ -1137,8 +1138,8 @@ exact owned scratch directory. The preassembly receipt records the
 actual rows/digest, counts, source/run/layout relationships, ownership
 and cleanup results. Its relationship gate checks known trace/SDK/Node
 and attribution rows against the actual admitted input facts. While that
-owned stage is alive, the physical mapped runtime files and verified original
-attribution manifest/text files are consumed
+owned stage is alive, the physical mapped runtime files, exact npm tree
+and verified original attribution manifest/text files are consumed
 by the existing dedicated Rust private materializer; the independent
 development app-owned Node/Next launch and real WebView receipt now use
 those exact bytes rather than copying the original overlay in parallel.
@@ -1174,7 +1175,7 @@ template and verifies its digest.
 
 This is physical Linux x64 staging of previously proven **development**
 resource bytes, not a public PIXH compiled runtime or installer.
-No product-native binary, full npm payload, public component version,
+No product-native binary, release-grade cross-platform npm policy, public component version,
 brand assets, Windows/macOS payload, complete legal/native closure,
 signature, updater or active bundle is claimed. The public identity
 guard remains mandatory. The candidate uses Python3 only for this
@@ -1198,22 +1199,33 @@ must accept it. This is not an npm install or a public dependency fetch.
 
 The same-run candidate runner independently repeats the trusted pinned
 distribution inventory and package/notice audit, compares all artifact
-bytes and manifest relationships, and then copies the exact verified bytes
-into a private scratch tree. Only the already verified separately pinned
-Node executable may invoke the two fixed CLI entrypoints with
+bytes and manifest relationships, and issues a live verification handle.
+The physical PIXH resource stage admits precisely these npm rows, with
+their own artifact manifest/inventory hashes, and the existing actual
+Rust private materializer installs/removes/reinstalls them beside its
+verified Node binary. No additional npm tree is copied or probed by the
+candidate; the actual installed copy is exercised once before real native
+WebView launch. Rust admission requires exact npm package/CLI paths,
+non-executable mode 0600, bounded ordinary files and npm package identity;
+it refuses missing CLI, executable-mode or wrong package identity even
+when an altered outer manifest is rehashed. Only the exact installed
+verified Node executable may invoke the two installed CLI entrypoints with
 `--version`, empty isolated HOME/config, offline/no-scripts flags,
 network-denying test preload and bounded process execution; no arbitrary
 npm command or installation is allowed. Actual npm and npx version output
-must match the distribution package manifest. Private, transported and
-trusted source byte inventories must remain unchanged and the scratch
-copy is removed before success. The preassembly gate checks the exact
+must match the distribution package manifest. Installed, transported and
+trusted source byte inventories must remain unchanged, and the separately
+owned probe configuration scratch is removed before success. The preassembly gate checks the exact
 artifact binding and same-source attribution metadata; missing, mutated,
 mixed-run or falsely installed receipts are rejected.
 
-This proves real npm runtime transport and fixed offline execution, not
-dependency installation, complete public license compliance, or native
-package integration. The separately verified npm tree still must be
-admitted into the private native package and exercised there. The
+The preassembly verifier reconstructs the exact native materializer
+manifest including all npm filenames, lengths and hashes at 0600, and
+binds the installed version proof to its exact manifest digest, npm
+artifact and Node digest. This development gate proves real private native
+materialization and fixed offline CLI execution only after its actual CI
+passes. It is not package installation through npm, complete public license
+compliance, or release-grade cross-platform executable/permission policy. The
 experimental owned SDK artifact retains its own external pinned
 dependencies and is not admitted by this distribution proof. Public
 PIXH version, dedicated signing/feed/repository, final native and

@@ -24,7 +24,7 @@ import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
 import { TabBar, type Tab } from "./TabBar";
 import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./LazyTerminalPanel";
 import { AgentTeamStrip } from "./AgentTeams/AgentTeamStrip";
-import { TeamConversationContext, matchesTeamOpeningIdentity, type TeamOpeningIdentity, type TeamConversationNavigation } from "./AgentTeams/TeamConversationContext";
+import { TeamConversationContext, matchesTeamOpeningIdentity, teamOpeningIdentityForSession, type TeamOpeningIdentity, type TeamConversationNavigation } from "./AgentTeams/TeamConversationContext";
 
 // Heavy, rarely-used surfaces are code-split out of the main bundle. The
 // config modals may never be opened at all; FileViewer drags in markdown +
@@ -255,6 +255,7 @@ export function AppShell() {
   // 从侧栏入口打开时为 null，由工作台自选（最新创建的团队）。
   const [openedTeamName, setOpenedTeamName] = useState<string | null>(null);
   const [openedTeamIdentity,setOpenedTeamIdentity]=useState<TeamOpeningIdentity|null>(null);
+  const [openedTeamAttention,setOpenedTeamAttention]=useState(false);
   const { rememberTeamOpener, requestTeamReturnFocus } = useTeamWorkbenchReturnFocus(selectedSession?.id ?? null, teamsOpen);
   // Read by restoreWorkspaceContext and handleSelectSession; those identities
   // must not change when a page opens.
@@ -1618,10 +1619,11 @@ export function AppShell() {
   const handleOpenMarket = useCallback(() => openWorkspaceView("market"), [openWorkspaceView]);
   // 会话团队条「打开」：带着该会话所属团队（目录名）打开，工作台初始即选中它。
   // 这是团队工作台**唯一**入口（侧栏那一行已移除，与 cc-haha 一致）。
-  const handleOpenTeamWorkbench = useCallback((teamName: string | null, trigger?: HTMLButtonElement, identity?:TeamOpeningIdentity) => {
+  const handleOpenTeamWorkbench = useCallback((teamName: string | null, trigger?: HTMLButtonElement, identity?:TeamOpeningIdentity, focusAttention=false) => {
     rememberTeamOpener(trigger);
     setOpenedTeamName(teamName);
     setOpenedTeamIdentity(identity??null);
+    setOpenedTeamAttention(focusAttention);
     openWorkspaceView("teams");
   }, [openWorkspaceView, rememberTeamOpener]);
 
@@ -2206,7 +2208,7 @@ export function AppShell() {
   }),[selectedSession?.id,activeTeamStrip.snapshot,activeTeamStrip.error,handleOpenTeamWorkbench,requestInlineTeamRefresh]);
   // 离开团队工作台（含「← 返回对话」与选择会话）后清掉初始选中，下次从侧栏打开自选。
   useEffect(() => {
-    if (!teamsOpen) {setOpenedTeamName(null);setOpenedTeamIdentity(null);}
+    if (!teamsOpen) {setOpenedTeamName(null);setOpenedTeamIdentity(null);setOpenedTeamAttention(false);}
   }, [teamsOpen]);
   // W2：会话 token 用量摘要（↑输入 · ↓输出 · $费用 · ctx%），常驻在会话头部，
   // 同时供「更多」菜单里的「会话统计」项复用。无任何数据时为空串 → 头部不渲染。
@@ -3253,7 +3255,12 @@ export function AppShell() {
                   snapshot={activeTeamStrip.snapshot}
                   phase={activeTeamStrip.phase}
                   progress={activeTeamStrip.progress}
-                  onOpen={(trigger) => handleOpenTeamWorkbench(activeTeamStrip.snapshot?.team.id ?? null, trigger)}
+                  sourceSessionId={selectedSession?.id??null}
+                  onOpen={(trigger,identity,focusAttention)=>{
+                    const snapshot=activeTeamStrip.snapshot;
+                    if(snapshot&&teamOpeningIdentityForSession(snapshot,selectedSession?.id??null)&&matchesTeamOpeningIdentity(snapshot,identity))
+                      handleOpenTeamWorkbench(identity.teamId,trigger,identity,focusAttention&&!activeTeamStrip.error);
+                  }}
                   error={activeTeamStrip.error}
                   compact={isMobile}
                 />
@@ -3333,6 +3340,7 @@ export function AppShell() {
             teamName={openedTeamName ?? undefined}
             initialTeamName={openedTeamName ?? undefined}
             expectedOpeningIdentity={openedTeamIdentity??undefined}
+            focusAttentionOnOpen={openedTeamAttention}
             sourceSessionId={selectedSession?.id ?? null}
             sessionCwd={selectedSession?.cwd ?? null}
             onRequestClose={closeWorkspaceView}

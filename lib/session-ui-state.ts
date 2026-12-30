@@ -1,6 +1,6 @@
-import { mkdirSync, renameSync, statSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import lockfile from "proper-lockfile";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { serializeByKey } from "./key-serializer";
@@ -19,7 +19,7 @@ import {
 // beside pi's own files. It holds what the user chose, so unlike the session
 // index it is never rebuilt: writes are serialized in-process, locked against
 // other processes, replaced atomically, and a file that cannot be parsed is
-// set aside, never overwritten.
+// backed up byte-for-byte before replacing it.
 
 const MAX_BYTES = 4 * 1024 * 1024;
 // `__proto__` is never copied: assigning it would set the object's prototype instead.
@@ -48,6 +48,15 @@ export class SessionUiStateLockedError extends Error {
   constructor(message = "Another process holds the session UI state lock") {
     super(message);
     this.name = "SessionUiStateLockedError";
+  }
+}
+
+/** The committed document must remain within the reader's capacity and
+ * revision range. A refused edit leaves the current file and cache intact. */
+export class SessionUiStateFullError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SessionUiStateFullError";
   }
 }
 
@@ -87,7 +96,7 @@ function copyState(state: SessionUiState): SessionUiState {
   return structuredClone(state);
 }
 
-export function getSessionUiStatePath(agentDir = getAgentDir()): string {
+export function getSessionUiStatePath(agentDir = defaultAgentDir()): string {
   return join(agentDir, "pi-web-session-state.json");
 }
 
@@ -138,7 +147,7 @@ function loadState(path: string): SessionUiState {
     state = parsed.state;
     noteRevision(path, state.revision);
   } else {
-    console.warn(`[pi-web] ${path} is not valid session UI state; reading it as empty until the next change sets it aside`);
+    console.warn(`[pi-web] ${path} is not valid session UI state; reading it as empty until the next change backs it up`);
     state = emptySessionUiState();
   }
   cache().reads.set(path, { mtimeMs: stats.mtimeMs, size: stats.size, ino: stats.ino, state });
@@ -164,14 +173,19 @@ export function getSessionUiStateRevision(path?: string): number | null {
   }
 }
 
-/** Sets an unparsable file aside beside itself; best effort. */
+/** Preserve the original bytes before an atomic replacement. A copy rather
+ * than rename keeps the original active if later persistence fails; exclusive
+ * creation also preserves existing recovery files with the same timestamp.
+ */
 function backUpCorruptFile(path: string): void {
   const backup = `${path}.corrupt-${Date.now()}`;
   try {
-    renameSync(path, backup);
-    console.warn(`[pi-web] ${path} could not be parsed; moved it to ${backup} and started from an empty session UI state`);
-  } catch (error) {
-    console.warn(`[pi-web] ${path} could not be parsed and could not be moved aside (${error instanceof Error ? error.message : String(error)}); starting from an empty session UI state`);
+    copyFileSync(path, backup, constants.COPYFILE_EXCL);
+    console.warn(`[pi-web] ${path} could not be parsed; preserved original bytes in ${backup}`);
+  } catch {
+    // No successful backup, no replacement. In particular, don't treat a
+    // colliding recovery path or disk-full as permission to lose the source.
+    throw new Error("Could not back up the invalid session UI state; original file was not replaced");
   }
 }
 
@@ -210,15 +224,19 @@ function editState(
             if (!KNOWN_KEYS.has(key)) extras[key] = value;
           }
         } else {
-          backUpCorruptFile(path);
           state = { ...emptySessionUiState(), revision: lastRevision + 1 };
-          // The file was moved away: write the fresh state even when the edit itself changes nothing.
+          // Write fresh state even when the edit itself changes nothing;
+          // preserve the source only after the new document is validated.
           reset = true;
         }
       }
       const result = edit(state);
       if (!result.changed && !reset) return copyState(state);
-      const next: SessionUiState = { ...result.state, version: SESSION_UI_STATE_VERSION, revision: state.revision + (result.changed ? 1 : 0) };
+      const revision = Math.max(state.revision, lastRevision) + (result.changed ? 1 : 0);
+      if (!Number.isSafeInteger(revision) || revision < 0) {
+        throw new SessionUiStateFullError("Session UI state revision is exhausted");
+      }
+      const next: SessionUiState = { ...result.state, version: SESSION_UI_STATE_VERSION, revision };
       const document = {
         version: next.version,
         revision: next.revision,
@@ -229,7 +247,18 @@ function editState(
         ...(next.archivedProjects && Object.keys(next.archivedProjects).length > 0 ? { archivedProjects: next.archivedProjects } : {}),
         ...extras,
       };
-      writePrivateFileAtomicSync(path, JSON.stringify(document, null, 2) + "\n");
+      // Size includes exactly what the next locked read/GET will see,
+      // including preserved unknown fields and JSON escaping. Use compact
+      // JSON only when pretty printing alone would exceed the limit.
+      let serialized = JSON.stringify(document, null, 2) + "\n";
+      if (Buffer.byteLength(serialized, "utf8") > MAX_BYTES) {
+        serialized = JSON.stringify(document) + "\n";
+        if (Buffer.byteLength(serialized, "utf8") > MAX_BYTES) {
+          throw new SessionUiStateFullError("Session UI state exceeds its 4 MiB storage limit");
+        }
+      }
+      if (reset) backUpCorruptFile(path);
+      writePrivateFileAtomicSync(path, serialized);
       noteRevision(path, next.revision);
       try {
         const stats = statSync(path);

@@ -79,14 +79,14 @@ export interface MailboxDirectoryScope{
   team:string;dir:string;directoryIdentity:string;configIdentity:string;runtimeIdentity:string;
 }
 export interface OrdinaryMailboxScope extends MailboxDirectoryScope{recipient:string;memberIdentity:string}
-export async function captureMailboxDirectoryScope(team:string):Promise<MailboxDirectoryScope>{
+export async function captureMailboxDirectoryScope(team:string, options:{observeRuntime?:boolean}={}):Promise<MailboxDirectoryScope>{
   const dir=getTeamDir(team);
   // Don't let the ordinary mailbox writer follow a different raw-name
   // sanitizer from the directory whose runtime/identity we just verified.
   if(basename(dir)!==sanitizePathComponent(team))throw Error("Team mailbox path differs from verified directory");
   const directory=await directoryIdentity(dir);
   const config=configIdentity(await metadata(dir,"config.json"),team);
-  const runtime=await runtimeIdentity(dir);
+  const runtime=options.observeRuntime===false?"not-observed":await runtimeIdentity(dir);
   if(await directoryIdentity(dir)!==directory)throw Error("Team mailbox directory changed");
   return {team,dir,directoryIdentity:directory,configIdentity:config,runtimeIdentity:runtime};
 }
@@ -130,4 +130,15 @@ export async function readScopedPersistedMember(scope:OrdinaryMailboxScope):Prom
   const entry=object(members)?members[scope.recipient]:undefined;
   await verifyOrdinaryMailboxScope(scope,false);
   return object(entry)&&entry.name===scope.recipient?entry:null;
+}
+
+/** Bounded durable lifecycle snapshot for completion writers that persist the
+ * entire roster, not just one member. Never infer missing state from cache. */
+export async function readScopedPersistedLifecycle(scope:MailboxDirectoryScope):Promise<Record<string,unknown>|null>{
+  await verifyMailboxDirectoryScope(scope,false);
+  const lifecycle=await metadata(scope.dir,"lifecycle.json");
+  await verifyMailboxDirectoryScope(scope,false);
+  if(lifecycle===null)return null;
+  if(!object(lifecycle.members)||(lifecycle.version!==undefined&&lifecycle.version!==1))throw Error("Invalid lifecycle snapshot");
+  return lifecycle.members;
 }

@@ -64,7 +64,7 @@ test("S1：AppShell 传齐 <AgentTeamsView> 的五个 prop（缺一即断/死代
 test("M1：团队条 --compact 隐藏重复标签，但保留可读阶段与任务进度", async () => {
   const css = await read("../app/native-theme.css");
   assert.ok(hasDisplayNoneRule(css, ".agent-team-strip--compact .agent-team-strip-label"));
-  for (const cls of ["agent-team-strip-progress", "agent-team-strip-phase-label"]) {
+  for (const cls of ["agent-team-strip-progress", "agent-team-strip-phase-label", "agent-team-strip-attention"]) {
     assert.equal(hasDisplayNoneRule(css, `.agent-team-strip--compact .${cls}`), false);
   }
 });
@@ -73,7 +73,9 @@ test("AppShell forwards load errors, proper opener and same-session return focus
   const source = await read("./AppShell.tsx");
   assert.match(source, /activeTeamStrip\.phase !== "none" \|\| activeTeamStrip\.error/);
   assert.match(source, /error=\{activeTeamStrip\.error\}/);
-  assert.match(source, /onOpen=\{\(trigger\) => handleOpenTeamWorkbench\(activeTeamStrip\.snapshot\?\.team\.id \?\? null, trigger\)\}/);
+  assert.match(source, /sourceSessionId=\{selectedSession\?\.id\?\?null\}/);
+  assert.match(source, /onOpen=\{\(trigger,identity,focusAttention\)=>\{[\s\S]*?teamOpeningIdentityForSession\(snapshot,selectedSession\?\.id\?\?null\)&&matchesTeamOpeningIdentity\(snapshot,identity\)[\s\S]*?handleOpenTeamWorkbench\(identity\.teamId,trigger,identity,focusAttention&&!activeTeamStrip\.error\)/);
+  assert.match(source, /expectedOpeningIdentity=\{openedTeamIdentity\?\?undefined\}[\s\S]*?focusAttentionOnOpen=\{openedTeamAttention\}/);
   assert.match(source, /requestTeamReturnFocus\(\);\s*setWorkspaceView\(null\)/);
 });
 

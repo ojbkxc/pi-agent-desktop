@@ -93,6 +93,7 @@ export function AgentTeamsNeedsYou({
     <section
       className="agent-teams-needs-you"
       data-testid="agent-teams-needs-you"
+      tabIndex={-1}
       aria-label={t("teams.needsYou.heading")}
     >
       <div className="agent-teams-needs-you-head">

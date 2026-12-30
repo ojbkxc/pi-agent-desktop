@@ -816,3 +816,36 @@ automatic replay or inventory retirement. Source capture/receipt mapping
 is not SDK authenticity or a cross-process transaction. The real synthetic
 SDK loop callbacks (one/all) and exact compare-recall + clear are exercised
 against the real Rust subprocess and SQLite, with zero provider calls.
+
+### Durable incremental source ledger (synthetic v1)
+
+The alternative explicit `observe_native_removal_ledger` command supplies
+the complete bounded source ledger, the exact previous durable cursor (or
+null on first admission), and each original receipt timestamp in addition to
+the exact mapped removal row. Its projection includes an optional
+`nativeRemovalCursor` with owner, source epoch, observed source revision,
+count, and canonical SHA256 commitment of all prior receipt rows. The
+cursor is reconstructed by actual journal replay. An atomic transaction
+compares the complete old prefix before applying any new suffix. Historical
+rows may refer to already reviewed tickets; their old proof is used only
+for prefix integrity and never grants current execution. New rows must
+match current accepted ticket/attempt/normalized bytes and advance beyond
+the observed source revision. A truncated, reordered, mutated, stale,
+duplicate, foreign or incomplete ledger fails closed. An active cursor
+cannot be bypassed with the legacy single-batch removal/consume commands.
+Old one-shot events retain their wire format; they are not silently
+upgraded into a cursor. A new owner must establish a new source epoch.
+
+Recall suffixes additionally carry the exact observed capture ID, recall
+ID, revision transition, ordered selected row IDs, and optional explicit
+review ID. The app mapper matches these against the actual local capture
+reference and compare-recall result. A corrupted app-side reply or lost
+durable acknowledgement does not repeat native extraction. Only one
+explicit recovery mapping using retained actual recall evidence and an
+unchanged authoritative pre-commit journal readback is admitted; any
+already-committed or changed checkpoint is rejected and must be inspected.
+The reviewed recovery ID is stored in the committed event. No receipt
+authenticity across processes is implied: a live source or lost whole
+process/receipt cannot be recovered from absence. The fixture still bounds
+the full ledger to eight rows, with no implicit truncation/compaction.
+There is no real account/provider or live user storage admission.

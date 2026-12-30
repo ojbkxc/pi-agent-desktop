@@ -259,6 +259,60 @@ pub struct NativeRemovalReceipt {
     pub observed_revision: u64,
     pub rows: Vec<NativeRemovalRow>,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRemovalLedgerItem {
+    pub removal: NativeRemovalRow,
+    pub timestamp: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRemovalCursor {
+    pub owner_id: String,
+    pub source_epoch: String,
+    pub observed_revision: u64,
+    pub count: usize,
+    pub prefix_sha256: String,
+}
+/// App-correlated actual compare-recall receipt and explicit recovery review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRecallProof {
+    pub capture_id: String,
+    pub recall_id: String,
+    pub previous_source_revision: u64,
+    pub source_revision: u64,
+    pub selected_row_ids: Vec<String>,
+    pub review_id: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRemovalLedger {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub source_epoch: String,
+    pub observed_revision: u64,
+    pub previous_cursor: Option<NativeRemovalCursor>,
+    pub rows: Vec<NativeRemovalLedgerItem>,
+    pub recall_proof: Option<NativeRecallProof>,
+}
+fn native_removal_prefix_sha256(
+    ledger: &NativeRemovalLedger,
+    count: usize,
+) -> Result<String, QueueError> {
+    Ok(hash(
+        b"pi-independent-native-queue-removal-prefix-v1\0",
+        &[json(&(
+            &ledger.scope,
+            &ledger.owner_id,
+            &ledger.source_epoch,
+            &ledger.rows[..count],
+        ))?
+        .as_bytes()],
+    ))
+}
 pub fn native_removal_sha256(receipt: &NativeRemovalReceipt) -> Result<String, QueueError> {
     Ok(hash(
         b"pi-independent-native-queue-removal-v1\0",
@@ -422,6 +476,9 @@ pub enum Command {
     ObserveNativeRemovals {
         receipt: NativeRemovalReceipt,
     },
+    ObserveNativeRemovalLedger {
+        ledger: NativeRemovalLedger,
+    },
     PrepareNativeRetirement {
         next_owner_id: String,
         capture: NativeInventoryCapture,
@@ -472,6 +529,8 @@ pub struct Projection {
     pub execution_authorized: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_retirement: Option<NativeRetirementProjection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_removal_cursor: Option<NativeRemovalCursor>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -507,6 +566,10 @@ pub enum Effect {
     },
     NativeRemovalsObserved {
         source_receipt_sha256: String,
+    },
+    NativeRemovalLedgerObserved {
+        source_receipt_sha256: String,
+        cursor: NativeRemovalCursor,
     },
     NativeRetirementPrepared {
         proof: NativeRetirementProjection,
@@ -598,6 +661,7 @@ impl QueueState {
             entries: Vec::new(),
             execution_authorized: false,
             native_retirement: None,
+            native_removal_cursor: None,
         };
         projection.custody_sha256 = custody(&projection)?;
         Ok(Self {
@@ -701,6 +765,11 @@ impl QueueState {
             || !valid_id(&c.capture_id)
             || self.native_source_ids.contains(&c.capture_id)
             || !self.source_scope_ok(&c.source_epoch, &c.owner_id, c.source_revision)
+            || p.native_removal_cursor.as_ref().is_some_and(|cursor| {
+                cursor.owner_id != c.owner_id
+                    || cursor.source_epoch != c.source_epoch
+                    || c.source_revision < cursor.observed_revision
+            })
             || c.steering.len() + c.follow_up.len() > MAX_ITEMS
         {
             return Err(QueueError::Transition);
@@ -826,6 +895,7 @@ impl QueueState {
         }
         self.owners.insert(next_owner.clone());
         self.projection.owner_id = next_owner;
+        self.projection.native_removal_cursor = None;
         self.projection.generation += 1;
         for entry in &mut self.projection.entries {
             hold(entry);
@@ -839,6 +909,94 @@ impl QueueState {
     }
     /// Pure mutation admission; actual durable queue callers must use a single
     /// transaction/owner. On any rejection the original reducer is unchanged.
+    fn observe_native_removals(
+        &mut self,
+        e: &Envelope,
+        receipt: &NativeRemovalReceipt,
+    ) -> Result<String, QueueError> {
+        if receipt.schema_version != 1
+            || receipt.scope != e.scope
+            || receipt.owner_id != e.owner_id
+            || receipt.generation != e.generation
+            || receipt.rows.is_empty()
+            || receipt.rows.len() > 8
+            || !self.source_scope_ok(
+                &receipt.source_epoch,
+                &receipt.owner_id,
+                receipt.observed_revision,
+            )
+        {
+            return Err(QueueError::Conflict);
+        }
+        // Validate every row before any mutation. Same revision denotes
+        // one native batch, not duplicate events. Never infer absence.
+        let mut ids = BTreeSet::new();
+        let mut row_ids = BTreeSet::new();
+        let mut indexes = BTreeSet::new();
+        let mut last_revision = 0;
+        let mut last_disposition = None;
+        let previous_observed = self
+            .native_source_revisions
+            .get(&receipt.source_epoch)
+            .copied();
+        for removal in &receipt.rows {
+            if !valid_id(&removal.receipt_id)
+                || !ids.insert(&removal.receipt_id)
+                || self.native_source_ids.contains(&removal.receipt_id)
+                || !row_ids.insert(&removal.row.queue_row_id)
+                || self.consumed_or_extracted_rows.contains(&(
+                    receipt.source_epoch.clone(),
+                    removal.row.queue_row_id.clone(),
+                ))
+                || removal.previous_source_revision.checked_add(1) != Some(removal.source_revision)
+                || removal.source_revision > receipt.observed_revision
+                || previous_observed.is_some_and(|p| removal.source_revision <= p)
+                || removal.source_revision < last_revision
+                || (removal.source_revision == last_revision
+                    && last_disposition != Some(removal.disposition))
+            {
+                return Err(QueueError::Conflict);
+            }
+            let index = self.entry(&removal.row.message_id, &removal.row.ticket_id)?;
+            if !indexes.insert(index) {
+                return Err(QueueError::Conflict);
+            }
+            self.row_matches(&removal.row, &self.projection.entries[index], &e.owner_id)?;
+            last_revision = removal.source_revision;
+            last_disposition = Some(removal.disposition);
+        }
+        let source_receipt_sha256 = native_removal_sha256(receipt)?;
+        for removal in &receipt.rows {
+            let index = self.entry(&removal.row.message_id, &removal.row.ticket_id)?;
+            self.record_source(
+                &receipt.source_epoch,
+                &receipt.owner_id,
+                receipt.observed_revision,
+                &removal.receipt_id,
+            );
+            self.consumed_or_extracted_rows.insert((
+                receipt.source_epoch.clone(),
+                removal.row.queue_row_id.clone(),
+            ));
+            let entry = &mut self.projection.entries[index];
+            let kind = match removal.disposition {
+                NativeRemovalDisposition::DequeuedForDelivery => NativeQueueMarkKind::Consumed,
+                NativeRemovalDisposition::Recalled => {
+                    entry.phase = Phase::HeldExtracted;
+                    NativeQueueMarkKind::Recalled
+                }
+                NativeRemovalDisposition::LegacyCleared => {
+                    entry.phase = Phase::HeldUncertain;
+                    NativeQueueMarkKind::LegacyCleared
+                }
+            };
+            entry.native_queue_mark = Some(NativeQueueMark {
+                kind,
+                source_receipt_sha256: source_receipt_sha256.clone(),
+            });
+        }
+        Ok(source_receipt_sha256)
+    }
     fn apply(&mut self, e: Envelope) -> Result<(Receipt, Option<Event>), QueueError> {
         if e.schema_version != 1
             || !valid_id(&e.request_id)
@@ -1195,96 +1353,128 @@ impl QueueState {
                 Effect::Discarded
             }
             Command::ObserveNativeRemovals { receipt } => {
-                if receipt.schema_version != 1
-                    || receipt.scope != e.scope
-                    || receipt.owner_id != e.owner_id
-                    || receipt.generation != e.generation
-                    || receipt.rows.is_empty()
-                    || receipt.rows.len() > 8
+                if self.projection.native_removal_cursor.is_some() {
+                    return Err(QueueError::Conflict);
+                }
+                Effect::NativeRemovalsObserved {
+                    source_receipt_sha256: self.observe_native_removals(&e, receipt)?,
+                }
+            }
+            Command::ObserveNativeRemovalLedger { ledger } => {
+                let p = &self.projection;
+                if ledger.schema_version != 1
+                    || ledger.scope != p.scope
+                    || ledger.owner_id != p.owner_id
+                    || ledger.generation != p.generation
+                    || ledger.previous_cursor != p.native_removal_cursor
+                    || ledger.rows.is_empty()
+                    || ledger.rows.len() > 8
                     || !self.source_scope_ok(
-                        &receipt.source_epoch,
-                        &receipt.owner_id,
-                        receipt.observed_revision,
+                        &ledger.source_epoch,
+                        &ledger.owner_id,
+                        ledger.observed_revision,
                     )
                 {
                     return Err(QueueError::Conflict);
                 }
-                // Validate every row before any mutation. Same revision denotes
-                // one native batch, not duplicate events. Never infer absence.
-                let mut ids = BTreeSet::new();
-                let mut row_ids = BTreeSet::new();
-                let mut indexes = BTreeSet::new();
-                let mut last_revision = 0;
-                let mut last_disposition = None;
-                let previous_observed = self
-                    .native_source_revisions
-                    .get(&receipt.source_epoch)
-                    .copied();
-                for removal in &receipt.rows {
-                    if !valid_id(&removal.receipt_id)
-                        || !ids.insert(&removal.receipt_id)
-                        || self.native_source_ids.contains(&removal.receipt_id)
-                        || !row_ids.insert(&removal.row.queue_row_id)
-                        || self.consumed_or_extracted_rows.contains(&(
-                            receipt.source_epoch.clone(),
-                            removal.row.queue_row_id.clone(),
-                        ))
-                        || removal.previous_source_revision.checked_add(1)
-                            != Some(removal.source_revision)
-                        || removal.source_revision > receipt.observed_revision
-                        || previous_observed.is_some_and(|p| removal.source_revision <= p)
-                        || removal.source_revision < last_revision
-                        || (removal.source_revision == last_revision
-                            && last_disposition != Some(removal.disposition))
+                let prefix_count = if let Some(cursor) = &p.native_removal_cursor {
+                    if cursor.owner_id != ledger.owner_id
+                        || cursor.source_epoch != ledger.source_epoch
+                        || cursor.count >= ledger.rows.len()
+                        || cursor.observed_revision >= ledger.observed_revision
+                        || native_removal_prefix_sha256(ledger, cursor.count)?
+                            != cursor.prefix_sha256
                     {
                         return Err(QueueError::Conflict);
                     }
-                    let index = self.entry(&removal.row.message_id, &removal.row.ticket_id)?;
-                    if !indexes.insert(index) {
+                    cursor.count
+                } else {
+                    // v1 observations cannot be invented as authenticated cursor history.
+                    if self
+                        .native_source_owners
+                        .values()
+                        .any(|owner| owner == &ledger.owner_id)
+                    {
                         return Err(QueueError::Conflict);
                     }
-                    self.row_matches(&removal.row, &self.projection.entries[index], &e.owner_id)?;
-                    last_revision = removal.source_revision;
-                    last_disposition = Some(removal.disposition);
+                    0
+                };
+                if ledger
+                    .rows
+                    .iter()
+                    .any(|item| item.timestamp > MAX_SOURCE_REV)
+                {
+                    return Err(QueueError::Conflict);
                 }
-                let source_receipt_sha256 = native_removal_sha256(receipt)?;
-                for removal in &receipt.rows {
-                    let index = self.entry(&removal.row.message_id, &removal.row.ticket_id)?;
-                    self.record_source(
-                        &receipt.source_epoch,
-                        &receipt.owner_id,
-                        receipt.observed_revision,
-                        &removal.receipt_id,
-                    );
-                    self.consumed_or_extracted_rows.insert((
-                        receipt.source_epoch.clone(),
-                        removal.row.queue_row_id.clone(),
-                    ));
-                    let entry = &mut self.projection.entries[index];
-                    let kind = match removal.disposition {
-                        NativeRemovalDisposition::DequeuedForDelivery => {
-                            NativeQueueMarkKind::Consumed
+                let cursor = NativeRemovalCursor {
+                    owner_id: ledger.owner_id.clone(),
+                    source_epoch: ledger.source_epoch.clone(),
+                    observed_revision: ledger.observed_revision,
+                    count: ledger.rows.len(),
+                    prefix_sha256: native_removal_prefix_sha256(ledger, ledger.rows.len())?,
+                };
+                let receipt = NativeRemovalReceipt {
+                    schema_version: ledger.schema_version,
+                    scope: ledger.scope.clone(),
+                    owner_id: ledger.owner_id.clone(),
+                    generation: ledger.generation,
+                    source_epoch: ledger.source_epoch.clone(),
+                    observed_revision: ledger.observed_revision,
+                    rows: ledger.rows[prefix_count..]
+                        .iter()
+                        .map(|item| item.removal.clone())
+                        .collect(),
+                };
+                let recalls: Vec<_> = receipt
+                    .rows
+                    .iter()
+                    .filter(|r| r.disposition == NativeRemovalDisposition::Recalled)
+                    .collect();
+                let mut recall_ids = BTreeSet::new();
+                match (&ledger.recall_proof, recalls.is_empty()) {
+                    (None, true) => {}
+                    (Some(proof), false) => {
+                        if proof.previous_source_revision.checked_add(1)
+                            != Some(proof.source_revision)
+                            || proof.source_revision != ledger.observed_revision
+                            || proof
+                                .selected_row_ids
+                                .iter()
+                                .map(String::as_str)
+                                .ne(recalls.iter().map(|r| r.row.queue_row_id.as_str()))
+                            || recalls.iter().any(|r| {
+                                r.source_revision != proof.source_revision
+                                    || r.previous_source_revision != proof.previous_source_revision
+                            })
+                        {
+                            return Err(QueueError::Conflict);
                         }
-                        NativeRemovalDisposition::Recalled => {
-                            entry.phase = Phase::HeldExtracted;
-                            NativeQueueMarkKind::Recalled
+                        for id in std::iter::once(&proof.capture_id)
+                            .chain(std::iter::once(&proof.recall_id))
+                            .chain(proof.review_id.iter())
+                        {
+                            if !valid_id(id)
+                                || !recall_ids.insert(id.clone())
+                                || self.native_source_ids.contains(id)
+                                || receipt.rows.iter().any(|r| r.receipt_id == *id)
+                            {
+                                return Err(QueueError::Conflict);
+                            }
                         }
-                        NativeRemovalDisposition::LegacyCleared => {
-                            entry.phase = Phase::HeldUncertain;
-                            NativeQueueMarkKind::LegacyCleared
-                        }
-                    };
-                    entry.native_queue_mark = Some(NativeQueueMark {
-                        kind,
-                        source_receipt_sha256: source_receipt_sha256.clone(),
-                    });
+                    }
+                    _ => return Err(QueueError::Conflict),
                 }
-                Effect::NativeRemovalsObserved {
+                let source_receipt_sha256 = self.observe_native_removals(&e, &receipt)?;
+                self.native_source_ids.extend(recall_ids);
+                self.projection.native_removal_cursor = Some(cursor.clone());
+                Effect::NativeRemovalLedgerObserved {
                     source_receipt_sha256,
+                    cursor,
                 }
             }
             Command::ObserveNativeConsumed { receipt } => {
-                if receipt.schema_version != 1
+                if self.projection.native_removal_cursor.is_some()
+                    || receipt.schema_version != 1
                     || receipt.scope != e.scope
                     || receipt.owner_id != e.owner_id
                     || receipt.generation != e.generation
@@ -1443,6 +1633,7 @@ impl QueueState {
                 }
                 self.owners.insert(next_owner_id.clone());
                 self.projection.owner_id = next_owner_id.clone();
+                self.projection.native_removal_cursor = None;
                 self.projection.generation += 1;
                 for entry in &mut self.projection.entries {
                     hold(entry);
@@ -1891,6 +2082,25 @@ mod persisted {
                 next_owner_id,
                 custody_sha256,
             } => is_fixture_id(next_owner_id) && digest(custody_sha256),
+            Command::ObserveNativeRemovalLedger { ledger } => {
+                is_fixture_id(&ledger.owner_id)
+                    && is_fixture_id(&ledger.source_epoch)
+                    && ledger.previous_cursor.as_ref().is_none_or(|c| {
+                        is_fixture_id(&c.owner_id)
+                            && is_fixture_id(&c.source_epoch)
+                            && digest(&c.prefix_sha256)
+                    })
+                    && ledger.recall_proof.as_ref().is_none_or(|p| {
+                        is_fixture_id(&p.capture_id)
+                            && is_fixture_id(&p.recall_id)
+                            && p.review_id.as_ref().is_none_or(|id| is_fixture_id(id))
+                            && p.selected_row_ids.iter().all(|id| is_fixture_id(id))
+                    })
+                    && ledger.rows.len() <= 8
+                    && ledger.rows.iter().all(|item| {
+                        is_fixture_id(&item.removal.receipt_id) && row_valid(&item.removal.row)
+                    })
+            }
             Command::ObserveNativeRemovals { receipt } => {
                 is_fixture_id(&receipt.owner_id)
                     && is_fixture_id(&receipt.source_epoch)
@@ -3115,6 +3325,133 @@ mod persisted {
                 Err(QueueError::Conflict)
             );
             assert_eq!(store.inspect().unwrap(), after);
+        }
+        #[test]
+        fn durable_ledger_prefix_cannot_be_skipped_changed_or_bypassed_after_reopen() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            let a = proven_queued_row(&mut store, 1, Mode::Steer);
+            let b = proven_queued_row(&mut store, 2, Mode::FollowUp);
+            let before = store.inspect().unwrap();
+            let mut ledger = NativeRemovalLedger {
+                schema_version: 1,
+                scope: before.scope.clone(),
+                owner_id: before.owner_id.clone(),
+                generation: before.generation,
+                source_epoch: "fixture-removal-ledger".into(),
+                observed_revision: 7,
+                previous_cursor: None,
+                recall_proof: Some(NativeRecallProof {
+                    capture_id: "fixture-ledger-capture".into(),
+                    recall_id: "fixture-ledger-recall".into(),
+                    previous_source_revision: 6,
+                    source_revision: 7,
+                    selected_row_ids: vec![a.queue_row_id.clone()],
+                    review_id: Some("fixture-ledger-review".into()),
+                }),
+                rows: vec![NativeRemovalLedgerItem {
+                    removal: NativeRemovalRow {
+                        receipt_id: "fixture-ledger-a".into(),
+                        previous_source_revision: 6,
+                        source_revision: 7,
+                        disposition: NativeRemovalDisposition::Recalled,
+                        row: a,
+                    },
+                    timestamp: 123,
+                }],
+            };
+            let first_request = envelope(
+                &before,
+                "fixture-ledger-first",
+                Command::ObserveNativeRemovalLedger {
+                    ledger: ledger.clone(),
+                },
+            );
+            let Effect::NativeRemovalLedgerObserved { cursor, .. } =
+                store.apply(first_request.clone()).unwrap().effect
+            else {
+                panic!()
+            };
+            assert_eq!(cursor.count, 1);
+            let after_first = store.inspect().unwrap();
+            drop(store);
+            let mut store = Store::reopen(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            assert_eq!(store.inspect().unwrap(), after_first);
+            assert!(store.apply(first_request).unwrap().duplicate);
+            ledger.previous_cursor = Some(cursor);
+            ledger.recall_proof = None;
+            ledger.observed_revision = 8;
+            let second = NativeRemovalRow {
+                receipt_id: "fixture-ledger-b".into(),
+                previous_source_revision: 7,
+                source_revision: 8,
+                disposition: NativeRemovalDisposition::DequeuedForDelivery,
+                row: b,
+            };
+            ledger.rows.push(NativeRemovalLedgerItem {
+                removal: second.clone(),
+                timestamp: 124,
+            });
+            let mut bad = ledger.clone();
+            bad.rows[0].timestamp += 1;
+            let mut truncated = ledger.clone();
+            truncated.rows.remove(0);
+            let mut no_cursor = ledger.clone();
+            no_cursor.previous_cursor = None;
+            let mut foreign = ledger.clone();
+            foreign.source_epoch = "fixture-foreign-epoch".into();
+            for (i, invalid) in [bad, truncated, no_cursor, foreign].into_iter().enumerate() {
+                assert_eq!(
+                    apply(
+                        &mut store,
+                        &format!("fixture-bad-ledger-{i}"),
+                        Command::ObserveNativeRemovalLedger { ledger: invalid }
+                    ),
+                    Err(QueueError::Conflict)
+                );
+                assert_eq!(store.inspect().unwrap(), after_first);
+            }
+            let old = NativeRemovalReceipt {
+                schema_version: 1,
+                scope: ledger.scope.clone(),
+                owner_id: ledger.owner_id.clone(),
+                generation: ledger.generation,
+                source_epoch: ledger.source_epoch.clone(),
+                observed_revision: ledger.observed_revision,
+                rows: vec![second],
+            };
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "fixture-old-bypass",
+                    Command::ObserveNativeRemovals { receipt: old }
+                ),
+                Err(QueueError::Conflict)
+            );
+            let Effect::NativeRemovalLedgerObserved { cursor, .. } = apply(
+                &mut store,
+                "fixture-ledger-second",
+                Command::ObserveNativeRemovalLedger { ledger },
+            )
+            .unwrap()
+            .effect
+            else {
+                panic!()
+            };
+            let after = store.inspect().unwrap();
+            assert_eq!(cursor.count, 2);
+            assert_eq!(after.entries[0], after_first.entries[0]);
+            assert_eq!(after.native_removal_cursor.as_ref(), Some(&cursor));
+            assert_eq!(
+                after.entries[1].native_queue_mark.as_ref().unwrap().kind,
+                NativeQueueMarkKind::Consumed
+            );
+            drop(store);
+            let mut store = Store::reopen(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            assert_eq!(store.inspect().unwrap(), after);
+            let mut wrong = capture(&after, vec![], vec![]);
+            wrong.source_epoch = "fixture-wrong-source".into();
+            assert!(prepare(&mut store, "fixture-wrong-source-capture", wrong).is_err());
         }
         #[test]
         fn exact_full_native_capture_rejects_partial_reordered_extra_and_unmapped_rows() {

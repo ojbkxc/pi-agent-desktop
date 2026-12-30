@@ -212,11 +212,25 @@ async function readEffectSnapshot(path:string) {
   await verify();
   return {value,verify};
 }
-async function assertDispatchEffectCurrent(
+function createDispatchEffectGuard(
   deps:DispatchAssignmentDeps,input:DispatchAssignmentInput,assignment:DispatchAssignmentResult["assignment"],
 ){
   const paths=ticketPaths(deps.teamDir,input.ticketId);
-  const [ticket,sidecar]=await Promise.all([readEffectSnapshot(paths.ticket),readEffectSnapshot(paths.sidecar)]);
+  type Snapshot=Awaited<ReturnType<typeof readEffectSnapshot>>;
+  let verified:{ticket:Snapshot;sidecar:Snapshot}|undefined;
+  const current=async(path:string,previous?:Snapshot)=>{
+    if(previous){
+      try{await previous.verify();return previous;}catch{/* Changed: inspect a fresh bounded snapshot. */}
+    }
+    return readEffectSnapshot(path);
+  };
+  return async()=>{
+  const [ticket,sidecar]=await Promise.all([current(paths.ticket,verified?.ticket),current(paths.sidecar,verified?.sidecar)]);
+  if(verified?.ticket===ticket&&verified.sidecar===sidecar){
+    // Exact fingerprints were observed again, and this immutable pair
+    // already passed semantic checks for this one operation.
+    await ticket.verify();await sidecar.verify();return;
+  }
   const parsed=safeParseTicket(ticket.value),journal=parseDispatchSidecar(sidecar.value,input.ticketId);
   const record=journal.records.find(row=>row.clientRequestId===input.clientRequestId);
   if(!parsed.success||parsed.data.id!==input.ticketId||parsed.data.teamName!==deps.rawTeamName||parsed.data.status!=="open"
@@ -231,6 +245,8 @@ async function assertDispatchEffectCurrent(
     ||parsed.data.assignments.some(item=>item.id!==assignment.id&&item.status!=="ended")
     ||JSON.stringify(existing[0].custody)!==JSON.stringify(record.custody))throw uncertain();
   await ticket.verify();await sidecar.verify();
+  verified={ticket,sidecar};
+  };
 }
 
 /** Same strict record decoder for the writer and bounded read-only evidence. */
@@ -745,10 +761,11 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     // original observation. The bus may legitimately instantiate a registry
     // for that target; only a bound live custody must survive every effect.
     if ("assertCustody" in staged) await staged.assertCustody?.();
+    const checkTicketEffect=createDispatchEffectGuard(deps,input,staged.assignment);
     const assertAssignmentCurrent=async()=>{
       await effectGuard?.();
       if ("assertCustody" in staged && "custodyBound" in staged && staged.custodyBound) await staged.assertCustody?.();
-      await assertDispatchEffectCurrent(deps,input,staged.assignment);
+      await checkTicketEffect();
     };
     await assertAssignmentCurrent();
     delivery = await deps.send(toMember, body, subject, assertAssignmentCurrent);

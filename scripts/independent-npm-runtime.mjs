@@ -4,7 +4,7 @@
 import {createHash} from "node:crypto";
 import {constants,createReadStream} from "node:fs";
 import {chmod,copyFile,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from "node:fs/promises";
-import {dirname,join,resolve} from "node:path";
+import {basename,dirname,join,resolve} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
 import {isDeepStrictEqual as equal} from "node:util";
@@ -106,7 +106,66 @@ export async function stageIndependentNpmRuntime({destination,runtime,source,run
   return {manifestSha256:digest(bytes),npmVersion:trusted.version,files:value.files,bytes:value.bytes,inventorySha256:digest(JSON.stringify(value.inventory))};
 }
 const denyNetwork=`const net=require("node:net"),dns=require("node:dns"),dgram=require("node:dgram");const refuse=()=>{throw Error("offline npm probe denies network")};net.Socket.prototype.connect=refuse;dns.lookup=refuse;dns.resolve=refuse;dgram.createSocket=refuse;`;
-export async function verifyIndependentNpmRuntime({directory,runtime,source,run,executable,verifiedNode,expectedVersion=pinnedNodeVersion}){
+const liveNpmSources=new WeakMap();
+export function admitNpmRuntimeSource(handle){
+  const issued=liveNpmSources.get(handle);
+  if(!issued)throw fail("source-custody");
+  return {rows:issued.actual.rows.map(row=>({...row})),directory:issued.tree,binding:issued.binding,verifyArtifact:issued.verifyArtifact};
+}
+async function verifyNodeBytes(path,verifiedNode,privateCopy=true){
+  const st=await lstat(path),h=createHash("sha256");
+  if(await realpath(path)!==path||!st.isFile()||st.nlink!==1||(privateCopy&&(st.mode&0o777)!==0o700)||st.size!==verifiedNode.binary.bytes||st.size>512*1024*1024)throw fail("node-byte-proof");
+  for await(const chunk of createReadStream(path,{flags:constants.O_RDONLY|constants.O_NOFOLLOW}))h.update(chunk);
+  const end=await lstat(path);
+  if(h.digest("hex")!==verifiedNode.binary.sha256||end.ino!==st.ino||end.dev!==st.dev||end.mode!==st.mode||end.size!==st.size)throw fail("node-byte-proof");
+}
+async function offlineVersions({tree,node,version}){
+  const scratch=await mkdtemp(join(await realpath(tmpdir()),"independent-npm-byte-probe-"));
+  try{
+    const home=join(scratch,"home"),cwd=join(scratch,"cwd"),guard=join(scratch,"deny-network.cjs");
+    await mkdir(home,{mode:0o700});await mkdir(cwd,{mode:0o700});await writeFile(guard,denyNetwork,{mode:0o600,flag:"wx"});
+    for(const cli of ["npm","npx"]){
+      const result=spawnSync(node,["--require",guard,join(tree,"bin/"+cli+"-cli.js"),"--version"],{cwd,env:{HOME:home,TMPDIR:home,PATH:dirname(node),LANG:"C",TZ:"UTC",npm_config_offline:"true",npm_config_ignore_scripts:"true",npm_config_update_notifier:"false",npm_config_audit:"false",npm_config_fund:"false",npm_config_logs_max:"0",npm_config_userconfig:join(home,"absent-user-npmrc"),npm_config_globalconfig:join(home,"absent-global-npmrc"),npm_config_cache:join(home,"cache")},encoding:"utf8",timeout:15000,maxBuffer:4096,killSignal:"SIGKILL"});
+      if(result.error||result.signal||result.status!==0||result.stderr!==""||result.stdout.trim()!==version)throw fail("offline-cli-version");
+    }
+  }finally{await rm(scratch,{recursive:true,force:false});}
+}
+export async function probeInstalledNpmRuntime({handle,packageDirectory,manifestSha256}){
+  const issued=liveNpmSources.get(handle);
+  if(!issued||issued.installedProof||!sha.test(manifestSha256))throw fail("installed-custody");
+  const pkg=resolve(packageDirectory),base=dirname(pkg),temp=await realpath(tmpdir());
+  if(pkg!==packageDirectory||await realpath(pkg)!==pkg||dirname(base)!==temp||!/^pi-independent-packaged-launch-[A-Za-z0-9]+$/.test(basename(base))||
+    basename(pkg)!=="development-package")throw fail("installed-scope");
+  const tree=join(pkg,prefix),node=join(pkg,"resources/node/node"),manifestPath=join(pkg,"manifest.json");
+  const verifyInstalled=async()=>{
+    const st=await lstat(manifestPath);
+    if(!st.isFile()||st.nlink!==1||st.size<1||st.size>32*1024*1024||(st.mode&0o777)!==0o600||await realpath(manifestPath)!==manifestPath)throw fail("installed-manifest");
+    const bytes=await readFile(manifestPath),value=JSON.parse(bytes);
+    if(digest(bytes)!==manifestSha256||value.scope!=="independent-packaged-launch-rehearsal"||value.identifier!=="com.ojbkxc.pi-agent-independent-dev"||
+      value.releaseStatus!=="blocked"||value.installerVerified!==false||value.signedVerified!==false||value.updateFeedConfigured!==false||!Array.isArray(value.inventory))throw fail("installed-manifest");
+    const admitted=value.inventory.filter(row=>row.path.startsWith(prefix+"/")).sort((a,b)=>compare(a.path,b.path));
+    if(!equal(admitted,issued.actual.rows.map(row=>({path:prefix+"/"+row.path,bytes:row.bytes,sha256:row.sha256,mode:0o600}))))throw fail("installed-manifest-rows");
+    if(!equal(await inventory(tree),issued.actual))throw fail("installed-byte-mismatch");
+    for(const row of issued.actual.rows)if(((await ordinary(join(tree,row.path))).mode&0o777)!==0o600)throw fail("installed-mode");
+    await verifyNodeBytes(node,issued.verifiedNode);
+    const nodeRow=value.inventory.find(row=>row.path==="resources/node/node");
+    if(!equal(nodeRow,{path:"resources/node/node",...issued.verifiedNode.binary,mode:0o700}))throw fail("installed-node-row");
+  };
+  // The outer live source verifier rehashes transported and trusted bytes
+  // after consumption, and PIXH stage has its own before/after artifact
+  // checks. Do not repeat two complete source inventories at both installed
+  // CLI boundaries: this probe rehashes the actual installed tree itself.
+  await verifyInstalled();
+  await offlineVersions({tree,node,version:issued.binding.npmVersion});
+  await verifyInstalled();
+  const receipt=Object.freeze({schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:manifestSha256,
+    npmArtifactManifestSha256:issued.binding.manifestSha256,npmInventorySha256:issued.binding.inventorySha256,npmVersion:issued.binding.npmVersion,
+    files:issued.binding.files,bytes:issued.binding.bytes,nodeSha256:issued.verifiedNode.binary.sha256,installedBytesVerified:true,
+    npmVersionExecuted:true,npxVersionExecuted:true,installedFilesUnchanged:true,privateProbeConfigRemoved:true,packageInstallPerformed:false});
+  issued.installedProof=receipt;
+  return receipt;
+}
+export async function verifyIndependentNpmRuntime({directory,runtime,source,run,executable,verifiedNode,expectedVersion=pinnedNodeVersion,consumeRuntime}){
   let scratch;
   try{
     const trusted=await trustedDistribution({runtime,source,run,expectedVersion});
@@ -114,11 +173,8 @@ export async function verifyIndependentNpmRuntime({directory,runtime,source,run,
       !equal(verifiedNode.source,source)||!sameCandidateRun(verifiedNode.candidateRun,run)||!sha.test(verifiedNode.binary?.sha256))throw fail("verified-node-required");
     const node=await realpath(executable),tmp=await realpath(tmpdir());
     if(node!==executable||dirname(dirname(node))!==tmp||!/^independent-node-byte-probe-[A-Za-z0-9]+$/.test(dirname(node).split("/").at(-1))||node.split("/").at(-1)!=="node")throw fail("verified-node-scope");
-    // Node binary is larger than the package file bound; compare streaming
-    // digest to independently pinned verified Node proof before invoking.
-    const nodeHash=async(path=node,privateCopy=true)=>{const st=await lstat(path),h=createHash("sha256");if(!st.isFile()||st.nlink!==1||(privateCopy&&(st.mode&0o777)!==0o700)||st.size!==verifiedNode.binary.bytes||st.size>512*1024*1024)throw fail("node-byte-proof");for await(const chunk of createReadStream(path,{flags:constants.O_RDONLY|constants.O_NOFOLLOW}))h.update(chunk);if(h.digest("hex")!==verifiedNode.binary.sha256)throw fail("node-byte-proof");};
-    await nodeHash(await realpath(process.execPath),false);
-    await nodeHash();
+    await verifyNodeBytes(await realpath(process.execPath),verifiedNode,false);
+    await verifyNodeBytes(node,verifiedNode);
     const root=resolve(directory),tree=join(root,prefix),manifestPath=join(root,"manifest.json");
     if(await realpath(root)!==root||!equal((await readdir(root)).sort(),["manifest.json","resources"])||
       !equal(await readdir(join(root,"resources")),["node"])||!equal(await readdir(join(root,"resources/node")),["node_modules"])||
@@ -130,21 +186,32 @@ export async function verifyIndependentNpmRuntime({directory,runtime,source,run,
     if(!equal(value,expected)||!equal(binding,runtime.npmRuntimePayload)||!equal(actual,trusted.data))throw fail("artifact-source-or-byte-mismatch");
     const scan=await scanPayload(root);
     if(scan.findings.length||scan.files!==actual.rows.length+1)throw fail("prohibited-content");
-    scratch=await mkdtemp(join(tmp,"independent-npm-byte-probe-"));
-    const privateTree=join(scratch,prefix),home=join(scratch,"home"),cwd=join(scratch,"cwd"),guard=join(scratch,"deny-network.cjs");
-    await mkdir(home,{mode:0o700});await mkdir(cwd,{mode:0o700});
-    await copyInventory(tree,privateTree,actual.rows);
-    if(!equal(await inventory(privateTree),trusted.data))throw fail("private-copy");
-    await writeFile(guard,denyNetwork,{mode:0o600,flag:"wx"});
-    for(const cli of ["npm","npx"]){
-      const result=spawnSync(node,["--require",guard,join(privateTree,"bin/"+cli+"-cli.js"),"--version"],{cwd,env:{HOME:home,TMPDIR:home,PATH:dirname(node),LANG:"C",TZ:"UTC",npm_config_offline:"true",npm_config_ignore_scripts:"true",npm_config_update_notifier:"false",npm_config_audit:"false",npm_config_fund:"false",npm_config_logs_max:"0",npm_config_userconfig:join(home,"absent-user-npmrc"),npm_config_globalconfig:join(home,"absent-global-npmrc"),npm_config_cache:join(home,"cache")},encoding:"utf8",timeout:15000,maxBuffer:4096,killSignal:"SIGKILL"});
-      if(result.error||result.signal||result.status!==0||result.stderr!==""||result.stdout.trim()!==trusted.version)throw fail("offline-cli-version");
+    const verifyArtifact=async()=>{
+      if(!equal(await inventory(tree),actual)||!equal(await inventory(trusted.root,true),actual)||digest(await readFile(manifestPath))!==binding.manifestSha256)throw fail("readback-mutation");
+    };
+    let installedProbe=null;
+    if(consumeRuntime!==undefined){
+      const handle=Object.freeze({scope:"issued-private-npm-source"});
+      const issued={actual,tree,binding,verifyArtifact,verifiedNode,installedProof:null};
+      liveNpmSources.set(handle,issued);
+      try{await consumeRuntime(handle);installedProbe=issued.installedProof;if(!installedProbe)throw fail("installed-proof-missing");}
+      finally{liveNpmSources.delete(handle);}
+    }else{
+      // Standalone local fixture only; the actual candidate uses the installed
+      // package path and never repeats this npm copy/CLI probe.
+      scratch=await mkdtemp(join(tmp,"independent-npm-byte-probe-"));
+      const privateTree=join(scratch,prefix);
+      await copyInventory(tree,privateTree,actual.rows);
+      if(!equal(await inventory(privateTree),trusted.data))throw fail("private-copy");
+      await offlineVersions({tree:privateTree,node,version:trusted.version});
+      if(!equal(await inventory(privateTree),actual))throw fail("private-copy-mutation");
+      await rm(scratch,{recursive:true,force:false});scratch=null;
     }
-    await nodeHash();
-    if(!equal(await inventory(privateTree),actual)||!equal(await inventory(tree),actual)||!equal(await inventory(trusted.root,true),actual)||digest(await readFile(manifestPath))!==binding.manifestSha256)throw fail("readback-mutation");
-    await rm(scratch,{recursive:true,force:false});scratch=null;
-    return {schemaVersion:1,status:"verified-actual-pinned-npm-runtime-offline-cli",scope,source,candidateRun:runtime.candidateRun,...binding,nodeVersion:expectedVersion,packageCount:trusted.packages,npmAuditSha256:trusted.auditSha256,
-      actualBytesVerified:true,trustedPinnedDistributionMatched:true,npmVersionExecuted:true,npxVersionExecuted:true,privateCopyRemoved:true,packageInstallPerformed:false,materializedInNativePackage:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+    await verifyNodeBytes(node,verifiedNode);await verifyArtifact();
+    return {schemaVersion:1,status:"verified-actual-pinned-npm-runtime-offline-cli",scope,source,candidateRun:runtime.candidateRun,...binding,
+      inventory:actual.rows,nodeVersion:expectedVersion,packageCount:trusted.packages,npmAuditSha256:trusted.auditSha256,
+      actualBytesVerified:true,trustedPinnedDistributionMatched:true,npmVersionExecuted:true,npxVersionExecuted:true,privateCopyRemoved:true,packageInstallPerformed:false,
+      materializedInNativePackage:installedProbe!==null,installedProbe,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){return {schemaVersion:1,status:"invalid-npm-runtime-evidence",code:/^npm-runtime-[a-z-]+$/.test(error?.message)?error.message:"npm-runtime-unreadable",releaseStatus:"blocked",licenseStatus:"unverified"};}
   finally{if(scratch)await rm(scratch,{recursive:true,force:true});}
 }

@@ -1,9 +1,12 @@
 "use client";
 
+import { useMemo } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 import type { TeamStripPhase, TeamStripProgress } from "@/hooks/useActiveTeamStrip";
 import { getTicketUrgency } from "@/lib/agent-teams-task-layout";
+import { deriveTeamAttentionItems } from "@/lib/agent-teams-attention";
+import { teamOpeningIdentityForSession, type TeamOpeningIdentity } from "./TeamConversationContext";
 
 /**
  * 会话头部常驻团队条（B1，对齐 cc-haha 的 header Agent Teams 条）。
@@ -26,8 +29,9 @@ interface Props {
   /** 显示态（由 useActiveTeamStrip 派生）。 */
   phase: TeamStripPhase;
   progress: TeamStripProgress;
-  /** 打开该会话对应团队的工作台。 */
-  onOpen: (trigger: HTMLButtonElement) => void;
+  /** Source conversation and its exact verified opening identity. */
+  sourceSessionId: string|null;
+  onOpen: (trigger: HTMLButtonElement, identity:TeamOpeningIdentity, focusAttention:boolean) => void;
   /** 窄屏紧凑档。 */
   compact?: boolean;
   /** 拉取失败/超时信息（来自 useActiveTeamStrip）；非空时渲染可见提示。 */
@@ -50,8 +54,10 @@ function phaseLabelKey(phase: TeamStripPhase): string {
   return phase === "failed" ? "teams.status.failed" : `teams.phase.${phase}`;
 }
 
-export function AgentTeamStrip({ snapshot, phase, progress, onOpen, compact = false, error = null }: Props) {
+export function AgentTeamStrip({ snapshot, phase, progress, sourceSessionId, onOpen, compact = false, error = null }: Props) {
   const { t } = useI18n();
+  const attention=useMemo(()=>deriveTeamAttentionItems(snapshot),[snapshot]);
+  const openingIdentity=teamOpeningIdentityForSession(snapshot,sourceSessionId);
   // teams.loadFailed 已含「正在重试…」：失败时条不应静默消失，用户要能看到卡在哪。
   const errorText = error ? t("teams.loadFailed") : null;
 
@@ -84,14 +90,18 @@ export function AgentTeamStrip({ snapshot, phase, progress, onOpen, compact = fa
   const blockedLabel = blocked > 0 ? t("teams.boardBlockedBadge", { count: blocked }) : null;
   const progressLabel = t("teams.strip.tasks", { completed: progress.completed, total: progress.total });
   const staleLabel = errorText ? t("teams.strip.lastKnown") : null;
-  const label = [t("teams.strip.openWorkbench"), staleLabel, teamName, phaseLabel, progressLabel, blockedLabel]
+  const attentionLabel=attention.length>0?t("teams.strip.attention",{count:attention.length}):null;
+  const highAttention=attention.some(item=>item.severity==="high");
+  const unavailableLabel=!openingIdentity?t("teams.strip.identityUnavailable"):null;
+  const label = [openingIdentity?t("teams.strip.openWorkbench"):unavailableLabel, staleLabel, teamName, phaseLabel, progressLabel, blockedLabel,attentionLabel]
     .filter(Boolean).join(" · ");
 
   return (
     <button
       type="button"
       className={`agent-team-strip agent-team-strip--${phase}${compact ? " agent-team-strip--compact" : ""}${staleLabel ? " agent-team-strip--stale" : ""}`}
-      onClick={(event) => onOpen(event.currentTarget)}
+      disabled={!openingIdentity}
+      onClick={(event) => {if(openingIdentity)onOpen(event.currentTarget,openingIdentity,!!attentionLabel&&!errorText);}}
       title={label}
       aria-label={label}
     >
@@ -138,11 +148,13 @@ export function AgentTeamStrip({ snapshot, phase, progress, onOpen, compact = fa
       </span>
       <span className="agent-team-strip-progress">{progressLabel}</span>
       {blockedLabel && <span className="agent-team-strip-blocked">{blockedLabel}</span>}
+      {attentionLabel&&<span className={`agent-team-strip-attention${highAttention?" agent-team-strip-attention--high":""}`}>{attentionLabel}</span>}
+      {unavailableLabel&&<span className="agent-team-strip-stale">{unavailableLabel}</span>}
       {staleLabel && <span className="agent-team-strip-stale" title={error ?? undefined}>{staleLabel} · {errorText}</span>}
-      <span className="agent-team-strip-open" aria-hidden="true">
+      {openingIdentity&&<span className="agent-team-strip-open" aria-hidden="true">
         {t("teams.strip.open")}
         <span className="agent-team-strip-open-chevron"> ›</span>
-      </span>
+      </span>}
     </button>
   );
 }

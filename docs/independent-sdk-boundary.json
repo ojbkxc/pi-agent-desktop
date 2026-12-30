@@ -528,11 +528,6 @@
       "kind": "type"
     },
     {
-      "path": "lib/session-ui-state.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/side-session.ts",
       "specifier": "@earendil-works/pi-ai",
       "kind": "runtime"

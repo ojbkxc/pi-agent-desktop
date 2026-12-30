@@ -211,7 +211,7 @@ export function corroborateStandaloneRuntimeInputs(runtime,trace,source,run){
   if(!shared)throw new Error("standalone-payload-runtime-shared-source-missing");
   return shared;
 }
-export async function verifyStandalonePayloadReadback({directory,assetsDirectory,trace,source,run,lock,runtimeReceipt,verifiedAssets,verifiedNode,verifiedNative,nativeDirectory,executable,verifiedSdkPackages,sdkDirectory,verifiedNonprobeNative,nonprobeDirectory,verifiedPackagedNative,packagedDirectory,attributionDirectory,verifiedAttribution,readCommitted}){
+export async function verifyStandalonePayloadReadback({directory,assetsDirectory,trace,source,run,lock,runtimeReceipt,verifiedAssets,verifiedNode,verifiedNative,nativeDirectory,executable,verifiedSdkPackages,sdkDirectory,verifiedNonprobeNative,nonprobeDirectory,verifiedPackagedNative,packagedDirectory,attributionDirectory,verifiedAttribution,readCommitted,npmSourceHandle}){
   let scratch;
   try{
     const tmp=await realpath(tmpdir()),relative=resolve(executable).slice(tmp.length+1);
@@ -234,7 +234,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     const overlay=await applyRuntimePackageOverlay({assemblyInput,directory:executionDirectory,before,runtimeReceipt,verifiedSdkPackages,sdkDirectory});
     const developmentPackage=await rehearseDevelopmentPackage({assemblyInput,overlay,executionDirectory,packageDirectory:join(scratch,"development-package"),before,verifiedNonprobeNative,nonprobeDirectory});
     console.log("Independent actual development directory verified and relocated nonprobe native ACL refused; resources returned without copy");
-    const {pixhResourceStage,packagedLauncher}=await rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted,verifiedPackagedNative,packagedDirectory});
+    const {pixhResourceStage,packagedLauncher}=await rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted,verifiedPackagedNative,packagedDirectory,npmSourceHandle});
     console.log("PIXH actual private Linux resource stage consumed by dedicated private materializer and real native/Next launch; byte boundaries verified; public packaging blocked");
 
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});

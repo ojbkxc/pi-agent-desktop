@@ -10,6 +10,7 @@ import {spawnSync} from "node:child_process";
 import {isDeepStrictEqual as equal} from "node:util";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 import {sameCandidateRun} from "./independent-evidence-run.mjs";
+import {admitNpmRuntimeSource} from "./independent-npm-runtime.mjs";
 import {scanPayload} from "./packaged-payload.mjs";
 const sha=/^[a-f0-9]{64}$/;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -19,6 +20,7 @@ const deny=/^(?:\.git|\.pi|\.npmrc|\.netrc|\.ssh|\.aws|\.env(?:\..*)?|\.credenti
 const safe=path=>typeof path==="string"&&path.length<=4096&&path.split("/").every(part=>part&&part!=="."&&part!==".."&&!/[\\\p{Cc}]/u.test(part)&&!deny.test(part));
 const fail=code=>new Error("development-assembly-pixh-stage-"+code);
 const prefix="linux-x64/resources/pixh-candidate/";
+const npmPrefix="resources/node/node_modules/npm/";
 const helperPath="macos-metadata-only/resources/pixh-candidate/PIXH Server.app/Contents/Info.plist";
 const componentEvidencePath="rehearsal-evidence/compatible-component-versions.json";
 const inventoryPath="rehearsal-evidence/stage-inventory.json";
@@ -32,7 +34,7 @@ export function admitPixhRuntimeSource(handle,expected){
   const issued=liveRuntimeStages.get(handle);
   if(!issued||!(expected instanceof Map)||expected.size!==handle.binding.runtimeFiles||
     [...expected].some(([path,row])=>!equal(row,issued.rows.get(path))))throw fail("runtime-consumer-custody");
-  if([...issued.rows].some(([path,row])=>!expected.has(path)&&(!path.startsWith("resources/notices/")||row.mode!==0o600)))throw fail("runtime-consumer-notice-scope");
+  if([...issued.rows].some(([path,row])=>!expected.has(path)&&(!(path.startsWith("resources/notices/")||path.startsWith(npmPrefix))||row.mode!==0o600)))throw fail("runtime-consumer-notice-scope");
   return {paths:new Map(issued.paths),rows:new Map(issued.rows),binding:handle.binding,verifyStage:issued.verifyStage};
 }
 function sameBytes(a,b){return a&&b&&a.bytes===b.bytes&&sha.test(a.sha256)&&a.sha256===b.sha256;}
@@ -159,7 +161,7 @@ export function projectPixhHelperMetadata(template){
 /** Called only by the issued development overlay owner, after the old
  * development workbench rehearsal passed. Source artifact paths are fixed
  * supplied verified handles; the scratch destination is never supplied. */
-export async function rehearsePixhResourceStage({execution,expected,overlaySha256,source,run,attributionDirectory,verifiedAttribution,readCommitted,verifySource,consumeRuntime}){
+export async function rehearsePixhResourceStage({execution,expected,overlaySha256,source,run,attributionDirectory,verifiedAttribution,readCommitted,verifySource,consumeRuntime,npmSourceHandle}){
   if(process.platform!=="linux"||process.arch!=="x64"||!sha.test(overlaySha256)||typeof process.getuid!=="function"||
     source?.status!=="clean"||!sameCandidateRun(run,run)||!(expected instanceof Map))throw fail("scope");
   const temp=await realpath(tmpdir()),parent=dirname(execution);
@@ -176,10 +178,13 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
   const runtimeRows=[...expected].sort(([a],[b])=>cmp(a,b));
   if(runtimeRows.length<2||runtimeRows.length>maxFiles||!expected.has("resources/server/server.js")||!expected.has("resources/node/node")||
     runtimeRows.some(([path,row])=>!(path.startsWith("resources/server/")||path==="resources/node/node")||!safe(path)||!sha.test(row.sha256)||!Number.isSafeInteger(row.bytes)||row.bytes<0||row.bytes>maxFile||!Number.isSafeInteger(row.mode)))throw fail("runtime-inventory");
+  const npm=npmSourceHandle?admitNpmRuntimeSource(npmSourceHandle):null;
+  if(npm)await npm.verifyArtifact();
+  const npmFiles=npm?.binding.files??0,npmBytes=npm?.binding.bytes??0;
   const runtimeBytes=runtimeRows.reduce((n,[,r])=>n+r.bytes,0);
-  const total=runtimeBytes+attribution.manifest.bytes+verifiedAttribution.totalBytes+helper.length+componentBytes.length;
+  const total=runtimeBytes+npmBytes+attribution.manifest.bytes+verifiedAttribution.totalBytes+helper.length+componentBytes.length;
   const fs=await statfs(temp);
-  if(runtimeBytes>maxTotal||total>maxTotal+64*1024*1024||Number(fs.bsize)*Number(fs.bavail)<total+128*1024*1024)throw fail("disk-bound");
+  if(runtimeBytes+npmBytes>maxTotal||total>maxTotal+64*1024*1024||Number(fs.bsize)*Number(fs.bavail)<total+128*1024*1024)throw fail("disk-bound");
   await verifySource();
   const root=await mkdtemp(join(temp,"pixh-resource-stage-rehearsal-"));
   const identity=await ordinaryDirectory(root);
@@ -187,6 +192,11 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
     const inventory=[];
     const plan=runtimeRows.map(([path,row])=>({from:join(execution,path),origin:path,destinationPath:path,
       stagePath:mappedResourcePath(path,resources),expected:row,category:"verified-runtime"}));
+    if(npm)for(const row of npm.rows){
+      const path=npmPrefix+row.path;
+      plan.push({from:join(npm.directory,row.path),origin:path,destinationPath:path,
+        stagePath:mappedResourcePath(path,resources),expected:row,category:"verified-npm-runtime",max:16*1024*1024});
+    }
     plan.push({from:join(attributionDirectory,"manifest.json"),origin:"attribution/manifest.json",destinationPath:"resources/notices/source-attribution-manifest.json",
       stagePath:mappedResourcePath("resources/notices/source-attribution-manifest.json",resources),expected:attribution.manifest,category:"verified-attribution",max:8*1024*1024});
     for(const row of attribution.files)plan.push({from:join(attributionDirectory,row.path),origin:"attribution/"+row.path,destinationPath:"resources/notices/"+row.path,
@@ -221,7 +231,7 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
       // verified; it is not claimed to be the complete public payload scan.
       readdir:async(dir,options)=>(await readdir(dir,options)).filter(e=>!(dir===join(root,prefix)&&e.name==="notices")),
     });
-    if(scan.findings.length||scan.files!==runtimeRows.length)throw fail("runtime-scan");
+    if(scan.findings.length||scan.files!==runtimeRows.length+npmFiles)throw fail("runtime-scan");
     // Only exact physical stage rows may enter the private materializer.
     // Runtime files recover admitted original modes in separate copies;
     // original attribution manifest/texts remain non-executable 0600.
@@ -229,8 +239,8 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
     if(consumeRuntime!==undefined){
       const paths=new Map(inventory.map(row=>[row.destinationPath,join(root,row.stagePath)]));
       const rows=new Map(inventory.map(row=>[row.destinationPath,{bytes:row.bytes,sha256:row.sha256,mode:row.category==="verified-runtime"?row.sourceMode:0o600}]));
-      const binding=Object.freeze({scope:"physical-pixh-linux-stage-with-notices",resourceInventorySha256:inventoryProof.sha256,
-        linuxLayoutSha256:pixhResourceLayoutSha256("linux"),runtimeFiles:runtimeRows.length,runtimeBytes,
+      const binding=Object.freeze({scope:npm?"physical-pixh-linux-stage-with-npm-and-notices":"physical-pixh-linux-stage-with-notices",resourceInventorySha256:inventoryProof.sha256,
+        linuxLayoutSha256:pixhResourceLayoutSha256("linux"),runtimeFiles:runtimeRows.length,runtimeBytes,npmFiles,npmBytes,npmArtifactManifestSha256:npm?.binding.manifestSha256??null,npmInventorySha256:npm?.binding.inventorySha256??null,
         noticeFiles:attribution.files.length+1,noticeBytes:attribution.manifest.bytes+verifiedAttribution.totalBytes,
         attributionManifestSha256:attribution.manifest.sha256,stagedMode:0o600,noticesInstalled:true,publicIdentityActivated:false});
       const handle=Object.freeze({paths:new Map(paths),binding,verifyStage});
@@ -239,20 +249,21 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
       await verifyStage();
     }
     await verifySource();
+    if(npm)await npm.verifyArtifact();
     if(!equal(attribution,await attributionRows({directory:attributionDirectory,verifiedAttribution,source,run})))throw fail("attribution-mutation");
     if(!equal(metadataComponent,rowProof(await proof(join(root,componentEvidencePath),65536)))||
       !equal(metadataHelper,rowProof(await proof(join(root,helperPath),65536))))throw fail("metadata-mutation");
     return {schemaVersion:1,status:"verified-actual-pixh-private-resource-stage",scope:"linux-x64-resources-and-macos-plist-only-not-installer",
       source,readbackRun:run,overlayLayoutSha256:overlaySha256,linuxLayoutSha256:pixhResourceLayoutSha256("linux"),macLayoutSha256:pixhResourceLayoutSha256("macos"),
       resourceInventorySha256:inventoryProof.sha256,resourceInventoryBytes:inventoryProof.bytes,inventory,resourceFiles:inventory.length,resourceBytes:inventory.reduce((n,r)=>n+r.bytes,0),
-      runtimeFiles:runtimeRows.length,runtimeBytes,actualNodeSha256:expected.get("resources/node/node").sha256,
+      runtimeFiles:runtimeRows.length,runtimeBytes,npmFiles,npmBytes,npmArtifactManifestSha256:npm?.binding.manifestSha256??null,npmInventorySha256:npm?.binding.inventorySha256??null,actualNodeSha256:expected.get("resources/node/node").sha256,
       attributionManifestSha256:attribution.manifest.sha256,attributionManifestBytes:attribution.manifest.bytes,
       attributionTextFiles:verifiedAttribution.textFiles,attributionTextBytes:verifiedAttribution.totalBytes,
       compatibleComponentEvidence:{path:componentEvidencePath,...metadataComponent,sourcePath:componentTemplatePath,sourceSha256:digest(componentBytes),publicComponentManifestProduced:false},
       macHelperMetadata:{path:helperPath,...metadataHelper,templatePath:helperTemplatePath,templateSha256:digest(helperTemplate),identifier:"com.ojbkxc.pixh",bundleName:"PIXH Server",
         executableField:"node",versionPlaceholder:"0.0.0",actualPlistParsed:true,executablePresent:false,npmPresent:false},
       stagedNonExecutable:true,ownershipVerified:true,privateDirectoryModesVerified:true,noAliasedFiles:true,exactStageReadbackVerified:true,runtimeResourceScanVerified:true,
-      immutableSourceUnchanged:true,attributionArtifactUnchanged:true,temporaryStageRemoved:true,nativePublicBinaryPresent:false,npmRuntimeStaged:false,
+      immutableSourceUnchanged:true,attributionArtifactUnchanged:true,temporaryStageRemoved:true,nativePublicBinaryPresent:false,npmRuntimeStaged:!!npm,
       publicVersionSelected:false,windowsPayloadStaged:false,macosPayloadStaged:false,publicPayloadVerified:false,installerVerified:false,signedVerified:false,updateFeedConfigured:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }finally{
     // Only the exact owned scratch inode may be cleaned.
@@ -264,8 +275,9 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
 
 // Independent receipt relationship gate: rebuild mapping and inventory digest
 // from same-run verified artifact facts, not a producer success boolean.
-export function verifyPixhStageReceipt({stage,source,run,overlay,nativeProbe,verifiedNode,attribution,verifiedAttribution,runtime,trace,readCommitted}){
+export function verifyPixhStageReceipt({stage,source,run,overlay,nativeProbe,verifiedNode,attribution,verifiedAttribution,runtime,trace,readCommitted,verifiedNpmRuntime=null}){
   try{
+    const npmFiles=verifiedNpmRuntime?.files??0,npmBytes=verifiedNpmRuntime?.bytes??0;
     if(stage?.schemaVersion!==1||stage.status!=="verified-actual-pixh-private-resource-stage"||
       stage.scope!=="linux-x64-resources-and-macos-plist-only-not-installer"||!equal(stage.source,source)||!equal(stage.readbackRun,run)||
       stage.overlayLayoutSha256!==overlay.overlayLayoutSha256||stage.linuxLayoutSha256!==pixhResourceLayoutSha256("linux")||stage.macLayoutSha256!==pixhResourceLayoutSha256("macos")||
@@ -273,15 +285,16 @@ export function verifyPixhStageReceipt({stage,source,run,overlay,nativeProbe,ver
       stage.runtimeBytes!==overlay.bytes-nativeProbe.binary.bytes||stage.actualNodeSha256!==verifiedNode.binary.sha256||
       stage.attributionManifestSha256!==verifiedAttribution.manifestSha256||!Number.isSafeInteger(stage.attributionManifestBytes)||stage.attributionManifestBytes<1||stage.attributionManifestBytes>8*1024*1024||
       stage.attributionTextFiles!==verifiedAttribution.textFiles||stage.attributionTextBytes!==verifiedAttribution.totalBytes||
-      stage.resourceFiles!==stage.runtimeFiles+stage.attributionTextFiles+1||
-      stage.resourceBytes!==stage.runtimeBytes+stage.attributionTextBytes+stage.attributionManifestBytes||
+      stage.npmFiles!==npmFiles||stage.npmBytes!==npmBytes||stage.npmArtifactManifestSha256!==(verifiedNpmRuntime?.manifestSha256??null)||stage.npmInventorySha256!==(verifiedNpmRuntime?.inventorySha256??null)||stage.npmRuntimeStaged!==!!verifiedNpmRuntime||
+      stage.resourceFiles!==stage.runtimeFiles+npmFiles+stage.attributionTextFiles+1||
+      stage.resourceBytes!==stage.runtimeBytes+npmBytes+stage.attributionTextBytes+stage.attributionManifestBytes||
       !["stagedNonExecutable","ownershipVerified","privateDirectoryModesVerified","noAliasedFiles","exactStageReadbackVerified","runtimeResourceScanVerified","immutableSourceUnchanged","attributionArtifactUnchanged","temporaryStageRemoved"].every(k=>stage[k]===true)||
-      !["nativePublicBinaryPresent","npmRuntimeStaged","publicVersionSelected","windowsPayloadStaged","macosPayloadStaged","publicPayloadVerified","installerVerified","signedVerified","updateFeedConfigured"].every(k=>stage[k]===false)||
+      !["nativePublicBinaryPresent","publicVersionSelected","windowsPayloadStaged","macosPayloadStaged","publicPayloadVerified","installerVerified","signedVerified","updateFeedConfigured"].every(k=>stage[k]===false)||
       stage.releaseStatus!=="blocked"||stage.licenseStatus!=="unverified")return false;
     const inventoryBytes=Buffer.from(JSON.stringify(stage.inventory)+"\n");
     if(inventoryBytes.length>32*1024*1024||stage.resourceInventoryBytes!==inventoryBytes.length||stage.resourceInventorySha256!==digest(inventoryBytes))return false;
-    const linux=pixhPlatformResources("linux"),byDestination=new Map(),runtimeDestinations=new Map(),attributionDestinations=new Map();
-    let previous="",runtimeBytes=0,attributionBytes=0;
+    const linux=pixhPlatformResources("linux"),byDestination=new Map(),runtimeDestinations=new Map(),npmDestinations=new Map(),attributionDestinations=new Map();
+    let previous="",runtimeBytes=0,npmTotal=0,attributionBytes=0;
     for(const row of stage.inventory){
       if(!row||!equal(Object.keys(row).sort(),["category","sourcePath","stagePath","destinationPath","bytes","sha256","sourceMode","stagedMode"].sort())||
         !safe(row.sourcePath)||!safe(row.destinationPath)||row.stagePath!==mappedResourcePath(row.destinationPath,linux)||
@@ -291,6 +304,9 @@ export function verifyPixhStageReceipt({stage,source,run,overlay,nativeProbe,ver
       if(row.category==="verified-runtime"){
         if(row.sourcePath!==row.destinationPath||!(row.destinationPath.startsWith("resources/server/")||row.destinationPath==="resources/node/node"))return false;
         runtimeDestinations.set(row.destinationPath,row);runtimeBytes+=row.bytes;
+      }else if(row.category==="verified-npm-runtime"){
+        if(row.sourcePath!==row.destinationPath||!row.destinationPath.startsWith(npmPrefix))return false;
+        npmDestinations.set(row.destinationPath.slice(npmPrefix.length),row);npmTotal+=row.bytes;
       }else if(row.category==="verified-attribution"){
         if(!row.sourcePath.startsWith("attribution/")||!row.destinationPath.startsWith("resources/notices/"))return false;
         attributionDestinations.set(row.destinationPath,row);attributionBytes+=row.bytes;
@@ -298,6 +314,10 @@ export function verifyPixhStageReceipt({stage,source,run,overlay,nativeProbe,ver
     }
     if(runtimeDestinations.size!==stage.runtimeFiles||runtimeBytes!==stage.runtimeBytes||attributionDestinations.size!==stage.attributionTextFiles+1||
       attributionBytes!==stage.attributionTextBytes+stage.attributionManifestBytes)return false;
+    if(npmDestinations.size!==npmFiles||npmTotal!==npmBytes)return false;
+    if(verifiedNpmRuntime&&(!Array.isArray(verifiedNpmRuntime.inventory)||verifiedNpmRuntime.inventory.length!==npmFiles||
+      digest(JSON.stringify(verifiedNpmRuntime.inventory))!==verifiedNpmRuntime.inventorySha256||
+      verifiedNpmRuntime.inventory.some(row=>!sameBytes(npmDestinations.get(row.path),row))))return false;
     const node=runtimeDestinations.get("resources/node/node");
     if(!sameBytes(node,verifiedNode.binary)||node.sourceMode!==0o700)return false;
     const runtimeByPath=new Map(runtime.files.map(r=>[r.path,r.staged]));

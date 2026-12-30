@@ -90,7 +90,7 @@ export type SessionUiStateRequest =
 
 export interface SessionUiStateResponse { state: SessionUiState }
 
-/** Why `POST /api/sessions/ui-state` refused; `error` is English diagnostic text. "full": no room for another project name. */
+/** Why `POST /api/sessions/ui-state` refused; `error` is English diagnostic text. "full": project name/state capacity or revision exhausted. */
 export type SessionUiStateRefusalReason = "request-denied" | "content-type" | "invalid-request" | "full" | "locked" | "internal";
 export interface SessionUiStateErrorResponse { error: string; reason: SessionUiStateRefusalReason }
 

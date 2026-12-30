@@ -130,7 +130,8 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       !Number.isSafeInteger(npmBinding.bytes)||npmBinding.bytes<1||npmBinding.bytes>128*1024*1024||
       !["manifestSha256","inventorySha256","npmVersion","files","bytes"].every(k=>verifiedNpmRuntime[k]===npmBinding[k])||
       !["actualBytesVerified","trustedPinnedDistributionMatched","npmVersionExecuted","npxVersionExecuted","privateCopyRemoved"].every(k=>verifiedNpmRuntime[k]===true)||
-      verifiedNpmRuntime.packageInstallPerformed!==false||verifiedNpmRuntime.materializedInNativePackage!==false||
+      verifiedNpmRuntime.packageInstallPerformed!==false||verifiedNpmRuntime.materializedInNativePackage!==true||
+      !Array.isArray(verifiedNpmRuntime.inventory)||verifiedNpmRuntime.inventory.length!==npmBinding.files||digest(JSON.stringify(verifiedNpmRuntime.inventory))!==npmBinding.inventorySha256||
       verifiedNpmRuntime.releaseStatus!=="blocked"||verifiedNpmRuntime.licenseStatus!=="unverified")return invalid("actual-npm-runtime-proof-missing");
     if(verifiedStandalone?.status!=="verified-actual-standalone-bytes-loopback-runtime"||verifiedStandalone.actualStandaloneBytesVerified!==true||verifiedStandalone.runtimeStartupVerified!==true||verifiedStandalone.payloadVerified!==false
       ||verifiedStandalone.releaseStatus!=="blocked"||verifiedStandalone.licenseStatus!=="unverified"||verifiedStandalone.platform!==candidate.platform||verifiedStandalone.architecture!==candidate.architecture
@@ -210,15 +211,15 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       !isDeepStrictEqual(Object.keys(launcherAudit.categories||{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||
       Object.values(launcherAudit.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(launcherAudit.categories).reduce((a,b)=>a+b,0)!==launcherAudit.generatedFiles)return invalid("actual-packaged-launcher-workbench-proof-missing");
     if(!verifyPixhStageReceipt({stage:assembly.pixhResourceStage,source:candidate.source,run,overlay,nativeProbe:verifiedNativeBinary,verifiedNode:verifiedNodeBinary,
-      attribution,verifiedAttribution,runtime,trace,readCommitted}))return invalid("actual-pixh-resource-stage-proof-missing");
+      attribution,verifiedAttribution,runtime,trace,readCommitted,verifiedNpmRuntime}))return invalid("actual-pixh-resource-stage-proof-missing");
     const materializer=launcher.materializer,committedGuard=readCommitted("scripts/independent-standalone-network.cjs");
     if(materializer?.schemaVersion!==1||materializer.scope!=="private-development-materializer-not-system-install"||
       materializer.sourceManifestSha256!==launcher.packageManifestSha256||materializer.sourceBinarySha256!==launcher.launcherBinarySha256||
       !Buffer.isBuffer(committedGuard)||committedGuard.length<1||committedGuard.length>1024*1024||
       materializer.guardBytes!==committedGuard.length||materializer.guardSha256!==digest(committedGuard)||
       !Number.isSafeInteger(materializer.manifestBytes)||materializer.manifestBytes<1||materializer.manifestBytes>32*1024*1024||
-      materializer.installedFiles!==overlay.files+2+(assembly.pixhResourceStage?.attributionTextFiles??-1)+1||
-      materializer.installedBytes!==overlay.bytes-verifiedNativeBinary.binary.bytes+verifiedPackagedNative.binary.bytes+materializer.guardBytes+materializer.manifestBytes+(assembly.pixhResourceStage?.attributionTextBytes??-1)+(assembly.pixhResourceStage?.attributionManifestBytes??-1)||
+      materializer.installedFiles!==overlay.files+2+assembly.pixhResourceStage.attributionTextFiles+1+verifiedNpmRuntime.files||
+      materializer.installedBytes!==overlay.bytes-verifiedNativeBinary.binary.bytes+verifiedPackagedNative.binary.bytes+materializer.guardBytes+materializer.manifestBytes+assembly.pixhResourceStage.attributionTextBytes+assembly.pixhResourceStage.attributionManifestBytes+verifiedNpmRuntime.bytes||
       materializer.installedBytes>1568*1024*1024||materializer.installCount!==2||
       !["successfulPreLaunchRemoval","reinstallVerified","optOutRefused","arbitraryTargetRefused","occupiedTargetRefused","syntheticProfilePreservedBeforeLaunch","syntheticProfilePreservedAfterLaunch","sourceUnchanged","scratchCleanupIsNotInstaller","actualPrivateDevelopmentMaterializationVerified"].every(k=>materializer[k]===true)||
       materializer.systemInstallationPerformed!==false||materializer.runtimeOutputDeletedToPass!==false||
@@ -236,11 +237,16 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
     stagedRows.set("bin/pi-agent-independent-dev",{...verifiedPackagedNative.binary,mode:0o700});
     stagedRows.set("resources/server/independent-standalone-network.cjs",{bytes:committedGuard.length,sha256:digest(committedGuard),mode:0o600});
     const stagedManifest=launcherManifest(stagedRows);
-    if(!isDeepStrictEqual(launcher.resourceSource,{scope:"physical-pixh-linux-stage-with-notices",resourceInventorySha256:stage.resourceInventorySha256,
-      linuxLayoutSha256:stage.linuxLayoutSha256,runtimeFiles:stage.runtimeFiles,runtimeBytes:stage.runtimeBytes,noticeFiles:stage.attributionTextFiles+1,
+    if(!isDeepStrictEqual(launcher.resourceSource,{scope:"physical-pixh-linux-stage-with-npm-and-notices",resourceInventorySha256:stage.resourceInventorySha256,
+      linuxLayoutSha256:stage.linuxLayoutSha256,runtimeFiles:stage.runtimeFiles,runtimeBytes:stage.runtimeBytes,npmFiles:stage.npmFiles,npmBytes:stage.npmBytes,npmArtifactManifestSha256:stage.npmArtifactManifestSha256,npmInventorySha256:stage.npmInventorySha256,noticeFiles:stage.attributionTextFiles+1,
       noticeBytes:stage.attributionTextBytes+stage.attributionManifestBytes,attributionManifestSha256:stage.attributionManifestSha256,stagedMode:0o600,
       noticesInstalled:true,publicIdentityActivated:false})||digest(stagedManifest)!==launcher.packageManifestSha256||
       stagedManifest.length!==materializer.manifestBytes)return invalid("actual-pixh-stage-consumption-proof-missing");
+    const installedNpmProbe={schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:launcher.packageManifestSha256,
+      npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,npmVersion:verifiedNpmRuntime.npmVersion,
+      files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,
+      npxVersionExecuted:true,installedFilesUnchanged:true,privateProbeConfigRemoved:true,packageInstallPerformed:false};
+    if(!isDeepStrictEqual(installedNpmProbe,launcher.installedNpmProbe)||!isDeepStrictEqual(installedNpmProbe,verifiedNpmRuntime.installedProbe))return invalid("actual-installed-npm-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{
@@ -262,7 +268,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         sameDistributionMetadata:true},
       requiredMissingPayload:[
         "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","verify-production-runtime-assembly-platform-pruning-and-launcher","release-grade-native-binary-and-transitive-platform-linked-library-audit",
-        "complete-production-platform-pruning-and-nested-package-dedupe","integrate-verified-npm-runtime-into-private-native-package","integrate-verified-static-public-assets-and-builtin-optional-skills",
+        "complete-production-platform-pruning-and-nested-package-dedupe","verify-release-grade-cross-platform-npm-runtime-and-install-command-policy","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","release-grade-packaged-launcher-cross-platform-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],
       payloadVerified:false,installerVerified:false,signingVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};

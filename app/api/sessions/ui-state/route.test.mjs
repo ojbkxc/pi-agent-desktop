@@ -212,3 +212,95 @@ test("a lock held elsewhere answers 409 locked", async () => {
     await rm(`${statePath}.lock`, { recursive: true, force: true });
   }
 });
+
+test("a near-capacity state cannot be acknowledged then become unreadable after restart", async () => {
+  await reset();
+  const template = { version: 1, revision: 8, sessions: { existing: { pinnedAt: 1 } }, projects: {}, futureField: "" };
+  // The existing compact file fits the actual reader, but one new entry cannot.
+  template.futureField = "x".repeat(4 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(template)) - 8);
+  const before = JSON.stringify(template);
+  assert.ok(Buffer.byteLength(before) < 4 * 1024 * 1024);
+  await writeFile(statePath, before);
+  assert.equal((await okState(await GET())).revision, 8);
+  const response = await post({ action: "set", ids: ["capacity-fixture"], pinned: true });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).reason, "full");
+  assert.equal(await readFile(statePath, "utf8"), before);
+  resetSessionUiStateCacheForTests();
+  const observed = await okState(await GET());
+  assert.equal(observed.revision, 8);
+  assert.deepEqual(observed.sessions, { existing: { pinnedAt: 1 } });
+});
+
+test("the last safe revision cannot be incremented into a state the parser would reset", async () => {
+  await reset();
+  const before = JSON.stringify({ version: 1, revision: Number.MAX_SAFE_INTEGER, sessions: { existing: { pinnedAt: 1 } }, projects: {} });
+  await writeFile(statePath, before);
+  const noChange = await okState(await post({ action: "set", ids: ["existing"], pinned: true }));
+  assert.equal(noChange.revision, Number.MAX_SAFE_INTEGER);
+  assert.equal(await readFile(statePath, "utf8"), before);
+  const refused = await post({ action: "set", ids: ["overflow"], pinned: true });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).reason, "full");
+  assert.equal(await readFile(statePath, "utf8"), before);
+  resetSessionUiStateCacheForTests();
+  assert.equal((await okState(await GET())).revision, Number.MAX_SAFE_INTEGER);
+});
+
+test("a failed corrupt-file backup cannot authorize overwriting the only source bytes", async () => {
+  await reset();
+  const corrupt = Buffer.from([0x7b, 0x22, 0x76, 0xff, 0x00]);
+  await writeFile(statePath, corrupt);
+  const realNow = Date.now;
+  const fixed = realNow();
+  const backup = `${statePath}.corrupt-${fixed}`;
+  await mkdir(backup);
+  await writeFile(path.join(backup, "preserve"), "EXISTING BACKUP");
+  try {
+    Date.now = () => fixed;
+    const response = await post({ action: "set", ids: ["new"], pinned: true });
+    assert.equal(response.status, 500);
+    assert.deepEqual(await readFile(statePath), corrupt);
+    assert.equal(await readFile(path.join(backup, "preserve"), "utf8"), "EXISTING BACKUP");
+  } finally {
+    Date.now = realNow;
+    await rm(backup, { recursive: true, force: true });
+  }
+  // A later explicit retry can recover when a backup can be made, preserving
+  // the exact original bytes (including invalid UTF-8).
+  const result = await okState(await post({ action: "set", ids: ["new"], pinned: true }));
+  assert.equal(typeof result.sessions.new.pinnedAt, "number");
+  const savedBackups = (await readdir(agentDir)).filter((entry) => entry.startsWith("pi-web-session-state.json.corrupt-"));
+  assert.equal(savedBackups.length, 1);
+  assert.deepEqual(await readFile(path.join(agentDir, savedBackups[0])), corrupt);
+  await rm(path.join(agentDir, savedBackups[0]));
+});
+
+test("a compact serialization fitting the limit stays readable instead of refusing a formatting-only overflow", async () => {
+  await reset();
+  const cap = 4 * 1024 * 1024;
+  const template = { version: 1, revision: 8, sessions: { existing: { pinnedAt: 1 } }, projects: {}, futureField: "" };
+  template.futureField = "x".repeat(cap - Buffer.byteLength(JSON.stringify(template)) - 64);
+  await writeFile(statePath, JSON.stringify(template));
+  const saved = await okState(await post({ action: "set", ids: ["small"], pinned: true }));
+  const raw = await readFile(statePath, "utf8");
+  assert.ok(Buffer.byteLength(raw) <= cap);
+  assert.ok(Buffer.byteLength(JSON.stringify(JSON.parse(raw), null, 2) + "\n") > cap, "this fixture really needs compact formatting");
+  assert.equal(JSON.parse(raw).futureField.length, template.futureField.length);
+  resetSessionUiStateCacheForTests();
+  assert.deepEqual(await okState(await GET()), saved);
+});
+
+test("an exhausted revision cannot even reset a corrupt state, and no backup is taken for a refused edit", async () => {
+  await reset();
+  await writeFile(statePath, JSON.stringify({ version: 1, revision: Number.MAX_SAFE_INTEGER, sessions: {}, projects: {} }));
+  assert.equal((await okState(await GET())).revision, Number.MAX_SAFE_INTEGER);
+  const corrupt = "{broken later";
+  await writeFile(statePath, corrupt);
+  const before = (await readdir(agentDir)).filter((entry) => entry.includes(".corrupt-"));
+  const refused = await post({ action: "set", ids: ["new"], pinned: true });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).reason, "full");
+  assert.equal(await readFile(statePath, "utf8"), corrupt);
+  assert.deepEqual((await readdir(agentDir)).filter((entry) => entry.includes(".corrupt-")), before);
+});

@@ -102,6 +102,8 @@ interface Props {
   initialTeamName?: string | null;
   /** An exact current creation card opening, not a name-only deep link. */
   expectedOpeningIdentity?: TeamOpeningIdentity;
+  /** Explicit current attention summary opening from the conversation strip. */
+  focusAttentionOnOpen?: boolean;
   /** 来源会话 id（返回链标识，透传到根节点 data 属性）。 */
   sourceSessionId?: string | null;
   /** 请求关闭本视图（返回链，由上层提供）。 */
@@ -132,6 +134,7 @@ export function AgentTeamsView({
   teamName,
   initialTeamName,
   expectedOpeningIdentity,
+  focusAttentionOnOpen,
   sourceSessionId,
   onRequestClose,
   onOpenSession,
@@ -143,6 +146,7 @@ export function AgentTeamsView({
   // 初始选中：硬钉 teamName 优先；否则来源会话的 initialTeamName（乐观），名册加载后再校正。
   const [selected, setSelected] = useState<string | null>(teamName ?? initialTeamName ?? null);
   const [openingIdentity,setOpeningIdentity]=useState(expectedOpeningIdentity??null);
+  const attentionFocusPending=useRef(!!focusAttentionOnOpen);
   const [listFailed, setListFailed] = useState(false);
   const [listLoading, setListLoading] = useState(!teamName);
   // 生命周期操作（停止/回收）成功后重拉团队名册的触发键（见 handleLifecycleDone）。
@@ -245,6 +249,19 @@ export function AgentTeamsView({
   };
 
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, []);
+  useEffect(()=>{
+    if(!attentionFocusPending.current||!snapshot||!canControlTeam||!selectionCurrent)return;
+    attentionFocusPending.current=false;
+    const root=rootRef.current;
+    // A completed loading transition must not steal focus from any human
+    // already interacting with the workbench. Focus a read-only region once,
+    // never a recovery/revive button and never a historical or foreign frame.
+    if(!root||(document.activeElement!==root&&document.activeElement!==document.body))return;
+    const attention=root.querySelector<HTMLElement>('[data-testid="agent-teams-needs-you"]');
+    if(!attention)return;
+    attention.scrollIntoView({block:"start",behavior:"instant"});
+    attention.focus({preventScroll:true});
+  },[snapshot,canControlTeam,selectionCurrent]);
 
   // 解析团队：硬钉 teamName > 名册里仍有效的当前选中 > initialTeamName（来源会话的
   // 部门）> 名册里最新创建的团队。修掉「从会话 A 的部门点进来却显示 B 的团队」。
@@ -595,7 +612,7 @@ export function AgentTeamsView({
               <AppSelect
                 aria-label={t("teams.pickTeam")}
                 value={selected ?? ""}
-                onValueChange={name=>{setOpeningIdentity(null);setSelected(name);}}
+                onValueChange={name=>{attentionFocusPending.current=false;setOpeningIdentity(null);setSelected(name);}}
                 options={teams.map((team) => ({ value: team.name, label: team.displayName }))}
               />
             </div>

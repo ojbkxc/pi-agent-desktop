@@ -186,8 +186,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/queue-transport-sdk.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs | tee "$report"
-          grep -Fx '# tests 19' "$report"
-          grep -Fx '# pass 19' "$report"
+          grep -Fx '# tests 20' "$report"
+          grep -Fx '# pass 20' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -484,3 +484,33 @@ jobs:
           path: ${{ runner.temp }}/independent-windows-owned-fixture.json
           if-no-files-found: error
           retention-days: 14
+
+  isolated-owned-sdk:
+    # Dedicated CI development proof: one isolated locked production-dependency install.
+    # No workspace dependency install, production writer, provider, signing or publication.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - name: Verify actual isolated owned SDK install and native queue receipts
+        shell: bash
+        env:
+          NODE_ENV: test
+          PI_OWNED_SDK_ISOLATED_TEST: "1"
+        run: |
+          set -euo pipefail
+          test ! -e node_modules
+          report="$(mktemp "$RUNNER_TEMP/owned-sdk-isolated.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --test --test-reporter=tap scripts/fixtures/private-owned-sdk-isolated-run.mjs | tee "$report"
+          grep -Fx '# tests 1' "$report"
+          grep -Fx '# pass 1' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+          grep -F '"status":"verified-isolated-installed-sdk-fixture"' "$report"

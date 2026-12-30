@@ -12,7 +12,7 @@ import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolutio
 import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
-const rows=()=>new Map([["resources/server/server.js",makeRow()],["resources/node/node",makeRow(0o700)],["bin/pi-agent-independent-dev",makeRow(0o700)],["resources/server/independent-standalone-network.cjs",makeRow()],["resources/notices/source-attribution-manifest.json",makeRow()],["resources/notices/texts/"+"a".repeat(64)+".txt",makeRow()]]);
+const rows=()=>new Map([["resources/server/server.js",makeRow()],["resources/node/node",makeRow(0o700)],["bin/pi-agent-independent-dev",makeRow(0o700)],["resources/server/independent-standalone-network.cjs",makeRow()],["resources/node/node_modules/npm/package.json",makeRow()],["resources/node/node_modules/npm/bin/npm-cli.js",makeRow()],["resources/node/node_modules/npm/bin/npx-cli.js",makeRow()],["resources/notices/source-attribution-manifest.json",makeRow()],["resources/notices/texts/"+"a".repeat(64)+".txt",makeRow()]]);
 test("exact Rust launcher manifest is deterministic, requires both executable modes and guard, never installer",()=>{
   const map=rows(),m=JSON.parse(launcherManifest(map));
   assert.equal(m.scope,"independent-packaged-launch-rehearsal");

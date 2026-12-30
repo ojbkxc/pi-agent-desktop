@@ -652,7 +652,8 @@ export class TeamLifecycle {
     }
   }
 
-  async onRunFinished(name: string, handle: MemberRunHandle, expectedGeneration?: number): Promise<MemberLifecycleEntry | undefined> {
+  async onRunFinished(name: string, handle: MemberRunHandle, expectedGeneration?: number, assertCurrent?: () => Promise<void>): Promise<MemberLifecycleEntry | undefined> {
+    if(handle.settlementUnconfirmed)return undefined;
     // The caller resolved a session in this lifecycle, but it can be replaced
     // while an async read is in flight. Apply only at the observed generation.
     let applied = false;
@@ -702,7 +703,7 @@ export class TeamLifecycle {
         current.status !== "aborted" &&
         !(current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) &&
         ["completed", "failed", "aborted"].includes(handle.status);
-    });
+    },assertCurrent);
     if (!applied) return undefined;
     if (expectedGeneration !== undefined) this.#seenFinishHandles.add(handle);
     if (handle.status === "completed" || !["failed","aborted"].includes(handle.status)) {

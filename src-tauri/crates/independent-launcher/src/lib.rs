@@ -41,6 +41,13 @@ const NOTICE_MANIFEST: &str = "resources/notices/source-attribution-manifest.jso
 const MAX_NOTICE_FILE: u64 = 8 * 1024 * 1024;
 const MAX_NOTICE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_NOTICE_FILES: usize = 10_000;
+const NPM_ROOT: &str = "resources/node/node_modules/npm/";
+const NPM_MANIFEST: &str = "resources/node/node_modules/npm/package.json";
+const NPM_CLI: &str = "resources/node/node_modules/npm/bin/npm-cli.js";
+const NPX_CLI: &str = "resources/node/node_modules/npm/bin/npx-cli.js";
+const MAX_NPM_FILES: usize = 20_000;
+const MAX_NPM_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_NPM_FILE: u64 = 16 * 1024 * 1024;
 
 fn reject(code: &'static str) -> io::Error {
     io::Error::other(code)
@@ -220,6 +227,38 @@ fn verify_notice_closure(root: &Path, rows: &BTreeMap<String, (u64, String)>) ->
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct NpmPackage {
+    name: String,
+    version: String,
+}
+fn verify_npm_manifest(root: &Path, expected: &(u64, String)) -> io::Result<()> {
+    let mut raw = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root.join(NPM_MANIFEST))?
+        .take(MAX_NPM_FILE + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 != expected.0 || format!("{:x}", Sha256::digest(&raw)) != expected.1 {
+        return Err(reject("independent-launcher-npm-manifest-changed"));
+    }
+    let npm: NpmPackage = serde_json::from_slice(&raw)
+        .map_err(|_| reject("independent-launcher-npm-manifest-schema"))?;
+    if npm.name != "npm"
+        || npm.version.is_empty()
+        || npm.version.len() > 64
+        || !npm
+            .version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+        || !npm.version.as_bytes()[0].is_ascii_digit()
+    {
+        return Err(reject("independent-launcher-npm-identity"));
+    }
+    Ok(())
+}
+
 fn walk(root: &Path, rel: &str, files: &mut BTreeSet<String>) -> io::Result<()> {
     let dir = if rel.is_empty() {
         root.to_path_buf()
@@ -292,6 +331,8 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
     let mut expected = BTreeSet::new();
     let mut total = 0_u64;
     let mut notices = BTreeMap::new();
+    let mut npm = BTreeMap::new();
+    let mut npm_bytes = 0_u64;
     for row in manifest.inventory {
         if !safe_path(&row.path)
             || !(row.path == NATIVE || row.path.starts_with("resources/"))
@@ -315,6 +356,18 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
             }
             notices.insert(row.path.clone(), (row.bytes, row.sha256.clone()));
         }
+        if row.path.to_ascii_lowercase().starts_with(NPM_ROOT) {
+            if !row.path.starts_with(NPM_ROOT) || row.mode != 0o600 || row.bytes > MAX_NPM_FILE {
+                return Err(reject("independent-launcher-npm-file"));
+            }
+            npm_bytes = npm_bytes
+                .checked_add(row.bytes)
+                .ok_or_else(|| reject("independent-launcher-npm-bound"))?;
+            npm.insert(row.path.clone(), (row.bytes, row.sha256.clone()));
+            if npm.len() > MAX_NPM_FILES || npm_bytes > MAX_NPM_BYTES {
+                return Err(reject("independent-launcher-npm-bound"));
+            }
+        }
         let proof = file_hash(&root.join(&row.path), MAX_FILE)?;
         if proof != (row.bytes, row.sha256, row.mode) {
             return Err(reject("independent-launcher-manifest-byte-mismatch"));
@@ -332,6 +385,14 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
         }
     }
     verify_notice_closure(root, &notices)?;
+    if !npm.contains_key(NPM_CLI) || !npm.contains_key(NPX_CLI) {
+        return Err(reject("independent-launcher-npm-cli-missing"));
+    }
+    verify_npm_manifest(
+        root,
+        npm.get(NPM_MANIFEST)
+            .ok_or_else(|| reject("independent-launcher-npm-manifest-missing"))?,
+    )?;
     // The fixed Node distribution must be a native Linux x64 ELF, never
     // a script, host Node override or arbitrary executable path.
     let mut header = [0_u8; 64];
@@ -807,6 +868,27 @@ mod tests {
           http.createServer((req,res)=>{if(req.url==='/api/desktop/identity'){res.writeHead(204,{'x-pi-desktop-instance':process.env.PI_DESKTOP_INSTANCE_ID});res.end();}else{res.writeHead(404);res.end();}}).listen(30142,'127.0.0.1');
         "#;
         put(&package, SERVER, script.as_bytes(), 0o600);
+        // Synthetic layout-only npm fixture. Actual npm/npx execution happens
+        // through the separately admitted pinned distribution in candidate CI.
+        put(
+            &package,
+            NPM_MANIFEST,
+            br#"{"name":"npm","version":"10.9.3"}"#,
+            0o600,
+        );
+        put(
+            &package,
+            NPM_CLI,
+            b"synthetic npm entrypoint; never executed",
+            0o600,
+        );
+        put(
+            &package,
+            NPX_CLI,
+            b"synthetic npx entrypoint; never executed",
+            0o600,
+        );
+
         let text = b"synthetic original attribution notice fixture";
         let digest = format!("{:x}", Sha256::digest(text));
         let path = format!("texts/{digest}.txt");
@@ -930,7 +1012,7 @@ mod tests {
         assert!(install().is_err());
         fs::remove_file(&f.profile).unwrap();
         let installed = install().unwrap();
-        assert_eq!(installed.files, 7);
+        assert_eq!(installed.files, 10);
         assert_eq!(
             fs::read(source.package.join(NOTICE_MANIFEST)).unwrap(),
             fs::read(f.package.join(NOTICE_MANIFEST)).unwrap()
@@ -962,6 +1044,26 @@ mod tests {
         refresh_manifest(&mut f);
         assert!(Admission::admit(&executable, &f.env).is_err());
         fs::remove_file(f.package.join("resources/notices/arbitrary.txt")).unwrap();
+        let original_npm_manifest = fs::read(f.package.join(NPM_MANIFEST)).unwrap();
+        put(
+            &f.package,
+            NPM_MANIFEST,
+            br#"{"name":"untrusted","version":"10.9.3"}"#,
+            0o600,
+        );
+        refresh_manifest(&mut f);
+        assert!(Admission::admit(&executable, &f.env).is_err());
+        put(&f.package, NPM_MANIFEST, &original_npm_manifest, 0o600);
+        let original_npm_cli = fs::read(f.package.join(NPM_CLI)).unwrap();
+        put(&f.package, NPM_CLI, &original_npm_cli, 0o700);
+        refresh_manifest(&mut f);
+        assert!(Admission::admit(&executable, &f.env).is_err());
+        put(&f.package, NPM_CLI, &original_npm_cli, 0o600);
+        let original_npx_cli = fs::read(f.package.join(NPX_CLI)).unwrap();
+        fs::remove_file(f.package.join(NPX_CLI)).unwrap();
+        refresh_manifest(&mut f);
+        assert!(Admission::admit(&executable, &f.env).is_err());
+        put(&f.package, NPX_CLI, &original_npx_cli, 0o600);
         // Outer manifest must be restored to exact installed bytes.
         fs::copy(
             source.package.join("manifest.json"),

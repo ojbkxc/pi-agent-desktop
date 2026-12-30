@@ -19641,3 +19641,21 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 }
 .agent-team-inline-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (pointer: coarse), (max-width: 640px) { .agent-team-inline-open { min-height: 44px; } }
+
+
+/* The header's real Needs You tally is distinct from blocked task count and
+   remains in the compact strip. Last-known evidence uses its existing banner. */
+.agent-team-strip-attention {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 1px 6px;
+  border: var(--hairline) solid var(--warning);
+  border-radius: var(--radius-sm);
+  color: var(--warning);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.agent-team-strip-attention--high { border-color: var(--danger); color: var(--danger); }
+.agent-team-strip:disabled { cursor: default; }
+.agent-teams-needs-you:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
