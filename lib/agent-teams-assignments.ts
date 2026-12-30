@@ -122,6 +122,7 @@ export interface DispatchRecord {
   clientRequestId: string;
   scope?: AssignmentScopeRecord;
   custody?: AssignmentCustody;
+  recoverCustody?: true;
   action: "assign" | "reassign";
   ticketId: string;
   assignmentId: string;
@@ -208,7 +209,8 @@ export function parseDispatchSidecar(decoded: unknown,ticketId:string): Dispatch
         (r.outcome !== "prepared" && r.prepared !== undefined) ||
         (r.error !== undefined && typeof r.error !== "string") ||
         (r.scope !== undefined && !validScopeRecord(r.scope)) ||
-        (r.custody !== undefined && !validAssignmentCustody(r.custody))) throw invalid();
+        (r.custody !== undefined && !validAssignmentCustody(r.custody)) ||
+        (r.recoverCustody !== undefined && (r.recoverCustody!==true || r.action!=="reassign" || !r.scope || !r.custody?.executionId))) throw invalid();
     ids.add(r.clientRequestId);
   }
   if (data.records.filter((r) => r.outcome === "prepared").length > 1) throw invalid();
@@ -295,6 +297,7 @@ export interface DispatchAssignmentDeps {
 
 export interface DispatchAssignmentInput {
   action: "assign" | "reassign";
+  recoverCustody?: true;
   clientRequestId: string;
   ticketId: string;
   /** 改派时必填（被结束的旧 assignment）。 */
@@ -343,13 +346,26 @@ function ticketFingerprint(ticket: Record<string, unknown>): string {
   return createHash("sha256").update(JSON.stringify(ticket)).digest("hex");
 }
 
+export class AssignmentCustodyRecoveryConflict extends AssignmentConflictError {
+  readonly code = "assignment_custody_recovery_conflict";
+  constructor() { super("原派活或当前执行归属不足以确认恢复，请人工核对。不会自动重发。"); }
+}
+function canRecoverCustody(old:unknown,current:unknown):boolean {
+  if(!validAssignmentCustody(current)||!current.executionId)return false;
+  if(old===undefined)return true; // explicitly reviewed legacy unbound, never auto adopted
+  if(!validAssignmentCustody(old)||matchesAssignmentCustody(old,current))return false;
+  return old.scopeSha256!==current.scopeSha256||old.sessionId!==current.sessionId||
+    (old.executionId!==null&&old.executionId!==current.executionId);
+}
+
 function applyPrepared(ticket: Record<string, unknown>, record: DispatchRecord, assignedAt: number, replacedAt: number | null) {
   const views = assignmentViews(ticket);
   if (views.some((view) => view.id === record.assignmentId)) throw new AssignmentConflictError("派单标识冲突。");
   if (record.action === "reassign") {
     const target = views.find((view) => view.id === record.replacedAssignmentId);
     if (!target || target.status !== "pending" || target.updatedAt !== record.expectedUpdatedAt ||
-        target.assignee === record.toMember || replacedAt === null ||
+        (record.recoverCustody ? target.assignee!==record.toMember || !canRecoverCustody(target.raw.custody,record.custody)
+          : target.assignee===record.toMember) || replacedAt === null ||
         views.some((view) => view.id !== target.id && view.status !== "ended")) throw preparedConflict();
     target.raw.status = "ended";
     target.raw.outcome = "cancelled";
@@ -511,6 +527,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       // 同 clientRequestId 重试：指纹精确全等（含规范化 note 与 expectedUpdatedAt）。
       const sameFingerprint =
         mine.action === input.action
+        && mine.recoverCustody === input.recoverCustody
         && mine.ticketId === input.ticketId
         && (mine.replacedAssignmentId || "") === (isReassign ? input.assignmentId ?? "" : "")
         && mine.toMember === toMember
@@ -570,9 +587,9 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
       mine.outcome = "pending-send";
       delete mine.error;
-      await writeSidecar(paths.sidecar, sidecar, effectGuard);
+      await writeSidecar(paths.sidecar, sidecar, originalCustodyGuard);
       return {
-        kind: "resend" as const,
+        kind: "resend" as const,assertCustody:originalCustodyGuard,custodyBound:!!mine.custody,
         subject: ticketSubject(ticket),
         assignment: { id: existing.id, assignee: existing.assignee, status: existing.status, updatedAt: existing.updatedAt },
         record: mine,
@@ -580,6 +597,8 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
     }
 
     if (effectGuard) await effectGuard();
+    if(sidecar.records.some(record=>record.outcome==="pending-send"))throw uncertain();
+    if(input.recoverCustody && (!isReassign || !deps.scope || !deps.observeCustody))throw new AssignmentCustodyRecoveryConflict();
     await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
     if (isReassign) {
       const views = assignmentViews(ticket);
@@ -594,8 +613,8 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       if (target.status !== "pending") {
         throw new AssignmentConflictError(`旧派活已结束（${target.status}），无需改派`);
       }
-      if (target.assignee === toMember) {
-        throw new AssignmentConflictError(`接手成员与当前派活成员相同（${toMember}）`);
+      if (input.recoverCustody ? target.assignee!==toMember : target.assignee===toMember) {
+        throw new AssignmentCustodyRecoveryConflict();
       }
       if (typeof input.expectedUpdatedAt !== "number" || input.expectedUpdatedAt !== target.updatedAt) {
         throw new AssignmentConflictError(
@@ -609,12 +628,14 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         );
       }
       const observed = await deps.observeCustody?.();
+      if(input.recoverCustody && (!observed || !["running","idle"].includes(observed.status??"") ||
+        !canRecoverCustody(target.raw.custody,observed.custody)))throw new AssignmentCustodyRecoveryConflict();
       const custodyGuard = observed ? async()=>{ await effectGuard?.(); await observed.assertCurrent(); } : effectGuard;
       const replacedAt = deps.now();
       const assignmentId = `assign-${deps.uuid()}`;
       const now = deps.now();
       await stagePrepared(paths, ticket, sidecar, {
-        clientRequestId, scope: deps.scope, custody:observed?.custody, action: "reassign", ticketId: input.ticketId,
+        clientRequestId, scope: deps.scope, custody:observed?.custody, recoverCustody:input.recoverCustody, action: "reassign", ticketId: input.ticketId,
         assignmentId, toMember, replacedAssignmentId: target.id, note,
         expectedUpdatedAt: input.expectedUpdatedAt ?? null, outcome: "prepared",
       }, now, replacedAt, custodyGuard);
@@ -666,7 +687,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
 
   // 段一与段二之间：真投递（bus.send，from:"human" 由 route 装配）。
   const subject = staged.subject;
-  const body = `[工单 ${input.ticketId}]（Pi Web 人工调度）工单「${subject}」已${isReassign ? "改派" : "分配"}给你${note ? `：${note}` : ""}。请用 team_ticket 查看详情并开始执行。`;
+  const body = `[工单 ${input.ticketId}]（Pi Web 人工调度）工单「${subject}」已${isReassign ? "改派" : "分配"}给你${note ? `：${note}` : ""}。派活 ID：${staged.assignment.id}。${input.recoverCustody ? `旧派活 ${input.assignmentId} 已撤销，禁止续用。请只执行新的派活。` : ""}请用 team_ticket 查看该派活及当前归属后执行。`;
   let delivery: { outcome: string; error?: string };
   try {
     if (effectGuard) await effectGuard();

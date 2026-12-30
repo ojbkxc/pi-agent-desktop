@@ -1120,8 +1120,8 @@ The existing independent candidate readback also binds the map's SHA-256,
 without installing Node dependencies a second time or mistaking a
 schema check for actual resource bytes.
 
-Only after the app-owned development materializer/workbench rehearsal
-succeeds, the same-run accepted physical SDK/Next/static/Node overlay
+Before the app-owned development materializer/workbench rehearsal,
+the same-run accepted physical SDK/Next/static/Node overlay
 is copied into a newly owned mode-0700 scratch
 `linux-x64/resources/pixh-candidate/{server,node,notices}` layout.
 The separate verified original attribution manifest/text byte artifact
@@ -1136,7 +1136,21 @@ and immutable assembled inputs are reverified before removing the
 exact owned scratch directory. The preassembly receipt records the
 actual rows/digest, counts, source/run/layout relationships, ownership
 and cleanup results. Its relationship gate checks known trace/SDK/Node
-and attribution rows against the actual admitted input facts.
+and attribution rows against the actual admitted input facts. While that
+owned stage is alive, the runtime-only physical mapped files are consumed
+by the existing dedicated Rust private materializer; the independent
+development app-owned Node/Next launch and real WebView receipt now use
+those exact bytes rather than copying the original overlay in parallel.
+The stage remains non-executable; only the separate materializer source
+copies receive their admitted original modes. The live stage handle is
+required (a cloned/expired receipt is insufficient), and the complete
+stage is rehashed at the materialization boundaries and after launch.
+The preassembly verifier independently reconstructs the exact native
+materializer manifest from staged runtime rows, the separately verified
+development native binary and committed network guard. It checks the
+actual manifest digest/length and stage inventory binding. Notices are
+not installed by this development rehearsal. Public identity remains
+inactive; no second native launch or independent public package is created.
 
 PIXH's public version remains unset. The exact committed compatible
 component-versions bytes are retained only as separate rehearsal source

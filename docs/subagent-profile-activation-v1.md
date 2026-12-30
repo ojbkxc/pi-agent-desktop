@@ -22,7 +22,8 @@ atomic private-file replacement; the selected mutation is limited to valid
 UTF-8 profiles up to 1 MiB. These checks guard observed changes, not
 adversarial external-process filesystem races or a cross-process CAS.
 
-GET, PUT, and DELETE retain their existing contract. Project source editing
+GET and the request shapes of PUT/DELETE remain unchanged. The latter now share
+the catalogue source admission described in [profile mutations](subagent-profile-mutations-v1.md). Project source editing
 does not grant project trust or activate the profile in an untrusted project:
 runtime selection remains the same trust-gated, precedence-aware resolution.
 No new model/provider calls or tool permissions are introduced. The shared

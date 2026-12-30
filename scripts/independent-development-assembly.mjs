@@ -7,7 +7,7 @@ import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFil
 import { basename,dirname,join,resolve,sep } from "node:path";
 import { tmpdir } from "node:os";
 import { rehearseOwnedPackagedWorkbench } from "./independent-packaged-workbench.mjs";
-import { rehearsePixhResourceStage } from "./pixh-resource-stage.mjs";
+import { rehearsePixhResourceStage,admitPixhRuntimeSource } from "./pixh-resource-stage.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities,rehearseRelocatedNonprobe } from "./independent-native-nonprobe.mjs";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
@@ -385,7 +385,7 @@ export async function rehearseDevelopmentPackage(args){
 // Separate disposable package with a genuine app-owned launcher. No probe
 // binary, signature or installer admitted; the immutable source and the
 // original execution overlay remain unchanged.
-export async function rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory}){
+export async function rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory,stagedResourceSource}){
   const issued=issuedOverlays.get(overlay),execution=resolve(executionDirectory),artifact=resolve(packagedDirectory);
   if(!issued||issued.directory!==execution||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256||
     !isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-packaged-scope");
@@ -398,16 +398,18 @@ export async function rehearsePackagedLauncher({assemblyInput,overlay,executionD
   await verifyExactRows(execution,issued.expected);
   const expected=new Map([...issued.expected].filter(([path])=>path.startsWith("resources/")));
   if(expected.size!==issued.expected.size-1||!expected.has(developmentLayout.node)||!expected.has(developmentLayout.server+"/server.js"))throw new Error("development-assembly-packaged-resource-closure");
+  const stage=admitPixhRuntimeSource(stagedResourceSource,expected);
+  await stage.verifyStage();
   return rehearseOwnedPackagedWorkbench({source:assemblyInput.source,run:assemblyInput.run,overlaySha256:issued.evidence.overlayLayoutSha256,
-    execution,expected,artifactBinary,proof,
-    verifySource:async()=>{await verifyExactRows(execution,issued.expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||
+    stagedResourceSource:stage,expected,artifactBinary,proof,
+    verifySource:async()=>{await stage.verifyStage();await verifyExactRows(execution,issued.expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||
       !same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||(await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-packaged-source-mutation");},
     verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof});
 }
 
 // The public resource rehearsal consumes only the already-admitted physical
 // overlay (no probe/native binary) and independently verified attribution.
-export async function rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted}){
+export async function rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted,verifiedPackagedNative,packagedDirectory}){
   const issued=issuedOverlays.get(overlay),execution=resolve(executionDirectory);
   if(!issued||issued.directory!==execution||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256)
     throw new Error("development-assembly-pixh-stage-overlay-custody");
@@ -418,6 +420,12 @@ export async function rehearsePixhResources({assemblyInput,overlay,executionDire
   await verifySource();
   const expected=new Map([...issued.expected].filter(([path])=>path.startsWith("resources/")));
   if(expected.size!==issued.expected.size-1||!issued.expected.has(developmentLayout.native))throw new Error("development-assembly-pixh-stage-resource-closure");
-  return rehearsePixhResourceStage({execution,expected,overlaySha256:issued.evidence.overlayLayoutSha256,source:assemblyInput.source,run:assemblyInput.run,
-    attributionDirectory,verifiedAttribution,readCommitted,verifySource});
+  let packagedLauncher;
+  const pixhResourceStage=await rehearsePixhResourceStage({execution,expected,overlaySha256:issued.evidence.overlayLayoutSha256,source:assemblyInput.source,run:assemblyInput.run,
+    attributionDirectory,verifiedAttribution,readCommitted,verifySource,
+    consumeRuntime:async stagedResourceSource=>{
+      packagedLauncher=await rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory,stagedResourceSource});
+    }});
+  if(!packagedLauncher)throw new Error("development-assembly-pixh-stage-consumption");
+  return {pixhResourceStage,packagedLauncher};
 }

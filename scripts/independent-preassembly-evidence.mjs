@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { packagedCapabilities } from "./independent-packaged-native.mjs";
-import { privateMaterializerSentinel } from "./independent-packaged-workbench.mjs";
+import { privateMaterializerSentinel,launcherManifest } from "./independent-packaged-workbench.mjs";
 import { verifyPixhStageReceipt } from "./pixh-resource-stage.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
@@ -213,6 +213,19 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       materializer.postLaunchRemoval!==(launcherAudit.generatedFiles===0?"verified-exact-removal":"refused-unadmitted-runtime-output"))return invalid("actual-private-materializer-proof-missing");
     if(!verifyPixhStageReceipt({stage:assembly.pixhResourceStage,source:candidate.source,run,overlay,nativeProbe:verifiedNativeBinary,verifiedNode:verifiedNodeBinary,
       attribution,verifiedAttribution,runtime,trace,readCommitted}))return invalid("actual-pixh-resource-stage-proof-missing");
+    const stage=assembly.pixhResourceStage;
+    // Independently reconstruct the exact manifest admitted by the native
+    // private materializer from the physically staged, non-executable rows.
+    // Only runtime rows are consumed; no notices or public identity admitted.
+    const stagedRows=new Map(stage.inventory.filter(row=>row.category==="verified-runtime").map(row=>[row.destinationPath,{bytes:row.bytes,sha256:row.sha256,mode:row.sourceMode}]));
+    if(stagedRows.has("resources/server/independent-standalone-network.cjs")||stagedRows.has("bin/pi-agent-independent-dev"))return invalid("actual-pixh-stage-consumption-proof-missing");
+    stagedRows.set("bin/pi-agent-independent-dev",{...verifiedPackagedNative.binary,mode:0o700});
+    stagedRows.set("resources/server/independent-standalone-network.cjs",{bytes:committedGuard.length,sha256:digest(committedGuard),mode:0o600});
+    const stagedManifest=launcherManifest(stagedRows);
+    if(!isDeepStrictEqual(launcher.resourceSource,{scope:"physical-pixh-linux-stage-runtime-only",resourceInventorySha256:stage.resourceInventorySha256,
+      linuxLayoutSha256:stage.linuxLayoutSha256,runtimeFiles:stage.runtimeFiles,runtimeBytes:stage.runtimeBytes,stagedMode:0o600,
+      noticesInstalled:false,publicIdentityActivated:false})||digest(stagedManifest)!==launcher.packageManifestSha256||
+      stagedManifest.length!==materializer.manifestBytes)return invalid("actual-pixh-stage-consumption-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{

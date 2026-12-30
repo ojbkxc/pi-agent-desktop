@@ -62,6 +62,7 @@ export async function PUT(req: Request) {
     }
     return NextResponse.json({ profile: saveSubagentProfile(cwd, scope, body.profile) });
   } catch (error) {
+    if (error instanceof ProfileActivationError) return NextResponse.json({ error: error.message }, { status: error.status });
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: message === "Access denied" ? 403 : 400 });
   }
@@ -103,6 +104,7 @@ export async function DELETE(req: Request) {
     deleteSubagentProfile(cwd, scope, body.name);
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (error instanceof ProfileActivationError) return NextResponse.json({ error: error.message }, { status: error.status });
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: message === "Access denied" ? 403 : 400 });
   }

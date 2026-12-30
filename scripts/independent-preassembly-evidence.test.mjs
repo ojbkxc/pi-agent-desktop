@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-nonprobe.mjs";
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
-import {privateMaterializerSentinel} from "./independent-packaged-workbench.mjs";
+import {privateMaterializerSentinel,launcherManifest} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import {mappedResourcePath,projectPixhHelperMetadata} from "./pixh-resource-stage.mjs";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
@@ -102,6 +102,17 @@ function fixture(){
     stagedNonExecutable:true,ownershipVerified:true,privateDirectoryModesVerified:true,noAliasedFiles:true,exactStageReadbackVerified:true,runtimeResourceScanVerified:true,immutableSourceUnchanged:true,
     attributionArtifactUnchanged:true,temporaryStageRemoved:true,nativePublicBinaryPresent:false,npmRuntimeStaged:false,publicVersionSelected:false,windowsPayloadStaged:false,macosPayloadStaged:false,
     publicPayloadVerified:false,installerVerified:false,signedVerified:false,updateFeedConfigured:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  const stage=developmentAssembly.pixhResourceStage,launcher=developmentAssembly.packagedLauncher;
+  launcher.resourceSource={scope:"physical-pixh-linux-stage-runtime-only",resourceInventorySha256:stage.resourceInventorySha256,
+    linuxLayoutSha256:stage.linuxLayoutSha256,runtimeFiles:stage.runtimeFiles,runtimeBytes:stage.runtimeBytes,stagedMode:0o600,noticesInstalled:false,publicIdentityActivated:false};
+  const mapped=new Map(stage.inventory.filter(r=>r.category==="verified-runtime").map(r=>[r.destinationPath,{bytes:r.bytes,sha256:r.sha256,mode:r.sourceMode}]));
+  mapped.set("bin/pi-agent-independent-dev",{...verifiedPackagedNative.binary,mode:0o700});
+  mapped.set("resources/server/independent-standalone-network.cjs",{...file(guard),mode:0o600});
+  const physicalManifest=launcherManifest(mapped);
+  launcher.packageManifestSha256=sha(physicalManifest);launcher.byteAudit.preLaunchLayoutSha256=launcher.packageManifestSha256;
+  launcher.materializer.sourceManifestSha256=launcher.packageManifestSha256;
+  launcher.materializer.installedBytes+=physicalManifest.length-launcher.materializer.manifestBytes;
+  launcher.materializer.manifestBytes=physicalManifest.length;
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
@@ -157,6 +168,10 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeOutputDeletedToPass=true],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.originalTranscriptPrefixPreserved=false],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeTranscriptAddedRecords=2],
+    ["actual-pixh-stage-consumption-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource],
+    ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.resourceInventorySha256="0".repeat(64)],
+    ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.noticesInstalled=true],
+    ["actual-pixh-stage-consumption-proof-missing",f=>{const l=f.verifiedStandalone.developmentAssembly.packagedLauncher;l.packageManifestSha256="0".repeat(64);l.byteAudit.preLaunchLayoutSha256=l.packageManifestSha256;l.materializer.sourceManifestSha256=l.packageManifestSha256;}],
     ["actual-pixh-resource-stage-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.pixhResourceStage],
     ["actual-pixh-resource-stage-proof-missing",f=>f.verifiedStandalone.developmentAssembly.pixhResourceStage.inventory[0].sha256="0".repeat(64)],
     ["actual-pixh-resource-stage-proof-missing",f=>f.verifiedStandalone.developmentAssembly.pixhResourceStage.macHelperMetadata.executablePresent=true],

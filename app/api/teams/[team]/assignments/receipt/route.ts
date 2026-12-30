@@ -12,7 +12,9 @@ export async function GET(request:Request,{params}:{params:Promise<{team:string}
   const {team}=await params,query=new URL(request.url).searchParams;
   const fields=["ticketId","clientRequestId","rowKey","action","incarnationId","leadSessionId","name","memberId","expectedSessionId"];
   if(fields.some(field=>query.getAll(field).length!==1))return NextResponse.json({code:"receipt_invalid_query"},{status:400,headers});
-  const input={team,ticketId:query.get("ticketId"),clientRequestId:query.get("clientRequestId"),action:query.get("action"),rowKey:query.get("rowKey"),
+  const recover=query.getAll("recoverCustody");
+  if(recover.length>1||recover.length===1&&recover[0]!=="1")return NextResponse.json({code:"receipt_invalid_query"},{status:400,headers});
+  const input={team,...(recover.length?{recoverCustody:true as const}:{}),ticketId:query.get("ticketId"),clientRequestId:query.get("clientRequestId"),action:query.get("action"),rowKey:query.get("rowKey"),
     identity:{incarnationId:query.get("incarnationId"),leadSessionId:query.get("leadSessionId")},
     target:{name:query.get("name"),memberId:query.get("memberId"),expectedSessionId:query.get("expectedSessionId")||null}};
   if(!validReceiptObservationRequest(input))return NextResponse.json({code:"receipt_invalid_query"},{status:400,headers});

@@ -5,6 +5,7 @@ import {
   dispatchAssignment,
   dispatchViaBus,
   AssignmentConflictError,
+  AssignmentCustodyRecoveryConflict,
   AssignmentScopeConflict,
   AssignmentRuntimeBlocked,
   AssignmentDeliveryUncertain,
@@ -36,6 +37,7 @@ interface AssignmentsBody {
   clientRequestId?: unknown;
   ticketId?: unknown;
   assignmentId?: unknown;
+  recoverCustody?: unknown;
   toMember?: unknown;
   note?: unknown;
   expectedUpdatedAt?: unknown;
@@ -101,7 +103,10 @@ export async function POST(
   if (hasClientScope && !clientScope) {
     return NextResponse.json({ error: "identity 与 target 必须包含团队身份、成员 name/memberId/expectedSessionId" }, { status: 400 });
   }
-  const echo = clientScope ? { team:teamDirName, action:isReassign ? "reassign" : "assign",
+  if(body.recoverCustody!==undefined && (body.recoverCustody!==true || !clientScope || !isReassign)){
+    return NextResponse.json({error:"恢复旧归属必须显式 recoverCustody:true、改派 ID 和当前精确团队/成员身份",code:"assignment_custody_recovery_invalid"},{status:400});
+  }
+  const echo = clientScope ? { ...(body.recoverCustody===true?{recoverCustody:true}:{}), team:teamDirName, action:isReassign ? "reassign" : "assign",
     clientRequestId,ticketId,identity:clientScope.identity,target:clientScope.target } : {};
   const config = await readTeamConfigSnapshot(teamDirName);
   if (!config) {
@@ -112,6 +117,7 @@ export async function POST(
 
   const input: DispatchAssignmentInput = {
     action: isReassign ? "reassign" : "assign",
+    ...(body.recoverCustody===true?{recoverCustody:true as const}:{}),
     clientRequestId,
     ticketId,
     ...(assignmentId ? { assignmentId } : {}),
@@ -153,7 +159,7 @@ export async function POST(
     const result = await dispatchAssignment(deps, input);
     return NextResponse.json({ ...echo, ...result }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    if (error instanceof AssignmentScopeConflict || error instanceof AssignmentDeliveryUncertain || error instanceof AssignmentRuntimeBlocked) {
+    if (error instanceof AssignmentScopeConflict || error instanceof AssignmentCustodyRecoveryConflict || error instanceof AssignmentDeliveryUncertain || error instanceof AssignmentRuntimeBlocked) {
       return NextResponse.json({ ...echo, ok:false, error:error.message, code:error.code }, { status:409, headers:{"Cache-Control":"no-store"} });
     }
     if (error instanceof TeamTicketError) {

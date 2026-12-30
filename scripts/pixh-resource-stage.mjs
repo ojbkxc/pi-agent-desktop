@@ -1,6 +1,6 @@
 /** Actual, private PIXH resource layout rehearsal over already admitted
- * same-run Linux development artifacts. Never build/sign/install/execute
- * the staged files, write a public Tauri config or claim other OS bytes. */
+ * same-run Linux development artifacts. Never build/sign/execute
+ * the staged files directly, write a public Tauri config or claim other OS bytes. */
 import {createHash} from "node:crypto";
 import {constants} from "node:fs";
 import {chmod,copyFile,lstat,mkdir,mkdtemp,open,readFile,readdir,realpath,rm,statfs,writeFile} from "node:fs/promises";
@@ -25,6 +25,15 @@ const inventoryPath="rehearsal-evidence/stage-inventory.json";
 const helperTemplatePath="desktop/server-helper-Info.plist";
 const componentTemplatePath="src-tauri/resources/component-versions.json";
 const uid=()=>process.getuid();
+const liveRuntimeStages=new WeakMap();
+// An issued, still-live stage handle is required; an object that merely
+// resembles a validated receipt cannot redirect the materializer.
+export function admitPixhRuntimeSource(handle,expected){
+  const issued=liveRuntimeStages.get(handle);
+  if(!issued||!(expected instanceof Map)||expected.size!==issued.rows.size||
+    [...expected].some(([path,row])=>!equal(row,issued.rows.get(path))))throw fail("runtime-consumer-custody");
+  return {paths:new Map(issued.paths),binding:handle.binding,verifyStage:issued.verifyStage};
+}
 function sameBytes(a,b){return a&&b&&a.bytes===b.bytes&&sha.test(a.sha256)&&a.sha256===b.sha256;}
 async function ordinaryDirectory(path){
   const meta=await lstat(path);
@@ -149,7 +158,7 @@ export function projectPixhHelperMetadata(template){
 /** Called only by the issued development overlay owner, after the old
  * development workbench rehearsal passed. Source artifact paths are fixed
  * supplied verified handles; the scratch destination is never supplied. */
-export async function rehearsePixhResourceStage({execution,expected,overlaySha256,source,run,attributionDirectory,verifiedAttribution,readCommitted,verifySource}){
+export async function rehearsePixhResourceStage({execution,expected,overlaySha256,source,run,attributionDirectory,verifiedAttribution,readCommitted,verifySource,consumeRuntime}){
   if(process.platform!=="linux"||process.arch!=="x64"||!sha.test(overlaySha256)||typeof process.getuid!=="function"||
     source?.status!=="clean"||!sameCandidateRun(run,run)||!(expected instanceof Map))throw fail("scope");
   const temp=await realpath(tmpdir()),parent=dirname(execution);
@@ -194,18 +203,39 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
     await writeFile(join(root,inventoryPath),inventoryBytes,{mode:0o600,flag:"wx"});
     const inventoryProof=await proof(join(root,inventoryPath),32*1024*1024);
     if(inventoryProof.bytes!==inventoryBytes.length||inventoryProof.sha256!==digest(inventoryBytes))throw fail("inventory-proof");
-    const paths=await walkPrivate(root);
-    if(!equal(paths,[...inventory.map(r=>r.stagePath),componentEvidencePath,helperPath,inventoryPath].sort(cmp)))throw fail("stage-file-set");
-    for(let i=0;i<inventory.length;i+=16)await Promise.all(inventory.slice(i,i+16).map(async row=>{
-      const staged=await proof(join(root,row.stagePath));
-      if(!sameBytes(staged,row)||staged.mode!==row.stagedMode)throw fail("stage-readback");
-    }));
+    const verifyStage=async()=>{
+      const paths=await walkPrivate(root);
+      if(!equal(paths,[...inventory.map(r=>r.stagePath),componentEvidencePath,helperPath,inventoryPath].sort(cmp)))throw fail("stage-file-set");
+      for(let i=0;i<inventory.length;i+=16)await Promise.all(inventory.slice(i,i+16).map(async row=>{
+        const staged=await proof(join(root,row.stagePath));
+        if(!sameBytes(staged,row)||staged.mode!==row.stagedMode)throw fail("stage-readback");
+      }));
+      if(!equal(metadataComponent,rowProof(await proof(join(root,componentEvidencePath),65536)))||
+        !equal(metadataHelper,rowProof(await proof(join(root,helperPath),65536)))||
+        !equal(inventoryProof,await proof(join(root,inventoryPath),32*1024*1024)))throw fail("metadata-mutation");
+    };
+    await verifyStage();
     const scan=await scanPayload(join(root,prefix),{
       // The existing exact original attribution text artifact is independently
       // verified; it is not claimed to be the complete public payload scan.
       readdir:async(dir,options)=>(await readdir(dir,options)).filter(e=>!(dir===join(root,prefix)&&e.name==="notices")),
     });
     if(scan.findings.length||scan.files!==runtimeRows.length)throw fail("runtime-scan");
+    // The caller consumes physical staged runtime bytes while the owned
+    // stage still exists. No executable permission is granted to the stage.
+    // Attribution and component/helper metadata are deliberately not in the
+    // development materializer's runtime-only source.
+    if(consumeRuntime!==undefined){
+      const runtimeInventory=inventory.filter(row=>row.category==="verified-runtime");
+      const paths=new Map(runtimeInventory.map(row=>[row.destinationPath,join(root,row.stagePath)]));
+      const binding=Object.freeze({scope:"physical-pixh-linux-stage-runtime-only",resourceInventorySha256:inventoryProof.sha256,
+        linuxLayoutSha256:pixhResourceLayoutSha256("linux"),runtimeFiles:runtimeRows.length,runtimeBytes,
+        stagedMode:0o600,noticesInstalled:false,publicIdentityActivated:false});
+      const handle=Object.freeze({paths:new Map(paths),binding,verifyStage});
+      liveRuntimeStages.set(handle,{paths,rows:new Map(runtimeRows),verifyStage});
+      try{await consumeRuntime(handle);}finally{liveRuntimeStages.delete(handle);}
+      await verifyStage();
+    }
     await verifySource();
     if(!equal(attribution,await attributionRows({directory:attributionDirectory,verifiedAttribution,source,run})))throw fail("attribution-mutation");
     if(!equal(metadataComponent,rowProof(await proof(join(root,componentEvidencePath),65536)))||

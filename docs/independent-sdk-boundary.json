@@ -583,11 +583,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/subagent-settings.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/subagent-skills.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

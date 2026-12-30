@@ -170,9 +170,10 @@ async function assertDifferentFile(a,b){
   if(one.nlink!==1||two.nlink!==1||(one.dev===two.dev&&one.ino===two.ino))throw fail("materializer-file-alias");
 }
 
-export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,execution,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof}){
+export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof}){
   if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||
-    expected.has(guardRel)||expected.has(binaryRel))throw fail("scope");
+    expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-runtime-only")throw fail("scope");
+  await stagedResourceSource.verifyStage();
   const temp=await realpath("/tmp"),fs=await statfs(temp),bytes=[...expected.values()].reduce((n,r)=>n+r.bytes,0)+proof.binary.bytes;
   // Immutable materializer source + independently materialized target.
   if(bytes>1536*1024*1024||Number(fs.bavail)*Number(fs.bsize)<2*bytes+256*1024*1024)throw fail("disk-bound");
@@ -186,7 +187,9 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,e
     await mkdir(sourcePkg,{mode:0o700});
     // Copy admitted byte rows only. Never alias or mutate the original overlay.
     for(const [rel,row] of expected){
-      const from=join(execution,rel),to=join(sourcePkg,rel);await mkdir(dirname(to),{recursive:true,mode:0o700});
+      const from=stagedResourceSource.paths.get(rel),to=join(sourcePkg,rel);
+      if(typeof from!=="string"||!equal(await fileProof(from),{...row,mode:0o600}))throw fail("mapped-stage-row");
+      await mkdir(dirname(to),{recursive:true,mode:0o700});
       await copyFile(from,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);await chmod(to,row.mode);
       await assertDifferentFile(from,to);
     }
@@ -280,7 +283,7 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,e
       runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
     return {schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:independentIdentifier,port:independentPort,overlayLayoutSha256:overlaySha256,
       launcherManifestSha256:proof.manifestSha256,launcherBinarySha256:proof.binary.sha256,nodeSha256:expected.get("resources/node/node").sha256,packageManifestSha256:manifestSha256,
-      ...launchProof,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
+      ...launchProof,resourceSource:stagedResourceSource.binding,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
   }finally{
     // These are the two newly created CI-only scratch roots, not a product
     // uninstall, even when the strict native removal refused runtime outputs.

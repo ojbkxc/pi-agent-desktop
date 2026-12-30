@@ -581,9 +581,9 @@ the existing SDK's native steer/follow_up race is fixed in production.
 A legacy `retire` command is strictly an app-owned ledger transfer. It
 does **not** establish what the SDK's native queue contains, was consumed,
 or was extracted. The new explicit two-phase native-inventory retirement
-requires separate complete source receipt evidence. The current fixtures
-construct synthetic source receipts for verifier tests; the actual SDK
-does not yet provide this complete capture/extraction API. No production
+requires separate complete source receipt evidence. The standalone reducer fixtures construct synthetic source receipts for
+verifier tests; the production SDK does not yet expose this complete
+capture/extraction API. No production
 capture, deletion, authorization, or migration is enabled.
 
 Each mapped source row is
@@ -676,3 +676,53 @@ capture, retirement proof, extraction, event and custody SHA across
 read-only writer checkpoint reopen and explicit reconciliation. This is
 synthetic retirement-verifier evidence, not actual SDK capture/extraction
 success.
+
+#### Actual disposable SDK source bridge verification
+
+The test-only `lib/owned-input-custody-bridge.test.mjs` also exercises the
+complete retirement protocol using the actual isolated pinned SDK/core
+queue implementation with its disposable native-capture overlay (not a
+synthetic source-epoch assertion and not the installed product SDK).
+Existing admission-only fixtures use the prior unchanged overlay.
+Run with the explicit Linux queue-transport test opt-in and the same
+single-link default native artifact/SHA stamp described above:
+
+```sh
+PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST=1 node --test \
+  lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs
+```
+
+In the complete source case, exact committed Rust per-attempt proof is
+checked by the actual SDK final enqueue guard; native steer/followUp append
+receipts acknowledge only those queues. The actual complete two-mode
+capture returns SDK-generated capture and row identities and frozen raw
+text/images, with the dispatch fence and complete/idle/opaque/pending
+evidence. The bridge maps those raw bytes through the existing proof
+registry and independently hashes the canonical normalized Input, not a
+guessed source list. It preserves the SDK-generated source epoch/revision,
+capture ID and extraction receipt ID. A cancelled, copied or already used
+source token cannot extract; partial/reordered source rows cannot prepare
+the Rust retirement. After the exact durable prepare, actual SDK
+compare-and-extract removes both native lists with all post-extraction
+remaining counts independently verified, and the earlier source continues
+to refuse prompt execution. The test deliberately holds the actual
+extraction receipt, records unknown, closes/reopens the Rust writer
+against its exact checkpoint, rejects automatic completion and an
+incorrect extraction digest, then explicitly reconciles the retained actual
+receipt. Extracted entries retain their exact original and normalized
+UTF-8 text/PNG bytes as held_extracted; an unrelated app-owned item remains
+held_unsent and requires review. No automatic replay or faux provider
+invocation occurs in this source-retirement fixture.
+
+The blocker case uses a genuinely pending asynchronous SDK input hook and
+an actual unmapped native queue append; neither yields a complete source
+capture or permits retirement. All retained Rust evidence is inspectable,
+with no fictitious source receipt. Actual raw receipt identity/reference
+checks belong to the disposable SDK and fixture adapter. The durable Rust
+SHA binds the mapped exact receipt; it is not standalone authentication of
+an arbitrary SDK or external source. Both underlying implementations and
+the bridge are isolated development evidence, not a production integration
+or proof that every SDK queue/extension path has migrated. A live durable
+owner handoff/termination protocol, secure storage and source custody
+capability, product review UI, and cross-platform validation remain
+necessary before enabling a real user-facing native retirement path.

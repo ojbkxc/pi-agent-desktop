@@ -120,3 +120,14 @@ export async function readScopedReviewerSession(scope:MailboxDirectoryScope):Pro
   await verifyMailboxDirectoryScope(scope,false);
   return typeof lead==="string"&&lead.trim()&&lead!=="unknown-session"&&lead.trim()===lead?lead:null;
 }
+
+/** Read only the current member's durable registration through the bounded
+ * nofollow metadata reader. No session content or inferred history. */
+export async function readScopedPersistedMember(scope:OrdinaryMailboxScope):Promise<Record<string,unknown>|null>{
+  await verifyOrdinaryMailboxScope(scope,false);
+  const lifecycle=await metadata(scope.dir,"lifecycle.json");
+  const members=lifecycle?.members;
+  const entry=object(members)?members[scope.recipient]:undefined;
+  await verifyOrdinaryMailboxScope(scope,false);
+  return object(entry)&&entry.name===scope.recipient?entry:null;
+}

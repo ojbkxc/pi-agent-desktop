@@ -13,7 +13,7 @@ import { verifyRuntimePackagePayload } from "./independent-runtime-package-paylo
 import { verifyOverlayDynamicModules } from "./independent-runtime-module-probe.mjs";
 import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePackagedLauncher,rehearsePixhResources } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePixhResources } from "./independent-development-assembly.mjs";
 
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -234,11 +234,8 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     const overlay=await applyRuntimePackageOverlay({assemblyInput,directory:executionDirectory,before,runtimeReceipt,verifiedSdkPackages,sdkDirectory});
     const developmentPackage=await rehearseDevelopmentPackage({assemblyInput,overlay,executionDirectory,packageDirectory:join(scratch,"development-package"),before,verifiedNonprobeNative,nonprobeDirectory});
     console.log("Independent actual development directory verified and relocated nonprobe native ACL refused; resources returned without copy");
-    const packagedLauncher=await rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory});
-    console.log("Independent actual dedicated launcher started its own verified Node/Next WebView; child reaped and byte boundaries verified");
-    const pixhResourceStage=await rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted});
-    console.log("PIXH actual private Linux resource bytes staged and verified; separate macOS helper plist metadata only, public packaging blocked");
-
+    const {pixhResourceStage,packagedLauncher}=await rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted,verifiedPackagedNative,packagedDirectory});
+    console.log("PIXH actual private Linux resource stage consumed by dedicated private materializer and real native/Next launch; byte boundaries verified; public packaging blocked");
 
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});
     console.log("Independent exact SDK/runtime overlay module imports verified; starting production Next workbench");

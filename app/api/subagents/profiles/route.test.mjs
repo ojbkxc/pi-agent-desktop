@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { createJiti } from "jiti";
-import { linkDirectory } from "../../../../scripts/test-platform.mjs";
+import { fileSymlinkSkip, linkDirectory } from "../../../../scripts/test-platform.mjs";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-subagent-route-global-"));
@@ -485,5 +485,117 @@ test("profile activation cannot follow a project directory into an outside profi
   assert.equal(await readFile(file, "utf8"), source);
   const unapproved = await PATCH(jsonRequest("PATCH", { cwd: outside, scope: "project", name: "foreign", enabled: false }));
   assert.notEqual(unapproved.status, 200);
+  for (const method of ["PUT", "DELETE"]) {
+    const response = await ({ PUT, DELETE })[method](jsonRequest(method, {
+      cwd, scope: "project", name: "foreign", profile: profile({ name: "foreign" }),
+    }));
+    assert.notEqual(response.status, 200);
+  }
   assert.equal(await readFile(file, "utf8"), source);
+});
+
+test("save and delete an authored alias address its catalogue file, not a different logical profile", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-edit-source-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const target = join(dir, "custom-file.md");
+  const occupied = join(dir, "reviewer.md");
+  const authored = "---\nname: reviewer\ntools: [read, write]\ndisallowed_tools: [write]\nforeign: preserve\n---\nORIGINAL";
+  const other = "---\nname: another-profile\ntools: none\n---\nOTHER";
+  await writeFile(target, authored);
+  await writeFile(occupied, other);
+  const result = await PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile({
+    name: "reviewer", tools: ["read", "write"], systemPrompt: "Explicit edited prompt",
+  }) }));
+  assert.equal(result.status, 200);
+  const saved = (await result.json()).profile;
+  assert.equal(saved.filePath, target);
+  assert.deepEqual(saved.tools, ["read"], "readback must expose effective tool admission, not a requested denied tool");
+  assert.equal(await readFile(occupied, "utf8"), other);
+  const updated = parseFrontmatter(await readFile(target, "utf8"));
+  assert.equal(updated.data.foreign, "preserve");
+  assert.deepEqual(updated.data.disallowed_tools, ["write"]);
+  assert.equal(updated.rest.trim(), "Explicit edited prompt");
+  const { resolveSubagentProfile } = await jiti.import("../../../../lib/subagents.ts");
+  const { trustProject } = await jiti.import("../../../../lib/project-trust.ts");
+  trustProject(cwd, testAgentDir);
+  assert.deepEqual(resolveSubagentProfile(cwd, "reviewer"), saved);
+  assert.equal((await DELETE(jsonRequest("DELETE", { cwd, scope: "project", name: "reviewer" }))).status, 200);
+  assert.equal(existsSync(target), false);
+  assert.equal(await readFile(occupied, "utf8"), other);
+  assert.equal(resolveSubagentProfile(cwd, "reviewer"), undefined);
+  // The old filename is still occupied by someone else. A stale delete must not remove it.
+  const stale = await DELETE(jsonRequest("DELETE", { cwd, scope: "project", name: "reviewer" }));
+  assert.equal(stale.status, 409);
+  assert.equal(await readFile(occupied, "utf8"), other);
+  assert.equal((await PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile({ name: "reviewer" }) }))).status, 409);
+  assert.equal(await readFile(occupied, "utf8"), other);
+});
+
+test("save and delete refuse duplicate catalogue identities, not just activation", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-edit-duplicate-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const one = "---\nname: duplicate\n---\nONE";
+  const two = "---\nname: DUPLICATE\n---\nTWO";
+  await writeFile(join(dir, "one.md"), one);
+  await writeFile(join(dir, "two.md"), two);
+  assert.equal((await PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile({ name: "duplicate" }) }))).status, 409);
+  assert.equal((await DELETE(jsonRequest("DELETE", { cwd, scope: "project", name: "duplicate" }))).status, 409);
+  assert.equal(await readFile(join(dir, "one.md"), "utf8"), one);
+  assert.equal(await readFile(join(dir, "two.md"), "utf8"), two);
+  assert.equal(existsSync(join(dir, "duplicate.md")), false);
+});
+
+test("save and delete fail closed on an occupied symlink or dangling filename", { skip: fileSymlinkSkip }, async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-edit-link-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const actual = join(cwd, "other.md");
+  const content = "---\nname: other\n---\nUNCHANGED";
+  await writeFile(actual, content);
+  for (const [name, destination] of [["linked", actual], ["dangling", join(cwd, "missing.md")]]) {
+    const file = join(dir, `${name}.md`);
+    await symlink(destination, file, "file");
+    const save = await PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile({ name }) }));
+    assert.equal(save.status, 409);
+    const remove = await DELETE(jsonRequest("DELETE", { cwd, scope: "project", name }));
+    assert.equal(remove.status, 409);
+  }
+  assert.equal(await readFile(actual, "utf8"), content);
+  assert.equal(existsSync(join(cwd, "missing.md")), false);
+});
+
+test("malformed profile bytes cannot be replaced or deleted under their fallback filename", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-edit-malformed-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "broken.md");
+  const content = "---\nname: [broken\n---\nUNCHANGED";
+  await writeFile(file, content);
+  assert.equal((await PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile({ name: "broken" }) }))).status, 400);
+  assert.equal((await DELETE(jsonRequest("DELETE", { cwd, scope: "project", name: "broken" }))).status, 400);
+  assert.equal(await readFile(file, "utf8"), content);
+});
+
+test("an oversized save cannot create a profile the mutation path would refuse to reopen", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-edit-cap-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const file = join(cwd, ".pi", "agents", "limited.md");
+  const save = (systemPrompt) => PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile({ name: "limited", systemPrompt }) }));
+  assert.equal((await save("x".repeat(1_048_576))).status, 400);
+  assert.equal(existsSync(file), false);
+  assert.equal((await save("before")).status, 200);
+  const original = await readFile(file, "utf8");
+  assert.equal((await save("x".repeat(1_048_576))).status, 400);
+  assert.equal(await readFile(file, "utf8"), original);
 });

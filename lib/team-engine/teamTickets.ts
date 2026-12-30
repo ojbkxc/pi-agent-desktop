@@ -9,8 +9,9 @@
  */
 import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./assignmentCustody";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, unlink, writeFile, open, lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { constants } from "node:fs";
 import * as lockfile from "proper-lockfile";
 import { getTeamDir, getTeamFilePath } from "./teamHelpers";
 
@@ -280,6 +281,46 @@ export async function bumpTicketsRevision(teamName: string, guard?: () => Promis
   const next = (await readTicketsRevision(teamName)) + 1;
   await writeAtomicFile(revisionPath(teamName), `${next}\n`, guard);
   return next;
+}
+
+/** A manual tool cannot circumvent the desktop journal's unresolved effect
+ * fence by ending an old row and assigning a new one. Existing owner progress
+ * remains independent evidence, not a replay. Caller holds list lock. */
+async function assertNoUnconfirmedTicketDispatch(teamName:string,ticketId:string):Promise<void>{
+  const path=join(ticketsDir(teamName),`${sanitizeId(ticketId)}.dispatch.json`);
+  let before;
+  try{before=await lstat(path);}catch(error){
+    if((error as NodeJS.ErrnoException).code==="ENOENT")return;
+    throw new TeamTicketError("工单调度回执不可读，禁止新派活。",409);
+  }
+  let text:string;
+  try{
+    if(!before.isFile()||before.nlink!==1||before.size>1024*1024)throw Error();
+    const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+    try{
+      const current=await file.stat();
+      if(!current.isFile()||current.ino!==before.ino||current.dev!==before.dev||current.size!==before.size||current.mtimeMs!==before.mtimeMs)throw Error();
+      const bytes=Buffer.alloc(current.size);
+      let offset=0;
+      while(offset<bytes.length){
+        const {bytesRead}=await file.read(bytes,offset,bytes.length-offset,offset);
+        if(!bytesRead)throw Error();
+        offset+=bytesRead;
+      }
+      const after=await lstat(path);
+      if(after.ino!==current.ino||after.dev!==current.dev||after.size!==current.size||after.mtimeMs!==current.mtimeMs)throw Error();
+      text=bytes.toString("utf8");
+    }finally{await file.close();}
+  }catch{throw new TeamTicketError("工单调度回执不可读，禁止新派活。",409);}
+  try{
+    const {parseDispatchSidecar}=await import("../agent-teams-assignments");
+    const records=parseDispatchSidecar(JSON.parse(text),ticketId).records;
+    if(records.some(record=>record.outcome==="prepared"||record.outcome==="pending-send"))
+      throw new TeamTicketError("工单投递结果待核对，禁止重新派活或结束工单。",409);
+  }catch(error){
+    if(error instanceof TeamTicketError)throw error;
+    throw new TeamTicketError("工单调度回执损坏或不可确认，禁止新派活。",409);
+  }
 }
 
 function assertExpectedRevision(actual: number, expected: number | undefined): void {
@@ -687,6 +728,7 @@ export async function claimTicket(
       if (busy) return { ok: false, reason: "agent_busy", revision: rev };
     }
 
+    if(options.guard)await assertNoUnconfirmedTicketDispatch(teamName,ticket.id);
     if (options.requireCustody && !validAssignmentCustody(options.custody)) return { ok:false,reason:"ownership_unconfirmed",revision:rev };
     const now = Date.now();
     const assignment: Assignment = {
@@ -764,6 +806,7 @@ export async function addAssignment(
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
       if (params.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
+      if(params.guard)await assertNoUnconfirmedTicketDispatch(teamName,ticketId);
       if (ticket.status === "ended") throw new TeamTicketError("工单已结束，不能再派活", 409);
       const now = Date.now();
       const assignment: Assignment = {
@@ -835,6 +878,7 @@ export async function endTicket(
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
     if (options.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
       if (ticket.status === "ended") return ticket;
+      if(options.guard)await assertNoUnconfirmedTicketDispatch(teamName,ticketId);
       const now = Date.now();
       const next: Ticket = { ...ticket, status: "ended", endedAt: now, updatedAt: now };
       await commitTicketWrites(teamName, [next], options.guard);

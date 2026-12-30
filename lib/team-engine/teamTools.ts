@@ -1,5 +1,5 @@
 import { assignmentCustody } from "./assignmentCustody";
-import { observeAssignmentCustody, type ObservedAssignmentCustody } from "./assignmentCustodyScope";
+import { observeAssignmentCustody, persistedCustodyCurrent, type ObservedAssignmentCustody } from "./assignmentCustodyScope";
 /**
  * 团队编排工具集（内部引擎 lib/team-engine）。
  *
@@ -403,7 +403,7 @@ async function captureTicketActor(runtime: TeamRuntime, teamName: string, self: 
         !["running", "idle"].includes(current.status) || current.generation !== original.generation ||
         current.executionId !== original.executionId || current.sessionFile !== original.sessionFile ||
         peekLifecycle(teamName) !== env.lifecycle || await env.lifecycle.hasReadFailure() ||
-        runtime.getSessionInfo(ctx).sessionId !== sessionId) {
+        !await persistedCustodyCurrent(scope,current) || runtime.getSessionInfo(ctx).sessionId !== sessionId) {
       throw new Error("成员会话或代际已变化，工单写入待确认。");
     }
   };

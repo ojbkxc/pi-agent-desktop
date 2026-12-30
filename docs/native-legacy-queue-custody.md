@@ -146,3 +146,24 @@ extraction receipt while the old writer is still fenced. Stale, partial,
 reordered or unknown extraction must never replay; permission revocation
 cannot be delayed by an unresolved draft. This source API and production
 integration remain to be implemented and tested.
+
+
+### Isolated complete SDK source capture (R36)
+
+The actual pinned Pi agent core and session are rewritten only in disposable
+test copies, with both input and output digests pinned. Legacy queue methods
+without an authorized metadata argument retain their ordinary return values.
+Per-enqueue opaque IDs distinguish even the same message object and exact
+full-mode snapshots retain all queued rows, not merely the next selected row.
+Capture checks the session's actual final-admission metadata, both display
+queues, active operations and hidden pending work. Exact compare-extraction
+removes both queues before observers run. Cancel is also an exact check; if
+raw bytes changed unexpectedly the source remains fenced. Actual Rust
+subprocess receipt reconciliation is exercised after a lost receipt and restart.
+
+This is fixture-only queue/run fencing, **not** complete production transcript,
+configuration, UI, filesystem or host-writer retirement. It does not implement
+a general per-row consumed/drain receipt or enable an independent live writer.
+Opaque, active or uncertain state still fails closed. No real provider or user
+data is used; the release remains blocked until real SDK and host ownership
+are proven.

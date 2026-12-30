@@ -30,7 +30,14 @@ export function AgentTeamsNeedsYou({
   reviveActions,
 }: AgentTeamsNeedsYouProps) {
   const { t } = useI18n();
-  const items = useMemo(() => deriveTeamAttentionItems(snapshot), [snapshot]);
+  const { items, highCount, mediumCount } = useMemo(() => {
+    const derived = deriveTeamAttentionItems(snapshot);
+    // Keep stable source order within each severity. Every item (including
+    // unconfirmed receipts) remains present and reachable; no filtering.
+    const high = derived.filter(item => item.severity === "high");
+    const medium = derived.filter(item => item.severity === "medium");
+    return { items: [...high, ...medium], highCount: high.length, mediumCount: medium.length };
+  }, [snapshot]);
 
   const canRevive = (item: TeamAttentionItem): boolean => {
     if (!isLive || !teamName || teamName !== snapshot.team.id || !item.memberId || !item.memberName
@@ -92,8 +99,11 @@ export function AgentTeamsNeedsYou({
         <span className="agent-teams-needs-you-title">
           {t("teams.needsYou.heading")} ({items.length})
         </span>
+        <span className="agent-teams-needs-you-priorities">
+          {t("teams.needsYou.prioritySummary", { high: highCount, medium: mediumCount })}
+        </span>
       </div>
-      <ul className="agent-teams-needs-you-list">
+      <ul className="agent-teams-needs-you-list" tabIndex={0} aria-label={t("teams.needsYou.heading")}>
         {items.map((item) => {
           const receipt = item.memberId ? reviveActions.receiptFor(item.memberId) : undefined;
           const target = item.memberId ? snapshot.members.find(member => member.id === item.memberId) : undefined;
@@ -107,6 +117,7 @@ export function AgentTeamsNeedsYou({
               key={item.id}
               className={`agent-teams-needs-you-item agent-teams-needs-you-item--${item.severity}`}
               data-attention-kind={item.kind}
+              data-attention-ticket-id={item.ticketId}
             >
               <span className="agent-teams-needs-you-text" title={item.detail}>
                 {describe(item)}
@@ -150,6 +161,12 @@ export function AgentTeamsNeedsYou({
                   }}>{t("teams.needsYou.checkStatus")}</button>
                 )}
               </div>
+              {item.memberId && item.detail && (
+                <details className="agent-teams-needs-you-detail">
+                  <summary>{t("teams.needsYou.recordedDiagnostic")}</summary>
+                  <div className="agent-teams-needs-you-diagnostic" tabIndex={0}>{item.detail}</div>
+                </details>
+              )}
               {isLive && identityUnavailable && (
                 <span className="agent-teams-needs-you-receipt" role="status">{t("teams.needsYou.reviveScopeUnavailable")}</span>
               )}

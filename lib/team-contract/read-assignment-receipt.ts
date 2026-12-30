@@ -30,7 +30,7 @@ export async function readAssignmentReceiptObservation(request:ReceiptObservatio
   // for reassign. Compare against recorded intent rather than interpreting
   // user-provided separators. The dispatch panel sends no note.
   const rowKey=`${record.action}:${record.ticketId}:${record.replacedAssignmentId}:${record.expectedUpdatedAt??""}`;
-  if(record.action!==request.action||record.toMember!==request.target.name||rowKey!==request.rowKey||record.note!==""
+  if(record.action!==request.action||record.recoverCustody!==request.recoverCustody||record.toMember!==request.target.name||rowKey!==request.rowKey||record.note!==""
     ||!record.scope||record.scope.incarnationId!==request.identity.incarnationId||record.scope.leadSessionId!==request.identity.leadSessionId
     ||record.scope.planId!==plan.planId||record.scope.memberId!==request.target.memberId
     ||record.scope.expectedSessionId!==request.target.expectedSessionId)return unconfirmed("operation-mismatch");
@@ -39,7 +39,10 @@ export async function readAssignmentReceiptObservation(request:ReceiptObservatio
   const assignments=parsed.data.assignments;
   if(new Set(assignments.map(a=>a.id)).size!==assignments.length)throw Error("Non-unique assignment evidence");
   const assignment=assignments.find(a=>a.id===record.assignmentId);
-  if(!assignment||assignment.assignee!==record.toMember)return unconfirmed("assignment-unbound");
+  if(!assignment||assignment.assignee!==record.toMember ||
+    (record.custody!==undefined && JSON.stringify(record.custody)!==JSON.stringify(assignment.custody)))return unconfirmed("assignment-unbound");
+  if(record.recoverCustody && !assignments.some(old=>old.id===record.replacedAssignmentId&&old.status==="ended"&&old.outcome==="cancelled"))
+    return unconfirmed("assignment-unbound");
   // This is an original recorded outcome and the current ticket assignment
   // metadata. It is not current host/session state or independent acceptance.
   return done({...request,state:"confirmed",outcome:record.outcome as ObservedAssignmentOutcome,receipt:{

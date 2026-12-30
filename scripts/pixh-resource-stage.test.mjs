@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {readFileSync} from "node:fs";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
-import {rehearsePixhResourceStage,mappedResourcePath,projectPixhHelperMetadata,verifyPixhStageReceipt} from "./pixh-resource-stage.mjs";
+import {rehearsePixhResourceStage,mappedResourcePath,projectPixhHelperMetadata,verifyPixhStageReceipt,admitPixhRuntimeSource} from "./pixh-resource-stage.mjs";
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const readCommitted=path=>readFileSync(new URL("../"+path,import.meta.url));
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
@@ -89,4 +89,41 @@ test("maps only exact projected destinations and parses the committed helper tem
   assert.match(plist,/com\.ojbkxc\.pixh/);assert.match(plist,/PIXH Server/);
   assert.doesNotMatch(plist,/com\.abcwyc\.pi-agent|Pi Agent Server/);
   assert.throws(()=>projectPixhHelperMetadata(Buffer.from(template.toString("utf8").replaceAll("com.abcwyc.pi-agent","example.wrong"))),/helper-plist/);
+});
+
+test("physical stage consumer receives only mapped non-executable runtime bytes within custody; post-consumption mutation fails", {skip:process.platform!=="linux"},async t=>{
+  const f=await fixture(t);
+  let stagePath,seen,expired;
+  const result=await rehearsePixhResourceStage({...f,consumeRuntime:async handle=>{
+    expired=handle;
+    const {paths,binding,verifyStage}=admitPixhRuntimeSource(handle,f.expected);
+    assert.throws(()=>admitPixhRuntimeSource({...handle},f.expected),/runtime-consumer-custody/);
+    handle.paths.set("resources/server/server.js",join(f.execution,"resources/server/server.js"));
+    assert.notEqual(admitPixhRuntimeSource(handle,f.expected).paths.get("resources/server/server.js"),join(f.execution,"resources/server/server.js"));
+    seen=binding;
+    assert.deepEqual([...paths.keys()].sort(),[...f.expected.keys()].sort());
+    assert.equal(binding.scope,"physical-pixh-linux-stage-runtime-only");
+    assert.equal(binding.noticesInstalled,false);
+    assert.equal(binding.publicIdentityActivated,false);
+    for(const [destination,path] of paths){
+      assert.ok(path.endsWith("/"+mappedResourcePath(destination,pixhPlatformResources("linux"))));
+      assert.notEqual(path,join(f.execution,destination));
+      assert.deepEqual(await readFile(path),f.actual.get(destination));
+      const staged=await lstat(path),original=await lstat(join(f.execution,destination));
+      assert.equal(staged.mode&0o777,0o600);
+      assert.equal(staged.nlink,1);
+      assert.ok(staged.dev!==original.dev||staged.ino!==original.ino);
+      stagePath=path;
+    }
+    await verifyStage();
+  }});
+  assert.throws(()=>admitPixhRuntimeSource(expired,f.expected),/runtime-consumer-custody/);
+  assert.equal(seen.resourceInventorySha256,result.resourceInventorySha256);
+  assert.equal(seen.runtimeBytes,result.runtimeBytes);
+  assert.equal(seen.runtimeFiles,result.runtimeFiles);
+  await assert.rejects(lstat(stagePath),{code:"ENOENT"});
+  await assert.rejects(rehearsePixhResourceStage({...f,consumeRuntime:async ({paths})=>{
+    await writeFile(paths.get("resources/server/server.js"),"tampered stage");
+  }}),/stage-readback/);
+  await f.verifySource();
 });

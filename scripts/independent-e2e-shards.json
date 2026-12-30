@@ -32,6 +32,7 @@
         "e2e/independent-compaction-scope.mjs",
         "e2e/independent-team-communication-search.mjs",
         "e2e/independent-team-task-owner-drill.mjs",
+        "e2e/independent-team-attention-queue.mjs",
         "e2e/independent-workspace-overlay.mjs",
         "e2e/independent-member-model-scope.mjs",
         "e2e/independent-session-welcome.mjs",

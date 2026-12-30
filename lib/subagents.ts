@@ -1,8 +1,10 @@
 import { CHAT_THINKING_LEVELS, type ChatThinkingLevel } from "./chat-settings-shared";
-import { DefaultPackageManager, getAgentDir, type LoadExtensionsResult, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { DefaultPackageManager, type LoadExtensionsResult, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { dump as stringifyYaml } from "js-yaml";
 import { isDeepStrictEqual } from "node:util";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync } from "fs";
+import { randomUUID } from "node:crypto";
+import { defaultAgentDir } from "./agent-dir";
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { parseFrontmatter } from "./frontmatter";
 import { parseNpmSource } from "./npm-source";
@@ -382,9 +384,7 @@ function parseExtensionToolSelectors(value: unknown): string[] {
 }
 
 /** Read existing frontmatter without allowing malformed metadata to be overwritten. */
-function readStoredFrontmatter(filePath: string): Record<string, unknown> {
-  if (!existsSync(filePath)) return {};
-  const source = readFileSync(filePath, "utf8");
+function readStoredFrontmatter(source: string): Record<string, unknown> {
   const { data } = parseFrontmatter(source);
   if (data) return data;
   if (FRONTMATTER_OPEN_RE.test(source)) {
@@ -504,7 +504,7 @@ function readProfileDirectory(dir: string, scope: SubagentScope, cwd: string): S
 
 function profileDirectories(cwd: string): Array<[string, Exclude<SubagentScope, "builtin">]> {
   return [
-    [join(getAgentDir(), "agents"), "global"],
+    [join(defaultAgentDir(), "agents"), "global"],
     [join(resolve(cwd), ".agents", "agents"), "workspace"],
     [join(resolve(cwd), ".pi", "agents"), "project"],
   ];
@@ -538,7 +538,7 @@ export function listSubagentProfiles(cwd: string): SubagentProfile[] {
   // A project or workspace profile is the project's own system prompt and tool
   // grant for a child, so it loads only in a trusted folder, as pi loads
   // `.pi/SYSTEM.md`, skills and prompts.
-  const projectTrusted = getProjectTrustStatus(cwd, getAgentDir()).trusted;
+  const projectTrusted = getProjectTrustStatus(cwd, defaultAgentDir()).trusted;
   // A same-name file replaces the built-in outright, its own `enabled` included.
   const byName = new Map(builtInProfiles().map((profile) => [profile.name.toLowerCase(), profile]));
   for (const [dir, scope] of profileDirectories(cwd)) {
@@ -561,7 +561,7 @@ function assertProfileName(name: string): string {
 }
 
 function writableProfileDirectory(cwd: string, scope: SubagentWritableScope): string {
-  if (scope === "global") return join(getAgentDir(), "agents");
+  if (scope === "global") return join(defaultAgentDir(), "agents");
   if (scope === "project") return join(resolve(cwd), ".pi", "agents");
   throw new Error("Agent scope must be global or project");
 }
@@ -580,6 +580,96 @@ function assertWritableProfileDirectory(cwd: string, scope: SubagentWritableScop
     throw new Error("Agent profile directory is outside the project root");
   }
   return dir;
+}
+
+/** The editor identifies a profile by the same scoped logical name as the
+ * catalogue and execution resolver. No caller-supplied path is accepted. */
+function scopedProfileSource(cwd: string, scope: SubagentWritableScope, name: string, activationOnly = false) {
+  // A toggle first resolves the existing, visible catalogue. An outside
+  // project directory remains invisible (404), not a writable destination.
+  const dir = activationOnly ? writableProfileDirectory(cwd, scope) : assertWritableProfileDirectory(cwd, scope);
+  const matches = readProfileDirectory(dir, scope, cwd)
+    .filter((item) => item.name.toLowerCase() === name.toLowerCase());
+  if (matches.length > 1) throw new ProfileActivationError("Agent profile name is ambiguous");
+  const source = matches[0];
+  const filePath = source?.filePath ?? join(dir, `${name}.md`);
+  if (dirname(resolve(filePath)) !== resolve(dir)) {
+    throw new ProfileActivationError("Agent profile source changed");
+  }
+  // A nominal filename can already belong to an unrelated logical profile,
+  // a broken profile, or a link (which the catalogue does not list). Never
+  // create over it or silently unlink it on a stale request.
+  if (!source && !activationOnly) assertAbsentProfile(filePath);
+  if (source && activationOnly) assertWritableProfileDirectory(cwd, scope);
+  return { dir, filePath, source };
+}
+
+function assertAbsentProfile(path: string): void {
+  try {
+    lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  throw new ProfileActivationError("Agent profile filename is already occupied");
+}
+
+function openProfileMutation(cwd: string, scope: SubagentWritableScope, dir: string, file: string, source: SubagentProfile) {
+  const realDir = realpathSync(dir);
+  const target = realpathSync(file);
+  const initial = lstatSync(file, { bigint: true });
+  if (!initial.isFile() || dirname(target) !== realDir
+      || (scope === "project" && !isProjectProfilePathAllowed(cwd, target))) {
+    throw new ProfileActivationError("Agent profile source changed");
+  }
+  if (initial.size > BigInt(1_048_576)) throw new ProfileActivationError("Agent profile is too large", 400);
+  const bytes = readFileSync(target);
+  if (bytes.length > 1_048_576) throw new ProfileActivationError("Agent profile is too large", 400);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) throw new ProfileActivationError("Agent profile is not valid UTF-8", 400);
+  const current = parseProfileFile(file, scope, text);
+  if (!current || !isDeepStrictEqual(current, source)) throw new ProfileActivationError("Agent profile source changed");
+
+  const assertCurrent = () => {
+    const latest = lstatSync(file, { bigint: true });
+    if (!latest.isFile() || realpathSync(dir) !== realDir || realpathSync(file) !== target
+        || latest.dev !== initial.dev || latest.ino !== initial.ino || latest.size !== initial.size
+        || latest.mtimeNs !== initial.mtimeNs || latest.ctimeNs !== initial.ctimeNs
+        || (scope === "project" && !isProjectProfilePathAllowed(cwd, target))) {
+      throw new ProfileActivationError("Agent profile source changed");
+    }
+  };
+  return { target, text, assertCurrent };
+}
+
+/** Publish a fully staged profile without replacing a concurrently occupied name.
+ * A filesystem without same-directory hard links fails closed. */
+function publishNewProfile(dir: string, filePath: string, text: string, assertCurrentDir: () => void): void {
+  const target = join(dir, basename(filePath));
+  const temporaryPath = join(dir, `.profile-${randomUUID()}.tmp`);
+  const fd = openSync(temporaryPath, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, text, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    assertCurrentDir();
+    assertAbsentProfile(target);
+    try {
+      linkSync(temporaryPath, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new ProfileActivationError("Agent profile filename is already occupied");
+      }
+      throw error;
+    }
+  } finally {
+    // The private staging file is never a catalogue .md entry. A publish
+    // that succeeded should not be reported as failed because cleanup failed.
+    try { unlinkSync(temporaryPath); } catch { /* best effort */ }
+  }
 }
 
 export function saveSubagentProfile(
@@ -608,13 +698,19 @@ export function saveSubagentProfile(
   const codemode = validateSavedCodemode(profile.codemode);
   const requestedMcp = validateSavedMcp(profile.mcp);
   const promptMode = profile.promptMode === "replace" ? "replace" : "append";
-  const dir = assertWritableProfileDirectory(cwd, scope);
+  const { dir, filePath, source } = scopedProfileSource(cwd, scope, name);
   mkdirSync(dir, { recursive: true });
   if (scope === "project" && !isProjectProfilePathAllowed(cwd, dir)) {
     throw new Error("Agent profile directory is outside the project root");
   }
-  const filePath = join(dir, `${name}.md`);
-  const stored = readStoredFrontmatter(filePath);
+  const realDir = realpathSync(dir);
+  const existing = source ? openProfileMutation(cwd, scope, dir, filePath, source) : undefined;
+  const stored = existing ? readStoredFrontmatter(existing.text) : {};
+  const assertCurrentDir = () => {
+    if (realpathSync(dir) !== realDir || (scope === "project" && !isProjectProfilePathAllowed(cwd, realDir))) {
+      throw new ProfileActivationError("Agent profile source changed");
+    }
+  };
   const mcp = requestedMcp ?? parseMcp(stored.mcp);
   const managed: Record<string, unknown> = {
     description,
@@ -641,7 +737,6 @@ export function saveSubagentProfile(
   }
   // The panel has no editor for an `extensions:` list, so the file's own list always stays.
   syncFlagAlias(managed, "extensions", stored.extensions, loadExtensions);
-  const extensions = profileExtensions(stored.extensions);
   if (model) managed.model = model;
   if (profile.thinking) managed.thinking = profile.thinking;
   if (maxTurns) managed.max_turns = maxTurns;
@@ -654,30 +749,21 @@ export function saveSubagentProfile(
     if (!(key in frontmatter)) frontmatter[key] = value;
   }
   const yaml = stringifyYaml(frontmatter, { noRefs: true, lineWidth: 1000 }).trimEnd();
-  writePrivateFileAtomicSync(filePath, `---\n${yaml}\n---\n\n${systemPrompt}\n`);
-  return {
-    ...profile,
-    name,
-    displayName,
-    description,
-    systemPrompt,
-    tools,
-    ...(skills !== undefined ? { skills } : {}),
-    extensions,
-    ...(extensionTools.length > 0 ? { extensionTools } : {}),
-    loadSkills,
-    loadExtensions,
-    codemode,
-    mcp,
-    ...(model ? { model } : { model: undefined }),
-    ...(maxTurns ? { maxTurns } : { maxTurns: undefined }),
-    promptMode,
-    ...(profile.color ? { color: profile.color } : {}),
-    ...(profile.isolation ? { isolation: profile.isolation } : {}),
-    ...(profile.persistSession !== undefined ? { persistSession: profile.persistSession } : {}),
-    scope,
-    filePath,
-  };
+  const next = `---\n${yaml}\n---\n\n${systemPrompt}\n`;
+  if (Buffer.byteLength(next, "utf8") > 1_048_576) throw new ProfileActivationError("Agent profile is too large", 400);
+  // Return the same interpreted profile the catalogue/run will see. In
+  // particular, preserved disallowed_tools must win over requested grants.
+  const result = parseProfileFile(filePath, scope, next);
+  if (!result || result.name !== (source?.name ?? name) || !parseFrontmatter(next).data) {
+    throw new ProfileActivationError("Agent profile save could not be verified");
+  }
+  if (existing) {
+    existing.assertCurrent();
+    if (existing.text !== next) writePrivateFileAtomicSync(existing.target, next);
+  } else {
+    publishNewProfile(realDir, filePath, next, assertCurrentDir);
+  }
+  return result;
 }
 
 /** Resolve the catalogue's actual source, not a filename reconstructed from its logical name.
@@ -688,53 +774,33 @@ export function setSubagentProfileEnabled(
   name: string,
   enabled: boolean,
 ): SubagentProfile {
-  const matches = listSubagentProfileSources(cwd).filter((item) =>
-    item.scope === scope && item.name.toLowerCase() === name.toLowerCase());
-  if (!matches.length) throw new ProfileActivationError("Agent profile not found", 404);
-  if (matches.length !== 1) throw new ProfileActivationError("Agent profile name is ambiguous");
-  const source = matches[0];
   if (scope === "builtin") {
+    const source = builtInProfiles().find((item) => item.name.toLowerCase() === name.toLowerCase());
+    if (!source) throw new ProfileActivationError("Agent profile not found", 404);
     writeDisabledBuiltInSubagent(source.name, !enabled);
     return { ...source, enabled };
   }
-  const dir = assertWritableProfileDirectory(cwd, scope);
-  const file = source.filePath;
-  if (!file || dirname(resolve(file)) !== resolve(dir)) {
-    throw new ProfileActivationError("Agent profile source changed");
-  }
-  const realDir = realpathSync(dir);
-  const target = realpathSync(file);
-  const initial = lstatSync(file, { bigint: true });
-  if (!initial.isFile() || dirname(target) !== realDir
-      || (scope === "project" && !isProjectProfilePathAllowed(cwd, target))) {
-    throw new ProfileActivationError("Agent profile source changed");
-  }
-  if (initial.size > BigInt(1_048_576)) throw new ProfileActivationError("Agent profile is too large", 400);
-  const bytes = readFileSync(target);
-  if (bytes.length > 1_048_576) throw new ProfileActivationError("Agent profile is too large", 400);
-  const text = bytes.toString("utf8");
-  if (!Buffer.from(text, "utf8").equals(bytes)) throw new ProfileActivationError("Agent profile is not valid UTF-8", 400);
-  const current = parseProfileFile(file, scope, text);
-  if (!current || !isDeepStrictEqual(current, source)) throw new ProfileActivationError("Agent profile source changed");
-  const next = editProfileActivation(text, enabled);
-  const updated = parseProfileFile(file, scope, next);
+  const { dir, filePath, source } = scopedProfileSource(cwd, scope, assertProfileName(name), true);
+  if (!source) throw new ProfileActivationError("Agent profile not found", 404);
+  const existing = openProfileMutation(cwd, scope, dir, filePath, source);
+  const next = editProfileActivation(existing.text, enabled);
+  const updated = parseProfileFile(filePath, scope, next);
   if (!updated || updated.name !== source.name || updated.enabled !== enabled) {
     throw new ProfileActivationError("Agent profile activation could not be verified");
   }
-  const latest = lstatSync(file, { bigint: true });
-  if (!latest.isFile() || realpathSync(dir) !== realDir || realpathSync(file) !== target
-      || latest.dev !== initial.dev || latest.ino !== initial.ino || latest.size !== initial.size
-      || latest.mtimeNs !== initial.mtimeNs || latest.ctimeNs !== initial.ctimeNs) {
-    throw new ProfileActivationError("Agent profile source changed");
-  }
-  if (next !== text) writePrivateFileAtomicSync(target, next);
+  existing.assertCurrent();
+  if (next !== existing.text) writePrivateFileAtomicSync(existing.target, next);
   return updated;
 }
 
 export function deleteSubagentProfile(cwd: string, scope: SubagentWritableScope, name: string): void {
-  const safeName = assertProfileName(name);
-  const filePath = join(assertWritableProfileDirectory(cwd, scope), `${safeName}.md`);
-  if (existsSync(filePath)) unlinkSync(filePath);
+  const { dir, filePath, source } = scopedProfileSource(cwd, scope, assertProfileName(name));
+  if (!source) return;
+  const existing = openProfileMutation(cwd, scope, dir, filePath, source);
+  // A malformed profile is not evidence of a confirmed logical identity.
+  readStoredFrontmatter(existing.text);
+  existing.assertCurrent();
+  unlinkSync(existing.target);
 }
 
 export function saveProjectSubagentProfile(cwd: string, profile: Omit<SubagentProfile, "scope" | "filePath">): SubagentProfile {

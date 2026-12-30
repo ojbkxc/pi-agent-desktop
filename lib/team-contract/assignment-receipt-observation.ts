@@ -5,6 +5,7 @@ export interface ReceiptObservationRequest {
   ticketId: string;
   clientRequestId: string;
   action: "assign" | "reassign";
+  recoverCustody?: true;
   rowKey: string;
   identity: {incarnationId:string;leadSessionId:string};
   target: {name:string;memberId:string;expectedSessionId:string|null};
@@ -19,13 +20,13 @@ const obj=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==="object"&&!Ar
 const id=(v:unknown,n=256):v is string=>typeof v==="string"&&!!v.trim()&&v.length<=n;
 export function validReceiptObservationRequest(v:unknown):v is ReceiptObservationRequest {
   return obj(v)&&id(v.team)&&id(v.clientRequestId,128)&&id(v.ticketId,128)&&id(v.rowKey,512)
-    &&(v.action==="assign"||v.action==="reassign")&&obj(v.identity)&&id(v.identity.incarnationId)&&id(v.identity.leadSessionId)
+    &&(v.action==="assign"||v.action==="reassign")&&(v.recoverCustody===undefined||v.recoverCustody===true&&v.action==="reassign")&&obj(v.identity)&&id(v.identity.incarnationId)&&id(v.identity.leadSessionId)
     &&v.identity.leadSessionId!=="unknown-session"&&obj(v.target)&&id(v.target.name,64)&&id(v.target.memberId)
     &&(v.target.expectedSessionId===null||id(v.target.expectedSessionId));
 }
 export function decodeAssignmentReceiptObservation(value:unknown,request:ReceiptObservationRequest):AssignmentReceiptObservation|null {
   if(!validReceiptObservationRequest(value)||value.team!==request.team||value.ticketId!==request.ticketId
-    ||value.clientRequestId!==request.clientRequestId||value.action!==request.action||value.rowKey!==request.rowKey
+    ||value.clientRequestId!==request.clientRequestId||value.action!==request.action||value.recoverCustody!==request.recoverCustody||value.rowKey!==request.rowKey
     ||value.identity.incarnationId!==request.identity.incarnationId||value.identity.leadSessionId!==request.identity.leadSessionId
     ||value.target.name!==request.target.name||value.target.memberId!==request.target.memberId||value.target.expectedSessionId!==request.target.expectedSessionId)return null;
   const result=value as unknown as Record<string,unknown>;

@@ -190,6 +190,7 @@ test("same session string in stale lifecycle registry does not authorize a wake"
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.delivery.outcome,"buffered");
+  assert.equal((await readTicket(f)).assignments[0].custody,undefined,"stale registry must not create custody");
   assert.deepEqual(host.calls.wake,[]);
   assert.equal((await readMailbox("alice",f.team)).length,1);
 });
@@ -520,4 +521,75 @@ test("scoped desktop assign persists original tracked custody, never binds repla
   assert.equal((await post(f,{target:{...f.target,expectedSessionId:"replacement"}})).status,409);
   assert.deepEqual((await readTicket(f)).assignments[0],original);
   assert.equal(host.calls.wake.length,1);
+});
+
+test("explicit same-name custody recovery creates a new attempt, historical receipt and restart replay remain read-only",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const f=await create(root,teams[0]);
+  const lifecycle=engine.getLifecycle(f.team,host);
+  await lifecycle.adopt("alice",{sessionId:f.target.expectedSessionId,executionId:"2a6f2bde-244e-4c6f-b6a8-52923692f584"});
+  assert.equal((await post(f)).status,200);
+  await strictPlan(f);
+  const old=(await readTicket(f)).assignments[0];
+  const base={clientRequestId:"recover",assignmentId:old.id,expectedUpdatedAt:old.updatedAt,recoverCustody:true};
+  // A same-session, same-execution pending assignment is not recoverable.
+  assert.equal((await post(f,base)).status,409);
+  await lifecycle.adopt("alice",{sessionId:"replacement",executionId:"4ca6b279-1853-49eb-9373-fe5ce5a104fc"});
+  const recovery={...base,target:{...f.target,expectedSessionId:"replacement"}};
+  assert.equal((await post(f,{...recovery,recoverCustody:undefined})).status,409);
+  const result=await post(f,recovery);
+  assert.equal(result.status,200,JSON.stringify(await result.clone().json()));
+  const body=await result.json();
+  assert.equal(body.recoverCustody,true);
+  const ticket=await readTicket(f);
+  assert.equal(ticket.assignments[0].status,"ended");
+  assert.equal(ticket.assignments[0].outcome,"cancelled");
+  assert.notEqual(ticket.assignments[1].id,old.id);
+  assert.equal(ticket.assignments[1].custody.sessionId,"replacement");
+  assert.equal((await readSidecar(f)).records[1].recoverCustody,true);
+  const observation={clientRequestId:"recover",action:"reassign",rowKey:`reassign:same-ticket:${old.id}:${old.updatedAt}`,expectedSessionId:"replacement"};
+  const wrong=await observe(f,observation);
+  assert.equal((await wrong.json()).state,"unconfirmed");
+  const readback=await observe(f,{...observation,recoverCustody:"1"});
+  assert.equal(readback.status,200);
+  const evidence=await readback.json();
+  assert.equal(evidence.state,"confirmed");
+  assert.equal(evidence.recoverCustody,true);
+  assert.equal(evidence.receipt.assignmentId,ticket.assignments[1].id);
+  assert.equal(host.calls.wake.length,2);
+  engine.dropBus(f.team);engine.dropLifecycle(f.team);
+  const retry=await post(f,recovery);
+  assert.equal(retry.status,200);
+  assert.equal((await retry.json()).delivery.skipped,"already-delivered");
+  assert.equal((await post(f,{...recovery,recoverCustody:undefined})).status,409);
+  assert.equal(host.calls.wake.length,2);
+  assert.deepEqual(await readTicket(f),ticket);
+});
+
+test("explicit recovery supports an unbound legacy pending row but blocks any unresolved ticket delivery",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const legacy=await create(root,teams[0]), blocked=await create(root,teams[1]);
+  const old={id:"legacy",assignee:"alice",status:"pending",createdAt:1,updatedAt:1};
+  await writeFile(join(legacy.dir,"tickets","same-ticket.json"),JSON.stringify({...legacy.ticket,assignments:[old]}));
+  await engine.getLifecycle(legacy.team,host).adopt("alice",{sessionId:legacy.target.expectedSessionId,executionId:"857b5550-8905-4740-87aa-d9689fc7b0b9"});
+  assert.equal((await post(legacy,{assignmentId:"legacy",expectedUpdatedAt:1,recoverCustody:true})).status,200);
+  const fixed=await readTicket(legacy);
+  assert.equal(fixed.assignments[0].status,"ended");
+  assert.equal(fixed.assignments[0].custody,undefined);
+  assert.ok(fixed.assignments[1].custody?.executionId);
+
+  host.wake=async()=>{throw Error("unknown transport");};
+  const attempted=await post(blocked);
+  assert.equal(attempted.status,409);
+  assert.equal((await readSidecar(blocked)).records[0].outcome,"pending-send");
+  const unresolved=await readTicket(blocked);
+  // Simulate an older tool or manual operator marking the old row ended.
+  unresolved.assignments[0].status="ended";
+  unresolved.assignments[0].outcome="cancelled";
+  await writeFile(join(blocked.dir,"tickets","same-ticket.json"),JSON.stringify(unresolved));
+  const next=await post(blocked,{clientRequestId:"different"});
+  assert.equal(next.status,409);
+  assert.equal((await next.json()).code,"assignment_delivery_uncertain");
+  assert.deepEqual(await readTicket(blocked),unresolved);
+  assert.equal((await readSidecar(blocked)).records.length,1);
 });
