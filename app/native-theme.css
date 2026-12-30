@@ -5454,6 +5454,13 @@ html.dark {
   box-shadow: var(--shadow-composer) !important;
 }
 
+/* Programmatic return from an acknowledged runtime notice has a visible,
+   non-action focus target when the support rail has become empty. */
+.chat-composer:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 /* Mode cues on the card itself (the editor's own border is zeroed above, so a
    state painted there never shows). Declared after :focus-within so the cue
    stays while typing. */
@@ -13209,6 +13216,11 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .agent-teams-comm-panel[data-narrow="true"] { width: 100%; }
 
 /* Task-to-owner drill and close are primary controls in the narrow drawer. */
+/* Keyboard users can read and scroll the long task body before its actions. */
+.agent-teams-task-detail [data-task-detail-body]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
 .agent-teams-task-detail[data-narrow="true"] [data-task-owner-id],
 .agent-teams-task-detail[data-narrow="true"] > div:first-child > button {
   min-width: 44px;

@@ -8,14 +8,15 @@ use crate::{
         PositionEncoding, SchemaError,
     },
     encode,
-    jsonrpc::{parse, Id, Message, ParseError},
+    jsonrpc::{parse, Id, Message, Outcome, ParseError},
     lifecycle::{
-        Abandonment, Flow, Observation, Phase, Reply, RequestKind, StateError, Tracker,
+        Abandonment, Cancel, Flow, Observation, Phase, Reply, RequestKind, StateError, Tracker,
         TransportClosure,
     },
+    query::{self, QueryCapabilities, QueryContext, QueryDisposition, QueryError, QueryKind},
     Decoder, FrameError,
 };
-use std::{fmt, num::NonZeroU64};
+use std::{collections::HashMap, fmt, num::NonZeroU64};
 pub const MAX_INGRESS_CHUNK: usize = 64 * 1024;
 pub const MAX_INGRESS_EVENTS: usize = 128;
 const C: Flow = Flow::ClientToServer;
@@ -38,6 +39,8 @@ pub enum SessionError {
     Json(ParseError),
     Lifecycle(StateError),
     Document(SchemaError),
+    Query(QueryError),
+    QueryState,
 }
 /// No raw payload, IDs, method strings or document contents in diagnostics.
 pub struct ClosedFailure {
@@ -54,7 +57,15 @@ impl fmt::Debug for ClosedFailure {
     }
 }
 pub enum Inbound {
-    Response { id: Id, observation: Observation },
+    Response {
+        id: Id,
+        observation: Observation,
+    },
+    Query {
+        id: Id,
+        context: QueryContext,
+        disposition: QueryDisposition,
+    },
     Notification,
     Diagnostics(DocumentEvent),
     UncorrelatedError,
@@ -96,6 +107,8 @@ pub struct Connection {
     tracker: Tracker,
     documents: Option<Documents>,
     offered: [bool; 3],
+    capabilities: QueryCapabilities,
+    queries: HashMap<Id, QueryContext>,
     pending: Option<PendingWrite>,
     next_ticket: u64,
     closed: bool,
@@ -108,6 +121,8 @@ impl Connection {
             tracker: Tracker::new(),
             documents: None,
             offered: [false; 3],
+            capabilities: QueryCapabilities::default(),
+            queries: HashMap::new(),
             pending: None,
             next_ticket: 1,
             closed: false,
@@ -160,9 +175,46 @@ impl Connection {
     ) -> Result<Vec<Abandonment>, SessionError> {
         self.check(epoch)?;
         self.idle_write()?;
-        self.tracker.advance(tick).map_err(SessionError::Lifecycle)
+        let expired = self
+            .tracker
+            .advance(tick)
+            .map_err(SessionError::Lifecycle)?;
+        for item in &expired {
+            if item.origin == C {
+                self.queries.remove(&item.id);
+            }
+        }
+        Ok(expired)
     }
-    /// Admit only the initial typed lifecycle/document-sync profile. No arbitrary
+    /// Local abandonment only; no peer cancellation or effect inferred.
+    pub fn cancel_query(&mut self, epoch: NonZeroU64, id: &Id) -> Result<Cancel, SessionError> {
+        self.check(epoch)?;
+        self.idle_write()?;
+        if !self.queries.contains_key(id) {
+            return Ok(Cancel::Unknown);
+        }
+        let outcome = self.tracker.cancel(C, id);
+        if outcome != Cancel::Abandoned(RequestKind::Ordinary) {
+            return Err(SessionError::QueryState);
+        }
+        self.queries.remove(id);
+        Ok(outcome)
+    }
+    pub fn pending_query_count(&self) -> usize {
+        self.queries.len()
+    }
+    /// Delayed consumers must recheck; never permission to open or render.
+    pub fn query_is_current(&self, epoch: NonZeroU64, context: &QueryContext) -> bool {
+        self.check(epoch).is_ok()
+            && epoch == context.epoch()
+            && self.pending.is_none()
+            && self.tracker.phase() == Phase::Ready
+            && self
+                .documents
+                .as_ref()
+                .is_some_and(|docs| context.current(docs))
+    }
+    /// Admit only typed lifecycle, document sync and read-only query profile. No arbitrary
     /// application methods, tools, server requests or real transport are executed.
     /// Validation/encoding precedes admission; returned bytes are NOT sent here.
     pub fn prepare_outgoing(
@@ -179,7 +231,8 @@ impl Connection {
         let bytes = encode(body).map_err(SessionError::Frame)?;
         let mut confirmation = WriteConfirmation::Recorded;
         match &message {
-            Message::Request { method, params, .. } => {
+            Message::Request { id, method, params } => {
+                let mut context = None;
                 let offer = match method.as_str() {
                     "initialize" => Some(
                         client_encoding_offer(params.ok_or(SessionError::InvalidParams)?)
@@ -191,6 +244,35 @@ impl Connection {
                         }
                         None
                     }
+                    "textDocument/hover" | "textDocument/definition" => {
+                        if self.tracker.phase() != Phase::Ready {
+                            return Err(SessionError::Lifecycle(StateError::WrongPhase));
+                        }
+                        let kind = if method == "textDocument/hover" {
+                            QueryKind::Hover
+                        } else {
+                            QueryKind::Definition
+                        };
+                        if !self.capabilities.supports(kind) {
+                            return Err(SessionError::UnsupportedOutgoing);
+                        }
+                        let docs = self.documents.as_ref().ok_or(SessionError::QueryState)?;
+                        let encoding = self
+                            .tracker
+                            .negotiated_encoding()
+                            .ok_or(SessionError::QueryState)?;
+                        context = Some(
+                            query::admit(
+                                kind,
+                                self.epoch,
+                                encoding,
+                                docs,
+                                params.ok_or(SessionError::InvalidParams)?,
+                            )
+                            .map_err(SessionError::Query)?,
+                        );
+                        None
+                    }
                     _ => return Err(SessionError::UnsupportedOutgoing),
                 };
                 self.tracker
@@ -198,6 +280,9 @@ impl Connection {
                     .map_err(SessionError::Lifecycle)?;
                 if let Some(offer) = offer {
                     self.offered = offer;
+                }
+                if let Some(context) = context {
+                    self.queries.insert(id.clone(), context);
                 }
             }
             Message::Notification { method, params } => match method.as_str() {
@@ -291,6 +376,8 @@ impl Connection {
         self.closed = true;
         self.pending = None;
         self.documents = None;
+        self.queries.clear();
+        self.capabilities = QueryCapabilities::default();
         // Release buffered input; closed connection can never be reused.
         self.decoder = Decoder::new();
         self.tracker.transport_closed()
@@ -310,7 +397,7 @@ impl Connection {
     /// Consume bounded actual incoming S→C bytes. Oversize chunk is refused before
     /// consuming (caller may split). A malformed frame/envelope/type or unsupported
     /// server request terminates; validated prefix observations are returned, but
-    /// no later frame is semantically delivered. No raw response payload exposed.
+    /// no later frame is semantically delivered. Typed bounded query results only.
     pub fn ingest(&mut self, epoch: NonZeroU64, bytes: &[u8]) -> Result<IngestBatch, SessionError> {
         self.check(epoch)?;
         self.idle_write()?;
@@ -322,6 +409,8 @@ impl Connection {
         let tracker = &mut self.tracker;
         let documents = &mut self.documents;
         let offered = self.offered;
+        let capabilities = &mut self.capabilities;
+        let queries = &mut self.queries;
         let framed = self.decoder.push(bytes, |body| {
             if failed.is_some() {
                 return;
@@ -330,7 +419,15 @@ impl Connection {
                 failed = Some(SessionError::EventLimit);
                 return;
             }
-            match incoming(epoch, tracker, documents, offered, body) {
+            match incoming(
+                epoch,
+                tracker,
+                documents,
+                offered,
+                capabilities,
+                queries,
+                body,
+            ) {
                 Ok(event) => events.push(event),
                 Err(error) => failed = Some(error),
             }
@@ -348,6 +445,8 @@ fn incoming(
     tracker: &mut Tracker,
     documents: &mut Option<Documents>,
     offered: [bool; 3],
+    capabilities: &mut QueryCapabilities,
+    queries: &mut HashMap<Id, QueryContext>,
     body: &str,
 ) -> Result<Inbound, SessionError> {
     if tracker.phase() == Phase::Exited {
@@ -357,7 +456,7 @@ fn incoming(
     match &message {
         // No server-request handling or automatic responses in initial profile.
         Message::Request { .. } => Err(SessionError::UnsupportedIncoming),
-        Message::Response { id, .. } => {
+        Message::Response { id, outcome } => {
             let observation = tracker
                 .observe(S, &message, None)
                 .map_err(SessionError::Lifecycle)?;
@@ -388,7 +487,42 @@ fn incoming(
                 if !offered[index] {
                     return Err(SessionError::EncodingNotOffered);
                 }
+                let Outcome::Success(raw) = outcome else {
+                    return Err(SessionError::InvalidLifecycleReply);
+                };
+                *capabilities = QueryCapabilities::parse(raw).map_err(SessionError::Query)?;
                 *documents = Some(Documents::with_encoding(epoch, encoding));
+            }
+            if matches!(
+                &observation,
+                Observation::Matched {
+                    kind: RequestKind::Ordinary,
+                    ..
+                }
+            ) {
+                let context = queries.remove(id).ok_or(SessionError::QueryState)?;
+                let docs = documents.as_ref().ok_or(SessionError::QueryState)?;
+                if context.epoch() != epoch {
+                    return Err(SessionError::QueryState);
+                }
+                let disposition = if !context.current(docs) {
+                    QueryDisposition::Stale
+                } else {
+                    match outcome {
+                        Outcome::Failure(_) => QueryDisposition::RemoteError,
+                        Outcome::Success(raw) => {
+                            match query::validate_result(&context, raw, docs) {
+                                Ok(result) => QueryDisposition::Fresh(result),
+                                Err(error) => QueryDisposition::InvalidResult(error),
+                            }
+                        }
+                    }
+                };
+                return Ok(Inbound::Query {
+                    id: id.clone(),
+                    context,
+                    disposition,
+                });
             }
             Ok(Inbound::Response {
                 id: id.clone(),
@@ -807,5 +941,296 @@ mod tests {
             WriteConfirmation::Document(DocumentEvent::Changed)
         );
         assert_eq!(c.document_text(e(1), URI), Some("aQb\r\nc"));
+    }
+    fn query_ready() -> Connection {
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","hoverProvider":true,"definitionProvider":{"workDoneProgress":false}}}}"#,
+        );
+        assert!(batch.terminal.is_none());
+        write(&mut c, INITIALIZED, None);
+        write(&mut c, OPEN, None);
+        c
+    }
+    fn prepare_query(
+        c: &mut Connection,
+        id: &str,
+        method: &str,
+        uri: &str,
+        character: u32,
+        deadline: u64,
+    ) -> Result<PreparedFrame, SessionError> {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":0,"character":{character}}}}}}}"#
+        );
+        c.prepare_outgoing(e(1), &body, Some(deadline))
+    }
+    fn start_query(c: &mut Connection, id: &str, method: &str, deadline: u64) {
+        let frame = prepare_query(c, id, method, URI, 1, deadline).unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+    }
+    fn query_reply(c: &mut Connection, id: &str, result: &str) -> IngestBatch {
+        feed(
+            c,
+            &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#),
+        )
+    }
+    #[test]
+    fn typed_hover_definition_exact_ids_and_consumer_recheck() {
+        use crate::query::{HoverTextKind, QueryResult};
+        let mut c = query_ready();
+        start_query(&mut c, "2", "textDocument/hover", 10);
+        start_query(&mut c, "\"2\"", "textDocument/definition", 10);
+        assert_eq!(c.pending_query_count(), 2);
+        let orphan = query_reply(&mut c, "99", "null");
+        assert!(matches!(
+            orphan.events.as_slice(),
+            [Inbound::Response {
+                observation: Observation::UnknownResponse,
+                ..
+            }]
+        ));
+        let result = r#"{"contents":{"kind":"markdown","value":"fixture **hover**"},"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}}"#;
+        let mut batch = query_reply(&mut c, "2", result);
+        assert!(batch.terminal.is_none());
+        let context = match batch.events.pop().unwrap() {
+            Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::Hover(hover)),
+            } => {
+                assert_eq!(hover.kind, HoverTextKind::Markdown);
+                assert_eq!(hover.text, "fixture **hover**");
+                assert_eq!(hover.range.unwrap().end.character, 3);
+                assert_eq!(context.revision(), 1);
+                context
+            }
+            _ => panic!("expected typed hover"),
+        };
+        assert!(c.query_is_current(e(1), &context));
+        assert!(!c.query_is_current(e(2), &context));
+        assert_eq!(c.pending_query_count(), 1);
+        let result = r#"[{"uri":"fixture:///a","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}},{"uri":"fixture:///other","range":{"start":{"line":10,"character":0},"end":{"line":10,"character":1}}}]"#;
+        let batch = query_reply(&mut c, "\"2\"", result);
+        match batch.events.as_slice() {
+            [Inbound::Query {
+                id: Id::String(id),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::Definitions(locations)),
+            }] => {
+                assert_eq!(id, "2");
+                assert_eq!(context.kind(), QueryKind::Definition);
+                assert_eq!(locations.len(), 2);
+                assert!(locations[0].source_range_verified);
+                assert!(!locations[1].source_range_verified);
+            }
+            _ => panic!("expected typed locations"),
+        }
+        assert_eq!(c.pending_query_count(), 0);
+        write(&mut c, CHANGE, None);
+        assert!(!c.query_is_current(e(1), &context));
+    }
+    #[test]
+    fn query_stale_changed_and_closed_reopened_discards_content() {
+        let mut c = query_ready();
+        start_query(&mut c, "2", "textDocument/hover", 10);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(
+            &mut c,
+            "2",
+            r#"{"contents":{"kind":"unrecognized","value":"must not surface"}}"#,
+        );
+        assert!(stale.terminal.is_none());
+        assert!(
+            matches!(stale.events.as_slice(),[Inbound::Query{context,disposition:QueryDisposition::Stale,..}]if context.revision()==1)
+        );
+        start_query(&mut c, "3", "textDocument/definition", 10);
+        write(
+            &mut c,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"fixture:///a"}}}"#,
+            None,
+        );
+        write(
+            &mut c,
+            &OPEN.replace("\"version\":1", "\"version\":3"),
+            None,
+        );
+        let stale = query_reply(&mut c, "3", "null");
+        assert!(
+            matches!(stale.events.as_slice(),[Inbound::Query{context,disposition:QueryDisposition::Stale,..}]if context.revision()==2)
+        );
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    #[test]
+    fn query_capability_position_and_open_scope_refuse_before_admission() {
+        let mut c = ready();
+        write(&mut c, OPEN, None);
+        assert!(matches!(
+            prepare_query(&mut c, "2", "textDocument/hover", URI, 1, 10),
+            Err(SessionError::UnsupportedOutgoing)
+        ));
+        let mut c = query_ready();
+        assert!(matches!(
+            prepare_query(&mut c, "2", "textDocument/hover", "fixture:///A", 1, 10),
+            Err(SessionError::Query(QueryError::DocumentNotOpen))
+        ));
+        assert!(matches!(
+            prepare_query(&mut c, "2", "textDocument/hover", URI, 2, 10),
+            Err(SessionError::Query(QueryError::Position(
+                crate::positions::EditError::SplitScalar
+            )))
+        ));
+        let duplicate = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"fixture:///a"},"position":{"line":0,"character":1,"characte\u0072":2}}}"#;
+        assert!(matches!(
+            c.prepare_outgoing(e(1), duplicate, Some(10)),
+            Err(SessionError::Query(QueryError::Schema(
+                SchemaError::InvalidObject
+            )))
+        ));
+        assert!(!c.pending_write());
+        assert_eq!(c.pending_query_count(), 0);
+        assert_eq!(c.pending_request_count(), 0);
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"hoverProvider":null}}}"#,
+        );
+        assert!(batch.events.is_empty());
+        assert_eq!(
+            batch.terminal.unwrap().reason,
+            SessionError::Query(QueryError::InvalidCapabilities)
+        );
+    }
+    #[test]
+    fn query_null_empty_remote_error_and_invalid_results() {
+        use crate::query::{QueryResult, MAX_HOVER_BYTES, MAX_LOCATIONS};
+        let mut c = query_ready();
+        start_query(&mut c, "2", "textDocument/hover", 10);
+        let batch = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Query {
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+                ..
+            }]
+        ));
+        start_query(&mut c, "3", "textDocument/definition", 10);
+        let batch = query_reply(&mut c, "3", "[]");
+        assert!(
+            matches!(batch.events.as_slice(),[Inbound::Query{disposition:QueryDisposition::Fresh(QueryResult::Definitions(values)),..}]if values.is_empty())
+        );
+        start_query(&mut c, "4", "textDocument/hover", 10);
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"fixture"}}"#,
+        );
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Query {
+                disposition: QueryDisposition::RemoteError,
+                ..
+            }]
+        ));
+        let cases=[
+ ("textDocument/hover",r#"{"contents":{"kind":"other","value":"x"}}"#.to_owned()),
+ ("textDocument/hover",r#"{"contents":"x","range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}}"#.to_owned()),
+ ("textDocument/hover",format!(r#"{{"contents":"{}"}}"#,"x".repeat(MAX_HOVER_BYTES+1))),
+ ("textDocument/hover",r#"{"contents":{"language":"fixture","value":"x"}}"#.to_owned()),
+ ("textDocument/definition",r#"{"uri":"no-scheme","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#.to_owned()),
+ ("textDocument/definition",r#"{"uri":"fixture:///other","range":{"start":{"line":1,"character":0},"end":{"line":0,"character":1}}}"#.to_owned()),
+ ("textDocument/definition",r#"[{"targetUri":"fixture:///other","targetRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#.to_owned()),
+ ("textDocument/definition",format!("[{}]",vec![r#"{"uri":"fixture:///other","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;MAX_LOCATIONS+1].join(","))),
+ ];
+        for (i, (method, result)) in cases.into_iter().enumerate() {
+            let id = (i + 5).to_string();
+            start_query(&mut c, &id, method, 10);
+            let batch = query_reply(&mut c, &id, &result);
+            assert!(batch.terminal.is_none());
+            assert!(matches!(
+                batch.events.as_slice(),
+                [Inbound::Query {
+                    disposition: QueryDisposition::InvalidResult(_),
+                    ..
+                }]
+            ));
+            assert_eq!(c.pending_query_count(), 0);
+            assert_eq!(c.admitted_phase(), Phase::Ready);
+        }
+    }
+    #[test]
+    fn query_cancel_expiry_late_response_never_completes_another() {
+        use crate::query::QueryResult;
+        let mut c = query_ready();
+        start_query(&mut c, "2", "textDocument/hover", 5);
+        start_query(&mut c, "\"2\"", "textDocument/definition", 7);
+        assert_eq!(
+            c.cancel_query(e(2), &Id::Number(2)),
+            Err(SessionError::WrongEpoch)
+        );
+        assert_eq!(
+            c.cancel_query(e(1), &Id::Number(2)),
+            Ok(Cancel::Abandoned(RequestKind::Ordinary))
+        );
+        let late = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            late.events.as_slice(),
+            [Inbound::Response {
+                observation: Observation::LateResponse,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 1);
+        assert!(matches!(
+            prepare_query(&mut c, "2", "textDocument/hover", URI, 1, 9),
+            Err(SessionError::Lifecycle(StateError::DuplicateId))
+        ));
+        let expired = c.advance(e(1), 7).unwrap();
+        assert_eq!(expired.len(), 1);
+        assert!(expired[0].id == Id::String("2".into()));
+        assert_eq!(c.pending_query_count(), 0);
+        start_query(&mut c, "3", "textDocument/hover", 9);
+        let late = query_reply(&mut c, "\"2\"", "null");
+        assert!(matches!(
+            late.events.as_slice(),
+            [Inbound::Response {
+                observation: Observation::LateResponse,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 1);
+        let exact = query_reply(&mut c, "3", "null");
+        assert!(matches!(
+            exact.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    #[test]
+    fn query_failed_write_drains_exact_unresolved_and_contexts() {
+        let mut c = query_ready();
+        start_query(&mut c, "2", "textDocument/hover", 10);
+        let frame = prepare_query(&mut c, "3", "textDocument/definition", URI, 1, 10).unwrap();
+        assert_eq!(c.pending_query_count(), 2);
+        assert_eq!(
+            c.cancel_query(e(1), &Id::Number(2)),
+            Err(SessionError::WritePending)
+        );
+        let closure = c.write_failed(e(1), frame.ticket()).unwrap();
+        assert!(!closure.after_protocol_exit);
+        assert_eq!(closure.abandoned.len(), 2);
+        assert!(closure.abandoned[0].id == Id::Number(2));
+        assert!(closure.abandoned[1].id == Id::Number(3));
+        assert_eq!(c.pending_query_count(), 0);
+        assert!(c.is_closed());
     }
 }

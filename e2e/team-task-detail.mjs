@@ -59,6 +59,22 @@ try {
       const close=detail.locator("button").first(), body=detail.locator("[data-task-detail-body]");
       assert.ok((await close.boundingBox()).y>=0);
       assert.ok(await body.evaluate(e => e.scrollHeight > e.clientHeight));
+      // The long prose appears before dependency actions. Keyboard users
+      // need a focusable scrolling region, not a Tab jump to the bottom.
+      await page.waitForFunction(()=>document.activeElement?.getAttribute("data-task-id")==="t1");
+      await page.keyboard.press("Tab");
+      assert.equal(await close.evaluate(el=>document.activeElement===el),true);
+      await page.keyboard.press("Tab");
+      assert.equal(await body.evaluate(el=>document.activeElement===el),true,"Tab reaches task prose before dependency controls");
+      assert.equal(await body.evaluate(el=>el.scrollTop),0);
+      assert.equal(await body.getAttribute("role"),"region");
+      assert.equal(await body.getAttribute("aria-label"),"Long task");
+      assert.equal(await body.evaluate(el=>getComputedStyle(el).outlineStyle),"solid");
+      assert.equal(await body.evaluate(el=>getComputedStyle(el).outlineWidth),"2px");
+      const documentScroll=await page.evaluate(()=>document.scrollingElement?.scrollTop);
+      await page.keyboard.press("PageDown");
+      await page.waitForFunction(()=>document.querySelector("[data-task-detail-body]")?.scrollTop>0);
+      assert.equal(await page.evaluate(()=>document.scrollingElement?.scrollTop),documentScroll);
       const ghost=detail.locator('[data-jump-ticket="ghost"]');
       assert.ok(await ghost.isDisabled());
       assert.ok(await ghost.textContent().then(t => t.includes("Not in snapshot")));
@@ -72,6 +88,7 @@ try {
       await page.evaluate(()=>window.removeTicket());
       await detail.getByRole("status").waitFor();
       assert.equal(await detail.getByRole("status").textContent(),"Task is not present in this snapshot.");
+      assert.equal(await body.getAttribute("tabindex"),null,"missing task does not create an empty focus stop");
       await detail.locator("button").first().click();
       await detail.waitFor({state:"detached"});
       assert.deepEqual(errors,[]);

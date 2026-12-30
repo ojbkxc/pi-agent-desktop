@@ -53,7 +53,7 @@ pub enum SchemaError {
 }
 
 // Bounded borrowed object fields; decoded duplicates rejected at each typed boundary.
-struct Object<'a>(BTreeMap<String, &'a RawValue>);
+pub(crate) struct Object<'a>(BTreeMap<String, &'a RawValue>);
 impl<'de> Deserialize<'de> for Object<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
@@ -77,19 +77,19 @@ impl<'de> Deserialize<'de> for Object<'de> {
     }
 }
 impl<'a> Object<'a> {
-    fn parse(raw: &'a RawValue) -> Result<Self, SchemaError> {
+    pub(crate) fn parse(raw: &'a RawValue) -> Result<Self, SchemaError> {
         if raw.get().len() > MAX_BODY_BYTES {
             return Err(SchemaError::TooLarge);
         }
         serde_json::from_str(raw.get()).map_err(|_| SchemaError::InvalidObject)
     }
-    fn field(&self, name: &str) -> Option<&'a RawValue> {
+    pub(crate) fn field(&self, name: &str) -> Option<&'a RawValue> {
         self.0.get(name).copied()
     }
-    fn require(&self, name: &str) -> Result<&'a RawValue, SchemaError> {
+    pub(crate) fn require(&self, name: &str) -> Result<&'a RawValue, SchemaError> {
         self.field(name).ok_or(SchemaError::MissingField)
     }
-    fn only(&self, allowed: &[&str]) -> Result<(), SchemaError> {
+    pub(crate) fn only(&self, allowed: &[&str]) -> Result<(), SchemaError> {
         if self.0.keys().all(|k| allowed.contains(&k.as_str())) {
             Ok(())
         } else {
@@ -97,7 +97,7 @@ impl<'a> Object<'a> {
         }
     }
 }
-fn string(raw: &RawValue, max: usize) -> Result<String, SchemaError> {
+pub(crate) fn string(raw: &RawValue, max: usize) -> Result<String, SchemaError> {
     if raw.get().len() > MAX_BODY_BYTES {
         return Err(SchemaError::TooLarge);
     }
@@ -111,7 +111,7 @@ fn string(raw: &RawValue, max: usize) -> Result<String, SchemaError> {
 fn version(raw: &RawValue) -> Result<i32, SchemaError> {
     serde_json::from_str(raw.get()).map_err(|_| SchemaError::InvalidVersion)
 }
-fn uri(raw: &RawValue) -> Result<String, SchemaError> {
+pub(crate) fn uri(raw: &RawValue) -> Result<String, SchemaError> {
     let result = string(raw, MAX_URI_BYTES)?;
     let Some((scheme, tail)) = result.split_once(':') else {
         return Err(SchemaError::InvalidUri);
@@ -440,7 +440,7 @@ fn uinteger(raw: &RawValue) -> Result<u32, SchemaError> {
     let value = serde_json::from_str::<i32>(raw.get()).map_err(|_| SchemaError::InvalidRange)?;
     u32::try_from(value).map_err(|_| SchemaError::InvalidRange)
 }
-fn position(raw: &RawValue) -> Result<Position, SchemaError> {
+pub(crate) fn position(raw: &RawValue) -> Result<Position, SchemaError> {
     let value = Object::parse(raw)?;
     value.only(&["line", "character"])?;
     Ok(Position {
@@ -448,7 +448,7 @@ fn position(raw: &RawValue) -> Result<Position, SchemaError> {
         character: uinteger(value.require("character")?)?,
     })
 }
-fn range(raw: &RawValue) -> Result<Range, SchemaError> {
+pub(crate) fn range(raw: &RawValue) -> Result<Range, SchemaError> {
     let value = Object::parse(raw)?;
     value.only(&["start", "end"])?;
     Ok(Range {

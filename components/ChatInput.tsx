@@ -2724,6 +2724,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
         <ComposerSupportRail
           compact={Boolean(compact)}
+          scopeKey={draftKey}
+          editorRef={composerRef}
           criticalNotice={workspaceUnavailable || modelError || compactError || builtinCommandTimeout
             ? JSON.stringify([workspaceUnavailable?.cwd, workspaceUnavailable?.availability, modelError, compactError, builtinCommandTimeout])
             : null}

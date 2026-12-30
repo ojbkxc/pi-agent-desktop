@@ -322,6 +322,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // 「常驻」分区折叠：同上。
   const residentCollapsed = useSyncExternalStore(subscribeResidentCollapsed, readResidentCollapsed, serverResidentCollapsed);
   const [residentSessions, setResidentSessions] = useState<ResidentSession[]>([]);
+  const residentLoadIdRef = useRef(0);
+  const pendingResidentUnpinsRef = useRef(new Set<string>());
   const projectsSectionCollapsed = useSyncExternalStore(
     subscribeProjectsSectionCollapsed, readProjectsSectionCollapsed, serverProjectsSectionCollapsed,
   );
@@ -1764,11 +1766,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const setResidentFolded = (folded: boolean) => writeResidentCollapsed(folded);
 
   const reloadResident = useCallback(async () => {
+    const loadId = ++residentLoadIdRef.current;
     try {
       const response = await fetch("/api/pinned-sessions", { headers: { Accept: "application/json" } });
       if (!response.ok) return;
       const data = await response.json() as { sessions?: ResidentSession[] };
-      setResidentSessions(Array.isArray(data.sessions) ? data.sessions : []);
+      if (loadId !== residentLoadIdRef.current) return;
+      // Keep a pending unpin hidden without suppressing unrelated rows in
+      // a fresh poll. A settled DELETE will trigger its own authoritative read.
+      setResidentSessions(Array.isArray(data.sessions)
+        ? data.sessions.filter((pin) => !pendingResidentUnpinsRef.current.has(pin.sessionId))
+        : []);
     } catch {
       // 侧栏是纯投影：拿不到名单就先不显示，不影响会话列表本身。
     }
@@ -1782,14 +1790,19 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [reloadResident]);
 
   const unpinResident = useCallback(async (sessionId: string) => {
-    // 先本地移行再请求：pin 是服务端权威，失败了下一轮轮询会把它带回来。
+    // Hide only this row while its DELETE is pending; repeated clicks must
+    // not submit another write. The server remains the authority on failure.
+    if (pendingResidentUnpinsRef.current.has(sessionId)) return;
+    pendingResidentUnpinsRef.current.add(sessionId);
     setResidentSessions((current) => current.filter((pin) => pin.sessionId !== sessionId));
     try {
       await fetch(`/api/pinned-sessions?id=${encodeURIComponent(sessionId)}`, { method: "DELETE" });
     } catch {
-      // 轮询会纠正。
+      // The next read reconciles an uncertain or unsuccessful delete.
+    } finally {
+      pendingResidentUnpinsRef.current.delete(sessionId);
+      void reloadResident();
     }
-    void reloadResident();
   }, [reloadResident]);
 
   const renderChatFamily = (family: (typeof chatFamilies)[number]) => {

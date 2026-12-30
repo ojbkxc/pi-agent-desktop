@@ -7,11 +7,30 @@ import { useI18n } from "@/hooks/useI18n";
 
 /** Keep notices, attachments and the acknowledged queue independently
  * scrollable; the textarea, Send/Stop and settings never enter this region. */
-export function ComposerSupportRail({compact,criticalNotice,children}:{
-  compact:boolean;criticalNotice:string|null;children:ReactNode;
+export function ComposerSupportRail({compact,criticalNotice,scopeKey,editorRef,children}:{
+  compact:boolean;criticalNotice:string|null;scopeKey?:string;editorRef:RefObject<HTMLDivElement | null>;children:ReactNode;
 }){
   const {t}=useI18n();
   const rail=useRef<HTMLDivElement>(null);
+  const noticeFocus=useRef<{button:HTMLButtonElement;scopeKey:string}|null>(null);
+  const rememberNoticeFocus=(target:EventTarget,keyboard:boolean)=>{
+    noticeFocus.current=scopeKey && keyboard && target instanceof HTMLButtonElement && target.matches(".composer-runtime-notice-action")
+      ? {button:target,scopeKey} : null;
+  };
+  // A real acknowledged cancellation (or passive completion) may remove the
+  // focused notice. Restore only a lost keyboard focus within its exact draft,
+  // never select another action or open the mobile software keyboard.
+  useLayoutEffect(()=>{
+    const remembered=noticeFocus.current;
+    if(!remembered)return;
+    if(remembered.scopeKey!==scopeKey){noticeFocus.current=null;return;}
+    if(rail.current?.contains(remembered.button))return;
+    noticeFocus.current=null;
+    if(document.activeElement!==document.body)return;
+    const visible=(element:HTMLElement|null)=>Boolean(element?.isConnected && element.getClientRects().length && !element.closest('[inert], [hidden], [aria-hidden="true"]'));
+    const fallback=visible(rail.current)?rail.current:visible(editorRef.current)?editorRef.current:null;
+    fallback?.focus({preventScroll:true});
+  });
   // Don't conceal a newly arrived failure behind an old attachment scroll
   // position. Keep focus where the user left it, and never change run state.
   useLayoutEffect(()=>{
@@ -23,7 +42,18 @@ export function ComposerSupportRail({compact,criticalNotice,children}:{
     return ()=>cancelAnimationFrame(frame);
   },[criticalNotice]);
   return <div ref={rail} className="composer-support-rail" data-compact={compact || undefined}
-    role="region" tabIndex={0} aria-label={t("chat.composerDetails")}>{children}</div>;
+    role="region" tabIndex={0} aria-label={t("chat.composerDetails")}
+    onFocusCapture={event=>rememberNoticeFocus(event.target,event.target instanceof HTMLElement&&event.target.matches(":focus-visible"))}
+    onKeyDownCapture={event=>rememberNoticeFocus(event.target,true)}
+    onPointerDownCapture={()=>{noticeFocus.current=null;}}
+    onBlurCapture={event=>{
+      const remembered=noticeFocus.current;
+      if(!remembered||event.nativeEvent.target!==remembered.button)return;
+      if(event.relatedTarget&&event.relatedTarget!==document.body){noticeFocus.current=null;return;}
+      // A deliberate focus-away to the page body must not become a later
+      // restoration intent; removal itself is already handled in layout.
+      queueMicrotask(()=>{if(noticeFocus.current===remembered&&remembered.button.isConnected&&document.activeElement!==remembered.button)noticeFocus.current=null;});
+    }}>{children}</div>;
 }
 
 /** Entire editor surface. The controller supplies existing input and actions
@@ -31,8 +61,9 @@ export function ComposerSupportRail({compact,criticalNotice,children}:{
 export function ComposerEditorSurface({compact,bashMode,mobile,leadingAction,children,ref}:{
   compact:boolean;bashMode:boolean;mobile:boolean;leadingAction?:ReactNode;children:ReactNode;ref:Ref<HTMLDivElement>;
 }) {
+  const {t}=useI18n();
   return (
-    <div ref={ref} className="chat-composer" data-state={compact?undefined:bashMode?"bash":undefined}>
+    <div ref={ref} className="chat-composer" role="group" aria-label={t("chat.composerEditor")} tabIndex={-1} data-state={compact?undefined:bashMode?"bash":undefined}>
       {leadingAction}
       <div className="chat-composer-editor" data-compact={compact || undefined} data-mobile={mobile || undefined}>
         {children}

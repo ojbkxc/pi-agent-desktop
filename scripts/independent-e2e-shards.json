@@ -39,6 +39,7 @@
         "e2e/independent-composer-suggestion-activation.mjs",
         "e2e/independent-tool-card-disclosure.mjs",
         "e2e/composer-support-shelf.mjs",
+        "e2e/independent-runtime-notice-focus.mjs",
         "e2e/independent-composer-disclosure.mjs",
         "e2e/independent-compaction-scope.mjs",
         "e2e/independent-team-communication-search.mjs",

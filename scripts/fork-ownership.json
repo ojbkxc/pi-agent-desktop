@@ -1895,6 +1895,8 @@
     "components/ConversationOutline.tsx",
     "e2e/independent-conversation-outline.mjs",
     "e2e/independent-composer-disclosure.mjs",
+    "e2e/independent-runtime-notice-focus.mjs",
+    "components/SessionSidebar.resident.test.mjs",
     "e2e/independent-mobile-navigation.mjs",
     "hooks/useMobileNavigationFocus.ts",
     "lib/composer-menu-fit.ts",

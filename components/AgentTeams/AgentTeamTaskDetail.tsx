@@ -319,7 +319,10 @@ export function AgentTeamTaskDetailBody({
         </button>
       </div>
 
-      <div data-task-detail-body style={{ overflowY: "auto", minHeight: 0, overflowWrap: "anywhere" }}>
+      <div data-task-detail-body role={ticket ? "region" : undefined}
+        aria-label={ticket ? ticket.subject || t("teams.task.heading") : undefined}
+        tabIndex={ticket ? 0 : undefined}
+        style={{ overflowY: "auto", minHeight: 0, overflowWrap: "anywhere" }}>
         {ticket ? (
           <>
             <h3 style={{ margin: "4px 0 0", fontSize: "var(--fs-body)", fontWeight: "var(--fw-semibold)", lineHeight: 1.35 }}>
