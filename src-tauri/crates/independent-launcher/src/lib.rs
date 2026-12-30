@@ -36,6 +36,11 @@ const MAX_FILES: usize = 50_000;
 const MAX_TOTAL: u64 = 1536 * 1024 * 1024;
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 32 * 1024 * 1024;
+const NOTICE_ROOT: &str = "resources/notices/";
+const NOTICE_MANIFEST: &str = "resources/notices/source-attribution-manifest.json";
+const MAX_NOTICE_FILE: u64 = 8 * 1024 * 1024;
+const MAX_NOTICE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_NOTICE_FILES: usize = 10_000;
 
 fn reject(code: &'static str) -> io::Error {
     io::Error::other(code)
@@ -149,6 +154,72 @@ struct Manifest {
     release_status: String,
 }
 
+// Only the already-admitted original attribution file closure is installed.
+// Full legal review and public release provenance remain separate gates.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttributionManifest {
+    schema_version: u32,
+    scope: String,
+    license_status: String,
+    release_status: String,
+    files: Vec<AttributionText>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttributionText {
+    path: String,
+    bytes: u64,
+    sha256: String,
+}
+fn verify_notice_closure(root: &Path, rows: &BTreeMap<String, (u64, String)>) -> io::Result<()> {
+    let (size, digest) = rows
+        .get(NOTICE_MANIFEST)
+        .ok_or_else(|| reject("independent-launcher-notice-manifest-missing"))?;
+    let mut raw = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root.join(NOTICE_MANIFEST))?
+        .take(MAX_NOTICE_FILE + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 != *size || format!("{:x}", Sha256::digest(&raw)) != *digest {
+        return Err(reject("independent-launcher-notice-manifest-changed"));
+    }
+    let manifest: AttributionManifest = serde_json::from_slice(&raw)
+        .map_err(|_| reject("independent-launcher-notice-manifest-schema"))?;
+    if manifest.schema_version != 1
+        || manifest.scope != "candidate-original-attribution-texts-not-built-payload"
+        || manifest.license_status != "unverified"
+        || manifest.release_status != "blocked"
+        || manifest.files.is_empty()
+        || manifest.files.len() > MAX_NOTICE_FILES
+        || rows.len() != manifest.files.len() + 1
+    {
+        return Err(reject("independent-launcher-notice-manifest-scope"));
+    }
+    let mut names = BTreeSet::new();
+    let mut total = 0_u64;
+    for row in manifest.files {
+        if !hex(&row.sha256)
+            || row.path != format!("texts/{}.txt", row.sha256)
+            || row.bytes == 0
+            || row.bytes > MAX_NOTICE_FILE
+            || !names.insert(row.path.clone())
+            || rows.get(&format!("{NOTICE_ROOT}{}", row.path)) != Some(&(row.bytes, row.sha256))
+        {
+            return Err(reject("independent-launcher-notice-closure"));
+        }
+        total = total
+            .checked_add(row.bytes)
+            .ok_or_else(|| reject("independent-launcher-notice-bound"))?;
+        if total > MAX_NOTICE_BYTES {
+            return Err(reject("independent-launcher-notice-bound"));
+        }
+    }
+    Ok(())
+}
+
 fn walk(root: &Path, rel: &str, files: &mut BTreeSet<String>) -> io::Result<()> {
     let dir = if rel.is_empty() {
         root.to_path_buf()
@@ -220,6 +291,7 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
     }
     let mut expected = BTreeSet::new();
     let mut total = 0_u64;
+    let mut notices = BTreeMap::new();
     for row in manifest.inventory {
         if !safe_path(&row.path)
             || !(row.path == NATIVE || row.path.starts_with("resources/"))
@@ -231,6 +303,17 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
         }
         if matches!(row.path.as_str(), NATIVE | NODE) && row.mode != 0o700 {
             return Err(reject("independent-launcher-executable-mode"));
+        }
+        if row.path.to_ascii_lowercase().starts_with(NOTICE_ROOT) {
+            let text = format!("{NOTICE_ROOT}texts/{}.txt", row.sha256);
+            if (row.path != NOTICE_MANIFEST && row.path != text)
+                || row.mode != 0o600
+                || row.bytes == 0
+                || row.bytes > MAX_NOTICE_FILE
+            {
+                return Err(reject("independent-launcher-notice-file"));
+            }
+            notices.insert(row.path.clone(), (row.bytes, row.sha256.clone()));
         }
         let proof = file_hash(&root.join(&row.path), MAX_FILE)?;
         if proof != (row.bytes, row.sha256, row.mode) {
@@ -248,6 +331,7 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
             return Err(reject("independent-launcher-resource-missing"));
         }
     }
+    verify_notice_closure(root, &notices)?;
     // The fixed Node distribution must be a native Linux x64 ELF, never
     // a script, host Node override or arbitrary executable path.
     let mut header = [0_u8; 64];
@@ -655,7 +739,9 @@ mod tests {
         permissions(&target, mode);
     }
     fn refresh_manifest(f: &mut Fixture) {
-        let paths = [NATIVE, NODE, SERVER, NETWORK_GUARD];
+        let mut paths = BTreeSet::new();
+        walk(&f.package, "", &mut paths).unwrap();
+        paths.remove("manifest.json");
         let rows: Vec<_> = paths
             .iter()
             .map(|p| {
@@ -721,6 +807,22 @@ mod tests {
           http.createServer((req,res)=>{if(req.url==='/api/desktop/identity'){res.writeHead(204,{'x-pi-desktop-instance':process.env.PI_DESKTOP_INSTANCE_ID});res.end();}else{res.writeHead(404);res.end();}}).listen(30142,'127.0.0.1');
         "#;
         put(&package, SERVER, script.as_bytes(), 0o600);
+        let text = b"synthetic original attribution notice fixture";
+        let digest = format!("{:x}", Sha256::digest(text));
+        let path = format!("texts/{digest}.txt");
+        put(&package, &format!("{NOTICE_ROOT}{path}"), text, 0o600);
+        put(
+            &package,
+            NOTICE_MANIFEST,
+            &serde_json::to_vec(&json!({
+                "schemaVersion":1, "scope":"candidate-original-attribution-texts-not-built-payload",
+                "licenseStatus":"unverified","releaseStatus":"blocked",
+                "files":[{"path":path,"bytes":text.len(),"sha256":digest}]
+            }))
+            .unwrap(),
+            0o600,
+        );
+
         let mut env: BTreeMap<OsString, OsString> = profile_paths(&profile)
             .into_iter()
             .map(|(k, v)| (k.into(), v.into_os_string()))
@@ -810,8 +912,9 @@ mod tests {
         assert_eq!(fs::read(no_replace_b.join("b")).unwrap(), b"b");
         fs::remove_dir_all(no_replace_a).unwrap();
         fs::remove_dir_all(no_replace_b).unwrap();
+        let install_parent = f.parent.clone();
         let install =
-            || install::materialize_development_package(&source.parent, &f.parent, &manifest);
+            || install::materialize_development_package(&source.parent, &install_parent, &manifest);
         assert!(install::materialize_development_package(
             &source.parent,
             &f.parent,
@@ -827,7 +930,11 @@ mod tests {
         assert!(install().is_err());
         fs::remove_file(&f.profile).unwrap();
         let installed = install().unwrap();
-        assert_eq!(installed.files, 5);
+        assert_eq!(installed.files, 7);
+        assert_eq!(
+            fs::read(source.package.join(NOTICE_MANIFEST)).unwrap(),
+            fs::read(f.package.join(NOTICE_MANIFEST)).unwrap()
+        );
         assert!(installed.bytes > 0);
         assert_ne!(
             fs::metadata(source.package.join(NODE)).unwrap().ino(),
@@ -836,6 +943,35 @@ mod tests {
         assert!(install().is_err());
         verify_manifest(&source.package, &manifest).unwrap();
         let executable = f.package.join(NATIVE);
+        // Even a freshly rehashed outer manifest cannot smuggle an arbitrary
+        // notice, executable mode, or text omitted by the attribution manifest.
+        let original_notices = fs::read(f.package.join(NOTICE_MANIFEST)).unwrap();
+        put(&f.package, NOTICE_MANIFEST, br#"{"schemaVersion":1,"scope":"candidate-original-attribution-texts-not-built-payload","licenseStatus":"unverified","releaseStatus":"blocked","files":[]}"#, 0o600);
+        refresh_manifest(&mut f);
+        assert!(Admission::admit(&executable, &f.env).is_err());
+        put(&f.package, NOTICE_MANIFEST, &original_notices, 0o700);
+        refresh_manifest(&mut f);
+        assert!(Admission::admit(&executable, &f.env).is_err());
+        put(&f.package, NOTICE_MANIFEST, &original_notices, 0o600);
+        put(
+            &f.package,
+            "resources/notices/arbitrary.txt",
+            b"not an original notice",
+            0o600,
+        );
+        refresh_manifest(&mut f);
+        assert!(Admission::admit(&executable, &f.env).is_err());
+        fs::remove_file(f.package.join("resources/notices/arbitrary.txt")).unwrap();
+        // Outer manifest must be restored to exact installed bytes.
+        fs::copy(
+            source.package.join("manifest.json"),
+            f.package.join("manifest.json"),
+        )
+        .unwrap();
+        f.env.insert(
+            "PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256".into(),
+            manifest.clone().into(),
+        );
         let admitted = || Admission::admit(&executable, &f.env);
         // No raw provider configuration may influence launch.
         let mut wrong = f.env.clone();

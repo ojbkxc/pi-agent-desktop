@@ -1149,6 +1149,9 @@ export function AgentTeamsView({
           snapshot={snapshot}
           ticketId={selectedTicketId}
           observationMode={timeline.isReplaying ? "historical" : canControlTeam ? "current" : "last-known"}
+          recoveryRequest={canControlTeam&&selectionCurrent&&memberModelIdentity&&selected
+            ? {team:selected,identity:memberModelIdentity} : undefined}
+          onRecoveryActionDone={refreshAfterAction}
           onClose={() => { setTaskMemberDrill(null); setTaskOpener(null); setSelectedTicketId(null); }}
           returnFocusTo={taskOpener?.scope === teamIdentity ? taskOpener?.element : null}
           allowReturnFocus={() => currentTeamIdentityRef.current === teamIdentity}

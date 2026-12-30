@@ -19589,3 +19589,42 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 @media (pointer: coarse), (max-width: 640px) {
   .agent-teams-needs-you-detail summary { min-height: 44px; box-sizing: border-box; padding-block: 12px; }
 }
+
+
+/* Exact, explicitly confirmed new assignment recovery, separate from the
+   existing read-only history and normal assignment controls. */
+.agent-teams-custody-recovery {
+  margin-top: 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.agent-teams-custody-recovery h4 { margin: 0 0 4px; color: var(--text); font-weight: var(--fw-semibold); }
+.agent-teams-custody-recovery p { margin: 6px 0; }
+.agent-teams-custody-candidate,
+.agent-teams-custody-receipts li {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 8px;
+  padding: 8px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.agent-teams-custody-recovery strong { color: var(--text); }
+.agent-teams-custody-recovery code { font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.agent-teams-custody-confirm {
+  border-top: var(--hairline) solid var(--border);
+  color: var(--text);
+  padding-top: 4px;
+}
+.agent-teams-custody-confirm > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-teams-custody-receipts { list-style: none; margin: 0; padding: 0; }
+.agent-teams-custody-recovery button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.agent-teams-custody-recovery:focus-visible,.agent-teams-custody-recovery button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (pointer: coarse), (max-width: 640px) { .agent-teams-custody-recovery button { min-height: 44px; } }

@@ -20,6 +20,8 @@ export interface AssignmentEvidence {
   rowKey: string;
   clientRequestId: string;
   action: "assign" | "reassign";
+  recoverCustody?: true;
+  previousAssignmentId?: string;
   target: AssignmentTarget;
   phase: AssignmentPhase;
   outcome?: AssignmentOutcome;
@@ -46,18 +48,29 @@ export function evidenceScope(team: string|null, identity: unknown): string|null
 export const evidenceRequestKey = (record: AssignmentEvidence) =>
   JSON.stringify([evidenceScope(record.team,record.identity),record.ticketId,record.clientRequestId]);
 const sameOperation = (a: AssignmentEvidence,b: AssignmentEvidence) =>
-  evidenceRequestKey(a)===evidenceRequestKey(b) && a.rowKey===b.rowKey && a.action===b.action &&
+  evidenceRequestKey(a)===evidenceRequestKey(b) && a.rowKey===b.rowKey && a.action===b.action && a.recoverCustody===b.recoverCustody && a.previousAssignmentId===b.previousAssignmentId &&
   a.target.name===b.target.name && a.target.memberId===b.target.memberId && a.target.expectedSessionId===b.target.expectedSessionId;
 function validReceipt(raw: unknown): raw is AssignmentReceiptEvidence {
   const receipt=raw as AssignmentReceiptEvidence|null|undefined;
   return !!receipt && nonempty(receipt.assignmentId) && ["pending","running","ended"].includes(receipt.status) &&
     typeof receipt.updatedAt==="number" && Number.isFinite(receipt.updatedAt);
 }
+function validRecoveryRecord(item:AssignmentEvidence):boolean {
+  if(item.action!=="reassign"||!nonempty(item.previousAssignmentId)||!nonempty(item.target.expectedSessionId))return false;
+  const prefix=`reassign:${item.ticketId}:${item.previousAssignmentId}:`;
+  if(!item.rowKey.startsWith(prefix))return false;
+  const revision=item.rowKey.slice(prefix.length);
+  return revision.length>0&&Number.isFinite(Number(revision))&&String(Number(revision))===revision&&
+    item.receipt?.assignmentId!==item.previousAssignmentId;
+}
 function validRecord(raw: unknown): raw is AssignmentEvidence {
   const item=raw as AssignmentEvidence|null|undefined;
   return !!item && evidenceScope(item.team,item.identity)!==null && validAssignmentTarget(item.target) &&
     nonempty(item.ticketId) && nonempty(item.rowKey) && nonempty(item.clientRequestId) &&
     (item.action==="assign"||item.action==="reassign") &&
+    (item.recoverCustody===true
+      ? validRecoveryRecord(item)
+      : item.recoverCustody===undefined&&item.previousAssignmentId===undefined) &&
     ["pending","uncertain","delivered","skipped","conflict","reviewed"].includes(item.phase) &&
     (item.phase==="delivered"
       ? ["buffered","woken","injected","revived"].includes(item.outcome??"")
@@ -174,7 +187,7 @@ export function reviewAssignmentConflict(record:AssignmentEvidence,storage=brows
 
 export function observationRequest(record:AssignmentEvidence):ReceiptObservationRequest {
   return {team:record.team,ticketId:record.ticketId,clientRequestId:record.clientRequestId,action:record.action,rowKey:record.rowKey,
-    identity:{...record.identity},target:{...record.target}};
+    ...(record.recoverCustody?{recoverCustody:true as const}:{}),identity:{...record.identity},target:{...record.target}};
 }
 /** Reconciliation is a local journal CAS based only on an exact server
  * readback. Unknown/failed/missing, a live pending POST or mismatched
@@ -182,7 +195,7 @@ export function observationRequest(record:AssignmentEvidence):ReceiptObservation
 export function reconcileAssignmentEvidence(record:AssignmentEvidence,payload:unknown,storage=browserStorage()):boolean {
   if(!storage||isEvidenceRunning(record))return false;
   const observed=decodeAssignmentReceiptObservation(payload,observationRequest(record));
-  if(!observed||observed.state!=="confirmed")return false;
+  if(!observed||observed.state!=="confirmed"||(record.recoverCustody&&observed.receipt.assignmentId===record.previousAssignmentId))return false;
   const records=readAssignmentEvidence(storage);
   if(!records)return false;
   const i=records.findIndex(r=>sameOperation(r,record)&&(r.phase==="uncertain"||r.phase==="pending"));

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
 import { isSessionRole } from "@/lib/pinned-sessions/types";
+import { resolvePinTarget } from "@/lib/pinned-sessions/admission";
 import {
   getPinnedRegistryHealth,
   isPinnedSessionRegistered,
@@ -52,6 +53,9 @@ export async function PUT(request: Request) {
   try {
     const read = await readJsonBody(request);
     if (!read.ok) return read.response;
+    if (!read.body || typeof read.body !== "object" || Array.isArray(read.body)) {
+      return NextResponse.json({ error: "Invalid pin request" }, { status: 400 });
+    }
     const body = read.body as { sessionId?: unknown; role?: unknown; note?: unknown };
     const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
     if (!sessionId) return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
@@ -60,6 +64,10 @@ export async function PUT(request: Request) {
     }
     if (body.note !== undefined && typeof body.note !== "string") {
       return NextResponse.json({ error: "note must be a string" }, { status: 400 });
+    }
+    const isCurrentTarget = await resolvePinTarget(sessionId);
+    if (!isCurrentTarget()) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
     const session = pinSession(sessionId, body.role, body.note);
     return NextResponse.json({

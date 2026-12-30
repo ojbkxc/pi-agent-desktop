@@ -4,6 +4,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { TaskAssignmentHistory, type TaskObservationMode } from "./TaskAssignmentHistory";
+import { AssignmentCustodyRecoveryPanel } from "./AssignmentCustodyRecoveryPanel";
+import { validRecoveryAvailabilityRequest, type RecoveryAvailabilityRequest } from "@/lib/team-contract/assignment-custody-recovery";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { getTicketUrgency, runtimeDependencyBlockers, type TicketUrgency } from "@/lib/agent-teams-task-layout";
 import { resolveTicketOwner } from "@/lib/agent-teams-owner";
@@ -88,6 +90,9 @@ export interface AgentTeamTaskDetailProps {
   suspended?: boolean;
   /** Snapshot evidence only; never infer live worker state from a replay. */
   observationMode?: TaskObservationMode;
+  /** Exact live identity; no recovery panel for replay or stale observations. */
+  recoveryRequest?: RecoveryAvailabilityRequest;
+  onRecoveryActionDone?: () => void;
 }
 
 /**
@@ -106,6 +111,7 @@ export function AgentTeamTaskDetailBody({
   allowReturnFocus,
   suspended = false,
   observationMode = "last-known",
+  recoveryRequest, onRecoveryActionDone,
 }: AgentTeamTaskDetailProps) {
   const { t } = useI18n();
   const asideRef = useRef<HTMLElement>(null);
@@ -428,6 +434,10 @@ export function AgentTeamTaskDetailBody({
             </div>
             <TaskAssignmentHistory key={JSON.stringify([snapshot.team.id,snapshot.team.incarnationId,ticket.id])}
               ticket={ticket} mode={observationMode}/>
+            {!suspended&&observationMode==="current"&&recoveryRequest&&validRecoveryAvailabilityRequest(recoveryRequest)&&ticket.source!=="plan"&&ticket.assignments.length>0&&
+              <AssignmentCustodyRecoveryPanel
+                key={JSON.stringify([recoveryRequest.team,recoveryRequest.identity.incarnationId,recoveryRequest.identity.leadSessionId,ticket.id])}
+                request={recoveryRequest} ticket={ticket} members={snapshot.members} onActionDone={onRecoveryActionDone}/>}
           </>
         ) : <p role="status">{t("teams.task.missing")}</p>}
       </div>

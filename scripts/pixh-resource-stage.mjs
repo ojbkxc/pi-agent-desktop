@@ -30,9 +30,10 @@ const liveRuntimeStages=new WeakMap();
 // resembles a validated receipt cannot redirect the materializer.
 export function admitPixhRuntimeSource(handle,expected){
   const issued=liveRuntimeStages.get(handle);
-  if(!issued||!(expected instanceof Map)||expected.size!==issued.rows.size||
+  if(!issued||!(expected instanceof Map)||expected.size!==handle.binding.runtimeFiles||
     [...expected].some(([path,row])=>!equal(row,issued.rows.get(path))))throw fail("runtime-consumer-custody");
-  return {paths:new Map(issued.paths),binding:handle.binding,verifyStage:issued.verifyStage};
+  if([...issued.rows].some(([path,row])=>!expected.has(path)&&(!path.startsWith("resources/notices/")||row.mode!==0o600)))throw fail("runtime-consumer-notice-scope");
+  return {paths:new Map(issued.paths),rows:new Map(issued.rows),binding:handle.binding,verifyStage:issued.verifyStage};
 }
 function sameBytes(a,b){return a&&b&&a.bytes===b.bytes&&sha.test(a.sha256)&&a.sha256===b.sha256;}
 async function ordinaryDirectory(path){
@@ -221,18 +222,19 @@ export async function rehearsePixhResourceStage({execution,expected,overlaySha25
       readdir:async(dir,options)=>(await readdir(dir,options)).filter(e=>!(dir===join(root,prefix)&&e.name==="notices")),
     });
     if(scan.findings.length||scan.files!==runtimeRows.length)throw fail("runtime-scan");
-    // The caller consumes physical staged runtime bytes while the owned
-    // stage still exists. No executable permission is granted to the stage.
-    // Attribution and component/helper metadata are deliberately not in the
-    // development materializer's runtime-only source.
+    // Only exact physical stage rows may enter the private materializer.
+    // Runtime files recover admitted original modes in separate copies;
+    // original attribution manifest/texts remain non-executable 0600.
+    // Compatible component and macOS helper evidence are never installed.
     if(consumeRuntime!==undefined){
-      const runtimeInventory=inventory.filter(row=>row.category==="verified-runtime");
-      const paths=new Map(runtimeInventory.map(row=>[row.destinationPath,join(root,row.stagePath)]));
-      const binding=Object.freeze({scope:"physical-pixh-linux-stage-runtime-only",resourceInventorySha256:inventoryProof.sha256,
+      const paths=new Map(inventory.map(row=>[row.destinationPath,join(root,row.stagePath)]));
+      const rows=new Map(inventory.map(row=>[row.destinationPath,{bytes:row.bytes,sha256:row.sha256,mode:row.category==="verified-runtime"?row.sourceMode:0o600}]));
+      const binding=Object.freeze({scope:"physical-pixh-linux-stage-with-notices",resourceInventorySha256:inventoryProof.sha256,
         linuxLayoutSha256:pixhResourceLayoutSha256("linux"),runtimeFiles:runtimeRows.length,runtimeBytes,
-        stagedMode:0o600,noticesInstalled:false,publicIdentityActivated:false});
+        noticeFiles:attribution.files.length+1,noticeBytes:attribution.manifest.bytes+verifiedAttribution.totalBytes,
+        attributionManifestSha256:attribution.manifest.sha256,stagedMode:0o600,noticesInstalled:true,publicIdentityActivated:false});
       const handle=Object.freeze({paths:new Map(paths),binding,verifyStage});
-      liveRuntimeStages.set(handle,{paths,rows:new Map(runtimeRows),verifyStage});
+      liveRuntimeStages.set(handle,{paths,rows,verifyStage});
       try{await consumeRuntime(handle);}finally{liveRuntimeStages.delete(handle);}
       await verifyStage();
     }

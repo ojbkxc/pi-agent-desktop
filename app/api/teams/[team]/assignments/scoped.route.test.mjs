@@ -8,6 +8,7 @@ import {createJiti} from "jiti";
 const jiti=createJiti(import.meta.url,{alias:{"@":process.cwd()},interopDefault:true});
 const {POST}=await jiti.import("./route.ts");
 const {GET:observeReceipt}=await jiti.import("./receipt/route.ts");
+const {GET:observeRecovery}=await jiti.import("./recovery/route.ts");
 const engine=await jiti.import("@/lib/team-engine/index.ts");
 const {readMailbox}=await jiti.import("@/lib/team-engine/teammateMailbox.ts");
 
@@ -592,4 +593,56 @@ test("explicit recovery supports an unbound legacy pending row but blocks any un
   assert.equal((await next.json()).code,"assignment_delivery_uncertain");
   assert.deepEqual(await readTicket(blocked),unresolved);
   assert.equal((await readSidecar(blocked)).records.length,1);
+});
+
+test("recovery availability is exact and read-only, only current explicit recoverable pending row is listed",async t=>{
+  const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);
+  await strictPlan(f);
+  const lifecycle=engine.getLifecycle(f.team,host);
+  await lifecycle.adopt("alice",{sessionId:f.target.expectedSessionId,executionId:"5de8402a-ec6d-4f83-9f74-32a78ff8a361"});
+  assert.equal((await post(f)).status,200);
+  const old=(await readTicket(f)).assignments[0];
+  const get=(identity=f.identity,headers={host:"localhost"})=>observeRecovery(
+    new Request(`http://localhost/api/teams/${f.team}/assignments/recovery?${new URLSearchParams(identity)}`,{headers}),{params:Promise.resolve({team:f.team})});
+  assert.equal((await get({...f.identity,leadSessionId:"foreign"})).status,409);
+  let result=await get();
+  assert.equal(result.status,200);assert.deepEqual((await result.json()).candidates,[]);
+  await lifecycle.adopt("alice",{sessionId:"replacement",executionId:"07a28284-ffd2-4c65-a26b-8a78c4a8a7d2"});
+  const before=await observedTree(root),calls=structuredClone(host.calls);
+  result=await get();assert.equal(result.status,200,JSON.stringify(await result.clone().json()));
+  const envelope=await result.json();
+  const candidate={ticketId:f.ticket.id,assignmentId:old.id,expectedUpdatedAt:old.updatedAt,subject:f.ticket.subject,
+    target:{...f.target,expectedSessionId:"replacement"},rowKey:`reassign:${f.ticket.id}:${old.id}:${old.updatedAt}`};
+  assert.deepEqual(envelope,{team:f.team,identity:f.identity,candidates:[candidate]});
+  assert.deepEqual(await observedTree(root),before);assert.deepEqual(host.calls,calls);
+  await writeRuntime(f,runtimeRecord(f,"paused",1));
+  assert.equal((await get()).status,409);
+  await writeRuntime(f,runtimeRecord(f,"running",2));
+  // Existing real commit path repeats every guard; use candidate's exact fields.
+  const accepted=await post(f,{clientRequestId:"explicit-recovery",assignmentId:candidate.assignmentId,expectedUpdatedAt:candidate.expectedUpdatedAt,target:candidate.target,recoverCustody:true});
+  assert.equal(accepted.status,200);
+  result=await get();assert.equal(result.status,200);assert.deepEqual((await result.json()).candidates,[]);
+});
+
+test("availability never lists stale registry, unresolved journal or dependency-blocked custody",async t=>{
+  const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);await strictPlan(f);
+  const lifecycle=engine.getLifecycle(f.team,host);
+  await lifecycle.adopt("alice",{sessionId:f.target.expectedSessionId,executionId:"187754a1-19c4-408f-bf54-bb4593fb5036"});
+  const get=()=>observeRecovery(new Request(`http://localhost/api/teams/${f.team}/assignments/recovery?${new URLSearchParams(f.identity)}`,{headers:{host:"localhost"}}),{params:Promise.resolve({team:f.team})});
+  const old={id:"legacy",assignee:"alice",status:"pending",createdAt:1,updatedAt:1};
+  const path=join(f.dir,"tickets","same-ticket.json");
+  await writeFile(path,JSON.stringify({...f.ticket,assignments:[old],dependsOn:["missing"]}));
+  assert.deepEqual((await (await get()).json()).candidates,[]);
+  await writeFile(path,JSON.stringify({...f.ticket,assignments:[old]}));
+  const journal=join(f.dir,"tickets","same-ticket.dispatch.json");
+  await writeFile(journal,JSON.stringify({records:[{clientRequestId:"unknown",ticketId:f.ticket.id,assignmentId:"legacy",toMember:"alice",action:"assign",replacedAssignmentId:"",expectedUpdatedAt:null,note:"",outcome:"pending-send"}]}));
+  assert.deepEqual((await (await get()).json()).candidates,[]);
+  await writeFile(journal,"not-json");
+  assert.equal((await get()).status,503);
+  await writeFile(journal,JSON.stringify({records:[]}));
+  const life=JSON.parse(await readFile(join(f.dir,"lifecycle.json"),"utf8"));
+  life.members.alice.generation++;
+  await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(life));
+  assert.deepEqual((await (await get()).json()).candidates,[]);
+  assert.equal(host.calls.wake.length,0);
 });

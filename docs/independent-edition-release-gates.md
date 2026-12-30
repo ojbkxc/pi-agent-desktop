@@ -1137,19 +1137,23 @@ exact owned scratch directory. The preassembly receipt records the
 actual rows/digest, counts, source/run/layout relationships, ownership
 and cleanup results. Its relationship gate checks known trace/SDK/Node
 and attribution rows against the actual admitted input facts. While that
-owned stage is alive, the runtime-only physical mapped files are consumed
+owned stage is alive, the physical mapped runtime files and verified original
+attribution manifest/text files are consumed
 by the existing dedicated Rust private materializer; the independent
 development app-owned Node/Next launch and real WebView receipt now use
 those exact bytes rather than copying the original overlay in parallel.
 The stage remains non-executable; only the separate materializer source
-copies receive their admitted original modes. The live stage handle is
+runtime copies receive their admitted original modes. Notices stay 0600. The live stage handle is
 required (a cloned/expired receipt is insufficient), and the complete
 stage is rehashed at the materialization boundaries and after launch.
 The preassembly verifier independently reconstructs the exact native
-materializer manifest from staged runtime rows, the separately verified
+materializer manifest from staged runtime and attribution rows, the separately verified
 development native binary and committed network guard. It checks the
-actual manifest digest/length and stage inventory binding. Notices are
-not installed by this development rehearsal. Public identity remains
+actual manifest digest/length and stage inventory binding. The native launcher independently parses the original attribution manifest
+and requires its exact SHA-named text closure, bounded bytes and mode 0600;
+no extra/unreferenced text or public component metadata is admitted. Together
+with the existing real private install/reinstall and post-launch audit, this
+proves retained original attribution bytes, not legal completeness. Public identity remains
 inactive; no second native launch or independent public package is created.
 
 PIXH's public version remains unset. The exact committed compatible

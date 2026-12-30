@@ -30,6 +30,7 @@ export function AssignmentReceiptReadback({record,outcomeLabel}:{record:Assignme
         incarnationId:input.identity.incarnationId,leadSessionId:input.identity.leadSessionId,
         name:input.target.name,memberId:input.target.memberId,expectedSessionId:input.target.expectedSessionId??"",
       });
+      if(input.recoverCustody)query.set("recoverCustody","1");
       const response=await fetch(`/api/teams/${encodeURIComponent(input.team)}/assignments/receipt?${query}`,{method:"GET",cache:"no-store",signal:controller.signal});
       if(!response.ok)throw Error("Unavailable");
       const payload=await response.json(),observed=decodeAssignmentReceiptObservation(payload,input);

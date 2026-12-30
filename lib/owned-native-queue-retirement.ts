@@ -1,0 +1,282 @@
+/**
+ * PIXH experimental v1 bridge contract. Test-only, no SDK, storage, network,
+ * provider or subprocess imports. The caller owns the real source lease
+ * and durable writer. These checks correlate exact observed receipts; they
+ * do not authenticate an arbitrary source or authorize real execution.
+ */
+import { createHash } from "node:crypto";
+
+const SCOPE = { sessionId: "fixture-session", incarnationId: "fixture-incarnation" } as const;
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC";
+const PNG_BYTES = Buffer.from(PNG, "base64");
+const MAX_ROWS = 8, MAX_REVISION = 512;
+const sha = (...parts: (string | Uint8Array)[]) => { const h = createHash("sha256"); for (const part of parts) h.update(part); return h.digest("hex"); };
+const hashJson = (domain: string, value: unknown) => sha(domain, JSON.stringify(value));
+const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+type ErrorCode = "disabled" | "invalid" | "stale" | "duplicate" | "phase" | "uncertain";
+export class NativeRetirementAdapterError extends Error {
+  constructor(readonly code: ErrorCode) { super(code); this.name = "NativeRetirementAdapterError"; }
+}
+function requireFact(value: unknown, code: ErrorCode = "invalid"): asserts value { if (!value) throw new NativeRetirementAdapterError(code); }
+function record(raw: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {
+  requireFact(raw !== null && typeof raw === "object" && !Array.isArray(raw));
+  const proto = Object.getPrototypeOf(raw);
+  requireFact(proto === Object.prototype || proto === null);
+  const own = Reflect.ownKeys(raw), allowed = [...required, ...optional];
+  requireFact(own.every(k => typeof k === "string" && allowed.includes(k)) && required.every(k => own.includes(k)));
+  const result: Record<string, unknown> = Object.create(null);
+  for (const key of own) {
+    const d = Object.getOwnPropertyDescriptor(raw, key);
+    requireFact(d && Object.hasOwn(d, "value") && d.enumerable);
+    result[key as string] = d.value;
+  }
+  return result;
+}
+function array(raw: unknown, limit = MAX_ROWS): unknown[] {
+  requireFact(Array.isArray(raw) && raw.length <= limit && Reflect.ownKeys(raw).length === raw.length + 1);
+  return Array.from({ length: raw.length }, (_, i) => {
+    const d = Object.getOwnPropertyDescriptor(raw, String(i)); requireFact(d && Object.hasOwn(d, "value")); return d.value;
+  });
+}
+function id(raw: unknown, prefix = "fixture-"): string {
+  requireFact(typeof raw === "string" && raw.length <= 128 && raw.startsWith(prefix) && raw.length > prefix.length && /^[A-Za-z0-9._:-]+$/u.test(raw));
+  return raw;
+}
+function digest(raw: unknown): string { requireFact(typeof raw === "string" && /^[a-f0-9]{64}$/u.test(raw)); return raw; }
+function integer(raw: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  requireFact(typeof raw === "number" && Number.isSafeInteger(raw) && raw >= min && raw <= max); return raw;
+}
+function exactScope(raw: unknown) {
+  const v = record(raw, ["sessionId", "incarnationId"]);
+  requireFact(v.sessionId === SCOPE.sessionId && v.incarnationId === SCOPE.incarnationId, "stale");
+  return { ...SCOPE };
+}
+function freeze<T>(value: T): T {
+  if (value && typeof value === "object") { for (const item of Object.values(value)) freeze(item); Object.freeze(value); }
+  return value;
+}
+type Scope = ReturnType<typeof exactScope>;
+type Mode = "steer" | "follow_up" | "composer";
+function mode(raw: unknown): Mode { requireFact(raw === "steer" || raw === "follow_up" || raw === "composer"); return raw; }
+function queueMode(raw: unknown) { requireFact(raw === "all" || raw === "one-at-a-time"); return raw; }
+function messageNumber(messageId: string) {
+  const m = /^fixture-message-([1-8])$/u.exec(messageId); requireFact(m); return Number(m[1]);
+}
+type Input = { text: string; textSha256: string; attachments: { id: string; mediaType: string; sha256: string; byteLength: number; bytes: number[] }[] };
+function expectedText(messageId: string, normalized: boolean) { return "fixture input " + messageNumber(messageId) + (normalized ? " normalized" : ""); }
+function fixtureInput(raw: unknown, messageId: string, normalized: boolean): Input {
+  const input = record(raw, ["text", "textSha256", "attachments"]);
+  const text = expectedText(messageId, normalized);
+  requireFact(input.text === text && input.textSha256 === sha(text));
+  const list = array(input.attachments, 1); requireFact(list.length === 1);
+  const a = record(list[0], ["id", "mediaType", "sha256", "byteLength", "bytes"]);
+  const bytes = array(a.bytes, PNG_BYTES.length).map(x => integer(x, 0, 255));
+  requireFact(a.id === messageId + ":0" && a.mediaType === "image/png" && a.sha256 === sha(PNG_BYTES)
+    && a.byteLength === PNG_BYTES.length && Buffer.from(bytes).equals(PNG_BYTES));
+  return { text, textSha256: sha(text), attachments: [{ id: messageId + ":0", mediaType: "image/png", sha256: sha(PNG_BYTES), byteLength: bytes.length, bytes }] };
+}
+const normalizedDigest = (input: Input) => hashJson("pi-independent-queue-normalized-v1\0", input);
+function nativeInput(rawText: unknown, rawImages: unknown, messageId: string): Input {
+  const text = expectedText(messageId, true);
+  requireFact(rawText === text);
+  const images = array(rawImages, 1); requireFact(images.length === 1);
+  const a = record(images[0], ["type", "data", "mimeType"]);
+  requireFact(a.type === "image" && a.data === PNG && a.mimeType === "image/png");
+  // Decode the actual captured bytes, not a reconstructed app input.
+  const captured = Buffer.from(a.data as string, "base64");
+  return { text, textSha256: sha(text), attachments: [{ id: messageId + ":0", mediaType: a.mimeType as string, sha256: sha(captured), byteLength: captured.length, bytes: [...captured] }] };
+}
+const PHASES = ["preparing", "queued", "handoff_pending", "held_unsent", "held_uncertain", "held_extracted", "accepted", "discarded_unsent"] as const;
+type EntryPhase = typeof PHASES[number];
+type Entry = {
+  messageId: string; ticketId: string; ticketGeneration: number; mode: Mode; original: Input; normalized: Input | null;
+  phase: EntryPhase; attemptId: string | null; evidenceId: string | null; admissionProofSha256?: string;
+  nativeQueueMark?: { kind: "consumed" | "extracted"; sourceReceiptSha256: string };
+};
+type Retirement = { captureSha256: string; proofSha256: string; nextOwnerId: string; state: "prepared" | "uncertain" };
+type Projection = {
+  schemaVersion: 1; scope: Scope; ownerId: string; generation: number; revision: number; headSha256: string;
+  custodySha256: string; entries: Entry[]; executionAuthorized: false; nativeRetirement?: Retirement;
+};
+function retirement(raw: unknown): Retirement {
+  const r = record(raw, ["captureSha256", "proofSha256", "nextOwnerId", "state"]);
+  requireFact(r.state === "prepared" || r.state === "uncertain");
+  return { captureSha256: digest(r.captureSha256), proofSha256: digest(r.proofSha256), nextOwnerId: id(r.nextOwnerId), state: r.state };
+}
+function projection(raw: unknown): Projection {
+  const r = record(raw, ["schemaVersion", "scope", "ownerId", "generation", "revision", "headSha256", "custodySha256", "entries", "executionAuthorized"], ["nativeRetirement"]);
+  requireFact(r.schemaVersion === 1 && r.executionAuthorized === false);
+  const entries = array(r.entries).map(value => {
+    const e = record(value, ["messageId", "ticketId", "ticketGeneration", "mode", "original", "normalized", "phase", "attemptId", "evidenceId"], ["admissionProofSha256", "nativeQueueMark"]);
+    const messageId = id(e.messageId); messageNumber(messageId);
+    requireFact(typeof e.phase === "string" && PHASES.includes(e.phase as EntryPhase));
+    const result: Entry = { messageId, ticketId: id(e.ticketId), ticketGeneration: integer(e.ticketGeneration, 1, MAX_REVISION + 1), mode: mode(e.mode), original: fixtureInput(e.original, messageId, false), normalized: e.normalized === null ? null : fixtureInput(e.normalized, messageId, true), phase: e.phase as EntryPhase, attemptId: e.attemptId === null ? null : id(e.attemptId), evidenceId: e.evidenceId === null ? null : id(e.evidenceId) };
+    if (Object.hasOwn(e, "admissionProofSha256")) result.admissionProofSha256 = digest(e.admissionProofSha256);
+    if (Object.hasOwn(e, "nativeQueueMark")) {
+      const m = record(e.nativeQueueMark, ["kind", "sourceReceiptSha256"]); requireFact(m.kind === "consumed" || m.kind === "extracted");
+      result.nativeQueueMark = { kind: m.kind, sourceReceiptSha256: digest(m.sourceReceiptSha256) };
+    }
+    return result;
+  });
+  requireFact(new Set(entries.map(e => e.messageId)).size === entries.length && new Set(entries.map(e => e.ticketId)).size === entries.length);
+  const custodySha256 = digest(r.custodySha256);
+  requireFact(hashJson("pi-independent-queue-custody-v1\0", entries) === custodySha256);
+  const p: Projection = { schemaVersion: 1, scope: exactScope(r.scope), ownerId: id(r.ownerId), generation: integer(r.generation, 1, MAX_REVISION + 1), revision: integer(r.revision, 0, MAX_REVISION), headSha256: digest(r.headSha256), custodySha256, entries, executionAuthorized: false };
+  if (Object.hasOwn(r, "nativeRetirement")) p.nativeRetirement = retirement(r.nativeRetirement);
+  return p;
+}
+type Binding = { schemaVersion: 1; scope: Scope; ownerId: string; generation: number; revision: number; previousHeadSha256: string; requestId: string; messageId: string; ticketId: string; attemptId: string; mode: Mode; normalizedSha256: string };
+type AdmissionProof = { binding: Binding; proofSha256: string };
+function admission(raw: unknown): AdmissionProof {
+  const proof = record(raw, ["binding", "proofSha256"]), b = record(proof.binding, ["schemaVersion", "scope", "ownerId", "generation", "revision", "previousHeadSha256", "requestId", "messageId", "ticketId", "attemptId", "mode", "normalizedSha256"]);
+  requireFact(b.schemaVersion === 1);
+  const binding: Binding = { schemaVersion: 1, scope: exactScope(b.scope), ownerId: id(b.ownerId), generation: integer(b.generation, 1, MAX_REVISION + 1), revision: integer(b.revision, 1, MAX_REVISION), previousHeadSha256: digest(b.previousHeadSha256), requestId: id(b.requestId), messageId: id(b.messageId), ticketId: id(b.ticketId), attemptId: id(b.attemptId), mode: mode(b.mode), normalizedSha256: digest(b.normalizedSha256) };
+  const proofSha256 = digest(proof.proofSha256);
+  requireFact(hashJson("pi-independent-queue-admission-proof-v1\0", binding) === proofSha256);
+  return { binding, proofSha256 };
+}
+type NativeRow = { queueRowId: string; ticketId: string; proofSha256: string; behavior: "steer" | "followUp"; text: string; images: { type: "image"; data: string; mimeType: string }[]; timestamp: number };
+type Row = { queueRowId: string; messageId: string; ticketId: string; attemptId: string; proofSha256: string; mode: Mode; normalizedSha256: string };
+type Capture = { schemaVersion: 1; scope: Scope; ownerId: string; generation: number; durableRevision: number; durableHeadSha256: string; custodySha256: string; sourceEpoch: string; sourceRevision: number; captureId: string; complete: true; dispatchFenced: true; consumerIdle: true; opaqueCount: 0; pendingBlockerCount: 0; steering: Row[]; followUp: Row[] };
+type Extraction = { schemaVersion: 1; scope: Scope; ownerId: string; generation: number; sourceEpoch: string; captureId: string; captureSha256: string; previousSourceRevision: number; sourceRevision: number; receiptId: string; complete: true; dispatchFenced: true; consumerIdle: true; steering: Row[]; followUp: Row[]; remainingSteering: 0; remainingFollowUp: 0; remainingOpaque: 0; remainingPendingBlockers: 0 };
+type PrepareCommand = { kind: "prepare_native_retirement"; nextOwnerId: string; capture: Capture; captureSha256: string };
+type CompletionCommand = { kind: "complete_native_retirement" | "reconcile_native_retirement"; proofSha256: string; extraction: Extraction; extractionSha256: string };
+interface BoundProof { entry: Entry; proof: AdmissionProof }
+function bindProofs(p: Projection, raw: unknown): Map<string, BoundProof> {
+  requireFact(!p.nativeRetirement && !p.entries.some(e => e.phase === "handoff_pending" || e.phase === "held_uncertain"), "phase");
+  const expected = p.entries.filter(e => e.phase === "accepted" && e.nativeQueueMark?.kind !== "consumed");
+  const result = new Map<string, BoundProof>();
+  for (const item of array(raw)) {
+    const proof = admission(item), b = proof.binding, entry = expected.find(e => e.messageId === b.messageId);
+    requireFact(entry && entry.normalized && entry.mode !== "composer" && entry.nativeQueueMark === undefined && entry.evidenceId !== null
+      && entry.admissionProofSha256 === proof.proofSha256 && entry.ticketId === b.ticketId && entry.attemptId === b.attemptId
+      && entry.ticketGeneration === b.generation && b.generation <= p.generation && b.mode === entry.mode && b.ownerId === p.ownerId
+      && b.revision <= p.revision && b.normalizedSha256 === normalizedDigest(entry.normalized));
+    requireFact(!result.has(proof.proofSha256), "duplicate");
+    result.set(proof.proofSha256, { entry, proof });
+  }
+  requireFact(result.size === expected.length, "invalid");
+  return result;
+}
+function mapRows(raw: unknown, behavior: NativeRow["behavior"], family: Map<string, BoundProof>) {
+  return array(raw).map(value => {
+    const n = record(value, ["queueRowId", "ticketId", "proofSha256", "behavior", "text", "images", "timestamp"]);
+    const proofSha256 = digest(n.proofSha256), bound = family.get(proofSha256);
+    requireFact(bound && n.behavior === behavior);
+    const { binding: b } = bound.proof;
+    requireFact(n.ticketId === b.ticketId && behavior === (b.mode === "steer" ? "steer" : "followUp"));
+    const actual = nativeInput(n.text, n.images, b.messageId);
+    requireFact(equal(actual, bound.entry.normalized) && normalizedDigest(actual) === b.normalizedSha256);
+    const native: NativeRow = { queueRowId: id(n.queueRowId, "fixture-queue-row-"), ticketId: b.ticketId, proofSha256, behavior, text: actual.text, images: [{ type: "image", data: Buffer.from(actual.attachments[0].bytes).toString("base64"), mimeType: actual.attachments[0].mediaType }], timestamp: integer(n.timestamp) };
+    const row: Row = { queueRowId: native.queueRowId, messageId: b.messageId, ticketId: b.ticketId, attemptId: b.attemptId, proofSha256, mode: b.mode, normalizedSha256: b.normalizedSha256 };
+    return { native, row };
+  });
+}
+function sourceCapture(raw: unknown, p: Projection, family: Map<string, BoundProof>) {
+  const c = record(raw, ["status", "captureId", "epoch", "revision", "complete", "fenced", "idle", "opaqueCount", "pendingCount", "steeringMode", "followUpMode", "steering", "followUp"]);
+  requireFact(c.status === "captured" && c.complete === true && c.fenced === true && c.idle === true && c.opaqueCount === 0 && c.pendingCount === 0);
+  const steering = mapRows(c.steering, "steer", family), followUp = mapRows(c.followUp, "followUp", family), all = [...steering, ...followUp];
+  requireFact(all.length === family.size && new Set(all.map(r => r.row.queueRowId)).size === all.length && new Set(all.map(r => r.row.proofSha256)).size === all.length);
+  const expectedFor = (m: Mode) => p.entries.filter(e => e.mode === m && e.admissionProofSha256 && family.has(e.admissionProofSha256)).map(e => e.messageId);
+  requireFact(equal(steering.map(x => x.row.messageId), expectedFor("steer")) && equal(followUp.map(x => x.row.messageId), expectedFor("follow_up")));
+  return { captureId: id(c.captureId, "fixture-capture-"), epoch: id(c.epoch, "fixture-queue-epoch-"), revision: integer(c.revision), steeringMode: queueMode(c.steeringMode), followUpMode: queueMode(c.followUpMode), steering, followUp };
+}
+function eventHead(previous: Projection, requestId: string, command: unknown, effect: unknown) {
+  const envelope = { schemaVersion: 1, scope: previous.scope, ownerId: previous.ownerId, generation: previous.generation, expectedRevision: previous.revision, requestId, command };
+  return sha("pi-independent-queue-event-v1\0", previous.headSha256, JSON.stringify({ revision: previous.revision + 1, envelope, effect }));
+}
+function receipt(raw: unknown, expectedRevision: number, effect: { kind: string; proof?: Retirement; proofSha256?: string }) {
+  const r = record(raw, ["revision", "duplicate", "effect"]);
+  // serde_json's outer Value map can sort keys; reconstruct canonical Rust
+  // effect shape before comparing, just like the event hash.
+  const rawEffect = effect.kind === "native_retirement_prepared"
+    ? record(r.effect, ["kind", "proof"])
+    : record(r.effect, ["kind", "proofSha256"]);
+  const canonicalEffect = effect.kind === "native_retirement_prepared"
+    ? { kind: rawEffect.kind, proof: retirement(rawEffect.proof) }
+    : { kind: rawEffect.kind, proofSha256: digest(rawEffect.proofSha256) };
+  requireFact(r.revision === expectedRevision && r.duplicate === false && equal(canonicalEffect, effect), "stale");
+}
+function enabled() {
+  requireFact(typeof process !== "undefined" && process.platform === "linux" && process.env.NODE_ENV === "test" && process.env.PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST === "1", "disabled");
+}
+
+/** Explicit synthetic-only factory; object-reference source lease is scoped to
+ * one local fixture session, fixed sample bytes, and exact durable checkpoint.
+ * It does not invoke any SDK methods. Successful claim must be paired by the
+ * caller with its exact synchronous source compare/extract, not replayed. */
+export function createExperimentalNativeQueueRetirementV1(options: {
+  sourceIdentity: object; sourceSessionId: string; projection: unknown; admissionProofs: readonly unknown[];
+}) {
+  enabled();
+  const identity = options.sourceIdentity;
+  requireFact(identity !== null && typeof identity === "object" && options.sourceSessionId === SCOPE.sessionId);
+  const initial = freeze(projection(options.projection)), family = bindProofs(initial, options.admissionProofs);
+  let phase: "fresh" | "mapped" | "prepared" | "claimed" | "observed" | "reconciled" | "uncertain" = "fresh";
+  let token: unknown, captured: ReturnType<typeof sourceCapture> | undefined, preparedCommand: PrepareCommand | undefined, prepared: Projection | undefined;
+  let completion: CompletionCommand | undefined;
+  const sameSource = (source: object) => { enabled(); requireFact(source === identity, "stale"); };
+  function sameToken(source: object, candidate: unknown) {
+    sameSource(source); requireFact(candidate === token && captured && equal(sourceCapture(candidate, initial, family), captured), "stale");
+  }
+  return Object.freeze({
+    schemaVersion: 1 as const,
+    get state() { return phase; },
+    prepareCapture(source: object, current: unknown, sourceToken: unknown, nextOwner: string): Readonly<PrepareCommand> {
+      sameSource(source); requireFact(phase === "fresh", "duplicate");
+      requireFact(equal(projection(current), initial), "stale");
+      const nextOwnerId = id(nextOwner); requireFact(nextOwnerId !== initial.ownerId);
+      const actual = sourceCapture(sourceToken, initial, family);
+      const capture: Capture = { schemaVersion: 1, scope: initial.scope, ownerId: initial.ownerId, generation: initial.generation, durableRevision: initial.revision, durableHeadSha256: initial.headSha256, custodySha256: initial.custodySha256, sourceEpoch: actual.epoch, sourceRevision: actual.revision, captureId: actual.captureId, complete: true, dispatchFenced: true, consumerIdle: true, opaqueCount: 0, pendingBlockerCount: 0, steering: actual.steering.map(x => x.row), followUp: actual.followUp.map(x => x.row) };
+      preparedCommand = freeze({ kind: "prepare_native_retirement", nextOwnerId, capture, captureSha256: hashJson("pi-independent-native-queue-capture-v1\0", capture) });
+      token = sourceToken; captured = freeze(actual); phase = "mapped";
+      return preparedCommand;
+    },
+    confirmPrepared(source: object, candidate: unknown, current: unknown, durableRequestId: string, durableReceipt: unknown): void {
+      requireFact(phase === "mapped" && preparedCommand, "phase"); sameToken(source, candidate);
+      const requestId = id(durableRequestId), command = preparedCommand;
+      const proof: Retirement = { captureSha256: command.captureSha256, proofSha256: hashJson("pi-independent-native-queue-retirement-v1\0", [command.captureSha256, requestId, command.nextOwnerId]), nextOwnerId: command.nextOwnerId, state: "prepared" };
+      const effect = { kind: "native_retirement_prepared", proof };
+      receipt(durableReceipt, initial.revision + 1, effect);
+      const expected: Projection = { ...initial, revision: initial.revision + 1, headSha256: eventHead(initial, requestId, command, effect), nativeRetirement: proof };
+      requireFact(equal(projection(current), expected), "stale");
+      prepared = freeze(expected); phase = "prepared";
+    },
+    claimExtraction(source: object, candidate: unknown, current: unknown): void {
+      requireFact(phase === "prepared" && prepared, phase === "claimed" ? "duplicate" : "phase"); sameToken(source, candidate);
+      requireFact(equal(projection(current), prepared), "stale");
+      phase = "claimed";
+    },
+    mapExtraction(source: object, candidate: unknown, current: unknown, sourceReceipt: unknown): Readonly<CompletionCommand> {
+      requireFact(phase === "claimed" && prepared?.nativeRetirement && preparedCommand && captured, phase === "observed" ? "duplicate" : "phase");
+      // A different source/token cannot present this claimed operation.
+      sameSource(source); requireFact(candidate === token, "stale");
+      // After a possibly destructive extraction, an invalid/absent receipt
+      // or changed authentic checkpoint cannot unlock or retry.
+      try {
+        sameToken(source, candidate); requireFact(equal(projection(current), prepared), "stale");
+        const r = record(sourceReceipt, ["status", "captureId", "receiptId", "epoch", "previousRevision", "revision", "complete", "fenced", "idle", "steering", "followUp", "remainingCount", "remainingSteering", "remainingFollowUp", "remainingOpaque", "remainingPending"]);
+        requireFact(r.status === "extracted" && r.epoch === captured.epoch && r.captureId === captured.captureId && r.previousRevision === captured.revision && integer(r.revision) > captured.revision && r.complete === true && r.fenced === true && r.idle === true && r.remainingCount === 0 && r.remainingSteering === 0 && r.remainingFollowUp === 0 && r.remainingOpaque === 0 && r.remainingPending === 0);
+        const steering = mapRows(r.steering, "steer", family), followUp = mapRows(r.followUp, "followUp", family);
+        requireFact(equal(steering, captured.steering) && equal(followUp, captured.followUp));
+        const capture = preparedCommand.capture;
+        const extraction: Extraction = { schemaVersion: 1, scope: capture.scope, ownerId: capture.ownerId, generation: capture.generation, sourceEpoch: captured.epoch, captureId: captured.captureId, captureSha256: preparedCommand.captureSha256, previousSourceRevision: captured.revision, sourceRevision: integer(r.revision), receiptId: id(r.receiptId, "fixture-extract-"), complete: true, dispatchFenced: true, consumerIdle: true, steering: steering.map(x => x.row), followUp: followUp.map(x => x.row), remainingSteering: 0, remainingFollowUp: 0, remainingOpaque: 0, remainingPendingBlockers: 0 };
+        completion = freeze({ kind: "complete_native_retirement", proofSha256: prepared.nativeRetirement.proofSha256, extraction, extractionSha256: hashJson("pi-independent-native-queue-extraction-v1\0", extraction) });
+        phase = "observed"; return completion;
+      } catch { phase = "uncertain"; throw new NativeRetirementAdapterError("uncertain"); }
+    },
+    /** Explicit reconciliation of the same retained actual source receipt
+     * after exact durable unknown acknowledgement, never implicit resend. */
+    reconcileAfterUnknown(source: object, candidate: unknown, current: unknown, durableRequestId: string, evidenceId: string, durableReceipt: unknown): Readonly<CompletionCommand> {
+      requireFact(phase === "observed" && completion && prepared?.nativeRetirement, phase === "reconciled" ? "duplicate" : "phase");
+      sameToken(source, candidate);
+      const command = { kind: "mark_native_retirement_unknown", proofSha256: completion.proofSha256, evidenceId: id(evidenceId) };
+      const effect = { kind: "native_retirement_unknown", proofSha256: completion.proofSha256 };
+      receipt(durableReceipt, prepared.revision + 1, effect);
+      const expected: Projection = { ...prepared, revision: prepared.revision + 1, headSha256: eventHead(prepared, id(durableRequestId), command, effect), nativeRetirement: { ...prepared.nativeRetirement, state: "uncertain" } };
+      requireFact(equal(projection(current), expected), "stale");
+      phase = "reconciled";
+      return freeze({ ...completion, kind: "reconcile_native_retirement" });
+    },
+  });
+}

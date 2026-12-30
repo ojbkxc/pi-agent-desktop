@@ -91,7 +91,7 @@ test("maps only exact projected destinations and parses the committed helper tem
   assert.throws(()=>projectPixhHelperMetadata(Buffer.from(template.toString("utf8").replaceAll("com.abcwyc.pi-agent","example.wrong"))),/helper-plist/);
 });
 
-test("physical stage consumer receives only mapped non-executable runtime bytes within custody; post-consumption mutation fails", {skip:process.platform!=="linux"},async t=>{
+test("physical stage consumer receives exact mapped non-executable runtime and attribution bytes within custody; post-consumption mutation fails", {skip:process.platform!=="linux"},async t=>{
   const f=await fixture(t);
   let stagePath,seen,expired;
   const result=await rehearsePixhResourceStage({...f,consumeRuntime:async handle=>{
@@ -101,15 +101,17 @@ test("physical stage consumer receives only mapped non-executable runtime bytes 
     handle.paths.set("resources/server/server.js",join(f.execution,"resources/server/server.js"));
     assert.notEqual(admitPixhRuntimeSource(handle,f.expected).paths.get("resources/server/server.js"),join(f.execution,"resources/server/server.js"));
     seen=binding;
-    assert.deepEqual([...paths.keys()].sort(),[...f.expected.keys()].sort());
-    assert.equal(binding.scope,"physical-pixh-linux-stage-runtime-only");
-    assert.equal(binding.noticesInstalled,false);
+    assert.deepEqual([...paths.keys()].sort(),[...f.expected.keys(),"resources/notices/source-attribution-manifest.json","resources/notices/"+f.manifest.files[0].path].sort());
+    assert.equal(binding.scope,"physical-pixh-linux-stage-with-notices");
+    assert.equal(binding.noticesInstalled,true);
     assert.equal(binding.publicIdentityActivated,false);
     for(const [destination,path] of paths){
       assert.ok(path.endsWith("/"+mappedResourcePath(destination,pixhPlatformResources("linux"))));
       assert.notEqual(path,join(f.execution,destination));
-      assert.deepEqual(await readFile(path),f.actual.get(destination));
-      const staged=await lstat(path),original=await lstat(join(f.execution,destination));
+      const originalPath=destination==="resources/notices/source-attribution-manifest.json"?join(f.attributionDirectory,"manifest.json"):
+        destination.startsWith("resources/notices/")?join(f.attributionDirectory,destination.slice("resources/notices/".length)):join(f.execution,destination);
+      assert.deepEqual(await readFile(path),await readFile(originalPath));
+      const staged=await lstat(path),original=await lstat(originalPath);
       assert.equal(staged.mode&0o777,0o600);
       assert.equal(staged.nlink,1);
       assert.ok(staged.dev!==original.dev||staged.ino!==original.ino);

@@ -13,7 +13,7 @@
  */
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import { registerSessionLivenessProvider } from "../session-liveness";
 import {
@@ -28,11 +28,11 @@ import {
   type SessionRole,
 } from "./types";
 
-export function pinnedSessionsFilePath(agentDir = getAgentDir()): string {
+export function pinnedSessionsFilePath(agentDir = defaultAgentDir()): string {
   return join(agentDir, "pi-web", PINNED_SESSIONS_FILE_NAME);
 }
 
-export function readPinnedSessions(agentDir = getAgentDir()): PinnedSessionsFile {
+export function readPinnedSessions(agentDir = defaultAgentDir()): PinnedSessionsFile {
   const filePath = pinnedSessionsFilePath(agentDir);
   if (!existsSync(filePath)) return emptyPinnedSessions();
   let parsed: unknown;
@@ -44,13 +44,13 @@ export function readPinnedSessions(agentDir = getAgentDir()): PinnedSessionsFile
   return asPinnedSessionsFile(parsed, filePath);
 }
 
-export function writePinnedSessions(file: PinnedSessionsFile, agentDir = getAgentDir()): void {
+export function writePinnedSessions(file: PinnedSessionsFile, agentDir = defaultAgentDir()): void {
   const filePath = pinnedSessionsFilePath(agentDir);
   mkdirSync(dirname(filePath), { recursive: true });
   writePrivateFileAtomicSync(filePath, JSON.stringify(file, null, 2));
 }
 
-export function pinSession(sessionId: string, role: SessionRole, note?: string, agentDir = getAgentDir()): PinnedSession {
+export function pinSession(sessionId: string, role: SessionRole, note?: string, agentDir = defaultAgentDir()): PinnedSession {
   const now = new Date().toISOString();
   const next = upsertPin(readPinnedSessions(agentDir), sessionId, role, note, now);
   writePinnedSessions(next, agentDir);
@@ -58,8 +58,11 @@ export function pinSession(sessionId: string, role: SessionRole, note?: string, 
   return findPin(next, sessionId)!;
 }
 
-export function unpinSession(sessionId: string, agentDir = getAgentDir()): void {
-  writePinnedSessions(removePin(readPinnedSessions(agentDir), sessionId), agentDir);
+export function unpinSession(sessionId: string, agentDir = defaultAgentDir()): void {
+  const file = readPinnedSessions(agentDir);
+  // An absent pin is already removed. Preserve the original bytes (and don't
+  // manufacture an empty settings file), but still reconcile stale providers.
+  if (findPin(file, sessionId)) writePinnedSessions(removePin(file, sessionId), agentDir);
   ensurePinnedRegistrations(agentDir);
 }
 
@@ -99,7 +102,7 @@ export function getPinnedRegistryHealth(): { error: string | null } {
  *
  * 幂等，可在每次会话启动时调用；开销是一次文件读 + 几次 Map 查找。
  */
-export function ensurePinnedRegistrations(agentDir = getAgentDir()): { pinned: string[]; released: string[] } {
+export function ensurePinnedRegistrations(agentDir = defaultAgentDir()): { pinned: string[]; released: string[] } {
   let file: PinnedSessionsFile;
   try {
     file = readPinnedSessions(agentDir);
@@ -153,7 +156,7 @@ export function releaseAllPinnedRegistrations(): void {
 }
 
 /** 该会话是否被 pin（读盘；供路由与扩展判定）。读失败按「否」处理。 */
-export function isSessionPinned(sessionId: string, agentDir = getAgentDir()): boolean {
+export function isSessionPinned(sessionId: string, agentDir = defaultAgentDir()): boolean {
   try {
     return Boolean(findPin(readPinnedSessions(agentDir), sessionId));
   } catch {

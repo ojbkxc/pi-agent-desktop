@@ -12,7 +12,7 @@ import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolutio
 import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
-const rows=()=>new Map([["resources/server/server.js",makeRow()],["resources/node/node",makeRow(0o700)],["bin/pi-agent-independent-dev",makeRow(0o700)],["resources/server/independent-standalone-network.cjs",makeRow()]]);
+const rows=()=>new Map([["resources/server/server.js",makeRow()],["resources/node/node",makeRow(0o700)],["bin/pi-agent-independent-dev",makeRow(0o700)],["resources/server/independent-standalone-network.cjs",makeRow()],["resources/notices/source-attribution-manifest.json",makeRow()],["resources/notices/texts/"+"a".repeat(64)+".txt",makeRow()]]);
 test("exact Rust launcher manifest is deterministic, requires both executable modes and guard, never installer",()=>{
   const map=rows(),m=JSON.parse(launcherManifest(map));
   assert.equal(m.scope,"independent-packaged-launch-rehearsal");
@@ -23,6 +23,8 @@ test("exact Rust launcher manifest is deterministic, requires both executable mo
   for(const key of map.keys()){const broken=rows();broken.delete(key);assert.throws(()=>launcherManifest(broken),/manifest-bound/);}
   assert.throws(()=>launcherManifest(rows().set("resources/server/server.js",makeRow(0o666))),/manifest-bound/);
   assert.throws(()=>launcherManifest(rows().set("resources/node/node",makeRow(0o600))),/manifest-bound/);
+  assert.throws(()=>launcherManifest(rows().set("resources/notices/source-attribution-manifest.json",makeRow(0o700))),/manifest-bound/);
+  assert.throws(()=>launcherManifest(rows().set("resources/notices/arbitrary.txt",makeRow())),/manifest-bound/);
 });
 test("actual compiler metadata must resolve only the exact dedicated root feature, not team-store",()=>{
   const meta={packages:[{id:"desktop",name:"pi-agent-desktop",version:"0.9.4"},{id:"launcher",name:"independent-launcher",version:"0.1.0"},{id:"store",name:"team-store",version:"0.1.0"}],

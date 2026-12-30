@@ -186,8 +186,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/queue-transport-sdk.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs | tee "$report"
-          grep -Fx '# tests 14' "$report"
-          grep -Fx '# pass 14' "$report"
+          grep -Fx '# tests 15' "$report"
+          grep -Fx '# pass 15' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -201,8 +201,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs | tee "$report"
-          grep -Fx '# tests 19' "$report"
-          grep -Fx '# pass 19' "$report"
+          grep -Fx '# tests 28' "$report"
+          grep -Fx '# pass 28' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

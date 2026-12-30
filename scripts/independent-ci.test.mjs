@@ -371,7 +371,7 @@ test("real synthetic queue custody and SDK fixture are mandatory on stable Linux
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 14','# pass 14','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
+  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 15','# pass 15','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
   assert.ok(steps.indexOf(step)>steps.findIndex(s=>s.env?.PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST==="1"));
   assert.ok(steps.indexOf(step)<steps.findIndex(s=>s.name==="Verify real opt-in native loopback provider HTTP framing and cancellation"));
 });
@@ -382,5 +382,5 @@ test("pinned SDK before/after actual queue overlay fixture must pass with no ski
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs","# tests 19","# pass 19","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs","# tests 28","# pass 28","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });

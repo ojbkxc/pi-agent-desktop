@@ -401,7 +401,7 @@ export async function rehearsePackagedLauncher({assemblyInput,overlay,executionD
   const stage=admitPixhRuntimeSource(stagedResourceSource,expected);
   await stage.verifyStage();
   return rehearseOwnedPackagedWorkbench({source:assemblyInput.source,run:assemblyInput.run,overlaySha256:issued.evidence.overlayLayoutSha256,
-    stagedResourceSource:stage,expected,artifactBinary,proof,
+    stagedResourceSource:stage,expected:stage.rows,artifactBinary,proof,
     verifySource:async()=>{await stage.verifyStage();await verifyExactRows(execution,issued.expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||
       !same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||(await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-packaged-source-mutation");},
     verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof});

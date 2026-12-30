@@ -398,11 +398,6 @@
       "kind": "type"
     },
     {
-      "path": "lib/pinned-sessions/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/plugin-updates.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

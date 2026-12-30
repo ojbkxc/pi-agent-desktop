@@ -350,7 +350,7 @@ export class AssignmentCustodyRecoveryConflict extends AssignmentConflictError {
   readonly code = "assignment_custody_recovery_conflict";
   constructor() { super("原派活或当前执行归属不足以确认恢复，请人工核对。不会自动重发。"); }
 }
-function canRecoverCustody(old:unknown,current:unknown):boolean {
+export function canRecoverCustody(old:unknown,current:unknown):boolean {
   if(!validAssignmentCustody(current)||!current.executionId)return false;
   if(old===undefined)return true; // explicitly reviewed legacy unbound, never auto adopted
   if(!validAssignmentCustody(old)||matchesAssignmentCustody(old,current))return false;

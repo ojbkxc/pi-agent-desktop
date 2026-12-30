@@ -76,3 +76,20 @@ test("only exact confirmed historical readback reconciles an unresolved operatio
   assert.equal(blockingEvidence(readAssignmentEvidence(s),evidenceScope(r.team,r.identity),r.ticketId,r.rowKey).phase,"delivered");
   assert.equal(blockingEvidence(readAssignmentEvidence(s),evidenceScope(r.team,r.identity),r.ticketId,"new"),undefined);
 });
+
+test("custody recovery and normal assignment share whole-ticket hold; exact readback cannot accept predecessor or legacy echo",()=>{
+  const s=storage(),prev=record("recover",{rowKey:"reassign:ticket:previous:7",action:"reassign",recoverCustody:true,previousAssignmentId:"previous"});
+  assert.equal(beginAssignmentEvidence({...prev,previousAssignmentId:undefined},s),false);
+  assert.equal(beginAssignmentEvidence(prev,s),true);
+  const normal={...record("recover"),clientRequestId:"different"};
+  assert.equal(beginAssignmentEvidence(normal,s),false);
+  assert.equal(finishAssignmentEvidence(prev,"uncertain",undefined,s),true);
+  const input=observationRequest(prev);
+  assert.equal(input.recoverCustody,true);
+  const valid={...input,state:"confirmed",outcome:"buffered",receipt:{assignmentId:"next",status:"pending",updatedAt:8}};
+  assert.equal(reconcileAssignmentEvidence(prev,{...valid,recoverCustody:undefined},s),false);
+  assert.equal(reconcileAssignmentEvidence(prev,{...valid,receipt:{...valid.receipt,assignmentId:"previous"}},s),false);
+  assert.equal(beginAssignmentEvidence(normal,s),false);
+  assert.equal(reconcileAssignmentEvidence(prev,valid,s),true);
+  assert.equal(readAssignmentEvidence(s).find(row=>row.clientRequestId===prev.clientRequestId).receipt.assignmentId,"next");
+});

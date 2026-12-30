@@ -20,8 +20,12 @@ const rootUrl="http://127.0.0.1:30142";
 const digest=b=>createHash("sha256").update(b).digest("hex");
 const fail=code=>new Error("development-assembly-packaged-"+code);
 const cmp=(a,b)=>a<b?-1:a>b?1:0;
-const binaryRel="bin/pi-agent-independent-dev",guardRel="resources/server/independent-standalone-network.cjs";
+const binaryRel="bin/pi-agent-independent-dev",guardRel="resources/server/independent-standalone-network.cjs",noticeRoot="resources/notices/",noticeManifest=noticeRoot+"source-attribution-manifest.json";
 export function launcherManifest(expected){
+  const noticeRows=[...expected].filter(([path])=>path.toLowerCase().startsWith(noticeRoot));
+  if(!expected.has(noticeManifest)||noticeRows.length<2||noticeRows.length>10001||
+    noticeRows.some(([path,row])=>row.mode!==0o600||row.bytes<1||row.bytes>8*1024*1024||!(path===noticeManifest||path===noticeRoot+"texts/"+row.sha256+".txt"))||
+    noticeRows.filter(([path])=>path!==noticeManifest).reduce((n,[,row])=>n+row.bytes,0)>64*1024*1024)throw fail("manifest-bound");
   const inventory=[...expected].sort(([a],[b])=>cmp(a,b)).map(([path,row])=>({path,...row}));
   if(inventory.length<4||inventory.length>50000||inventory.reduce((n,r)=>n+r.bytes,0)>1536*1024*1024||
     ![binaryRel,"resources/node/node","resources/server/server.js",guardRel].every(path=>expected.has(path))||
@@ -172,7 +176,7 @@ async function assertDifferentFile(a,b){
 
 export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof}){
   if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||
-    expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-runtime-only")throw fail("scope");
+    expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-with-notices")throw fail("scope");
   await stagedResourceSource.verifyStage();
   const temp=await realpath("/tmp"),fs=await statfs(temp),bytes=[...expected.values()].reduce((n,r)=>n+r.bytes,0)+proof.binary.bytes;
   // Immutable materializer source + independently materialized target.

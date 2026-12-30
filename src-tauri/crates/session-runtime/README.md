@@ -726,3 +726,60 @@ or proof that every SDK queue/extension path has migrated. A live durable
 owner handoff/termination protocol, secure storage and source custody
 capability, product review UI, and cross-platform validation remain
 necessary before enabling a real user-facing native retirement path.
+
+#### Versioned app-owned retirement mapping boundary (experimental v1)
+
+The actual bridge now uses `lib/owned-native-queue-retirement.ts`, a
+separate app-owned TypeScript adapter, instead of building successful
+source mappings inside the test. Its only entry is
+`createExperimentalNativeQueueRetirementV1`, gated to Linux,
+`NODE_ENV=test` and explicit
+`PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST=1`. It accepts only the fixed
+fixture scope, bounded queue/message IDs and exact synthetic text/PNG
+bytes. No SDK, credential, user profile, subprocess/writer, filesystem or
+network import; no production route is mounted. The caller supplies
+actual source identity, durable queue projection and committed admission
+proofs. The adapter is a mapping/integrity boundary, not receipt
+authentication or authorization to run a model.
+
+It validates canonical Rust custody and admission digests; exact
+scope/owner/generation/current revision/head; complete ordered per-mode
+source rows mapped by proof/attempt/ticket to exact retained normalized
+Input, decoding actual source PNG bytes. Only affirmative explicit
+consumed source evidence represented by the durable consumed mark permits
+omitting such a historical accepted item; pending/unknown/unproven accepted
+or opaque source entries cannot become a complete retirement. It retains
+the opaque local source token by reference and the exact canonical raw
+snapshot, including actual generated capture/row identities and source
+epoch/revision. No SDK state is inferred from the app's expected inventory.
+
+After mapping the capture and before extraction, the adapter requires the
+actual nonduplicate committed Rust prepare receipt, canonical command and
+request ID, recomputed event head, same full custody projection and
+retirement proof. `claimExtraction` is a one-shot local guard; the caller
+must separately invoke the real synchronous compare/extract with the same
+source/token, which owns the actual lease. A valid raw extraction response
+is mapped once into its exact Rust completion command with the actual
+source receipt ID/revision, both complete ordered raw arrays and all zero
+post-extract remaining counts. Wrong source/token and stale projection,
+duplicate prepare/claim/receipt, malformed identity, byte/payload mismatch
+or partial/reordered source are rejected. After a possibly destructive
+extraction, invalid authentic receipt/checkpoint leaves the adapter
+uncertain, not retryable. Explicit `reconcileAfterUnknown` requires the
+same retained actual valid extraction receipt and exact current durable
+unknown event, nonduplicate receipt, original prepare proof and recomputed
+head; it returns a single reviewed reconciliation command, never a
+replacement source lease or automatic resend.
+
+Actual SDK/Rust bridge tests execute this same adapter, including
+missing-opt-in/production refusal, stale or foreign source/copy/duplicate
+claim, actual complete capture/extraction and lost-acknowledgement
+reconciliation, real unmapped/pending source blockers, and deliberate
+corruption of an app-side receipt copy after a real extraction. That
+last case retains exact original/normalized bytes and an unresolved
+durable fence across writer reopen; even receiving the old valid source
+receipt later does not silently remap or unlock the uncertain adapter.
+Native source drain/recall receipts have distinct semantics from
+retirement and provider completion; a missing native row is never
+interpreted as consumption. This remains isolated synthetic development
+evidence, no SDK production migration or browser/app route enabled.
