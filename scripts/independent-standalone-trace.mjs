@@ -230,8 +230,10 @@ async function portableStandaloneReadback({root,isolated,evidence,source,directo
   const verifiedAssets=await verifyAssets();
   if(verifiedAssets.status!=="verified-actual-static-public-byte-readback")throw new Error("standalone-payload-portable-assets");
   const assetChecks=await overlayVerifiedWebAssets({directory:assetsDirectory,destination:execution,trace:evidence,verifiedAssets});
-  const runtime=await runtimeProbe(execution,join(isolated,"private-portable-runtime-home"),{executable:nodeCopy,assetChecks,windowsCustody});
+  const verifySessionStartup=platform==="win32";
+  const runtime=await runtimeProbe(execution,join(isolated,"private-portable-runtime-home"),{executable:nodeCopy,assetChecks,windowsCustody,verifySessionStartup});
   if(runtime.identity!=="verified-own-child"||runtime.compiledIndependentUpdate!=="denied-stable-feed"||runtime.servedAssets?.length!==2||
+    (verifySessionStartup&&runtime.appSessionStartup?.status!=="verified-real-compatible-app-session-startup")||
     (windowsCustody&&(runtime.windowsNativeJobCustodyVerified!==true||!equal(await digestFile(windowsCustody.host),hostProof)))||
     !equal(await digestFile(nodeCopy),before)||!equal(await digestFile(node),before))throw new Error("standalone-payload-portable-runtime");
   await rm(execution,{recursive:true,force:false,maxRetries:10,retryDelay:150});
@@ -293,7 +295,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const receipt = `${JSON.stringify(evidence, null, 2)}\n`;
       if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(temp, portableWindows?"independent-windows-standalone-trace.json":portableMac?"independent-macos-standalone-trace.json":"independent-standalone-trace.json"), receipt, { flag: "wx" });
       console.log(JSON.stringify({ scope: evidence.scope, source, files: evidence.files.length, bytes: evidence.bytes, packages: evidence.packages.length,
-        runtimePreflight: runtime, releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
+        runtimePreflight: runtime, ...(evidence.windowsByteReadback ? { windowsAppSessionStartup: evidence.windowsByteReadback.runtime.appSessionStartup?.status ?? null } : {}), releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
     } catch (error) { console.error(`Independent standalone build/inventory rehearsal blocked: ${safeReason(error)} (no installer attempted)`); process.exitCode = 1; }
     finally {
       if (ownedOutput) await rm(output, { recursive: true, force: true });

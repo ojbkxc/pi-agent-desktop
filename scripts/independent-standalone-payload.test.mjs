@@ -8,7 +8,7 @@ import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
 import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets,verifyStandalonePayloadReadback,corroborateStandaloneRuntimeInputs } from "./independent-standalone-payload.mjs";
 import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
-import { runtimeProbe,classifyRuntimeProbeFailure,parseWindowsStandaloneDiagnostics,parseWindowsStartupEvidence,countWindowsIdentityFailure } from "./independent-standalone-probe.mjs";
+import { runtimeProbe,validateRuntimeProbeOptions,classifyRuntimeProbeFailure,parseWindowsStandaloneDiagnostics,parseWindowsStartupEvidence,countWindowsIdentityFailure } from "./independent-standalone-probe.mjs";
 import { createServer } from "node:http";
 const hash=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
@@ -258,7 +258,22 @@ test("instrumentation markers are Node-only, doubly opted-in and bracket origina
   const a=source.indexOf('markPrivateStartup("'+before+'")'),b=source.indexOf(call),c=source.indexOf('markPrivateStartup("'+after+'")');
   assert.ok(a>=0&&a<b&&b<c);
  }
- const logged=source.indexOf('console.error(`[Pi Agent] instrumentation: register took');
- const returned=source.indexOf('markPrivateStartup("instrumentation-register-return")');
- assert.ok(logged>=0&&returned>logged);
+  const logged=source.indexOf('console.error(`[Pi Agent] instrumentation: register took');
+  const returned=source.indexOf('markPrivateStartup("instrumentation-register-return")');
+  assert.ok(logged>=0&&returned>logged);
+});
+
+test("Windows custody probe options allow compatible startup on win32 only and keep owned/restart/non-win32 refused",async t=>{
+  assert.equal(validateRuntimeProbeOptions({platform:"win32",windowsCustody:{}}),"windows-standalone");
+  assert.equal(validateRuntimeProbeOptions({platform:"win32",windowsCustody:{},verifySessionStartup:true}),"windows-compatible-startup");
+  assert.throws(()=>validateRuntimeProbeOptions({platform:"linux",windowsCustody:{}}),/standalone-payload-windows-custody-scope/);
+  assert.throws(()=>validateRuntimeProbeOptions({platform:"linux",windowsCustody:{},verifySessionStartup:true}),/standalone-payload-windows-custody-scope/);
+  assert.throws(()=>validateRuntimeProbeOptions({platform:"win32",windowsCustody:{},ownedClosure:true,verifySessionStartup:true}),/standalone-payload-windows-custody-scope/);
+  assert.throws(()=>validateRuntimeProbeOptions({platform:"win32",windowsCustody:{},ownedPromptFixture:true,ownedClosure:true,verifySessionStartup:true}),/standalone-payload-owned-prompt-options/);
+  assert.throws(()=>validateRuntimeProbeOptions({platform:"win32",windowsCustody:{},ownedClosure:true},{}),/standalone-payload-owned-restart-options/);
+  if(process.platform!=="win32"){
+    const dir=await mkdtemp(join(tmpdir(),"independent-win-custody-scope-"));
+    t.after(()=>rm(dir,{recursive:true,force:true}));
+    await assert.rejects(runtimeProbe(dir,join(dir,"isolated"),{windowsCustody:{},verifySessionStartup:true}),/standalone-payload-windows-custody-scope/);
+  }
 });

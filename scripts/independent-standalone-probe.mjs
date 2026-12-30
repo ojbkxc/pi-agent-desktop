@@ -253,12 +253,12 @@ async function countJsonl(root){
   while(pending.length){const dir=pending.pop();for(const e of await readdir(dir,{withFileTypes:true})){if(++seen>1000||e.isSymbolicLink())throw Error("standalone-payload-app-session-inventory-invalid");if(e.isDirectory())pending.push(join(dir,e.name));else if(!e.isFile())throw Error("standalone-payload-app-session-inventory-invalid");else if(e.name.endsWith(".jsonl"))count++;}}
   return count;
 }
-async function verifyActualAppSessionStartup(port,token,fixture,trap,owned=false,checkpoint=()=>{}){
+async function verifyActualAppSessionStartup(port,token,fixture,trap,owned=false,checkpoint=()=>{},startTimeoutMs=30000){
   const base=`http://127.0.0.1:${port}`,headers={"x-pi-desktop-token":token,"content-type":"application/json"};const ids=new Set();
   for(const item of [{request:{},id:"default",thinking:"high"},{request:{provider:"synthetic",modelId:"plain",thinkingLevel:"high"},id:"plain",thinking:"off"}]){
     const phase=item.id==="default"?"startup-default":"startup-explicit";
     checkpoint(phase+"-create");
-    const response=await fetch(base+"/api/agent/new",{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(30000),body:JSON.stringify({cwd:fixture.cwd,type:"ensure_session",toolNames:[],...item.request})});
+    const response=await fetch(base+"/api/agent/new",{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(startTimeoutMs),body:JSON.stringify({cwd:fixture.cwd,type:"ensure_session",toolNames:[],...item.request})});
     if(response.status!==200)throw Error("standalone-payload-app-session-start-rejected");
     const created=await boundedStartupJson(response);if(created.success!==true||created.data!==null||typeof created.sessionId!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(created.sessionId)||ids.has(created.sessionId)||created.model?.provider!=="synthetic"||created.model?.modelId!==item.id||created.thinkingLevel!==item.thinking)throw Error("standalone-payload-app-session-projection-mismatch");
     ids.add(created.sessionId);const endpoint=base+"/api/agent/"+encodeURIComponent(created.sessionId);
@@ -314,12 +314,15 @@ export function countWindowsIdentityFailure(counts,error){
   const {kind}=classifyRuntimeProbeFailure(error),key=windowsIdentityKinds.has(kind)?kind:"unexpected";
   if(Object.values(counts).reduce((a,b)=>a+b,0)<120)counts[key]=(counts[key]??0)+1;
 }
-async function runtimeProbeInternal(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}, restart=null) {
+export function validateRuntimeProbeOptions({ platform=process.platform, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}, restart=null){
   if(ownedPromptFixture&&(!ownedClosure||!verifySessionStartup||windowsCustody||restart))throw Error("standalone-payload-owned-prompt-options");
   if(ownedClosure&&!verifySessionStartup&&!restart)throw Error("standalone-payload-owned-probe-options");
   if(restart&&(!ownedClosure||verifySessionStartup||windowsCustody||ownedPromptFixture||assetChecks.length))throw Error("standalone-payload-owned-restart-options");
-  if(windowsCustody&&(process.platform!=="win32"||ownedClosure||verifySessionStartup))throw Error("standalone-payload-windows-custody-scope");
-  const mode=restart?"owned-restart":ownedPromptFixture?"owned-prompt":ownedClosure?"owned-startup":verifySessionStartup?"compatible-startup":windowsCustody?"windows-standalone":"standalone";
+  if(windowsCustody&&(platform!=="win32"||ownedClosure))throw Error("standalone-payload-windows-custody-scope");
+  return restart?"owned-restart":ownedPromptFixture?"owned-prompt":ownedClosure?"owned-startup":windowsCustody&&verifySessionStartup?"windows-compatible-startup":verifySessionStartup?"compatible-startup":windowsCustody?"windows-standalone":"standalone";
+}
+async function runtimeProbeInternal(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}, restart=null) {
+  const mode=validateRuntimeProbeOptions({ assetChecks, verifySessionStartup, ownedClosure, windowsCustody, ownedPromptFixture }, restart);
   let stage="profile",child,closureChunks=[],closureOverflow=false,knownChildFailures=new Set(),reported=false;
   const nativeDiagnostic=windowsCustody?{text:"",truncated:false}:null;
   const identityFailures=windowsCustody?{}:null;
@@ -386,7 +389,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
       checkpoint("assets");
       const served=[];
       for(const asset of assetChecks)served.push(await verifyServedAsset(port,asset,token));
-      const appSessionStartup=verifySessionStartup?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure,checkpoint):undefined;
+      const appSessionStartup=verifySessionStartup?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure,checkpoint,windowsCustody?60000:30000):undefined;
       checkpoint("owned-prompt");
       const ownedPrompt=ownedPromptFixture?await verifyActualOwnedPrompt(port,token,fixture,trap,checkpoint):undefined;
       checkpoint("owned-restart-readback");
