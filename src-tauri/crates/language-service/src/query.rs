@@ -32,6 +32,7 @@ pub enum QueryKind {
     DocumentSymbol,
     PrepareCallHierarchy,
     PrepareRename,
+    FoldingRange,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryError {
@@ -61,6 +62,7 @@ pub(crate) struct QueryCapabilities {
     document_symbol: bool,
     call_hierarchy: bool,
     prepare_rename: bool,
+    folding_range: bool,
 }
 impl QueryCapabilities {
     pub(crate) fn parse(raw: &RawValue) -> Result<Self, QueryError> {
@@ -79,6 +81,7 @@ impl QueryCapabilities {
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
             call_hierarchy: provider(caps.field("callHierarchyProvider"))?,
             prepare_rename: prepare_rename_provider(caps.field("renameProvider"))?,
+            folding_range: provider(caps.field("foldingRangeProvider"))?,
         })
     }
     pub(crate) fn supports(self, kind: QueryKind) -> bool {
@@ -94,6 +97,7 @@ impl QueryCapabilities {
             QueryKind::DocumentSymbol => self.document_symbol,
             QueryKind::PrepareCallHierarchy => self.call_hierarchy,
             QueryKind::PrepareRename => self.prepare_rename,
+            QueryKind::FoldingRange => self.folding_range,
         }
     }
 }
@@ -201,7 +205,9 @@ pub(crate) fn admit(
 ) -> Result<QueryContext, QueryError> {
     let params = Object::parse(params).map_err(QueryError::Schema)?;
     match kind {
-        QueryKind::DocumentSymbol => params.only(&["textDocument"]).map_err(QueryError::Schema)?,
+        QueryKind::DocumentSymbol | QueryKind::FoldingRange => {
+            params.only(&["textDocument"]).map_err(QueryError::Schema)?
+        }
         QueryKind::Diagnostic => params
             .only(&["textDocument", "identifier", "previousResultId"])
             .map_err(QueryError::Schema)?,
@@ -236,7 +242,10 @@ pub(crate) fn admit(
     let text = documents
         .text(epoch, &uri)
         .ok_or(QueryError::DocumentNotOpen)?;
-    let target = if matches!(kind, QueryKind::DocumentSymbol | QueryKind::Diagnostic) {
+    let target = if matches!(
+        kind,
+        QueryKind::DocumentSymbol | QueryKind::Diagnostic | QueryKind::FoldingRange
+    ) {
         QueryTarget::WholeDocument
     } else {
         let position = position(params.require("position").map_err(QueryError::Schema)?)
@@ -344,6 +353,22 @@ pub enum PrepareRenameResult {
     RangeWithPlaceholder { range: Range, placeholder: String },
     DefaultBehavior(bool),
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoldingRangeKind {
+    Comment,
+    Imports,
+    Region,
+}
+/// Bounded read-only folding range from `textDocument/foldingRange`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldingRange {
+    pub start_line: u32,
+    pub start_character: Option<u32>,
+    pub end_line: u32,
+    pub end_character: Option<u32>,
+    pub kind: Option<FoldingRangeKind>,
+    pub collapsed_text: Option<String>,
+}
 pub enum QueryResult {
     NoResult,
     Hover(HoverText),
@@ -357,6 +382,7 @@ pub enum QueryResult {
     DocumentSymbols(Vec<DocumentSymbol>),
     CallHierarchyItems(Vec<CallHierarchyItem>),
     PrepareRename(PrepareRenameResult),
+    FoldingRanges(Vec<FoldingRange>),
 }
 pub enum QueryDisposition {
     Fresh(QueryResult),
@@ -860,6 +886,123 @@ fn prepare_rename(
     verify_source(r, context, documents)?;
     Ok(QueryResult::PrepareRename(PrepareRenameResult::Range(r)))
 }
+struct FoldingRangeList<'a>(Vec<&'a RawValue>);
+impl<'de: 'a, 'a> Deserialize<'de> for FoldingRangeList<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ListVisitor;
+        impl<'de> Visitor<'de> for ListVisitor {
+            type Value = FoldingRangeList<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bounded folding range array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(item) = seq.next_element::<&'de RawValue>()? {
+                    if values.len() == MAX_SYMBOLS {
+                        return Err(de::Error::custom("too many folding ranges"));
+                    }
+                    values.push(item);
+                }
+                Ok(FoldingRangeList(values))
+            }
+        }
+        deserializer.deserialize_seq(ListVisitor)
+    }
+}
+fn folding_ranges(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<QueryResult, QueryError> {
+    if !raw.get().starts_with('[') {
+        return Err(QueryError::InvalidResult);
+    }
+    let FoldingRangeList(values) =
+        serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+    let text = documents
+        .text(context.epoch, &context.uri)
+        .ok_or(QueryError::StaleContext)?;
+    let mut out = Vec::with_capacity(values.len());
+    let mut endpoints = Vec::with_capacity(values.len() * 2);
+    for item_raw in values {
+        let value = Object::parse(item_raw).map_err(QueryError::Schema)?;
+        value
+            .only(&[
+                "startLine",
+                "startCharacter",
+                "endLine",
+                "endCharacter",
+                "kind",
+                "collapsedText",
+            ])
+            .map_err(QueryError::Schema)?;
+        let start_line = serde_json::from_str::<u32>(
+            value
+                .require("startLine")
+                .map_err(QueryError::Schema)?
+                .get(),
+        )
+        .map_err(|_| QueryError::InvalidResult)?;
+        let end_line = serde_json::from_str::<u32>(
+            value.require("endLine").map_err(QueryError::Schema)?.get(),
+        )
+        .map_err(|_| QueryError::InvalidResult)?;
+        let start_character = value
+            .field("startCharacter")
+            .map(|v| serde_json::from_str::<u32>(v.get()).map_err(|_| QueryError::InvalidResult))
+            .transpose()?;
+        let end_character = value
+            .field("endCharacter")
+            .map(|v| serde_json::from_str::<u32>(v.get()).map_err(|_| QueryError::InvalidResult))
+            .transpose()?;
+        if start_line > end_line {
+            return Err(QueryError::ReversedRange);
+        }
+        if start_line == end_line {
+            if let (Some(start_c), Some(end_c)) = (start_character, end_character) {
+                if start_c > end_c {
+                    return Err(QueryError::ReversedRange);
+                }
+            }
+        }
+        let kind = value
+            .field("kind")
+            .map(|v| {
+                let s = string(v, 32).map_err(QueryError::Schema)?;
+                match s.as_str() {
+                    "comment" => Ok(FoldingRangeKind::Comment),
+                    "imports" => Ok(FoldingRangeKind::Imports),
+                    "region" => Ok(FoldingRangeKind::Region),
+                    _ => Err(QueryError::UnsupportedResult),
+                }
+            })
+            .transpose()?;
+        let collapsed_text = value
+            .field("collapsedText")
+            .map(|v| string(v, MAX_DIAGNOSTIC_ID_BYTES).map_err(QueryError::Schema))
+            .transpose()?;
+        endpoints.push(Position {
+            line: start_line,
+            character: start_character.unwrap_or(0),
+        });
+        endpoints.push(Position {
+            line: end_line,
+            character: end_character.unwrap_or(0),
+        });
+        out.push(FoldingRange {
+            start_line,
+            start_character,
+            end_line,
+            end_character,
+            kind,
+            collapsed_text,
+        });
+    }
+    if !endpoints.is_empty() {
+        validate_positions(text, &endpoints, context.encoding).map_err(QueryError::Position)?;
+    }
+    Ok(QueryResult::FoldingRanges(out))
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -882,6 +1025,7 @@ pub(crate) fn validate_result(
         QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
         QueryKind::Diagnostic => diagnostic_report(raw, context, documents),
         QueryKind::PrepareRename => prepare_rename(raw, context, documents),
+        QueryKind::FoldingRange => folding_ranges(raw, context, documents),
         QueryKind::PrepareCallHierarchy => {
             if !raw.get().starts_with('[') {
                 return Err(QueryError::InvalidResult);

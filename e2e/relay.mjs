@@ -139,7 +139,7 @@ try {
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     await page.locator("#home-open").click();
     const frame = page.frameLocator("#app-frame");
-    await frame.getByText("How can I help?").first().waitFor({ timeout: 60_000 });
+    await frame.locator(".new-session-welcome-title").first().waitFor({ timeout: 60_000 });
     const app = page.frames().find((f) => f !== page.mainFrame());
     assert.equal(await app.evaluate(() => Boolean(navigator.serviceWorker.controller)), true);
     step("the Pi app loaded through the encrypted tunnel");
@@ -173,7 +173,7 @@ try {
     // Reload lands on the dashboard again; the app one tap away, as on pairing.
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     await page.locator("#home-open").click();
-    await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
+    await page.frameLocator("#app-frame").locator(".new-session-welcome-title").first().waitFor({ timeout: 60_000 });
     step("reload reconnects with the stored device key, no new pairing");
 
     // A link from anywhere can open the shell with ?path=; it frames only app pages.
@@ -183,7 +183,7 @@ try {
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     assert.equal(await page.locator("#app-frame").getAttribute("src"), null, "?path=/api/… is not framed");
     await page.locator("#home-open").click();
-    await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
+    await page.frameLocator("#app-frame").locator(".new-session-welcome-title").first().waitFor({ timeout: 60_000 });
     assert.equal(await page.locator("#app-frame").getAttribute("src"), "/", "?path=/api/… resolves to the app root");
     step("an outside ?path= frames only app pages");
 
@@ -199,7 +199,7 @@ try {
     // full app stays one tap away.
     await page.locator("#screen-home").waitFor({ timeout: 30_000 });
     await page.locator("#home-open").click();
-    await page.frameLocator("#app-frame").getByText("How can I help?").first().waitFor({ timeout: 60_000 });
+    await page.frameLocator("#app-frame").locator(".new-session-welcome-title").first().waitFor({ timeout: 60_000 });
     step("a pairing link on a paired phone needs an explicit replace");
 
     // A page on another site posts a form to the entry host: the tunnel worker refuses it.

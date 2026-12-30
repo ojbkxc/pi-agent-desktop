@@ -231,7 +231,7 @@ print("PIXH_MACOS_PRIVATE_TAR_EXTRACTED")
 `;
 export function extractPrivateMacTar({archive,inventoryPath,extracted,cwd}){
   const command=macNativePythonInvocation(process.platform,process.env.RUNNER_ARCH,["-I","-S","-c",tarProgram,archive,inventoryPath,extracted]);
-  if(tool(command.exe,command.args,{cwd,timeout:180000,phase:"tar-extract"})!=="PIXH_MACOS_PRIVATE_TAR_EXTRACTED")throw fail("tar-extract");
+  if(tool(command.exe,command.args,{cwd,timeout:360000,phase:"tar-extract"})!=="PIXH_MACOS_PRIVATE_TAR_EXTRACTED")throw fail("tar-extract");
 }
 const denyNetwork=`const net=require("node:net"),dns=require("node:dns"),dgram=require("node:dgram");const refuse=()=>{throw Error("offline private probe denies network")};net.Socket.prototype.connect=refuse;dns.lookup=refuse;dns.resolve=refuse;dgram.createSocket=refuse;`;
 async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){

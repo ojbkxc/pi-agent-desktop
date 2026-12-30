@@ -262,7 +262,8 @@ impl Connection {
                     | "textDocument/diagnostic"
                     | "textDocument/documentSymbol"
                     | "textDocument/prepareCallHierarchy"
-                    | "textDocument/prepareRename" => {
+                    | "textDocument/prepareRename"
+                    | "textDocument/foldingRange" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
                         }
@@ -277,6 +278,7 @@ impl Connection {
                             "textDocument/diagnostic" => QueryKind::Diagnostic,
                             "textDocument/prepareCallHierarchy" => QueryKind::PrepareCallHierarchy,
                             "textDocument/prepareRename" => QueryKind::PrepareRename,
+                            "textDocument/foldingRange" => QueryKind::FoldingRange,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -2773,6 +2775,169 @@ mod tests {
         start(&mut c, 9);
         write(&mut c, CHANGE, None);
         let stale = query_reply(&mut c, "9", r#"{"defaultBehavior":true}"#);
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn folding_range_capability_validation_and_staleness() {
+        use crate::{
+            positions::EditError,
+            query::{FoldingRange, FoldingRangeKind, QueryResult, QueryTarget},
+        };
+        let req = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/foldingRange","params":{{"textDocument":{{"uri":"{URI}"}}}}}}"#
+            )
+        };
+        // Refused without foldingRangeProvider capability.
+        let mut unsupported = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        assert_eq!(
+            unsupported.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // Enabled when foldingRangeProvider is advertised (boolean or options object).
+        let mut c = nav_ready(r#""foldingRangeProvider":{}"#, "utf-16");
+        let start = |conn: &mut Connection, id: u32| {
+            assert_eq!(write(conn, &req(id), Some(10)), WriteConfirmation::Recorded);
+        };
+        // Rejects extra position field in params.
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/foldingRange","params":{{"textDocument":{{"uri":"{URI}"}},"position":{{"line":0,"character":0}}}}}}"#
+                ),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        );
+        // Null result is valid (no folding ranges).
+        start(&mut c, 2);
+        let null_reply = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::FoldingRange
+                && context.target() == QueryTarget::WholeDocument
+                && context.position().is_none()
+        ));
+        // Valid array with optional kind, character endpoints, and collapsedText.
+        start(&mut c, 3);
+        let valid = query_reply(
+            &mut c,
+            "3",
+            r#"[{"startLine":0,"startCharacter":1,"endLine":1,"endCharacter":1,"kind":"region","collapsedText":"..."},{"startLine":0,"endLine":0,"kind":"comment"}]"#,
+        );
+        assert!(matches!(
+            valid.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::FoldingRanges(ref items)),
+                ..
+            }] if items.as_slice() == [
+                FoldingRange {
+                    start_line: 0,
+                    start_character: Some(1),
+                    end_line: 1,
+                    end_character: Some(1),
+                    kind: Some(FoldingRangeKind::Region),
+                    collapsed_text: Some("...".to_string()),
+                },
+                FoldingRange {
+                    start_line: 0,
+                    start_character: None,
+                    end_line: 0,
+                    end_character: None,
+                    kind: Some(FoldingRangeKind::Comment),
+                    collapsed_text: None,
+                },
+            ]
+        ));
+        // Bare object rejected.
+        start(&mut c, 4);
+        let bare = query_reply(&mut c, "4", r#"{"startLine":0,"endLine":1}"#);
+        assert!(matches!(
+            bare.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Reversed lines rejected.
+        start(&mut c, 5);
+        let rev = query_reply(&mut c, "5", r#"[{"startLine":1,"endLine":0}]"#);
+        assert!(matches!(
+            rev.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::ReversedRange),
+                ..
+            }]
+        ));
+        // Unknown kind rejected.
+        start(&mut c, 6);
+        let bad_kind = query_reply(
+            &mut c,
+            "6",
+            r#"[{"startLine":0,"endLine":1,"kind":"custom"}]"#,
+        );
+        assert!(matches!(
+            bad_kind.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::UnsupportedResult),
+                ..
+            }]
+        ));
+        // Half-surrogate character endpoint rejected.
+        start(&mut c, 7);
+        let split = query_reply(
+            &mut c,
+            "7",
+            r#"[{"startLine":0,"startCharacter":2,"endLine":1}]"#,
+        );
+        assert!(matches!(
+            split.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::SplitScalar
+                )),
+                ..
+            }]
+        ));
+        // Unknown field rejected.
+        start(&mut c, 8);
+        let extra = query_reply(&mut c, "8", r#"[{"startLine":0,"endLine":1,"extra":true}]"#);
+        assert!(matches!(
+            extra.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending foldingRange query stale.
+        start(&mut c, 9);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "9", r#"[{"startLine":0,"endLine":1}]"#);
         assert!(matches!(
             stale.events.as_slice(),
             [Inbound::Query {
