@@ -26,7 +26,7 @@ export const nativeEvidenceInputs = [
   "components/AgentTeams/SyntheticV2SessionProbePanel.tsx", "components/AgentTeams/SyntheticV2DeveloperEntry.tsx", "lib/team-contract/native-v2-session-client.ts", "lib/team-contract/native-v2-session-fixture.ts", "lib/team-contract/baseline-v2-receipt.ts", "lib/team-contract/native-v2-capability.ts", "lib/edition-mode.ts", "hooks/useI18n.tsx", "lib/i18n/locale-plugins.ts",
 ].sort();
 export const nativeSmokeChecks = [
-  "actual-nonprobe-binary-cargo-graph-linkage-and-webview-acl-denial", "combined-workbench-probe-without-opt-in-denied", "identity-retry", "no-early-webview-navigation", "desktop-instance-lock-owned", "projection-validation-v1", "owned-query-v1-synthetic",
+  "actual-nonprobe-binary-cargo-graph-linkage-and-webview-acl-denial", "combined-workbench-probe-without-opt-in-denied", "combined-workbench-diagnostic-without-opt-in-denied", "identity-retry", "no-early-webview-navigation", "desktop-instance-lock-owned", "projection-validation-v1", "owned-query-v1-synthetic",
   "owned-command-v1-synthetic", "owned-command-v2-synthetic", "native-v2-capability-allow-deny-scope", "native-v2-capability-no-opt-in-denied", "native-v2-reviewed-session-lifecycle", "native-v2-session-capability-and-opt-out", "native-v2-session-real-react-webview-positive-and-optout", "native-v2-session-real-react-event-pages-local-navigation", "denied-autostart", "clean-process-group-exit", "temporary-state-removed",
 ].sort();
 export const nativeProbeFeatures = ["independent-query-probe", "independent-v2-probe"];

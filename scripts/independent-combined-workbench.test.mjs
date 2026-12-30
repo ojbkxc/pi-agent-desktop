@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp,readFile,readdir,rm,stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { seedCombinedSession } from "./independent-combined-workbench.mjs";
+import { diagnoseCombinedApi,combinedDiagnosticPhases,seedCombinedSession } from "./independent-combined-workbench.mjs";
 
 test("combined workbench seeds only a fixed private synthetic transcript; never overwrites",async()=>{
   const root=await mkdtemp(join(tmpdir(),"combined-workbench-test-"));
@@ -30,4 +30,26 @@ test("combined observer only navigates a fixed synthetic row and checks actual r
   assert.doesNotMatch(js,/document\.createElement|innerHTML\s*=|method:\s*["']POST/);
   const native=await readFile(new URL("../src-tauri/src/combined_workbench_probe.rs",import.meta.url),"utf8");
   for(const check of ["PI_INDEPENDENT_COMBINED_WORKBENCH_PROBE","pi-independent-native-smoke-combined-","independent_runtime_configured","independent_probe_temp_root","read_lock_pid","Some(30142)","custom-protocol"])assert.ok(native.includes(check),check);
+});
+
+test("combined failure diagnostics expose only exact fixed checkpoints, never response text or paths",async()=>{
+  const token="synthetic-secret-never-logged",fixture="independent-combined-workbench-fixture";
+  const urls=[];
+  const fetcher=async(url,opts)=>{
+    urls.push(url);assert.equal(opts.headers["x-pi-desktop-token"],token);
+    const path=new URL(url).pathname;
+    if(path==="/api/sessions")return Response.json({sessions:[{id:fixture,firstMessage:"combined-workbench-fixed-synthetic-session",path:"private-synthetic-path"}],runningSessionIds:[]});
+    if(path==="/api/sessions/"+fixture)return Response.json({sessionId:fixture,leafId:"combined-assistant",context:{entryIds:["combined-user","combined-assistant"]},filePath:"private-synthetic-path"});
+    return Response.json({error:"Independent development has no configured release feed"},{status:403});
+  };
+  const result=await diagnoseCombinedApi(token,fetcher);
+  assert.equal(result.list.exactlyOneFixture,true);assert.equal(result.detail.expectedHistoryIds,true);assert.equal(result.update.denied,true);
+  assert.ok(urls.every(url=>url.startsWith("http://127.0.0.1:30142/")));
+  assert.doesNotMatch(JSON.stringify(result),/synthetic-secret|private-synthetic-path/);
+  const errorResult=await diagnoseCombinedApi(token,async()=>Response.json({error:"TypeError: secret path abc is not a function"},{status:500}));
+  assert.equal(errorResult.detail.status,500);assert.equal(errorResult.detail.errorKind,"missing-function");assert.doesNotMatch(JSON.stringify(errorResult),/secret path/);
+  const source=await readFile(new URL("../src-tauri/src/combined_workbench_probe.rs",import.meta.url),"utf8");
+  const observer=await readFile(new URL("../src-tauri/src/combined_workbench_probe.js",import.meta.url),"utf8");
+  for(const phase of combinedDiagnosticPhases){assert.ok(source.includes('"'+phase+'"'));assert.ok(observer.includes('checkpoint("'+phase+'")'));}
+  assert.equal(new Set(combinedDiagnosticPhases).size,combinedDiagnosticPhases.length);
 });

@@ -125,7 +125,8 @@ try{
    await page.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
    await stop.click();await stop.waitFor({state:"detached"});assert.equal(await page.evaluate(()=>window.compactionStops),1);
    assert.equal(await textarea.inputValue(),"unsent draft");
-   assert.deepEqual(await page.evaluate(()=>[window.sends,window.aborts,window.modelChanges,window.compacts,window.automation.length]),[0,0,0,0,0]);
+   const compact=primary.locator(".composer-manual-compaction");await compact.waitFor();await bounded(compact);await compact.click();
+   assert.deepEqual(await page.evaluate(()=>[window.sends,window.aborts,window.modelChanges,window.compacts,window.automation.length]),[0,0,0,1,0]);
    assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
    console.log(`PASS: composer disclosure ${width}px ${theme}, three locales, real reasoning/tool actions, active compaction, nested Escape, primary controls and draft retained`);
   }finally{await page.close()}

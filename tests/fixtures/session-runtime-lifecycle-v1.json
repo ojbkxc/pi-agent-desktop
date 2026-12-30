@@ -1,0 +1,152 @@
+{
+  "schemaVersion": 1,
+  "events": [
+    {
+      "revision": 1,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "admit",
+        "expectedRevision": 0,
+        "runId": "fixture-run-one",
+        "attemptId": "fixture-attempt-one",
+        "command": {
+          "kind": "admit",
+          "inputSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "revision": 2,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "cancel",
+        "expectedRevision": 1,
+        "runId": "fixture-run-one",
+        "attemptId": "fixture-attempt-one",
+        "command": {
+          "kind": "request_cancel"
+        }
+      }
+    },
+    {
+      "revision": 3,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "late-start",
+        "expectedRevision": 2,
+        "runId": "fixture-run-one",
+        "attemptId": "fixture-attempt-one",
+        "command": {
+          "kind": "observe_host_started",
+          "evidenceId": "fixture-start-receipt"
+        }
+      }
+    },
+    {
+      "revision": 4,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "lost",
+        "expectedRevision": 3,
+        "runId": "fixture-run-one",
+        "attemptId": "fixture-attempt-one",
+        "command": {
+          "kind": "observe_unknown",
+          "evidenceId": "fixture-unknown-receipt"
+        }
+      }
+    },
+    {
+      "revision": 5,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "reconcile",
+        "expectedRevision": 4,
+        "runId": "fixture-run-one",
+        "attemptId": "fixture-attempt-one",
+        "command": {
+          "kind": "reconcile",
+          "outcome": "completed",
+          "evidenceId": "fixture-terminal-receipt"
+        }
+      }
+    },
+    {
+      "revision": 6,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "admit-two",
+        "expectedRevision": 5,
+        "runId": "fixture-run-two",
+        "attemptId": "fixture-attempt-two",
+        "command": {
+          "kind": "admit",
+          "inputSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "revision": 7,
+      "envelope": {
+        "schemaVersion": 1,
+        "scope": {
+          "sessionId": "fixture-session",
+          "incarnationId": "fixture-incarnation"
+        },
+        "requestId": "not-started",
+        "expectedRevision": 6,
+        "runId": "fixture-run-two",
+        "attemptId": "fixture-attempt-two",
+        "command": {
+          "kind": "settle",
+          "outcome": "not_started",
+          "evidenceId": "fixture-not-started-receipt"
+        }
+      }
+    }
+  ],
+  "projection": {
+    "schemaVersion": 1,
+    "scope": {
+      "sessionId": "fixture-session",
+      "incarnationId": "fixture-incarnation"
+    },
+    "revision": 7,
+    "headSha256": "36360bef8a7050632cee88b8ed94b1dc58aebae0199f6fd6c3452d6e8bcacf0b",
+    "active": null,
+    "lastSettled": {
+      "runId": "fixture-run-two",
+      "attemptId": "fixture-attempt-two",
+      "inputSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "phase": "settled",
+      "hostStarted": false,
+      "cancelRequested": false,
+      "settlement": "not_started"
+    },
+    "executionAuthorized": false
+  }
+}

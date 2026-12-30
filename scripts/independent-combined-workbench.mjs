@@ -13,6 +13,9 @@ import { independentDataRoot,independentEnvironment,independentIdentifier,indepe
 import { rehearsalEnvironment } from "./independent-standalone-probe.mjs";
 
 const marker="INDEPENDENT_COMBINED_WORKBENCH_VERIFIED_V1";
+const phasePrefix="INDEPENDENT_COMBINED_PHASE_V1:";
+export const combinedDiagnosticPhases=["bridge-ready","native-marker","production-assets","sidebar-visible","synthetic-row-visible","synthetic-row-clicked","selection-url","composer-visible","user-history-visible","assistant-history-visible","token-verified","session-http-ok","session-list-verified","update-denied","token-rejected","session-http-rejected","session-list-rejected","update-rejected","final-receipt-rejected","observer-error","observer-timeout"];
+const knownPhases=new Set(combinedDiagnosticPhases);
 const session="independent-combined-workbench-fixture";
 const base="http://127.0.0.1:30142";
 const fail=reason=>new Error("standalone-payload-combined-"+reason);
@@ -42,7 +45,7 @@ async function freePort(){
 }
 function launch(executable,args,options,observe=false){
   const child=spawn(executable,args,{...options,detached:true,stdio:["ignore","pipe","pipe"]});
-  let remainder="",markers=0,overflow=false;
+  let remainder="",markers=0,overflow=false;const phases=new Set();
   const result=new Promise(resolve=>{
     child.once("error",()=>resolve({code:null,signal:"spawn-error"}));
     child.once("close",(code,signal)=>resolve({code,signal}));
@@ -52,11 +55,12 @@ function launch(executable,args,options,observe=false){
     if(remainder.length>65536){overflow=true;remainder="";return;}
     const lines=remainder.split("\n");remainder=lines.pop();
     markers+=lines.filter(line=>line.trim()===marker).length;
+    for(const line of lines)if(line.startsWith(phasePrefix)&&knownPhases.has(line.slice(phasePrefix.length)))phases.add(line.slice(phasePrefix.length));
   });else child.stdout.resume();
   child.stderr.resume();
   const alive=()=>{if(!child.pid)return false;try{process.kill(-child.pid,0);return true;}catch(e){if(e.code==="ESRCH")return false;throw e;}};
   const signal=kind=>{if(alive())try{process.kill(-child.pid,kind);}catch(e){if(e.code!=="ESRCH")throw e;}};
-  return {child,result,alive,signal,proof:()=>markers===1&&!overflow};
+  return {child,result,alive,signal,proof:()=>markers===1&&!overflow,diagnostics:()=>({phases:[...phases],markerCount:markers,outputOverflow:overflow})};
 }
 async function stop(processGroup){
   if(!processGroup)return;
@@ -66,6 +70,49 @@ async function stop(processGroup){
   for(let i=0;i<40&&processGroup.alive();i++)await delay(50);
   if(processGroup.alive()){processGroup.signal("SIGKILL");for(let i=0;i<40&&processGroup.alive();i++)await delay(50);}
   if(!completed||processGroup.alive())throw fail("process-group-not-quiescent");
+}
+function classifyDiagnosticError(body){
+  const text=typeof body?.error==="string"?body.error:"";
+  if(!text)return "none";
+  if(/Cannot find (?:module|package)|ERR_MODULE_NOT_FOUND/i.test(text))return "module-resolution";
+  if(/not a function/i.test(text))return "missing-function";
+  if(/Cannot read properties of (?:undefined|null)/i.test(text))return "missing-property";
+  if(/Session not found/i.test(text))return "fixture-not-found";
+  if(/EACCES|EPERM/.test(text))return "permission-denied";
+  return "other-server-error";
+}
+async function diagnosticJson(path,token,fetcher){
+  let status=0;
+  try{
+    const response=await fetcher(base+path,{headers:{"x-pi-desktop-token":token},redirect:"error",signal:AbortSignal.timeout(2500)});
+    status=response.status;
+    let bytes=0;const chunks=[],reader=response.body?.getReader();
+    if(!reader)return {status:response.status,errorKind:"no-body"};
+    try{
+      while(true){
+        const {done,value}=await reader.read();if(done)break;bytes+=value.length;
+        if(bytes>128*1024)return {status:response.status,errorKind:"body-bound"};
+        chunks.push(Buffer.from(value));
+      }
+    }finally{await reader.cancel().catch(()=>{});}
+    const body=JSON.parse(Buffer.concat(chunks));
+    return {status:response.status,errorKind:classifyDiagnosticError(body),body};
+  }catch{return {status,errorKind:status?"invalid-json-or-body":"unavailable"};}
+}
+// Only after a failed UI attempt, query the fixed synthetic fixture. This
+// cannot warm or alter the normal workbench path before its acceptance test.
+// Never emit a response body, raw error, path, token or session content.
+export async function diagnoseCombinedApi(token,fetcher=fetch){
+  const list=await diagnosticJson("/api/sessions",token,fetcher);
+  const detail=await diagnosticJson("/api/sessions/"+session+"?tail=50&wholeTurns=1",token,fetcher);
+  const update=await diagnosticJson("/api/updates?refresh=1",token,fetcher);
+  const rows=Array.isArray(list.body?.sessions)?list.body.sessions:[],match=rows.find(row=>row?.id===session);
+  const ids=detail.body?.context?.entryIds;
+  return {list:{status:list.status,errorKind:list.errorKind,exactlyOneFixture:rows.length===1&&!!match,
+      firstMessageMatches:match?.firstMessage==="combined-workbench-fixed-synthetic-session",noRunningSessions:Array.isArray(list.body?.runningSessionIds)&&list.body.runningSessionIds.length===0},
+    detail:{status:detail.status,errorKind:detail.errorKind,fixtureMatches:detail.body?.sessionId===session,leafMatches:detail.body?.leafId==="combined-assistant",
+      expectedHistoryIds:Array.isArray(ids)&&ids.length===2&&ids[0]==="combined-user"&&ids[1]==="combined-assistant"},
+    update:{status:update.status,denied:update.status===403&&update.body?.error==="Independent development has no configured release feed"}};
 }
 export async function verifyCombinedWorkbench({runtime,nodePath,nativePath,verifiedNative,verifiedNode}){
   if(process.platform!=="linux"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS)throw fail("display-prerequisite");
@@ -102,7 +149,15 @@ export async function verifyCombinedWorkbench({runtime,nodePath,nativePath,verif
     for(const key of ["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS"])if(process.env[key])nativeEnv[key]=process.env[key];
     native=launch(binary,[],{cwd:scratch,env:nativeEnv},true);
     const outcome=await Promise.race([native.result,delay(90000,null,{ref:false})]);
-    if(!outcome||outcome.code!==0||!native.proof())throw fail("native-workbench-not-verified");
+    if(!outcome||outcome.code!==0||!native.proof()){
+      let serverApi={status:"own-server-no-longer-verified"};
+      if(server.child.exitCode===null&&server.child.signalCode===null){
+        const identity=await fetch(base+"/api/desktop/identity",{redirect:"error",signal:AbortSignal.timeout(1500)}).catch(()=>null);
+        if(identity?.status===204&&identity.headers.get("x-pi-desktop-instance")===instance)serverApi=await diagnoseCombinedApi(token);
+      }
+      console.error(JSON.stringify({phase:"combined-native-workbench-failure",...native.diagnostics(),nativeExitCode:outcome?.code??null,nativeExited:!!outcome,serverApi}));
+      throw fail("native-workbench-not-verified");
+    }
     // The native clean exit must be genuine; cleanup cannot promote a failed
     // native process to success or remove its own lock on its behalf.
     for(let i=0;i<40&&native.alive();i++)await delay(50);

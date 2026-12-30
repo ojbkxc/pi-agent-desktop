@@ -154,7 +154,7 @@ test("query probe is separately capability-gated and opt-in by build and smoke r
   assert.ok(independent.app.security.capabilities.includes(capability.identifier));
   assert.deepEqual(capability.windows, ["main"]);
   assert.deepEqual(capability.remote.urls, ["http://127.0.0.1:30142/*"]);
-  assert.deepEqual(capability.permissions, ["allow-query-independent-team-probe", "allow-report-independent-combined-workbench-probe"]);
+  assert.deepEqual(capability.permissions, ["allow-query-independent-team-probe", "allow-report-independent-combined-workbench-probe", "allow-report-independent-combined-workbench-phase"]);
   assert.match(await source("src-tauri/permissions/independent-team-probe.toml"), /commands\.allow = \["query_independent_team_probe"\]/);
   const manifest = await source("src-tauri/Cargo.toml");
   assert.match(manifest, /team-store = \{ path = "crates\/team-store", optional = true \}/);

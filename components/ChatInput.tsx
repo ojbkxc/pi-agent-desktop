@@ -2599,6 +2599,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // reports them, and manual compaction whenever it can start.
   const automationKnown = Boolean(onSetAutomation && automation && (automation.autoCompactionEnabled !== null || automation.autoRetryEnabled !== null || automation.steeringMode !== null || automation.followUpMode !== null));
   const canCompactNow = Boolean(onCompact && !isStreaming && !isCompacting);
+
   const runSettingsLabel = [
     onThinkingLevelChange ? thinkingDisplayLabel : null,
     chatOnly ? t(chatUnlocked ? "chat.chatUnlocked" : "chat.chatWorkspace") : null,
@@ -3328,6 +3329,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             {/* tok/s 就在上下文用量环（也就是「自动压缩」那一块）旁边：操作者看速度
                 时眼睛本来就在这行，不再单独占输入框下面一行。 */}
             {streamingStore && <StreamingRateLine store={streamingStore} variant="inline" />}
+            {/* No usage ring is rendered until metrics arrive. Keep the real
+                idle action reachable without a misleading empty automation menu. */}
+            {canCompactNow && contextUsage == null && (
+              <button type="button" className="native-toolbar-button composer-manual-compaction"
+                aria-label={t("chat.ctxCompactNow")} title={t("chat.ctxCompactNow")} onClick={onCompact}
+                style={{ height: "var(--control-h-lg)", padding: "0 6px", border: 0, background: "transparent", color: "var(--text-muted)", borderRadius: "var(--radius-md)", cursor: "pointer" }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M20 15v4a1 1 0 0 1-1 1h-4M15 4h4a1 1 0 0 1 1 1v4M9 20H5a1 1 0 0 1-1-1v-4"/></svg>
+              </button>
+            )}
             {/* A real active compaction is a primary state, never hidden
                 behind the optional settings disclosure. */}
             {onCompact && isCompacting && onAbortCompaction && (

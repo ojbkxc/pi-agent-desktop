@@ -7,3 +7,8 @@ commands.allow = ["query_independent_team_probe"]
 identifier = "allow-report-independent-combined-workbench-probe"
 description = "Report the fixed synthetic real-Next observer result only in isolated native smoke; no runtime write authorization."
 commands.allow = ["report_independent_combined_workbench_probe"]
+
+[[permission]]
+identifier = "allow-report-independent-combined-workbench-phase"
+description = "Report one of a fixed set of diagnostic checkpoints in the isolated synthetic workbench only; grants no success receipt or mutation."
+commands.allow = ["report_independent_combined_workbench_phase"]

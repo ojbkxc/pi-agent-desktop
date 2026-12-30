@@ -43,11 +43,6 @@
       "kind": "type"
     },
     {
-      "path": "app/api/sessions/[id]/continue-in-project/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "app/api/sessions/[id]/export/route.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

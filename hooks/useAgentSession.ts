@@ -2034,7 +2034,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         break;
       case "prompt_error":
-        addNotice({ type: "error", message: (event.errorMessage as string | undefined) ?? t("chat.commandFailed") });
+        addNotice({ type: "error", message: event.code === "parked_input_review_required" ? t("chat.recalledInputHeld") : (event.errorMessage as string | undefined) ?? t("chat.commandFailed") });
         break;
       case "extension_error":
         addNotice({

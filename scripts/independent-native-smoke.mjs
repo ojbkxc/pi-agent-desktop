@@ -188,6 +188,8 @@ const pageScript = `
   const invoke = (command, args = {}) => window.__TAURI_INTERNALS__.invoke(command, args);
   const combinedDenied=await invoke("report_independent_combined_workbench_probe",{serialized:"{}"});
   if(combinedDenied.status!=="unsupported")throw new Error("Combined workbench opt-out gate failed");
+  const diagnosticDenied=await invoke("report_independent_combined_workbench_phase",{phase:"bridge-ready"});
+  if(diagnosticDenied.status!=="unsupported")throw new Error("Combined diagnostic opt-out gate failed");
   const token = await invoke("get_desktop_api_token");
   const preflight = (requestId) => invoke("preflight_independent_team_v2_probe", { requestId });
   const first = await preflight("cap-first");
@@ -292,6 +294,8 @@ const optoutPageScript = `
   const invoke = (command, args = {}) => window.__TAURI_INTERNALS__.invoke(command, args);
   const combinedDenied=await invoke("report_independent_combined_workbench_probe",{serialized:"{}"});
   if(combinedDenied.status!=="unsupported")throw new Error("Combined workbench opt-out gate failed");
+  const diagnosticDenied=await invoke("report_independent_combined_workbench_phase",{phase:"bridge-ready"});
+  if(diagnosticDenied.status!=="unsupported")throw new Error("Combined diagnostic opt-out gate failed");
   const token = await invoke("get_desktop_api_token");
   const capability = await invoke("preflight_independent_team_v2_probe", { requestId: "cap-no-opt-in" });
   const command = await invoke("command_independent_team_v2_probe", { serialized: ${JSON.stringify(JSON.stringify(v2Request))} });

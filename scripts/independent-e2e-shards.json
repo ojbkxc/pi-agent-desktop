@@ -67,6 +67,7 @@
         "e2e/independent-session-identity.mjs",
         "e2e/team-execution-evidence.mjs",
         "e2e/independent-sidebar-navigation.mjs",
+        "e2e/independent-mobile-navigation.mjs",
         "e2e/independent-search-recovery.mjs",
         "e2e/independent-project-session-start.mjs",
         "e2e/sidebar-navigation-frame.mjs",

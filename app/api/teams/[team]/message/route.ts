@@ -1,6 +1,7 @@
-import {createHash} from "node:crypto";
-import {lstat,open} from "node:fs/promises";
+import {lstat} from "node:fs/promises";
 import {join} from "node:path";
+import {admitDirectMessage,directMessageAdmissionName} from "@/lib/agent-teams-direct-message-journal";
+import {validDirectMessageRequest} from "@/lib/team-contract/direct-message-receipt";
 import {createAssignmentScope,parseAssignmentScope} from "@/lib/agent-teams-assignment-scope";
 import {withTeamExecutionReservation} from "@/lib/team-engine/teamExecutionReservations";
 import {teamExecutionDecision} from "@/lib/team-engine/teamExecutionGate";
@@ -89,6 +90,8 @@ export async function POST(
   const requestId=typeof body.clientRequestId==="string"&&/^[A-Za-z0-9_-]{16,128}$/.test(body.clientRequestId)?body.clientRequestId:null;
   if(scoped&&(!client||!requestId||to==="*"||to==="@idle"))return NextResponse.json({error:"Invalid scoped message"},{status:400});
   const echo=client&&requestId?{team:teamDirName,identity:client.identity,target:client.target,clientRequestId:requestId}:null;
+  const operation=echo?{...echo,mode}:null;
+  if(scoped&&!validDirectMessageRequest(operation))return NextResponse.json({error:"Invalid scoped message"},{status:400});
   const noStore={headers:{"Cache-Control":"no-store"}};
   const uncertain=()=>NextResponse.json({...echo,ok:false,to,modeRequested:mode,outcome:"unknown",code:"message_outcome_unknown"},{status:409,...noStore});
   const rejected=()=>NextResponse.json({...echo,ok:false,to,modeRequested:mode,outcome:"rejected",code:"message_scope_rejected"},{status:409,...noStore});
@@ -128,23 +131,23 @@ export async function POST(
     members: () => readMergedMemberNames(teamDirName),
   });
 
-  if(client&&requestId){
+  if(client&&requestId&&operation){
     let guard:Awaited<ReturnType<typeof createAssignmentScope>>;
     const makeGuard=()=>createAssignmentScope({teamDirName,teamDir,rawName:rawTeamName,toMember:to,client});
     // One durable admission per exact client operation. Retain even torn or
     // unconfirmed intents: repeat calls never replay the host effect. Marker
     // carries no message, payload hash, provider credentials or host errors.
-    const marker=join(teamDir,"desktop-message-"+createHash("sha256").update(JSON.stringify([client.identity.incarnationId,requestId])).digest("hex")+".json");
+    const marker=join(teamDir,directMessageAdmissionName(operation));
     try{await lstat(marker);return uncertain();}
     catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")return uncertain();}
     try{guard=await makeGuard();await guard.assertCurrent("effect");}
     catch{return rejected();}
+    let admission:Awaited<ReturnType<typeof admitDirectMessage>>;
     try{
-      await withTeamExecutionReservation(teamDir,()=>guard.assertCurrent("effect"),async()=>{
-        const handle=await open(marker,"wx",0o600);
-        try{await handle.writeFile(JSON.stringify({version:1,identity:client.identity,target:client.target,clientRequestId:requestId,mode})+"\n");await handle.sync();}
-        finally{await handle.close();}
-      });
+      if(!guard.record)return rejected();
+      const scope=guard.record;
+      admission=await withTeamExecutionReservation(teamDir,()=>guard.assertCurrent("effect"),
+        ()=>admitDirectMessage(teamDir,operation,scope,()=>guard.assertCurrent("effect")));
     }catch{return uncertain();}
     let interrupted=false;
     const reserve=<T>(work:()=>Promise<T>)=>withTeamExecutionReservation(teamDir,()=>guard.assertCurrent("effect"),work);
@@ -162,6 +165,7 @@ export async function POST(
           {from:"human",text,summary,timestamp:new Date().toISOString()},rawTeamName,{recordAsRead:true,assertCurrent:()=>guard.assertCurrent("receipt")}));
         if(!recorded) return uncertain();
         await guard.assertCurrent("receipt");
+        await admission.settle({modeUsed:"steer",outcome:"steered",messageId:null,interrupted:false},()=>guard.assertCurrent("receipt"));
         return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed:"steer",outcome:"steered"},noStore);
       }
       if(mode==="interrupt"&&sessionId&&(running||guard.expectedStatus==="queued")){
@@ -179,8 +183,10 @@ export async function POST(
       }
       const receipt=await bus.send({from:"human",to,body:text,summary,guard});
       await guard.assertCurrent("receipt");
-      if(receipt.outcome==="failed")return uncertain();
-      return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed:interrupted?"interrupt":"followup",
+      if(receipt.outcome!=="buffered"&&receipt.outcome!=="woken")return uncertain();
+      const modeUsed=interrupted?"interrupt":"followup";
+      await admission.settle({modeUsed,outcome:receipt.outcome,messageId:receipt.messageId,interrupted},()=>guard.assertCurrent("receipt"));
+      return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed,
         outcome:receipt.outcome,messageId:receipt.messageId,interrupted},noStore);
     }catch{return uncertain();}
   }

@@ -38,9 +38,12 @@ test("navigation and tools remain full-height siblings of the main column", () =
   for (const node of [sidebar, main, tools]) assert.equal(node.parent, row);
   assert.ok(row.children.indexOf(sidebar) < row.children.indexOf(main));
   assert.ok(row.children.indexOf(main) < row.children.indexOf(tools));
-  assert.ok(childSlot(root, "notice"));
+  const noticeRegion=elementByAttribute("data-workspace-region", "notice");
+  assert.equal(noticeRegion.parent, root);
+  assert.ok(childSlot(noticeRegion, "notice"));
+  assert.match(noticeRegion.getText(ast), /inert=\{conversationCovered\}/);
   assert.ok(childSlot(root, "appOverlays"));
-  assert.ok(root.children.indexOf(childSlot(root, "notice")) < root.children.indexOf(row));
+  assert.ok(root.children.indexOf(noticeRegion) < root.children.indexOf(row));
   assert.ok(root.children.indexOf(row) < root.children.indexOf(childSlot(root, "appOverlays")));
 });
 

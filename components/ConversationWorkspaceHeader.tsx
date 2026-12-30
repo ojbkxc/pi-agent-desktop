@@ -76,6 +76,7 @@ export function ConversationWorkspaceHeader({
       {navigationAction && (
         <button type="button" className="native-icon-button conversation-header-navigation"
           onClick={navigationAction.onSelect} title={navigationAction.title ?? navigationAction.label}
+          aria-controls="session-sidebar" aria-expanded={false} aria-haspopup={isMobile ? "dialog" : undefined}
           aria-label={navigationAction.label}>
           <NavigationIcon />
         </button>

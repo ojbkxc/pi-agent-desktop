@@ -2,6 +2,7 @@
 
 import type { CSSProperties, ReactNode, Ref } from "react";
 import type { useResizablePanel } from "@/hooks/useResizablePanel";
+import { useMobileNavigationFocus } from "@/hooks/useMobileNavigationFocus";
 
 /** Only layout-facing output of the controller's existing resizer.
  * The frame never owns width persistence, navigation or input state. */
@@ -24,6 +25,7 @@ export interface ConversationWorkspaceFrameProps {
   sidebarResizeTitle: string;
   rightPanelResizeTitle: string;
   panelDialogLabel: string;
+  sidebarDialogLabel: string;
   onSidebarClose: () => void;
   onRightPanelClose: () => void;
   /** Stable, real application surfaces. None is duplicated when layout changes. */
@@ -54,10 +56,15 @@ export function ConversationWorkspaceFrame({
   isMobile, sidebarOpen, mobileSidebarReady, rightPanelOpen, rightPanelFullWidth,
   rightPanelOverlay, pageOpen, sidebarRef, centerColumnRef, rightPanelRef,
   sidebarResize, rightPanelResize, sidebarResizeTitle, rightPanelResizeTitle,
-  panelDialogLabel, onSidebarClose, onRightPanelClose, notice, navigation,
+  panelDialogLabel, sidebarDialogLabel, onSidebarClose, onRightPanelClose, notice, navigation,
   header, centerNotice, conversation, coveringPage, terminalDock,
   mobilePanelToggle, rowOverlay, toolPanel, appOverlays,
 }: ConversationWorkspaceFrameProps) {
+  const sidebarOverlay = isMobile && sidebarOpen && mobileSidebarReady && !rightPanelOverlay;
+  const focusedSidebarRef = useMobileNavigationFocus(
+    sidebarRef, sidebarOverlay, sidebarOpen, isMobile, rightPanelOverlay, onSidebarClose,
+  );
+  const conversationCovered = rightPanelOverlay || sidebarOverlay;
   return (
     <>
     {/* Delayed mobile hydration must never flash an open navigation drawer;
@@ -77,6 +84,7 @@ export function ConversationWorkspaceFrame({
     <div
       className="app-shell"
       data-workspace-frame=""
+      data-mobile-navigation-open={sidebarOverlay || undefined}
       data-workspace-layout={rightPanelOverlay ? "overlay" : rightPanelOpen ? "split" : "conversation"}
       style={{
         display: "flex",
@@ -89,7 +97,7 @@ export function ConversationWorkspaceFrame({
         background: "var(--bg)",
       }}
     >
-      {notice}
+      <div data-workspace-region="notice" inert={conversationCovered} style={{ display: "contents" }}>{notice}</div>
       <div data-workspace-row="" style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
         {/* The drawer backdrop remains in the row so it cannot steal height. */}
         <div
@@ -101,14 +109,17 @@ export function ConversationWorkspaceFrame({
             inset: 0,
             zIndex: 199,
             background: "rgba(0,0,0,0.4)",
-            opacity: sidebarOpen ? 1 : 0,
-            pointerEvents: sidebarOpen ? "auto" : "none",
+            opacity: sidebarOverlay ? 1 : 0,
+            pointerEvents: sidebarOverlay ? "auto" : "none",
             transition: "opacity 0.25s var(--ease-native)",
           }}
         />
         <div
-          ref={sidebarRef}
+          ref={focusedSidebarRef}
           id="session-sidebar"
+          role={sidebarOverlay ? "dialog" : undefined}
+          aria-modal={sidebarOverlay || undefined}
+          aria-label={sidebarOverlay ? sidebarDialogLabel : undefined}
           data-workspace-region="navigation"
           className={`app-sidebar sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarResize.isResizing ? " sidebar-resizing" : ""}`}
           // Offscreen/zero-width panels and controls behind a modal workspace
@@ -131,7 +142,7 @@ export function ConversationWorkspaceFrame({
         {sidebarOpen && (
           <div
             {...sidebarResize.separatorProps}
-            inert={rightPanelOverlay}
+            inert={conversationCovered}
             aria-controls="session-sidebar"
             className={`panel-resize-handle sidebar-resize-handle${sidebarResize.isResizing ? " is-resizing" : ""}`}
             data-resize-handle="sidebar"
@@ -140,7 +151,7 @@ export function ConversationWorkspaceFrame({
         )}
 
         {/* The header only spans the main column, not the full-height tools. */}
-        <div className="app-main-column" inert={rightPanelOverlay} style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
+        <div className="app-main-column" inert={conversationCovered} style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
           {header}
           <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
             <div
@@ -163,7 +174,7 @@ export function ConversationWorkspaceFrame({
           </div>
         </div>
 
-        {mobilePanelToggle}
+        <div className="workspace-mobile-panel-toggle-slot" inert={sidebarOverlay} style={{ display: "contents" }}>{mobilePanelToggle}</div>
         <div
           aria-hidden="true"
           className={`right-panel-overlay-backdrop${rightPanelOpen ? " is-open" : ""}`}
@@ -173,7 +184,7 @@ export function ConversationWorkspaceFrame({
         {rightPanelOpen && (
           <div
             {...rightPanelResize.separatorProps}
-            inert={rightPanelOverlay}
+            inert={conversationCovered}
             aria-controls="file-panel"
             className={`panel-resize-handle right-panel-resize-handle${rightPanelResize.isResizing ? " is-resizing" : ""}`}
             data-resize-handle="right-panel"
@@ -191,7 +202,7 @@ export function ConversationWorkspaceFrame({
           aria-modal={rightPanelOverlay || undefined}
           aria-label={rightPanelOverlay ? panelDialogLabel : undefined}
           className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${rightPanelFullWidth ? " right-panel-full-width" : ""}${rightPanelResize.isResizing ? " right-panel-resizing" : ""}`}
-          inert={!rightPanelOpen}
+          inert={!rightPanelOpen || sidebarOverlay}
           style={{
             "--right-panel-width": `${rightPanelResize.width}px`,
             display: "flex",

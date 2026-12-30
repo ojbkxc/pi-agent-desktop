@@ -1958,6 +1958,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       {quoteSelectionEnabled && quotedSelection && createPortal(
         <div
           ref={quotePopoverRef}
+          data-conversation-quote-surface=""
           role={quoteInputOpen ? "dialog" : "toolbar"}
           aria-label={t(quoteInputOpen ? "chat.newQuoteChat" : "chat.selectionActions")}
           style={{

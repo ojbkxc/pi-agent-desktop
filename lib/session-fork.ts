@@ -1,13 +1,16 @@
 import { randomBytes, randomUUID } from "crypto";
-import { existsSync, readFileSync, writeFileSync } from "fs";
-import { dirname } from "path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { basename, dirname, join, resolve } from "path";
+import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
 import { replaceFileAtomicSync } from "./atomic-file";
 import { forkSessionName, sessionDisplayTitle } from "./session-fork-name";
 import { scanSessionFileInfo } from "./session-list-scanner";
 import { readSubagentRun } from "./subagents";
 import { SIDE_SESSION_NAME } from "./session-family";
-import { createSessionToolSelectionEntry, readSessionToolSelection } from "./session-tool-selection";
+import { appendClearedSessionToolSelection, createSessionToolSelectionEntry, readSessionToolSelection } from "./session-tool-selection";
+import { forgetChatSystemPrompt, snapshotChatTranscript } from "./chat-continue";
+import { asSessionHistoryEntries } from "./session-history-projection";
+import type { ChatContinuationSource, PreparedChatContinuation } from "./chat-continuation";
 import { createSideBoundaryEntry, createSideMetadataEntry, readSideRelation } from "./side-session";
 import type { SessionEntry } from "./types";
 
@@ -161,4 +164,62 @@ function copySessionBranch(
   }
   if (!path || !existsSync(path)) throw new Error("Failed to fork the session");
   return { sessionId: manager.getSessionId(), path, name, sourceSessionId, toolSelection };
+}
+
+// Full chat -> project copy, distinct from a branch fork. The SDK's forkFrom
+// loads (and may repair) its input path. Give it a private validated snapshot,
+// never the original chat. Nothing with a .jsonl suffix is published in the
+// destination's visible session directory until stripping succeeds.
+export async function prepareChatProjectCopy(
+  source: ChatContinuationSource, cwd: string,
+): Promise<PreparedChatContinuation> {
+  // Use the SDK's own destination directory calculation rather than
+  // duplicating its cwd/path encoding. A fresh manager has no written session.
+  const destinationDir = SessionManager.create(cwd).getSessionDir();
+  mkdirSync(destinationDir, { recursive: true });
+  const stagingDir = mkdtempSync(join(destinationDir, ".chat-continuation-"));
+  const snapshot = join(stagingDir, "source.jsonl");
+  try {
+    const version = await snapshotChatTranscript(source.path, snapshot, source);
+    if (version > CURRENT_SESSION_VERSION) throw new Error("Unsupported source transcript version");
+    // SDK migration runs only against this private snapshot for old versions;
+    // forkFrom writes the current header, so it must not receive old entries.
+    if (version < CURRENT_SESSION_VERSION) SessionManager.open(snapshot, stagingDir);
+    const manager = SessionManager.forkFrom(snapshot, cwd, stagingDir);
+    const copiedFile = manager.getSessionFile();
+    const sessionId = manager.getSessionId();
+    if (!copiedFile || dirname(copiedFile) !== stagingDir || !sessionId) throw new Error("Chat continuation copy failed");
+    rmSync(snapshot, { force: true });
+    chmodSync(copiedFile, 0o600);
+
+    // Refuse a corrupt/ambiguous graph before reparenting erased system entries.
+    // The same validator used by the app's history projection owns identity/cycle checks.
+    const entries = asSessionHistoryEntries(manager.getEntries());
+    for (const entry of entries) {
+      if (entry.parentId !== null && typeof entry.parentId !== "string") throw new Error("Invalid chat transcript parent");
+    }
+    appendClearedSessionToolSelection(manager);
+    // The SDK fork currently points at the private snapshot; restore the
+    // verified original origin while stripping the obsolete chat prompt/tools.
+    await forgetChatSystemPrompt(copiedFile, { parentSession: resolve(source.path) });
+
+    const target = join(destinationDir, basename(copiedFile));
+    let published = false;
+    return {
+      publish() {
+        if (published) throw new Error("Chat continuation already published");
+        // Same-directory-volume hard-link publication is atomic and fails if
+        // the generated destination already exists. No unsafe copy fallback.
+        linkSync(copiedFile, target);
+        published = true;
+        return { sessionId, path: target };
+      },
+      discard() {
+        rmSync(stagingDir, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    rmSync(stagingDir, { recursive: true, force: true });
+    throw error;
+  }
 }

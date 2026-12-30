@@ -49,9 +49,9 @@ function Fixture(){
  return <ConversationWorkspaceFrame isMobile={mobile} sidebarOpen={sidebar} mobileSidebarReady={true}
  rightPanelOpen={open} rightPanelFullWidth={expanded} rightPanelOverlay={overlay} pageOpen={cover}
  sidebarRef={sidebarResize.panelRef} centerColumnRef={centerRef} rightPanelRef={panelRef}
- sidebarResize={sidebarResize} rightPanelResize={rightResize} sidebarResizeTitle={t("layout.resizeSidebar")} rightPanelResizeTitle={t("layout.resizeFilePanel")} panelDialogLabel={t("workspace.panelDialog")}
+ sidebarResize={sidebarResize} rightPanelResize={rightResize} sidebarResizeTitle={t("layout.resizeSidebar")} rightPanelResizeTitle={t("layout.resizeFilePanel")} panelDialogLabel={t("workspace.panelDialog")} sidebarDialogLabel={t("sidebar.navigationDialog")}
  onSidebarClose={()=>setSidebar(false)} onRightPanelClose={close}
- navigation={<div style={{padding:12}}><button onClick={()=>setSidebar(false)}>{t("sidebar.hide")}</button></div>}
+ navigation={<div style={{padding:12}}><button data-autofocus onClick={()=>setSidebar(false)}>{t("sidebar.hide")}</button></div>}
  header={<ConversationWorkspaceHeader headerRef={headerRef} macInset={false} isMobile={mobile} mobileFileToggleVisible={mobile} rightPanelOpen={open}
  title={cover?t("teams.overview.workspace"):title} subtitle={t("workspace.chatTitle")} workspace={cover?null:project} chatContext={!cover} usageSummary={cover?undefined:summary}
  navigationAction={!sidebar?{label:t("sidebar.show"),onSelect:()=>setSidebar(true)}:undefined}

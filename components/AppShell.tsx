@@ -534,6 +534,21 @@ export function AppShell() {
     reclampFileTreeWidth();
   }, [reclampFileTreeWidth, reclampRightPanelWidth, reclampSidebarWidth, rightPanelOpen, rightPanelWidth]);
   const chatInputRef = useRef<ChatInputHandle | null>(null);
+  const focusAfterMobileNavigationRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!sidebarOpen && focusAfterMobileNavigationRef.current) {
+      focusAfterMobileNavigationRef.current = false;
+      chatInputRef.current?.focus();
+    }
+  }, [sidebarOpen]);
+  const focusComposerFromShortcut = useCallback(() => {
+    // Ctrl/Cmd+L is an explicit request to edit. Unlike normal Esc/close,
+    // it should focus the composer after the mobile drawer stops covering it.
+    if (isMobile && sidebarOpen) {
+      focusAfterMobileNavigationRef.current = true;
+      setSidebarOpen(false);
+    } else chatInputRef.current?.focus();
+  }, [isMobile, sidebarOpen]);
   const [pendingQuotePrompt, setPendingQuotePrompt] = useState<{ sessionId: string; text: string } | null>(null);
   const topBarRef = useRef<HTMLDivElement>(null);
   const topPanelRef = useRef<HTMLDivElement>(null);
@@ -1504,7 +1519,7 @@ export function AppShell() {
     onOpenSettings: settingsSection ? undefined : openSettingsAtLastSection,
     onShortcutHelp: settingsSection ? undefined : toggleShortcutHelp,
     onToggleSidebar: settingsSection || shortcutHelpOpen || rightPanelOverlay ? undefined : handleSidebarToggle,
-    onFocusComposer: settingsSection || shortcutHelpOpen || rightPanelOverlay ? undefined : () => chatInputRef.current?.focus(),
+    onFocusComposer: settingsSection || shortcutHelpOpen || rightPanelOverlay ? undefined : focusComposerFromShortcut,
   });
 
   // 快捷键帮助的 Esc / Tab 圈禁 / 焦点进出全部交给 useModalDismiss（见上方
@@ -2367,7 +2382,11 @@ export function AppShell() {
         </svg>
       </button>
       <button
+        type="button"
+        data-autofocus
         className="sidebar-chrome-button"
+        aria-controls="session-sidebar"
+        aria-expanded={sidebarOpen}
         onClick={handleSidebarToggle}
         title={translate("sidebar.hide")}
         aria-label={translate("sidebar.hide")}
@@ -2513,6 +2532,7 @@ export function AppShell() {
       sidebarResizeTitle={`${translate("layout.resizeSidebar")}: ${translate("layout.resizeHint")}`}
       rightPanelResizeTitle={`${translate("layout.resizeFilePanel")}: ${translate("layout.resizeHint")} · ${translate("files.closePanelHint")}`}
       panelDialogLabel={translate("workspace.panelDialog")}
+      sidebarDialogLabel={translate("sidebar.navigationDialog")}
       onSidebarClose={() => setSidebarOpen(false)}
       onRightPanelClose={handleRightPanelClose}
       notice={<>

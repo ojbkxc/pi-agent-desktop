@@ -45,10 +45,10 @@ function Fixture(){
  rightPanelOpen={open} rightPanelFullWidth={expanded} rightPanelOverlay={overlay} pageOpen={cover}
  sidebarRef={sidebarResize.panelRef} rightPanelRef={panelRef} centerColumnRef={centerRef}
  sidebarResize={sidebarResize} rightPanelResize={rightPanelResize} sidebarResizeTitle={t("layout.resizeSidebar")} rightPanelResizeTitle={t("layout.resizeFilePanel")}
- panelDialogLabel={t("workspace.panelDialog")} onSidebarClose={()=>setSidebarOpen(false)} onRightPanelClose={close}
- navigation={<div style={{padding:10}}><button data-testid="fixture-sidebar-close" onClick={()=>setSidebarOpen(false)}>{t("sidebar.hide")}</button><input aria-label="Fixture navigation" defaultValue="retained navigation state"/></div>}
+ panelDialogLabel={t("workspace.panelDialog")} sidebarDialogLabel={t("sidebar.navigationDialog")} onSidebarClose={()=>setSidebarOpen(false)} onRightPanelClose={close}
+ navigation={<div style={{padding:10}}><button data-autofocus data-testid="fixture-sidebar-close" onClick={()=>setSidebarOpen(false)}>{t("sidebar.hide")}</button><input aria-label="Fixture navigation" defaultValue="retained navigation state"/></div>}
  header={<div className="app-topbar" style={{display:"flex",alignItems:"center",flexShrink:0,height:"36px",background:"var(--bg-panel)"}}>
- {!sidebarOpen&&<button data-testid="fixture-sidebar-open" onClick={()=>setSidebarOpen(true)}>{t("sidebar.show")}</button>}
+ {!sidebarOpen&&<button className="conversation-header-navigation" data-testid="fixture-sidebar-open" onClick={()=>setSidebarOpen(true)}>{t("sidebar.show")}</button>}
  {!mobile&&<button className="main-file-toggle" onClick={()=>setOpen(true)}>{t("workspace.showPanel")}</button>}
  <button data-testid="fixture-team-open" onClick={()=>setCover(true)}>{t("teams.overview.workspace")}</button></div>}
  conversation={<div style={{height:"100%",display:"flex",flexDirection:"column",minWidth:0}}>

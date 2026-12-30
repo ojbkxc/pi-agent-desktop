@@ -58,6 +58,7 @@ const nextConfig: NextConfig = {
       ".pi/**",
       "src-tauri/target/**",
       "src-tauri/crates/session-history/target/**",
+      "src-tauri/crates/session-runtime/target/**",
       "src-tauri/resources/server/**",
       "src-tauri/resources/node/**",
     ],

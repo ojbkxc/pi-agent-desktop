@@ -1771,6 +1771,13 @@
     }
   },
   "forkOwnedPaths": [
+    "app/api/sessions/[id]/continue-in-project/route.test.mjs",
+    "docs/chat-continuation-v1.md",
+    "lib/agent-teams-direct-message-journal.ts",
+    "lib/chat-continuation-runtime.ts",
+    "lib/chat-continuation.ts",
+    "lib/session-runtime-rust-rehearsal.test.mjs",
+    "tests/fixtures/session-runtime-lifecycle-v1.json",
     "lib/web-password-store.ts",
     "app/api/web-auth/password/",
     "app/api/web-auth/session-cookie.ts",
@@ -1778,6 +1785,8 @@
     "components/ConversationOutline.tsx",
     "e2e/independent-conversation-outline.mjs",
     "e2e/independent-composer-disclosure.mjs",
+    "e2e/independent-mobile-navigation.mjs",
+    "hooks/useMobileNavigationFocus.ts",
     "lib/composer-menu-fit.ts",
     "lib/composer-menu-fit.test.mjs",
     "components/ConversationWorkspaceFrame.tsx",

@@ -4,9 +4,9 @@ import test from "node:test";
 
 const source = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
 
-test("anchors the mobile reasoning menu to its left edge", () => {
+test("uses the viewport-fitted reasoning menu with narrow alignment", () => {
   assert.match(
     source,
-    /thinkingDropdownOpen[\s\S]*?bottom: "calc\(100% \+ 6px\)"[\s\S]*?isMobile \? \{ left: 0 \} : \{ right: 0 \}/,
+    /thinkingDropdownOpen[\s\S]*?composerControlPopupStyle\(thinkingDropdownRef\.current, 304, isNarrow\)/,
   );
 });

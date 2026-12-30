@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { reviveIdentityOf, reviveTargetOf, useTeamReviveActions, type TeamReviveActions } from "@/hooks/useTeamReviveActions";
-import {createDirectRequestId,directReceipt,directScopeKey,directHeldState,setDirectHeld,subscribeDirectHeld,type DirectMode,type DirectReceipt} from "./direct-message-evidence";
+import {createDirectRequestId,directReceipt,directScopeKey,directHeldState,directHeldOperation,setDirectHeld,subscribeDirectHeld,type DirectMode,type DirectReceipt} from "./direct-message-evidence";
+import {decodeDirectMessageObservation} from "@/lib/team-contract/direct-message-receipt";
 import { useI18n } from "@/hooks/useI18n";
 import { useProgressiveReveal } from "@/hooks/useProgressiveReveal";
 import { AppSelect } from "@/components/AppSelect";
@@ -198,7 +199,10 @@ export function AgentTeamsMemberInspector({
   const [directMode, setDirectMode] = useState<DirectMode>("followup");
   const [directText, setDirectText] = useState("");
   const [directSending, setDirectSending] = useState(false);
-  const [directFeedback, setDirectFeedback] = useState<{receipt:DirectReceipt;mode:DirectMode;actualMode?:DirectMode}|null>(null);
+  const [directFeedback, setDirectFeedback] = useState<{receipt:DirectReceipt;mode:DirectMode;actualMode?:DirectMode;recordedAt?:number}|null>(null);
+  const [receiptChecking,setReceiptChecking]=useState(false);
+  const [receiptHint,setReceiptHint]=useState<string|null>(null);
+  const receiptController=useRef<AbortController|null>(null);
   const directIdentity=reviveIdentityOf(snapshot,teamName),directTarget=reviveTargetOf(member);
   const directScope=teamName&&directIdentity&&directTarget&&snapshot.members.filter(row=>row.id===member.id).length===1&&
     snapshot.members.filter(row=>row.name===member.name).length===1?{team:teamName,identity:directIdentity,target:directTarget}:null;
@@ -206,7 +210,8 @@ export function AgentTeamsMemberInspector({
   const directContext=useRef({key:directKey,isLive});
   const draftKey=useRef(directKey);
   directContext.current={key:directKey,isLive};
-  useEffect(()=>{draftKey.current=directKey;setDirectText("");setDirectMode("followup");setDirectFeedback(null);},[directKey]);
+  useEffect(()=>{draftKey.current=directKey;setDirectText("");setDirectMode("followup");setDirectFeedback(null);setReceiptHint(null);},[directKey]);
+  useEffect(()=>()=>{receiptController.current?.abort();},[directKey,isLive]);
   const heldState=useSyncExternalStore(subscribeDirectHeld,()=>directHeldState(directKey),()=>null);
   const directHeld=heldState!==null;
 
@@ -381,8 +386,8 @@ export function AgentTeamsMemberInspector({
     const key=directKey,scope=directScope,mode=directMode;
     const requestId=createDirectRequestId();
     if(!requestId){setDirectFeedback({receipt:"rejected",mode});return;}
-    mutationPending.current=true;setDirectHeld(key,"pending");
-    setDirectSending(true);setDirectFeedback(null);
+    mutationPending.current=true;setDirectHeld(key,"pending",{clientRequestId:requestId,mode});
+    setDirectSending(true);setDirectFeedback(null);setReceiptHint(null);
     let receipt:DirectReceipt="unknown",actualMode:DirectMode|undefined;
     try{
       const response=await fetch(`/api/teams/${encodeURIComponent(teamName)}/message`,{
@@ -401,6 +406,38 @@ export function AgentTeamsMemberInspector({
         if(receipt!=="unknown"&&receipt!=="rejected")setDirectText("");
         onActionDone?.();
       }
+    }
+  };
+
+  const checkDirectReceipt=async()=>{
+    if(!canControlLive||!directScope||!directKey||!reviveActions.available||directHeldState(directKey)!=="unknown"||receiptController.current)return;
+    const key=directKey,operation=directHeldOperation(key);
+    if(!operation)return;
+    const request={...directScope,...operation};
+    const controller=new AbortController();
+    receiptController.current=controller;setReceiptChecking(true);setReceiptHint(null);
+    const timeout=window.setTimeout(()=>controller.abort("timeout"),10_000);
+    const stillCurrent=()=>directContext.current.key===key&&directContext.current.isLive&&directHeldState(key)==="unknown"
+      &&directHeldOperation(key)?.clientRequestId===operation.clientRequestId&&directHeldOperation(key)?.mode===operation.mode;
+    try{
+      const query=new URLSearchParams({clientRequestId:request.clientRequestId,mode:request.mode,
+        incarnationId:request.identity.incarnationId,leadSessionId:request.identity.leadSessionId,
+        name:request.target.name,memberId:request.target.memberId,expectedSessionId:request.target.expectedSessionId??""});
+      const response=await fetch(`/api/teams/${encodeURIComponent(request.team)}/message/receipt?${query}`,{
+        method:"GET",cache:"no-store",signal:controller.signal});
+      const observed=response.ok?decodeDirectMessageObservation(await response.json(),request):null;
+      if(controller.signal.aborted||!stillCurrent())return;
+      if(!observed){setReceiptHint("unavailable");return;}
+      if(observed.state==="unconfirmed"){setReceiptHint(observed.reason);return;}
+      // Only exact, original immutable acknowledgement resolves THIS held
+      // draft. No send, wake, stop, or automatic retry is issued.
+      setDirectHeld(key,null);setDirectText("");
+      setDirectFeedback({receipt:observed.receipt.outcome,mode:operation.mode,actualMode:observed.receipt.modeUsed,recordedAt:observed.receipt.recordedAt});
+    }catch{
+      if(stillCurrent()&&(!controller.signal.aborted||controller.signal.reason==="timeout"))setReceiptHint("unavailable");
+    }finally{
+      window.clearTimeout(timeout);
+      if(receiptController.current===controller){receiptController.current=null;setReceiptChecking(false);}
     }
   };
 
@@ -760,6 +797,7 @@ export function AgentTeamsMemberInspector({
             {directFeedback&&directFeedback.receipt!=="unknown"&&(
               <span role="status" data-direct-receipt={directFeedback.receipt}
                 className={directFeedback.receipt==="rejected"?"agent-teams-direct-err":"agent-teams-direct-ok"}>
+                {directFeedback.recordedAt!==undefined&&<>{t("teams.inspector.direct.recordedReceipt",{time:new Date(directFeedback.recordedAt).toLocaleString(locale)})} </>}
                 {t(`teams.inspector.direct.receipt.${directFeedback.receipt}`)}
                 {directFeedback.actualMode==="followup"&&directFeedback.mode!=="followup"&&<> {t("teams.inspector.direct.followupInstead")}</>}
                 {directFeedback.actualMode==="interrupt"&&<> {t("teams.inspector.direct.interruptAcknowledged")}</>}
@@ -768,9 +806,13 @@ export function AgentTeamsMemberInspector({
             {heldState==="pending"&&!directSending&&<span role="status">{t("teams.inspector.direct.sending")}</span>}
             {heldState==="unknown"&&!directSending&&<div className="agent-teams-direct-err" role="alert" data-direct-receipt="unknown">
               <p>{t("teams.inspector.direct.unknownHeld")}</p>
-              <button type="button" className="agent-teams-timeline-button" onClick={()=>{
-                if(!directKey||directSending||!canControlLive||directHeldState(directKey)!=="unknown")return;
-                setDirectText("");setDirectFeedback(null);setDirectHeld(directKey,null);
+              {directHeldOperation(directKey)&&<button type="button" className="agent-teams-timeline-button"
+                data-testid="agent-teams-direct-receipt-check" disabled={receiptChecking||!directScope||!reviveActions.available}
+                onClick={()=>void checkDirectReceipt()}>{receiptChecking?t("teams.inspector.direct.checkingReceipt"):t("teams.inspector.direct.checkReceipt")}</button>}
+              {receiptHint&&<p role="status" data-direct-readback={receiptHint}>{t(`teams.inspector.direct.readback.${receiptHint}`)}</p>}
+              <button type="button" className="agent-teams-timeline-button" disabled={receiptChecking} onClick={()=>{
+                if(!directKey||directSending||receiptController.current||!canControlLive||directHeldState(directKey)!=="unknown")return;
+                setDirectText("");setDirectFeedback(null);setReceiptHint(null);setDirectHeld(directKey,null);
               }}>{t("teams.inspector.direct.reviewDiscard")}</button>
             </div>}
             <button

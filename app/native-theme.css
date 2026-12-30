@@ -19415,3 +19415,17 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .composer-advanced-panel > div > button,
   .composer-active-compaction-stop { min-height: 44px; min-width: 44px; }
 }
+
+
+/* The floating workspace toggle sits outside the main conversation column.
+   While mobile navigation covers it, it is inert and visually quiet rather
+   than floating above the drawer's backdrop. */
+.workspace-mobile-panel-toggle-slot[inert] .right-panel-toggle-button {
+  visibility: hidden;
+}
+/* Quoted-selection composer lives in a body portal, not the inert column.
+   Keep its existing draft alive while navigation covers the conversation. */
+body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface] {
+  visibility: hidden;
+  pointer-events: none;
+}

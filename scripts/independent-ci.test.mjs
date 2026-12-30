@@ -138,6 +138,7 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/crates/team-domain/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
     "node scripts/independent-attribution-stage.mjs",
   ]);
@@ -267,4 +268,21 @@ test("actual history preview browser gate is mandatory in stable Linux history j
   assert.equal(steps[preview].if, "matrix.toolchain == 'stable'");
   assert.equal(steps[preview].env.PI_RUST_SESSION_HISTORY_ROUTE_TEST, "1");
   assert.equal(steps[preview]["continue-on-error"], undefined);
+});
+
+
+test("standalone Rust session runtime CI checks actual MSRV, stable and real journal execution", () => {
+  const { config } = workflow("independent-domain");
+  const job = config.jobs["session-runtime"];
+  assert.deepEqual(job.strategy.matrix.toolchain, ["1.85.0","stable"]);
+  assert.deepEqual(commandList(job).slice(0,4), [
+    "cargo fmt --manifest-path src-tauri/crates/session-runtime/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked",
+    "cargo test --manifest-path src-tauri/crates/session-runtime/Cargo.toml --offline --locked",
+    "npm ci --ignore-scripts",
+  ]);
+  const bridge = job.steps.find(step => step.env?.PI_RUST_SESSION_RUNTIME_TEST === "1");
+  assert.equal(bridge.if, "matrix.toolchain == 'stable'");
+  assert.ok(bridge.run.includes("node --test --test-reporter=tap lib/session-runtime-rust-rehearsal.test.mjs"));
+  for (const marker of ["# tests 2", "# pass 2", "# fail 0", "# skipped 0"]) assert.ok(bridge.run.includes(marker));
 });

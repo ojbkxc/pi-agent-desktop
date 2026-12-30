@@ -53,7 +53,7 @@ try {
     await pinLocale(page, "en");
     const writes = [], errors = [], reviveRequests = [];
     let seq = 0, wrongTeam = false, allowFixtureMutation = false, directReceipt = {}, reviveReceipt = {}, incarnationId = "first", recovered = false;
-    let deferMessage=false;
+    let deferMessage=false,lastDirectRequest=null,receiptMode="pending",receiptReads=0;
     const messageEntered=Promise.withResolvers(),messageRelease=Promise.withResolvers();
     page.on("pageerror", e => errors.push(e.message));
     await page.route("**/*", async route => {
@@ -69,6 +69,7 @@ try {
             assert.deepEqual(request.identity,{incarnationId,leadSessionId:"lead-session"});
             assert.deepEqual(request.target,{name:"QA",memberId:"qa",expectedSessionId:null});
             assert.match(request.clientRequestId,/^[a-f0-9-]{36}$/);
+            lastDirectRequest=request;
             if(deferMessage){messageEntered.resolve();await messageRelease.promise;}
             return route.fulfill({status:200,json:{team:"red",identity:request.identity,target:request.target,clientRequestId:request.clientRequestId,...directReceipt}});
           }
@@ -78,6 +79,20 @@ try {
       }
       if (url.pathname === "/api/teams") return route.fulfill({ json:{ teams:[{ name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2 }] } });
       if (url.pathname.endsWith("/workbench")) return route.fulfill({ json: snapshot(++seq, wrongTeam ? "wrong-team" : "red", incarnationId, recovered) });
+      if(url.pathname.endsWith("/message/receipt")){
+        receiptReads++;
+        assert.ok(lastDirectRequest);
+        for(const [field,value] of [["clientRequestId",lastDirectRequest.clientRequestId],["mode",lastDirectRequest.mode],
+          ["incarnationId",lastDirectRequest.identity.incarnationId],["leadSessionId",lastDirectRequest.identity.leadSessionId],
+          ["name",lastDirectRequest.target.name],["memberId",lastDirectRequest.target.memberId],["expectedSessionId",""]]){
+          assert.equal(url.searchParams.get(field),value);
+        }
+        const evidence={team:"red",identity:lastDirectRequest.identity,target:lastDirectRequest.target,clientRequestId:lastDirectRequest.clientRequestId,mode:lastDirectRequest.mode};
+        if(receiptMode==="wrong")return route.fulfill({json:{...evidence,clientRequestId:"wrong-request-identity",state:"confirmed",
+          receipt:{modeUsed:"followup",outcome:"woken",messageId:"foreign",interrupted:false,recordedAt:Date.now()}}});
+        if(receiptMode==="confirmed")return route.fulfill({json:{...evidence,state:"confirmed",receipt:{modeUsed:"followup",outcome:"buffered",messageId:"original-mail-1",interrupted:false,recordedAt:Date.now()}}});
+        return route.fulfill({json:{...evidence,state:"unconfirmed",reason:receiptMode}});
+      }
       if (url.pathname.endsWith("/execution")) return route.fulfill({json:{
         schemaVersion:1,teamId:"red",incarnationId,revision:null,workers:[{
           workerId:"qa",taskId:"task",assignmentId:"a-fixture",attemptId:null,
@@ -304,11 +319,25 @@ try {
       await page.locator(".agent-teams-member-chip").last().click();
       await composer.getByRole("alert").filter({hasText:"Delivery could not be confirmed."}).waitFor();
       assert.ok(await send.isDisabled());
-      // Explicit review discards the previous draft; never replay the same message.
-      const review=composer.getByRole("button",{name:"I reviewed the evidence; discard this draft"});
-      await review.click();
-      assert.equal(await composer.locator("textarea").inputValue(),"");
+      // A missing/ongoing record and a mismatched echo never unlock the
+      // held original; only its actual stored acknowledgement may do so.
+      const check=composer.getByTestId("agent-teams-direct-receipt-check");
+      const beforeReadWrites=writes.length;
+      await check.click();await composer.locator('[data-direct-readback="pending"]').waitFor();
       assert.ok(await send.isDisabled());
+      for(const [locale,text] of [["zh-CN","核对已记录回执"],["zh-TW","核對已記錄回執"],["en","Check recorded receipt"]]){
+        await page.evaluate(locale=>window.setFixtureLocale(locale),locale);
+        await check.filter({hasText:text}).waitFor();
+      }
+      receiptMode="wrong";await check.click();await composer.locator('[data-direct-readback="unavailable"]').waitFor();
+      assert.ok(await send.isDisabled());
+      receiptMode="confirmed";await check.click();await composer.locator('[data-direct-receipt="buffered"]').waitFor();
+      await composer.getByText(/Original recorded acknowledgement/).waitFor();
+      assert.equal(receiptReads,3);assert.equal(writes.length,beforeReadWrites);
+      assert.equal(await composer.locator("textarea").inputValue(),"");
+      assert.ok(await send.isDisabled());assert.equal(await check.count(),0);
+      // Explicit review remains for unresolved other operations.
+      const review=composer.getByRole("button",{name:"I reviewed the evidence; discard this draft"});
       // A contradictory target receipt remains unknown even with exact echo.
       directReceipt={ok:true,to:"QA",modeRequested:"followup",modeUsed:"followup",outcome:"buffered",interrupted:false,messageId:"mail-1",targets:[{to:"QA",outcome:"failed"}]};
       await composer.locator("textarea").fill("different synthetic message");await send.click();
@@ -338,6 +367,9 @@ try {
       }finally{messageRelease.resolve();}
       await composer.getByRole("alert").filter({hasText:"Delivery could not be confirmed."}).waitFor();
       assert.ok(await send.isDisabled());
+      receiptMode="legacy";await composer.getByTestId("agent-teams-direct-receipt-check").click();
+      await composer.locator('[data-direct-readback="legacy"]').waitFor();
+      assert.ok(await send.isDisabled());assert.equal(receiptReads,4);
       // The same directory and member ID in a new incarnation must not keep
       // the earlier inspector's actionable controls open.
       incarnationId = "third";
@@ -348,7 +380,7 @@ try {
         targets:[{name:"QA",memberId:"qa",expectedSessionId:null}],
       })));
       assert.deepEqual(errors, []);
-      console.log(`PASS: real workbench at ${width}px (newest/older replay, read-only inspection, explicit live return, mismatch/recovery; no historical writes, unconfirmed live fixture receipts)`);
+      console.log(`PASS: real workbench at ${width}px (newest/older replay, read-only inspection, explicit live return, scoped original message receipt readback, pending/mismatched/legacy held; no extra writes)`);
     } finally { messageRelease.resolve();await page.close(); }
   }
 } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }

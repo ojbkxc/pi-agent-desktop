@@ -6,6 +6,7 @@ import test from "node:test";
 const shell = (await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const frame = (await readFile(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const header = (await readFile(new URL("./ConversationWorkspaceHeader.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const mobileFocus = await readFile(new URL("../hooks/useMobileNavigationFocus.ts", import.meta.url), "utf8");
 const theme = (await readFile(new URL("../app/native-theme.css", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
 function openingTag(id) {
@@ -21,12 +22,13 @@ test("the closed sidebar is inert", () => {
 });
 
 test("the closed right panel is inert", () => {
-  assert.match(openingTag("file-panel"), /inert=\{!rightPanelOpen\}/);
+  assert.match(openingTag("file-panel"), /inert=\{!rightPanelOpen \|\| sidebarOverlay\}/);
 });
 
 test("workspace overlays remove obscured conversation and sidebar controls from the focus tree", () => {
   assert.match(shell, /rightPanelOverlay = rightPanelOpen && \(compactWorkspace \|\| rightPanelFullWidth\)/);
-  assert.match(frame, /className="app-main-column" inert=\{rightPanelOverlay\}/);
+  assert.match(frame, /const conversationCovered = rightPanelOverlay \|\| sidebarOverlay./);
+  assert.match(frame, /className="app-main-column" inert=\{conversationCovered\}/);
   assert.match(openingTag("file-panel"), /role=\{rightPanelOverlay \? "dialog" : undefined\}/);
   assert.match(openingTag("file-panel"), /aria-modal=\{rightPanelOverlay \|\| undefined\}/);
   assert.match(shell, /rightPanelOverlay=\{rightPanelOverlay\}/);
@@ -47,4 +49,20 @@ test("sidebar rows and icon buttons are finger-sized on a coarse pointer", () =>
     /\.app-sidebar \.sidebar-project-tree-action,[\s\S]*?width: 44px;\s*height: 44px;/,
     /\.right-panel-toggle-button \{[\s\S]*?width: 44px !important;[\s\S]*?height: 44px;/,
   ]) assert.match(block, rule);
+});
+
+
+test("only the visible mobile sidebar takes modal ownership; obscured workbench surfaces are inert",()=>{
+  assert.match(frame,/const sidebarOverlay = isMobile && sidebarOpen && mobileSidebarReady && !rightPanelOverlay;/);
+  assert.match(openingTag("session-sidebar"),/role=\{sidebarOverlay \? "dialog" : undefined\}/);
+  assert.match(openingTag("session-sidebar"),/aria-modal=\{sidebarOverlay \|\| undefined\}/);
+  assert.match(openingTag("session-sidebar"),/aria-label=\{sidebarOverlay \? sidebarDialogLabel : undefined\}/);
+  assert.match(frame,/data-workspace-region="notice" inert=\{conversationCovered\}/);
+  assert.match(frame,/workspace-mobile-panel-toggle-slot" inert=\{sidebarOverlay\}/);
+  assert.match(frame,/useMobileNavigationFocus\(\s*sidebarRef, sidebarOverlay, sidebarOpen, isMobile, rightPanelOverlay, onSidebarClose/);
+  assert.match(mobileFocus,/useModalDismiss<HTMLDivElement>\(onClose, overlay,/);
+  assert.match(mobileFocus,/return document\.querySelector<HTMLElement>\(\s*"\.conversation-header-navigation:not\(\[disabled\]\)"/);
+  assert.match(shell,/focusAfterMobileNavigationRef\.current = true;\s*setSidebarOpen\(false\)/);
+  assert.match(shell,/if \(!sidebarOpen && focusAfterMobileNavigationRef\.current\)[\s\S]*?chatInputRef\.current\?\.focus\(\)/);
+  assert.match(shell,/onFocusComposer: settingsSection \|\| shortcutHelpOpen \|\| rightPanelOverlay \? undefined : focusComposerFromShortcut/);
 });

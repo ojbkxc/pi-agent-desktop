@@ -27,7 +27,7 @@ test("source inventory is deterministic, hashes fixed inputs and retains ownersh
   }
   assert.deepEqual(report.noticeFiles, noticeFiles.map((path) => ({ path, present: true })));
   assert.ok(report.declaredProjectLicenses.every(({ declaration }) => declaration === "MIT"));
-  assert.equal(report.dependencyEvidence.cargo.length, 4);
+  assert.equal(report.dependencyEvidence.cargo.length, 5);
   assert.ok(report.dependencyEvidence.cargo.every(({ licenseMetadata }) => licenseMetadata === "not-in-lockfile"));
   assert.ok(report.dependencyEvidence.npm.lockedEntries > 0);
   assert.ok(report.dependencyEvidence.npm.entriesWithLicenseMetadata <= report.dependencyEvidence.npm.lockedEntries);

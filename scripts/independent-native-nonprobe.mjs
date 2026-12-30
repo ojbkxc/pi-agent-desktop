@@ -22,7 +22,7 @@ export const nonprobeCapabilities=["window-controls","independent-desktop-dialog
 export const deniedProbeCommands=[
   "query_independent_team_probe","command_independent_team_probe","command_independent_team_v2_probe",
   "preflight_independent_team_v2_probe","command_independent_team_v2_session_probe","preflight_independent_team_v2_session_probe",
-  "report_independent_combined_workbench_probe",
+  "report_independent_combined_workbench_probe","report_independent_combined_workbench_phase",
 ];
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 const sha=/^[a-f0-9]{64}$/,commit=/^[a-f0-9]{40,64}$/;
@@ -100,7 +100,7 @@ export const nonprobePageScript=`(async()=>{
   const token=await invoke("get_desktop_api_token");
   const denied=[];
   for(const command of ${JSON.stringify(deniedProbeCommands)}){
-    try{await invoke(command,{serialized:"{}",requestId:"nonprobe-denial"});return;}
+    try{await invoke(command,{serialized:"{}",requestId:"nonprobe-denial",phase:"bridge-ready"});return;}
     catch(error){const message=typeof error==="string"?error:String(error?.message??"");if(!message.includes(command)||!/not allowed|denied by acl/i.test(message))return;denied.push(command);}
   }
   const response=await fetch("/nonprobe-result",{method:"POST",headers:{"content-type":"application/json","x-pi-desktop-token":token},body:JSON.stringify({denied})});

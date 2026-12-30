@@ -33,5 +33,5 @@ export async function openScopedTeamObservation(teamLookup:string,identity:{inca
   }
   if(currentLead!==identity.leadSessionId||plan.sessionId!==identity.leadSessionId||plan.teamName!==config.name
     ||plan.incarnationId!==identity.incarnationId||digest([config.name,config.leadSessionId??"",config.createdAt])!==identity.incarnationId)throw new ScopedTeamObservationChanged();
-  return {reader,dir,rawName:config.name,plan};
+  return {reader,dir,rawName:config.name,plan,config};
 }

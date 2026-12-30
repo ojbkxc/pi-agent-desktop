@@ -27,6 +27,7 @@ const cargoManifests = [
   "src-tauri/crates/team-domain/Cargo.toml",
   "src-tauri/crates/team-store/Cargo.toml",
   "src-tauri/crates/session-history/Cargo.toml",
+  "src-tauri/crates/session-runtime/Cargo.toml",
 ];
 const cargoLocks = cargoManifests.map((path) => path.replace("Cargo.toml", "Cargo.lock"));
 export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
@@ -74,6 +75,10 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "lib/session-history-rust-adapter.ts", "app/api/sessions/rust-history-route.test.mjs",
   "components/IndependentRustHistoryPreview.tsx", "lib/rust-history-preview.ts", "e2e/rust-history-preview.mjs",
   "src-tauri/crates/session-history/.gitignore",
+  "src-tauri/crates/session-runtime/.gitignore", "src-tauri/crates/session-runtime/README.md",
+  "src-tauri/crates/session-runtime/src/lib.rs", "src-tauri/crates/session-runtime/src/journal.rs", "src-tauri/crates/session-runtime/src/main.rs",
+  "tests/fixtures/session-runtime-lifecycle-v1.json", "lib/session-runtime-rust-rehearsal.test.mjs",
+  "scripts/independent-overlay-session-route.test.mjs",
   "src-tauri/crates/team-store/src/native_v2_event_page.rs",
 ].sort();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");

@@ -34,15 +34,15 @@ test("auto-compaction mid-run stays visible with a stop control", () => {
   assert.match(html, /title="Stop compaction"/);
 });
 
-test("manual compact is offered from the session menu when idle and hidden while merely streaming", () => {
-  // The menu content is not in static markup (closed), so the gear that opens
-  // it stands for the offer: with no automation values yet, only compaction
-  // can be what puts it there.
+test("manual compact is reachable before usage metrics arrive and hidden while merely streaming", () => {
+  // No context usage yet; the real fallback button replaces the absent ring.
   const idle = render({ isStreaming: false });
-  assert.match(idle, /aria-label="Session automation"/);
+  assert.match(idle, /class="native-toolbar-button composer-manual-compaction"/);
+  assert.doesNotMatch(idle, /aria-label="Session automation"/);
   assert.doesNotMatch(idle, /Compacting…/);
 
   const streaming = render({ isStreaming: true, isCompacting: false });
+  assert.doesNotMatch(streaming, /composer-manual-compaction/);
   assert.doesNotMatch(streaming, /aria-label="Session automation"/);
   assert.doesNotMatch(streaming, /Compacting…/);
 });

@@ -87,6 +87,16 @@ export class ComposerQueue {
   }
 
 
+  /** Recover a previously admitted input whose outcome could not be confirmed.
+   * It is not new admission and must not be silently delivered. */
+  retainForManualReview(entry: Pick<PendingComposerMessage, "message" | "images">): void {
+    const ids = new Set(this.state.items.map(item => item.id));
+    let id = `manual-recovery:${this.state.version + 1}`;
+    while (ids.has(id)) id += ":";
+    this.state.items.push({ id, message: entry.message, ...(entry.images?.length ? { images: entry.images } : {}), reviewRequired: true });
+    this.changed();
+  }
+
   enqueue(message: string, images?: PendingComposerMessage["images"], id = randomUUID()) {
     if (typeof message !== "string" || (!message.trim() && !images?.length)) throw new Error("Message is empty");
     if (this.state.items.length >= 100) throw new Error("Too many queued messages");

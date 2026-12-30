@@ -540,6 +540,8 @@ export class AgentSessionWrapper {
   private settledCustodyEpoch = 0;
   // Prompts waiting for the running compaction to finish (ParkedPrompt above).
   private parkedDuringCompaction: ParkedPrompt[] = [];
+  // Fence late unacknowledged SDK preflights across every successful recall.
+  private parkedRecallGeneration = 0;
   private pendingPromptPreview: { text: string; timestamp: number } | null = null;
   private activeMutatingCommands = 0;
   private readonly scopedStopAdmission = new ScopedStopAdmission();
@@ -1276,6 +1278,7 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
    * the composer.
    */
   private recallParkedPrompts(): RecalledPrompts {
+    this.parkedRecallGeneration++;
     const parked = this.parkedDuringCompaction;
     if (parked.length === 0) return { steering: [], followUp: [] };
     this.parkedDuringCompaction = [];
@@ -1314,6 +1317,7 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
       return;
     }
     this.parkedDuringCompaction.splice(index, 1);
+    const recallGeneration = this.parkedRecallGeneration;
     this.emitQueueUpdate();
     let released = false;
     const release = () => {
@@ -1342,6 +1346,15 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
       failure = error;
     }
     release();
+    if (failure !== undefined && disposition === undefined && recallGeneration !== this.parkedRecallGeneration) {
+      // The SDK may have performed side effects before refusing. Retain custody
+      // for explicit review, neither automatically resending nor claiming cancellation.
+      this.composerQueue.retainForManualReview(entry);
+      entry.settle();
+      this.emit({ type: "prompt_error", code: "parked_input_review_required", errorMessage: "A recalled input could not be confirmed. It is held for review and will not be sent automatically." });
+      if (entry.streamingBehavior === undefined) this.emit(this.promptDoneEvent());
+      return;
+    }
     if (failure !== undefined && disposition === undefined && isCompactionInProgressError(failure)) {
       // Another compaction started first: wait for that one's end.
       this.parkDuringCompaction(entry);
@@ -2535,8 +2548,9 @@ this.emit(this.promptDoneEvent());
         // races against the agent loop pulling messages mid-flight. Prompts
         // parked during compaction come back too, as the TUI's clearAllQueues().
         const cleared = this.inner.clearQueue();
-        if (this.parkedDuringCompaction.length === 0) return cleared;
+        const hadParked = this.parkedDuringCompaction.length > 0;
         const recalled = this.recallParkedPrompts();
+        if (!hadParked) return cleared;
         return {
           steering: [...cleared.steering, ...recalled.steering],
           followUp: [...cleared.followUp, ...recalled.followUp],

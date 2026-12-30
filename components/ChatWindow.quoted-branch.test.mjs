@@ -35,3 +35,13 @@ test("keeps the selection toolbar above the session sidebar", async () => {
     `quote toolbar z-index ${toolbar[1]} should be above session sidebar z-index ${sidebar[1]}`,
   );
 });
+
+
+test("the mobile navigation drawer hides the body-portaled quote surface without discarding its draft", async()=>{
+  const chatSource=await readFile(new URL("./ChatWindow.tsx", import.meta.url),"utf8");
+  const frameSource=await readFile(new URL("./ConversationWorkspaceFrame.tsx", import.meta.url),"utf8");
+  const css=await readFile(new URL("../app/native-theme.css", import.meta.url),"utf8");
+  assert.match(chatSource,/ref=\{quotePopoverRef\}\s*data-conversation-quote-surface=""/);
+  assert.match(frameSource,/data-mobile-navigation-open=\{sidebarOverlay \|\| undefined\}/);
+  assert.match(css,/body:has\(\[data-mobile-navigation-open="true"\]\) \[data-conversation-quote-surface\] \{\s*visibility: hidden;\s*pointer-events: none;/);
+});

@@ -1,89 +1,113 @@
-import { createReadStream, createWriteStream } from "fs";
-import { createInterface } from "readline";
+import { createReadStream, createWriteStream } from "node:fs";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { replaceFileAtomicStream } from "./atomic-file.ts";
 
 const DAMAGED = "This chat's transcript is damaged and cannot be continued in a project";
 
-/**
- * Remove the system messages from a copied transcript, joining the entries around them.
- *
- * 这些条目带着 chat 的 system prompt 与工具声明；删掉它们，pi 才会给项目会话
- * 重新生成自己的 prompt 和默认工具集（等同新会话）。
- *
- * 流式两遍（数据/测试审计 A-4）：旧实现 `readFileSync` 整文件进内存再全量重写，
- * 大聊天会同步阻塞事件循环并可能 OOM。第一遍只收集被删系统消息的 id→parentId
- * （数量很少），第二遍逐行重写 parentId 并流式落盘；replaceFileAtomicStream 保证
- * 符号链接目标、权限位、fsync 与失败清理都和字符串版一致。
- *
- * 语义与旧实现逐条对齐：
- * - 只有 `type === "message"` 且 `message.role === "system"` 且 `id` 为字符串的条目被删；
- * - 其它条目原样保留（parentId 指向被删条目时上溯到最近的存活祖先）；
- * - 任何一行无法解析即抛错（transcript 损坏），调用方负责删除半成品。
+function parseEntry(line: string): Record<string, unknown> {
+  try {
+    const entry: unknown = JSON.parse(line);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(DAMAGED);
+    return entry as Record<string, unknown>;
+  } catch {
+    throw new Error(DAMAGED);
+  }
+}
+
+async function* transcriptLines(file: string): AsyncGenerator<string> {
+  const input = createReadStream(file, "utf8");
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (line.trim()) yield line;
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
+/** Read and validate one immutable private copy before SDK forkFrom reads it.
+ * The SDK repairs a missing final newline and skips invalid JSON lines. Never
+ * let that repair touch the user's original or silently discard its history.
+ * One line at a time, preserve every opaque entry, normalize only BOM/newlines.
  */
-export async function forgetChatSystemPrompt(file: string): Promise<void> {
-  // 第一遍：只记被删系统消息的父子关系。
-  const parents = new Map<string, string | null>();
-  {
-    const input = createReadStream(file, "utf8");
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        if (!line) continue;
-        let entry: Record<string, unknown>;
-        try {
-          entry = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          throw new Error(DAMAGED);
-        }
-        const message = entry.message as { role?: string } | undefined;
-        if (entry.type === "message" && message?.role === "system" && typeof entry.id === "string") {
-          parents.set(entry.id, (entry.parentId as string | null | undefined) ?? null);
-        }
+export async function snapshotChatTranscript(
+  source: string, snapshot: string, expected: { sessionId: string; cwd: string },
+): Promise<number> {
+  let headerVersion: number | undefined;
+  async function* copy() {
+    for await (const raw of transcriptLines(source)) {
+      const line = headerVersion === undefined ? raw.replace(/^\uFEFF/, "") : raw;
+      const entry = parseEntry(line);
+      if (headerVersion === undefined) {
+        if (entry.type !== "session" || entry.id !== expected.sessionId || entry.cwd !== expected.cwd) throw new Error(DAMAGED);
+        const version = entry.version ?? 1;
+        if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) throw new Error(DAMAGED);
+        headerVersion = version;
+      } else if (entry.type === "session" || typeof entry.type !== "string") {
+        throw new Error(DAMAGED);
       }
-    } finally {
-      lines.close();
-      input.destroy();
+      yield `${line}\n`;
+    }
+    if (headerVersion === undefined) throw new Error(DAMAGED);
+  }
+  await pipeline(Readable.from(copy()), createWriteStream(snapshot, { flags: "wx", mode: 0o600 }));
+  if (headerVersion === undefined) throw new Error(DAMAGED);
+  return headerVersion;
+}
+
+/** Remove system messages from a copied transcript, rejoining their children.
+ * Two streamed passes; preserve the original entry bodies/order and rewrite
+ * only erased parent references plus the optional copied header origin.
+ */
+export async function forgetChatSystemPrompt(file: string, options: { parentSession?: string } = {}): Promise<void> {
+  const parents = new Map<string, string | null>();
+  for await (const line of transcriptLines(file)) {
+    const entry = parseEntry(line);
+    const message = entry.message as { role?: string } | undefined;
+    if (entry.type === "message" && message?.role === "system" && typeof entry.id === "string") {
+      parents.set(entry.id, (entry.parentId as string | null | undefined) ?? null);
     }
   }
 
+  const resolved = new Map<string, string | null>();
   const survivor = (id: string | null | undefined): string | null => {
     let current = id ?? null;
-    while (current !== null && parents.has(current)) current = parents.get(current) ?? null;
+    const visited = new Set<string>();
+    while (current !== null && parents.has(current)) {
+      if (resolved.has(current)) {
+        current = resolved.get(current) ?? null;
+        break;
+      }
+      if (visited.has(current)) throw new Error(DAMAGED);
+      visited.add(current);
+      current = parents.get(current) ?? null;
+    }
+    for (const removed of visited) resolved.set(removed, current);
     return current;
   };
+  // Validate every removed chain even when a corrupt cycle has no surviving child.
+  for (const id of parents.keys()) survivor(id);
 
-  // 第二遍：逐行重写，跳过被删系统消息。
   await replaceFileAtomicStream(file, async (tempPath) => {
-    // 临时文件已由 helper 创建（wx/0600），写流用 r+ 追加而不是截断。
-    const output = createWriteStream(tempPath, { flags: "r+", mode: 0o600 });
-    const input = createReadStream(file, "utf8");
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        if (!line) continue;
-        // 第一遍已证明每行可解析；这里仍防御撕裂行。
-        let entry: Record<string, unknown>;
-        try {
-          entry = JSON.parse(line) as Record<string, unknown>;
-        } catch {
-          throw new Error(DAMAGED);
-        }
+    async function* rewritten() {
+      for await (const line of transcriptLines(file)) {
+        const entry = parseEntry(line);
         const message = entry.message as { role?: string } | undefined;
         if (entry.type === "message" && message?.role === "system" && typeof entry.id === "string") continue;
-        const next = "parentId" in entry
-          ? { ...entry, parentId: survivor(entry.parentId as string | null | undefined) }
-          : entry;
-        output.write(`${JSON.stringify(next)}\n`);
+        const next = entry.type === "session" && options.parentSession !== undefined
+          ? { ...entry, parentSession: options.parentSession }
+          : "parentId" in entry
+            ? { ...entry, parentId: survivor(entry.parentId as string | null | undefined) }
+            : entry;
+        yield `${JSON.stringify(next)}\n`;
       }
-      await new Promise<void>((resolve, reject) => {
-        output.end(() => resolve());
-        output.on("error", reject);
-      });
-    } finally {
-      lines.close();
-      input.destroy();
-      // 失败时不能占着临时文件：helper 会 unlink，Windows 上打开中的文件删不掉。
-      if (!output.writableEnded) output.destroy();
     }
+    // pipeline honors backpressure and closes both streams before atomic fsync
+    // and replacement, including failures (e.g. Windows cannot remove an open file).
+    await pipeline(Readable.from(rewritten()), createWriteStream(tempPath, { flags: "r+", mode: 0o600 }));
   });
 }

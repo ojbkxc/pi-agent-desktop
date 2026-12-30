@@ -613,6 +613,15 @@ independent-dev identifier, query feature and distinct synthetic opt-in. It
 observes real production Next assets, the native desktop marker, sidebar,
 composer and one preseeded synthetic transcript; it checks the actual local
 session list and independent update denial, then uses the native quit command.
+The native observer emits only a bounded fixed set of scope-gated diagnostic
+checkpoints (bridge, native marker, real assets, visible synthetic row,
+selection, composer, two history entries and read-only/update guards). They
+do not authorize or substitute for the strict success receipt and are denied
+without the explicit synthetic opt-in. If UI acceptance fails, only then does
+the harness query the known synthetic list/detail/update endpoints to emit
+sanitized HTTP status and fixed fixture-match booleans; it never reports
+response bodies, token, arbitrary error messages or local paths. No extra
+requests warm the successful application's normal startup before acceptance.
 No prompts are submitted, no real account or credential is loaded, and the
 isolated server uses the existing strict loopback socket guard. The receipt
 requires owned native lock release, clean process-group exit, server port release,
@@ -648,7 +657,7 @@ establish transitive library distribution/licensing.
 
 The independently compiled binary then launches a real WebView on a fresh
 isolated local fixture with all probe opt-in markers deliberately requested.
-Each of the seven probe commands must be rejected by the actual native ACL,
+Each of the eight probe commands must be rejected by the actual native ACL,
 not return a synthetic success or merely fail a request parse. The ordinary
 desktop token and quit command remain usable, and the authenticated fixed
 receipt is accepted only while the app owns its independent instance lock.

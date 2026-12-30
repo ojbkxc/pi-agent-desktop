@@ -39,7 +39,7 @@ test("search scopes are explicit and accessible without a hardware keyboard", ()
   assert.match(controls, /className="sidebar-search-titles"\s*aria-pressed=\{!contentSearch\}/);
   assert.match(controls, /className="sidebar-search-content"\s*aria-pressed=\{contentSearch\}\s*onClick=\{\(\) => onContentSearchChange\(true\)\}/);
   assert.match(controls, /event\.key === "Enter"[\s\S]{0,240}?onContentSearchChange\(true\)/);
-  assert.match(controls, /event\.key === "Escape"[^\n]*\{[\s\S]{0,240}?onContentSearchChange\(false\)/);
+  assert.match(controls, /if \(event\.key === "Escape"\) \{[\s\S]*?if \(!contentSearch && !query && event\.currentTarget\.closest\('#session-sidebar\[aria-modal="true"\]'\)\) return;[\s\S]*?if \(contentSearch\) onContentSearchChange\(false\)/);
   assert.match(englishMessages["sidebar.searchAllHint"], /Enter/);
   assert.deepEqual(forkLocalePlugins.map(({ messages }) => messages["sidebar.searchMessages"]),
     ["Search messages", "搜索对话内容", "搜尋對話內容"]);

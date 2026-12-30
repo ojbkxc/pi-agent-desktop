@@ -18,8 +18,15 @@ test("actual byte artifact from fixed owned smoke path is bound to evidence and 
   await mkdir(dirname(binary),{recursive:true});
   const bytes=syntheticELF();await writeFile(binary,bytes,{mode:0o700});
   const binaryPayload=await stageNativeProbeBinary({binary,destination,binarySha256:sha(bytes),source,run});
-  const input={v2Verified:true,capabilityVerified:true,sessionUiVerified:true,binarySha256:sha(bytes),binaryPayload,platform:"linux",architecture:"x64",run,inventory:{source,sourceStatus:"recorded",inputs:nativeEvidenceInputs.map(path=>({path,bytes:1,sha256:sha(bytes)}))}};
+  // The full smoke receipt now requires a distinct no-probe artifact binding.
+  // This unit test exercises the *probe* ELF byte transport only; its other
+  // receipt fields are synthetic metadata, not proof of another real binary.
+  const nonprobePayload={manifestSha256:sha("synthetic distinct nonprobe manifest"),binarySha256:sha("synthetic distinct nonprobe binary"),bytes:100};
+  const input={v2Verified:true,capabilityVerified:true,sessionUiVerified:true,binarySha256:sha(bytes),binaryPayload,nonprobePayload,platform:"linux",architecture:"x64",run,inventory:{source,sourceStatus:"recorded",inputs:nativeEvidenceInputs.map(path=>({path,bytes:1,sha256:sha(bytes)}))}};
+  assert.throws(()=>nativeSmokeEvidence({...input,nonprobePayload:undefined}),/native smoke evidence prerequisites failed/);
+  assert.throws(()=>nativeSmokeEvidence({...input,nonprobePayload:{...nonprobePayload,binarySha256:sha(bytes)}}),/native smoke evidence prerequisites failed/);
   const native=nativeSmokeEvidence(input);
+  assert.deepEqual(native.nonprobePayload,nonprobePayload);
   const result=await verifyNativeProbeBinary({directory:destination,native,source,run});
   assert.equal(result.status,"verified-actual-native-development-probe-bytes");
   assert.deepEqual(await readFile(join(destination,"native-dev-shell")),bytes);

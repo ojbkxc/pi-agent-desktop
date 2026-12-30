@@ -61,6 +61,10 @@ export function SidebarSearchControls({ query, contentSearch, onChange, onConten
               return;
             }
             if (event.key === "Escape") {
+              // An empty search in the real mobile navigation dialog has
+              // nothing left to dismiss locally: let its shared modal stack
+              // close the drawer. Desktop still blurs the empty search.
+              if (!contentSearch && !query && event.currentTarget.closest('#session-sidebar[aria-modal="true"]')) return;
               event.preventDefault();
               event.stopPropagation();
               if (contentSearch) onContentSearchChange(false);
