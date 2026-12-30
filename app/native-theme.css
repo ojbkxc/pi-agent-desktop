@@ -4522,6 +4522,10 @@ html.dark {
   color: var(--text) !important;
 }
 .app-suggestion-menu button { min-height: var(--menu-row-height); }
+.app-suggestion-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 
 .app-menu-copy {
   display: flex;

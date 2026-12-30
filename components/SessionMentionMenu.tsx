@@ -3,7 +3,7 @@
 // Fork-owned: the `#` session-mention menu above the composer. State lives in
 // hooks/useSessionMentionPalette.ts; ChatInput (upstream-owned) only mounts this.
 
-import type { MutableRefObject } from "react";
+import type { KeyboardEventHandler, MutableRefObject } from "react";
 import type { SessionMentionEntry } from "@/lib/file-fuzzy";
 import { useI18n } from "@/hooks/useI18n";
 
@@ -15,14 +15,16 @@ interface SessionMentionMenuProps {
   itemRefs: MutableRefObject<Array<HTMLButtonElement | null>>;
   onPick: (entry: SessionMentionEntry) => void;
   onHover: (index: number) => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
 }
 
-export function SessionMentionMenu({ loaded, matches, activeIndex, itemRefs, onPick, onHover }: SessionMentionMenuProps) {
+export function SessionMentionMenu({ loaded, matches, activeIndex, itemRefs, onPick, onHover, onKeyDown }: SessionMentionMenuProps) {
   const { t } = useI18n();
   const matchCountLabel = matches.length === 1 ? t("chat.match") : t("chat.matches", { count: matches.length });
   return (
     <div
       className="native-popover app-menu app-suggestion-menu"
+      onKeyDown={onKeyDown}
       style={{
         position: "absolute",
         left: 0,
@@ -65,10 +67,9 @@ export function SessionMentionMenu({ loaded, matches, activeIndex, itemRefs, onP
                 itemRefs.current[index] = node;
               }}
               type="button"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onPick(entry);
-              }}
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => onPick(entry)}
+              onFocus={() => onHover(index)}
               onMouseEnter={() => onHover(index)}
               style={{
                 width: "100%",

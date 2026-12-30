@@ -9,6 +9,7 @@ import {
   TASK_WIDTH,
   getTicketUrgency,
   layoutTeamWorkbenchTasks,
+  runtimeDependencyBlockers,
   type PositionedTeamTask,
   type TicketUrgency,
 } from "@/lib/agent-teams-task-layout";
@@ -252,10 +253,15 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
 
   const maxDepth = Math.max(0, ...layout.lanes.map((lane) => lane.depth));
   const positionedById = new Map(layout.tasks.map((task) => [task.ticket.id, task]));
+  const ticketsById = new Map(snapshot.tickets.map(ticket => [ticket.id,ticket]));
   // 同一张票的 dependencies 可能重复（计划文件手写/common case）：去重后建边，
   // 否则 React 会拿到重复 key（重复 SVG path + 控制台警告）。
   const edges = layout.tasks.flatMap((to) => {
     const seen = new Set<string>();
+    // Visual planning closure does not establish actual runtime readiness.
+    // Build the blocker set once per target, with the same read-only
+    // predicate used by its task card and counts.
+    const blockers = new Set(runtimeDependencyBlockers(to.ticket,ticketsById).map(blocker=>blocker.dependencyId));
     return to.ticket.dependencies.flatMap((dependencyId) => {
       if (seen.has(dependencyId)) return [];
       seen.add(dependencyId);
@@ -265,7 +271,7 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
       return [{
         key: `${dependencyId}->${to.ticket.id}`,
         path: dependencyPath(from, to),
-        satisfied: from.ticket.status === "ended",
+        satisfied: from.ticket.status === "ended" && !blockers.has(dependencyId) && !blockers.has(null),
         chainActive: chain !== null && inChain,
         chainDimmed: chain !== null && !inChain,
       }];

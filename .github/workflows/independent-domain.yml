@@ -87,7 +87,8 @@ jobs:
           components: rustfmt
       - run: cargo fmt --manifest-path src-tauri/crates/language-service/Cargo.toml -- --check
       - run: cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked
-      - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked
+      - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --no-default-features
+      - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --features synthetic-stdio
 
   session-runtime:
     # Standalone Rust run-lifecycle journal; no model, worker, or production store.

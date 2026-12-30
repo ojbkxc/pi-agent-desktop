@@ -192,6 +192,9 @@ test("Windows native standalone diagnostics expose only fixed phases and u32 exi
 
 test("Windows startup diagnostics expose only fixed markers and bounded identity error counts",()=>{
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from("preload-start\nlisten-called\nexpected-loopback-listening\n")),{status:"observed",stages:["preload-start","listen-called","expected-loopback-listening"]});
+ const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit"];
+ assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\n")),{status:"observed",stages:all});
+ assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\nprivate-header\n")),{status:"invalid"});
  for(const value of ["secret path\n","preload-start\nlisten-called","preload-start\npreload-start\n","preload-start\nhttp://127.0.0.1/private\n", "x".repeat(1025)])assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(value)),{status:"invalid"});
  const counts={};countWindowsIdentityFailure(counts,{cause:{code:"ECONNREFUSED"}});countWindowsIdentityFailure(counts,{name:"TimeoutError"});countWindowsIdentityFailure(counts,new Error("private token/path"));
  assert.deepEqual(counts,{"connection-refused":1,timeout:1,unexpected:1});
@@ -211,7 +214,25 @@ test("Windows marker scope rejects foreign roots/binary/argv and actual syntheti
  assert.equal(windowsStartupScope({...scope,cwd:readback,argv:[executable,path.join(readback,'server.js')],env:{...env,PI_INDEPENDENT_DATA_ROOT:home}}),home);
  for(const change of [{platform:'linux'},{executable:'C:\\foreign\\node-x64.exe'},{argv:[executable,'C:\\foreign\\server.js']},{env:{...env,PIXH_WINDOWS_STANDALONE_CUSTODY:'0'}},{env:{...env,PI_INDEPENDENT_DATA_ROOT:'C:\\foreign'}},{canonical:()=>null},{cwd:readback,argv:[executable,path.join(readback,'server.js')]}])assert.equal(windowsStartupScope({...scope,...change}),null);
  // Actual synthetic loopback listener, no marker file or external network.
- const first=net.createServer(); first.listen(0,'127.0.0.1',()=>{const port=first.address().port;first.close(()=>{const stages=[];observeWindowsStartup(x=>stages.push(x),port);const second=net.createServer();assert.equal(second.listen(port,'127.0.0.1',()=>{second.close(()=>{assert.deepEqual(stages,['listen-called','expected-loopback-listening']);console.log('WINDOWS_STARTUP_OBSERVER_FIXTURE_OK');});}),second);});});`;
+ const http=require('node:http');
+ const first=net.createServer(); first.listen(0,'127.0.0.1',()=>{
+   const port=first.address().port;first.close(()=>{
+     const stages=[],timers=[];let unrefs=0;
+     observeWindowsStartup(x=>stages.push(x),port,(callback,ms)=>{timers.push({callback,ms});return {unref(){unrefs++;}};});
+     const second=http.createServer((_req,res)=>{assert.ok(stages.includes('request-received'));res.end('synthetic');});
+     assert.equal(second.listen(port,'127.0.0.1',()=>{
+       http.get({host:'127.0.0.1',port,path:'/'},res=>{res.resume();res.on('end',()=>{second.close(()=>{
+         assert.deepEqual(timers.map(x=>x.ms),[1000,10000]);assert.equal(unrefs,2);for(const timer of timers)timer.callback();
+         assert.deepEqual(stages,['listen-called','expected-loopback-listening','connection-accepted','request-received','response-finished','event-loop-tick-1s','event-loop-tick-10s']);
+         const before=stages.length,other=http.createServer((_req,out)=>out.end('synthetic'));
+         other.listen(0,'127.0.0.1',()=>{http.get({host:'127.0.0.1',port:other.address().port,path:'/'},response=>{response.resume();response.on('end',()=>{other.close(()=>{
+           assert.deepEqual(stages.slice(before),['listen-called','different-listener']);assert.equal(timers.length,2);
+           console.log('WINDOWS_STARTUP_OBSERVER_FIXTURE_OK');
+         });});});});
+       });});});
+     }),second);
+   });
+ });`;
  const result=spawnSync(process.execPath,["-e",program,fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url))],{encoding:"utf8",timeout:10000,maxBuffer:8192});
  assert.equal(result.status,0);assert.equal(result.stdout.trim(),"WINDOWS_STARTUP_OBSERVER_FIXTURE_OK");
 });

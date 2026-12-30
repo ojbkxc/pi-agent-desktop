@@ -10,6 +10,7 @@ import {isDeepStrictEqual as equal} from "node:util";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
+import {admitPixhRuntimeSource} from "./pixh-resource-stage.mjs";
 import {rehearsePrivateTauriBundle} from "./pixh-private-tauri-bundle.mjs";
 import {rehearsePrivateDeb} from "./pixh-private-deb.mjs";
 import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
@@ -182,6 +183,93 @@ async function assertDifferentFile(a,b){
   if(one.nlink!==1||two.nlink!==1||(one.dev===two.dev&&one.ino===two.ino))throw fail("materializer-file-alias");
 }
 
+/** Pure exact owned manifest derivation; the native schema is unchanged.
+ * This neither grants live stage custody nor permits a package launch. */
+export function ownedDirectoryManifest({inventory,proof,guardBytes,compatibleManifestSha256}){
+  const sha=/^[a-f0-9]{64}$/;
+  if(!Array.isArray(inventory)||inventory.length>50000||!Buffer.isBuffer(guardBytes)||guardBytes.length<1||guardBytes.length>1024*1024||
+      !sha.test(compatibleManifestSha256??"")||!Number.isSafeInteger(proof?.binary?.bytes)||proof.binary.bytes<1||!sha.test(proof.binary.sha256??""))throw fail("owned-manifest-scope");
+  const expected=new Map();
+  for(const item of inventory){const path=item.destinationPath;
+    if(typeof path!=="string"||expected.has(path)||path===binaryRel||path===guardRel||!path.startsWith("resources/")||!Number.isSafeInteger(item.bytes)||item.bytes<0||!sha.test(item.sha256)||
+        item.stagedMode!==0o600||!["verified-runtime","verified-npm-runtime","verified-attribution"].includes(item.category))throw fail("owned-manifest-scope");
+    expected.set(path,{bytes:item.bytes,sha256:item.sha256,mode:item.category==="verified-runtime"?item.sourceMode:0o600});
+  }
+  expected.set(binaryRel,{bytes:proof.binary.bytes,sha256:proof.binary.sha256,mode:0o700});
+  expected.set(guardRel,{bytes:guardBytes.length,sha256:digest(guardBytes),mode:0o600});
+  const manifest=launcherManifest(expected),manifestSha256=digest(manifest);
+  if(manifestSha256===compatibleManifestSha256)throw fail("owned-manifest-not-distinct");
+  return {expected,manifest,manifestSha256,manifestBytes:manifest.length,installedFiles:expected.size+1,installedBytes:[...expected.values()].reduce((n,row)=>n+row.bytes,manifest.length)};
+}
+/** Aggregate readback: rederive the *entire* strict native manifest from the
+ * verified owned stage, not an asserted manifest hash/count. */
+export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,run,compatibleManifestSha256,guardBytes}){
+  try{
+    const stage=owned.ownedResourceStage,physical=stage.physicalStage,layout=ownedDirectoryManifest({inventory:physical.inventory,proof,guardBytes,compatibleManifestSha256});
+    return equal(owned.ownedDirectoryMaterialization,{schemaVersion:1,status:"verified-actual-private-owned-directory-materialization",scope:"owned-private-directory-install-remove-not-launch",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+      baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,ownedResourceInventorySha256:physical.resourceInventorySha256,promptTranscriptSha256:stage.promptTranscriptSha256,
+      compatibleManifestSha256,ownedManifestSha256:layout.manifestSha256,manifestBytes:layout.manifestBytes,installedFiles:layout.installedFiles,installedBytes:layout.installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
+      sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
+      syntheticProfileSha256:digest(privateMaterializerSentinel),syntheticProfilePreserved:true,exactRemovalVerified:true,sourceUnchanged:true,actualAppLaunched:false,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
+  }catch{return false;}
+}
+async function ownedScratchIdentity(root){const meta=await lstat(root);if(await realpath(root)!==root||!meta.isDirectory()||meta.uid!==process.getuid()||(meta.mode&0o777)!==0o700)throw fail("owned-materializer-scratch");return {dev:meta.dev,ino:meta.ino};}
+async function removeOwnedScratch(root,identity){if(identity){if(!equal(await ownedScratchIdentity(root),identity))throw fail("owned-materializer-scratch-changed");await rm(root,{recursive:true,force:false,maxRetries:10,retryDelay:100});await absent(root);}}
+/** Actual private directory install/remove only. Must consume the exact LIVE
+ * physical owned stage handle, after source-owned prompt + cold readback.
+ * Never invokes launch(), Node, a bundle builder or system installation. */
+export async function rehearseOwnedDirectoryMaterialization({handle,stageRows,plannedStage,source,run,proof,artifactBinary,compatibleManifestSha256,transcriptSha256,verifySource,verifyFiles,fileProof,readCommitted}){
+  if(process.platform!=="linux"||process.arch!=="x64"||!equal(plannedStage?.source,source)||!equal(plannedStage?.readbackRun,run)||
+      plannedStage?.scope!=="private-owned-resource-stage-plan-not-authority"||plannedStage.productionExecutionAuthorized!==false||!(/^[a-f0-9]{64}$/).test(transcriptSha256))throw fail("owned-materializer-scope");
+  const admitted=admitPixhRuntimeSource(handle,stageRows);
+  if(admitted.binding.scope!=="physical-pixh-linux-stage-with-npm-and-notices"||admitted.binding.resourceInventorySha256!==plannedStage.resourceInventorySha256)throw fail("owned-materializer-stage");
+  await admitted.verifyStage();await verifySource();
+  const originalLauncher=await fileProof(artifactBinary);
+  if(originalLauncher.bytes!==proof.binary.bytes||originalLauncher.sha256!==proof.binary.sha256)throw fail("owned-materializer-launcher");
+  const guardBytes=readCommitted("scripts/independent-standalone-network.cjs");
+  if(!Buffer.isBuffer(guardBytes)||!guardBytes.equals(await readFile(guard)))throw fail("owned-materializer-guard");
+  const layout=ownedDirectoryManifest({inventory:plannedStage.inventory,proof,guardBytes,compatibleManifestSha256}),{expected,manifest,manifestSha256,manifestBytes,installedFiles,installedBytes}=layout;
+  if(admitted.rows.size!==expected.size-2||[...admitted.rows].some(([path,row])=>!equal(row,expected.get(path))))throw fail("owned-materializer-stage");
+  const temp=await realpath("/tmp"),fs=await statfs(temp);
+  if(Number(fs.bavail)*Number(fs.bsize)<2*installedBytes+256*1024*1024)throw fail("owned-materializer-disk");
+  const sourceParent=await mkdtemp(join(temp,"pi-independent-packaged-install-source-")),sourceIdentity=await ownedScratchIdentity(sourceParent);
+  const nonce=basename(sourceParent).slice("pi-independent-packaged-install-source-".length),base=join(temp,"pi-independent-packaged-launch-"+nonce);
+  let targetIdentity,receipt;
+  try{
+    await mkdir(base,{mode:0o700});targetIdentity=await ownedScratchIdentity(base);
+    const sourcePkg=join(sourceParent,"development-package"),pkg=join(base,"development-package"),sourceBinary=join(sourcePkg,binaryRel);
+    await mkdir(sourcePkg,{mode:0o700});
+    for(const [path,row] of admitted.rows){const from=admitted.paths.get(path),to=join(sourcePkg,path);
+      if(typeof from!=="string"||!equal(await fileProof(from),{...row,mode:0o600}))throw fail("owned-materializer-stage-file");
+      await mkdir(dirname(to),{recursive:true,mode:0o700});await copyFile(from,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);await chmod(to,row.mode);await assertDifferentFile(from,to);
+    }
+    await mkdir(dirname(sourceBinary),{mode:0o700});await copyFile(artifactBinary,sourceBinary,constants.COPYFILE_EXCL);await chmod(sourceBinary,0o700);await assertDifferentFile(artifactBinary,sourceBinary);
+    const wrongBinary=join(sourceParent,"wrong-native");await copyFile(sourceBinary,wrongBinary,constants.COPYFILE_EXCL);await chmod(wrongBinary,0o700);
+    if(!equal(await fileProof(wrongBinary),expected.get(binaryRel)))throw fail("owned-materializer-launcher");
+    await writeFile(join(sourcePkg,guardRel),guardBytes,{flag:"wx",mode:0o600});await writeFile(join(sourcePkg,"manifest.json"),manifest,{flag:"wx",mode:0o600});
+    const verifyMaterializerSource=async()=>{if(!equal(await ownedScratchIdentity(sourceParent),sourceIdentity)||!equal(await ownedScratchIdentity(base),targetIdentity))throw fail("owned-materializer-scratch-changed");await admitted.verifyStage();await verifySource();if(!equal(await fileProof(artifactBinary),originalLauncher))throw fail("owned-materializer-launcher");await verifyFiles(sourcePkg,expected,manifest);};
+    const invoke=async(operation,options={})=>{await verifyMaterializerSource();return materializerCall({binary:sourceBinary,sourceParent,manifestSha256,operation,expected:materializerReceipt({operation,manifestSha256,files:installedFiles,bytes:installedBytes}),...options});};
+    await invoke("install",{manifestSha256:compatibleManifestSha256,refusal:"materializer-refused"});await absent(pkg);await absent(independentDataRoot(base));
+    await invoke("install",{binary:wrongBinary,refusal:"materializer-refused"});await absent(pkg);await absent(independentDataRoot(base));
+    await invoke("install",{optIn:false,refusal:"materializer-refused"});await absent(pkg);await absent(independentDataRoot(base));
+    await invoke("install",{extraArgs:[join(base,"unexpected-target")],refusal:"materializer-refused"});await absent(pkg);await absent(independentDataRoot(base));
+    const root=independentDataRoot(base),env=independentEnvironment({},root,{server:true});await prepareIndependentStorage(root,env);
+    const sentinel=join(env.HOME,".pixh-materializer-rehearsal-sentinel");await writeFile(sentinel,privateMaterializerSentinel,{flag:"wx",mode:0o600});
+    const sentinelProof=await fileProof(sentinel),sentinelPreserved=async()=>{if(!equal(sentinelProof,await fileProof(sentinel)))throw fail("owned-materializer-profile");};
+    if(sentinelProof.sha256!==digest(privateMaterializerSentinel))throw fail("owned-materializer-profile");
+    const verifyInstalled=async()=>{await verifyFiles(pkg,expected,manifest);const paths=[...expected.keys(),"manifest.json"];
+      for(let i=0;i<paths.length;i+=16)await Promise.all(paths.slice(i,i+16).map(path=>assertDifferentFile(join(sourcePkg,path),join(pkg,path))));
+      await sentinelPreserved();await verifyMaterializerSource();};
+    await invoke("install");await verifyInstalled();await invoke("install",{refusal:"occupied"});await verifyInstalled();
+    await invoke("remove");await absent(pkg);await sentinelPreserved();await verifyMaterializerSource();
+    receipt={schemaVersion:1,status:"verified-actual-private-owned-directory-materialization",scope:"owned-private-directory-install-remove-not-launch",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+      baseLayoutSha256:plannedStage.baseLayoutSha256,ownedLayoutSha256:plannedStage.overlayLayoutSha256,ownedResourceInventorySha256:plannedStage.resourceInventorySha256,promptTranscriptSha256:transcriptSha256,
+      compatibleManifestSha256,ownedManifestSha256:manifestSha256,manifestBytes,installedFiles,installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
+      sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
+      syntheticProfileSha256:sentinelProof.sha256,syntheticProfilePreserved:true,exactRemovalVerified:true,sourceUnchanged:true,actualAppLaunched:false,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
+  }finally{try{await removeOwnedScratch(base,targetIdentity);}finally{await removeOwnedScratch(sourceParent,sourceIdentity);}}
+  return {...receipt,temporaryRootsRemoved:true};
+}
 export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof,npmSourceHandle,readCommitted}){
   if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||
     expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-with-npm-and-notices")throw fail("scope");

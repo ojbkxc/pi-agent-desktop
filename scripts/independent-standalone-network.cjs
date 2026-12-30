@@ -43,13 +43,39 @@ function windowsStartupScope({platform,executable,cwd,argv,env,canonical}){
   }
   return root;
 }
-function observeWindowsStartup(record,expectedPort){
-  const listen=net.Server.prototype.listen;
+function observeWindowsStartup(record,expectedPort,schedule=setTimeout){
+  const listen=net.Server.prototype.listen,wrapped=new WeakSet();let ticks=false;
+  const mark=stage=>{try{record(stage);}catch{/* diagnostic only */}};
+  const matches=server=>{try{const address=server.address();return !!address&&typeof address==="object"&&address.address==="127.0.0.1"&&address.port===expectedPort;}catch{return false;}};
+  const observe=server=>{
+    if(wrapped.has(server))return;
+    wrapped.add(server);
+    const emit=server.emit;
+    server.emit=function(event,...args){
+      // Record event dispatch before application handlers; never inspect
+      // request/response fields, never alter original event dispatch order.
+      try{
+        if((event==="connection"||event==="request")&&matches(this)){
+          if(event==="connection")mark("connection-accepted");
+          else{
+            mark("request-received");
+            const response=args[1];
+            if(response&&typeof response.once==="function")response.once("finish",()=>mark("response-finished"));
+          }
+        }
+      }catch{/* diagnostic never changes handler behavior */}
+      return Reflect.apply(emit,this,[event,...args]);
+    };
+  };
   net.Server.prototype.listen=function(...args){
-    record("listen-called");
+    mark("listen-called");
     this.once("listening",()=>{
-      const address=this.address();
-      record(address&&typeof address==="object"&&address.address==="127.0.0.1"&&address.port===expectedPort?"expected-loopback-listening":"different-listener");
+      if(!matches(this)){mark("different-listener");return;}
+      mark("expected-loopback-listening");
+      try{observe(this);}catch{/* diagnostic only */}
+      if(!ticks){ticks=true;for(const [ms,stage] of [[1000,"event-loop-tick-1s"],[10000,"event-loop-tick-10s"]]){
+        try{schedule(()=>mark(stage),ms).unref?.();}catch{/* diagnostic only */}
+      }}
     });
     return listen.apply(this,args);
   };
@@ -64,7 +90,7 @@ function startWindowsStartupEvidence(){
     if(!root||!Number.isInteger(expectedPort)||expectedPort<1||expectedPort>65535)return;
     fd=fs.openSync(path.join(root,evidenceName),"wx",0o600);
     const seen=new Set();
-    const record=stage=>{if(seen.has(stage)||seen.size>=6)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
+    const record=stage=>{if(seen.has(stage)||seen.size>=11)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
     record("preload-start");
     observeWindowsStartup(record,expectedPort);
     process.on("uncaughtExceptionMonitor",()=>record("uncaught"));

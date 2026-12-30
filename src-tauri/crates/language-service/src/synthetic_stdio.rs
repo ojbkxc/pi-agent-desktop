@@ -1,0 +1,247 @@
+//! Fixed, finite synthetic stdio fixture. No filesystem, command dispatch,
+//! server installation, networking, real project/model or arbitrary method handling.
+//! Only built under explicit development/test feature; NOT a shipped LSP server.
+use crate::{
+    documents::{DiagnosticObservation, DocumentEvent, Documents, PositionEncoding},
+    encode,
+    jsonrpc::{parse, Message},
+    lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
+    positions::{byte_offset, Position},
+    Decoder,
+};
+use std::{
+    io::{Read, Write},
+    num::NonZeroU64,
+};
+
+pub const MAX_FIXTURE_BYTES: usize = 16 * 1024;
+pub const MAX_FIXTURE_FRAME: usize = 4096;
+pub const URI: &str = "fixture:///note.rs";
+pub const OPEN_TEXT: &str = "a😀b\r\nc";
+pub const CHANGED_TEXT: &str = "a界X\r\nc";
+pub const CLIENT: [&str; 8] = [
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{"general":{"positionEncodings":["utf-16"]}}}}"#,
+    r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
+    r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"fixture:///note.rs","languageId":"fixture","version":1,"text":"a😀b\r\nc"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"fixture:///note.rs","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"rangeLength":2,"text":"界"},{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"rangeLength":1,"text":"X"}]}}"#,
+    r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#,
+    r#"{"jsonrpc":"2.0","method":"exit"}"#,
+];
+pub const SERVER: [&str; 6] = [
+    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true}}}"#,
+    r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"message":"fixture initial"}]}}"#,
+    r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":2,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"fixture changed"}]}}"#,
+    r#"{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"plaintext","value":"fixture hover"}}}"#,
+    r#"{"jsonrpc":"2.0","id":3,"result":{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}}"#,
+    r#"{"jsonrpc":"2.0","id":4,"result":null}"#,
+];
+const C: Flow = Flow::ClientToServer;
+const S: Flow = Flow::ServerToClient;
+fn epoch() -> NonZeroU64 {
+    NonZeroU64::new(1).expect("fixed synthetic epoch")
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureError {
+    Read,
+    Write,
+    Bounds,
+    Frame,
+    Unexpected,
+    State,
+    Incomplete,
+}
+struct Fixture {
+    tracker: Tracker,
+    documents: Option<Documents>,
+    step: usize,
+}
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            tracker: Tracker::new(),
+            documents: None,
+            step: 0,
+        }
+    }
+    fn send(
+        &mut self,
+        index: usize,
+        expected: Option<RequestKind>,
+        out: &mut impl Write,
+    ) -> Result<(), FixtureError> {
+        let body = SERVER[index];
+        let message = parse(body).map_err(|_| FixtureError::State)?;
+        let observed = self
+            .tracker
+            .observe(S, &message, None)
+            .map_err(|_| FixtureError::State)?;
+        let valid = match expected {
+            Some(kind) => {
+                matches!(observed,Observation::Matched{kind:actual,reply:Reply::Success}if actual==kind)
+            }
+            None => matches!(observed, Observation::Notification),
+        };
+        if !valid {
+            return Err(FixtureError::State);
+        }
+        if expected.is_none() {
+            let docs = self.documents.as_mut().ok_or(FixtureError::State)?;
+            if docs
+                .observe(epoch(), S, &message)
+                .map_err(|_| FixtureError::State)?
+                != DocumentEvent::Diagnostics(DiagnosticObservation::ObservedCurrent)
+            {
+                return Err(FixtureError::State);
+            }
+        }
+        let frame = encode(body).map_err(|_| FixtureError::State)?;
+        out.write_all(&frame)
+            .and_then(|_| out.flush())
+            .map_err(|_| FixtureError::Write)
+    }
+    fn receive(&mut self, body: &str, out: &mut impl Write) -> Result<(), FixtureError> {
+        if body.len() > MAX_FIXTURE_FRAME || CLIENT.get(self.step).copied() != Some(body) {
+            return Err(FixtureError::Unexpected);
+        }
+        let message = parse(body).map_err(|_| FixtureError::State)?;
+        self.tracker
+            .advance(self.step as u64)
+            .map_err(|_| FixtureError::State)?;
+        let deadline = matches!(&message, Message::Request { .. }).then_some(100);
+        let observed = self
+            .tracker
+            .observe(C, &message, deadline)
+            .map_err(|_| FixtureError::State)?;
+        match self.step {
+            0 => {
+                if !matches!(observed, Observation::Admitted(RequestKind::Initialize)) {
+                    return Err(FixtureError::State);
+                }
+                self.send(0, Some(RequestKind::Initialize), out)?;
+                let encoding = self
+                    .tracker
+                    .negotiated_encoding()
+                    .ok_or(FixtureError::State)?;
+                if encoding != PositionEncoding::Utf16
+                    || self.tracker.phase() != Phase::AwaitInitialized
+                {
+                    return Err(FixtureError::State);
+                }
+                self.documents = Some(Documents::with_encoding(epoch(), encoding));
+            }
+            1 => {
+                if !matches!(observed, Observation::Initialized)
+                    || self.tracker.phase() != Phase::Ready
+                {
+                    return Err(FixtureError::State);
+                }
+            }
+            2 | 3 => {
+                if !matches!(observed, Observation::Notification) {
+                    return Err(FixtureError::State);
+                }
+                let docs = self.documents.as_mut().ok_or(FixtureError::State)?;
+                let expected = if self.step == 2 {
+                    (DocumentEvent::Opened, OPEN_TEXT, 1, 1)
+                } else {
+                    (DocumentEvent::Changed, CHANGED_TEXT, 2, 2)
+                };
+                if docs
+                    .observe(epoch(), C, &message)
+                    .map_err(|_| FixtureError::State)?
+                    != expected.0
+                    || docs.text(epoch(), URI) != Some(expected.1)
+                    || docs.revision(epoch(), URI) != Some(expected.2)
+                {
+                    return Err(FixtureError::State);
+                }
+                self.send(expected.3, None, out)?;
+            }
+            4 | 5 => {
+                if !matches!(observed, Observation::Admitted(RequestKind::Ordinary)) {
+                    return Err(FixtureError::State);
+                }
+                let docs = self.documents.as_ref().ok_or(FixtureError::State)?;
+                let text = docs.text(epoch(), URI).ok_or(FixtureError::State)?;
+                let encoding = self
+                    .tracker
+                    .negotiated_encoding()
+                    .ok_or(FixtureError::State)?;
+                if text != CHANGED_TEXT
+                    || docs.revision(epoch(), URI) != Some(2)
+                    || byte_offset(
+                        text,
+                        Position {
+                            line: 0,
+                            character: 1,
+                        },
+                        encoding,
+                    )
+                    .map_err(|_| FixtureError::State)?
+                        != 1
+                {
+                    return Err(FixtureError::State);
+                }
+                // Fixed result for the exact synthetic request only; no dynamic method handler.
+                self.send(self.step - 1, Some(RequestKind::Ordinary), out)?;
+            }
+            6 => {
+                if !matches!(observed, Observation::Admitted(RequestKind::Shutdown)) {
+                    return Err(FixtureError::State);
+                }
+                self.send(5, Some(RequestKind::Shutdown), out)?;
+                if self.tracker.phase() != Phase::AwaitExit {
+                    return Err(FixtureError::State);
+                }
+            }
+            7 => {
+                if !matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
+                {
+                    return Err(FixtureError::State);
+                }
+            }
+            _ => return Err(FixtureError::Unexpected),
+        }
+        self.step += 1;
+        Ok(())
+    }
+}
+/// Exactly eight fixed fixture input frames, actual EOF required after clean exit.
+/// Intermediate frames are consumed by the original production-independent decoder.
+pub fn run(mut input: impl Read, mut output: impl Write) -> Result<(), FixtureError> {
+    let mut state = Fixture::new();
+    let mut decoder = Decoder::new();
+    let mut bytes = 0usize;
+    let mut chunk = [0u8; 257];
+    loop {
+        let n = input.read(&mut chunk).map_err(|_| FixtureError::Read)?;
+        if n == 0 {
+            break;
+        }
+        bytes = bytes.checked_add(n).ok_or(FixtureError::Bounds)?;
+        if bytes > MAX_FIXTURE_BYTES {
+            return Err(FixtureError::Bounds);
+        }
+        let mut rejected = None;
+        decoder
+            .push(&chunk[..n], |body| {
+                if rejected.is_none() {
+                    rejected = state.receive(body, &mut output).err();
+                }
+            })
+            .map_err(|_| FixtureError::Frame)?;
+        if let Some(error) = rejected {
+            return Err(error);
+        }
+    }
+    decoder.finish().map_err(|_| FixtureError::Frame)?;
+    if state.step != CLIENT.len()
+        || state.tracker.phase() != Phase::Exited
+        || state.tracker.pending_count() != 0
+    {
+        return Err(FixtureError::Incomplete);
+    }
+    Ok(())
+}

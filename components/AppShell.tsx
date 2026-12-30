@@ -285,6 +285,9 @@ export function AppShell() {
   const [changesCount, setChangesCount] = useState(0);
   const [changesCollapsed, setChangesCollapsed] = useState(true);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
+  // Only in-flight full metadata reads are tracked. A confirmed title edit
+  // marks the exact session's earlier request; future reads stay authoritative.
+  const pendingSessionHydrationsRef = useRef(new Map<string, { nameEdited: boolean }>());
   const [availableProjectRoots, setAvailableProjectRoots] = useState<string[]>([]);
   const [checkoutSnapshot, setCheckoutSnapshot] = useState<CheckoutSnapshot | null>(null);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
@@ -300,6 +303,8 @@ export function AppShell() {
   }, []);
   // 标题条就地改名：乐观更新选中会话与列表行，避免等下一次列表拉取。
   const handleSessionRenamed = useCallback((id: string, name: string) => {
+    const pending = pendingSessionHydrationsRef.current.get(id);
+    if (pending) pending.nameEdited = true;
     setSelectedSession((current) => (current?.id === id ? { ...current, name } : current));
     setSessionCatalog((list) => list.map((session) => (session.id === id ? { ...session, name } : session)));
   }, []);
@@ -1604,18 +1609,27 @@ export function AppShell() {
   // handleCwdChange relies on. Hydrate it from the session list so switching
   // worktrees right after creating a session doesn't close the chat.
   const hydrateSelectedSession = useCallback((sessionId: string) => {
+    const request = { nameEdited: false };
+    pendingSessionHydrationsRef.current.set(sessionId, request);
     void fetch("/api/sessions", { cache: "no-store" })
       .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionInfo[] }>) : null))
       .then((d) => {
         const full = d?.sessions.find((s) => s.id === sessionId);
-        if (!full) return;
-        setSelectedSession((prev) => (
-          prev?.id === sessionId
-            ? { ...prev, ...full, transient: full.transient ?? false }
-            : prev
-        ));
+        if (!full || pendingSessionHydrationsRef.current.get(sessionId) !== request) return;
+        setSelectedSession((prev) => {
+          if (prev?.id !== sessionId) return prev;
+          const hydrated = { ...prev, ...full, transient: full.transient ?? false };
+          // Still apply project/count/transient metadata; only the older
+          // title is superseded by a successful edit of this exact session.
+          return request.nameEdited ? { ...hydrated, name: prev.name } : hydrated;
+        });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (pendingSessionHydrationsRef.current.get(sessionId) === request) {
+          pendingSessionHydrationsRef.current.delete(sessionId);
+        }
+      });
   }, []);
 
   const handleOpenSession = useCallback(async (sessionId: string, entryId?: string) => {

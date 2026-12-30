@@ -208,6 +208,25 @@ test("renders owner name and a blockedBy count badge on task cards", () => {
   assert.match(html, /agent-teams-board-edge agent-teams-board-edge--done/);
 });
 
+test("dependency connectors agree with the visible readiness state for settled and plan-only prerequisites",()=>{
+  const plan=ticket("planned",{source:"plan",status:"ended"});
+  const dependent=ticket("runtime-next",{source:"runtime",dependencies:[plan.id],runtimeDependencies:[plan.id]});
+  const blocked=render(snapshot([plan,dependent]));
+  assert.equal(countTaskStates([plan,dependent]).blocked,1);
+  assert.match(blocked,/agent-teams-board-task--blocked/);
+  assert.doesNotMatch(blocked,/agent-teams-board-edge--done/,"a plan-only closure must not draw a satisfied runtime dependency");
+  const actual={...plan,source:"runtime",runtimeDependencies:[],assignments:[assignment("ended","cancelled")]};
+  const ready=render(snapshot([actual,dependent]));
+  assert.equal(countTaskStates([actual,dependent]).available,1);
+  assert.match(ready,/agent-teams-board-task--available/);
+  assert.match(ready,/agent-teams-board-edge--done/,"a genuinely settled cancellation satisfies the dependency without claiming success");
+  assert.equal(countTaskStates([actual,dependent]).cancelled,1);
+  // A purely planning dependency remains visually satisfied in its
+  // ordinary plan graph; it is not a runtime dependency.
+  const planNext={...dependent,source:"plan",runtimeDependencies:undefined};
+  assert.match(render(snapshot([plan,planNext])),/agent-teams-board-edge--done/);
+});
+
 test("renders the empty state when the team has no tasks", () => {
   const html = render(snapshot([]));
   assert.match(html, /No tasks yet/);

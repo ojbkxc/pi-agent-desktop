@@ -6,6 +6,8 @@ pub mod documents;
 pub mod jsonrpc;
 pub mod lifecycle;
 pub mod positions;
+#[cfg(feature = "synthetic-stdio")]
+pub mod synthetic_stdio;
 
 /// Local PIXH admission policy; not a protocol-mandated limit.
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;

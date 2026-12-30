@@ -1982,6 +1982,8 @@
     "e2e/independent-attachment-history.mjs",
     "e2e/independent-composer-menu-keyboard.mjs",
     "e2e/independent-composer-file-preview.mjs",
+    "e2e/independent-composer-suggestion-activation.mjs",
+    "components/AppShell.session-hydration.test.mjs",
     "e2e/independent-project-session-start.mjs",
     "e2e/independent-session-identity.mjs",
     "components/SidebarSectionAction.tsx",

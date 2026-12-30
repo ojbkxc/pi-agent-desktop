@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { packagedCapabilities } from "./independent-packaged-native.mjs";
-import { privateMaterializerSentinel,launcherManifest } from "./independent-packaged-workbench.mjs";
+import { privateMaterializerSentinel,launcherManifest,verifyOwnedDirectoryMaterializationReceipt } from "./independent-packaged-workbench.mjs";
 import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDirectoryProof,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import { privateDebIdentity,privateDebVersion,privateDebDataPath,privateDebControl,privateDebInventory } from "./pixh-private-deb.mjs";
 import { verifyOwnedResourceStageReceipt } from "./independent-development-assembly.mjs";
@@ -325,6 +325,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,
       npxVersionExecuted:true,installedFilesUnchanged:true,privateProbeConfigRemoved:true,packageInstallPerformed:false};
     if(!isDeepStrictEqual(installedNpmProbe,launcher.installedNpmProbe)||!isDeepStrictEqual(installedNpmProbe,verifiedNpmRuntime.installedProbe))return invalid("actual-installed-npm-proof-missing");
+    if(!verifyOwnedDirectoryMaterializationReceipt({owned,proof:verifiedPackagedNative,source:candidate.source,run,compatibleManifestSha256:launcher.packageManifestSha256,guardBytes:committedGuard}))return invalid("actual-owned-directory-materialization-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{

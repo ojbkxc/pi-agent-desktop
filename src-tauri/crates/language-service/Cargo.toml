@@ -9,3 +9,11 @@ publish = false
 [dependencies]
 serde = "=1.0.230"
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
+
+[features]
+synthetic-stdio = []
+
+[[bin]]
+name = "language-service-stdio-fixture"
+path = "src/bin/language-service-stdio-fixture.rs"
+required-features = ["synthetic-stdio"]

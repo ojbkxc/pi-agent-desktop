@@ -1,6 +1,7 @@
 "use client";
 
 import React, { memo, useRef, useState, useCallback, useEffect, useLayoutEffect, useMemo, useImperativeHandle, forwardRef, KeyboardEvent } from "react";
+import { isImeComposing } from "@/lib/ime";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { SkillsResponse } from "@/lib/api-types";
 import type { ModelScopeWarning } from "@/lib/model-scope-warnings";
@@ -2654,6 +2655,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     }
   }, [isNarrow, controlsMenuOpen]);
 
+  // Native suggestion buttons also support direct keyboard / assistive
+  // activation. Escape inside a focused option returns to the editor without
+  // bubbling to the global stop-run shortcut (including IME Escape).
+  const handleFocusedSuggestionEscape = (event: KeyboardEvent<HTMLDivElement>, close: () => void) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    if (isImeComposing(event)) return;
+    event.preventDefault();
+    close();
+    textareaRef.current?.focus({ preventScroll: true });
+  };
+
   const closeAdvancedControls = (open: boolean) => {
     if (!open) {
       setThinkingDropdownOpen(false);
@@ -2818,6 +2831,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             <div
               className="native-popover app-menu app-suggestion-menu"
               ref={slashMenuRef}
+              onKeyDown={event => handleFocusedSuggestionEscape(event, () => setSlashMenuOpen(false))}
               style={{
                 position: "absolute",
                 left: 0,
@@ -2899,10 +2913,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                 slashItemRefs.current[index] = node;
                               }}
                               type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                applySlashCommand(command);
-                              }}
+                              onMouseDown={e => e.preventDefault()}
+                              onClick={() => applySlashCommand(command)}
+                              onFocus={() => setSlashActiveIndex(index)}
                               onMouseEnter={() => setSlashActiveIndex(index)}
                               style={{
                                 width: "100%",
@@ -2975,6 +2988,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               itemRefs={hashItemRefs}
               onPick={applyHashCompletion}
               onHover={setHashActiveIndex}
+              onKeyDown={event => handleFocusedSuggestionEscape(event, () => setHashMenuOpen(false))}
             />
           )}
           {atMenuOpen && atQuery !== null && !extensionUiOpen && (() => {
@@ -2988,6 +3002,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             return (
               <div
                 ref={atMenuRef}
+                onKeyDown={event => handleFocusedSuggestionEscape(event, () => setAtMenuOpen(false))}
                 className="native-popover app-menu app-suggestion-menu"
                 style={{
                   position: "absolute",
@@ -3043,10 +3058,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                             atItemRefs.current[index] = node;
                           }}
                           type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            applyAtCompletion(entry);
-                          }}
+                          onMouseDown={e => e.preventDefault()}
+                          onClick={() => applyAtCompletion(entry)}
+                          onFocus={() => setAtActiveIndex(index)}
                           onMouseEnter={() => setAtActiveIndex(index)}
                           style={{
                             width: "100%",

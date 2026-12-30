@@ -461,12 +461,13 @@ test("packaged launcher Linux dependency step remains bounded and mandatory",()=
   assert.ok(commandList(job).includes("node scripts/independent-packaged-native.mjs stage"));
 });
 
-test("original language-service framing is tested offline on MSRV and stable, with no publish or launch",()=>{
+test("original language-service runs offline default and fixed synthetic stdio tests on MSRV and stable, without production launch",()=>{
   const job=workflow("independent-domain").config.jobs["language-service"];
   assert.deepEqual(job.strategy.matrix.toolchain,["1.85.0","stable"]);
   assert.deepEqual(commandList(job),[
     "cargo fmt --manifest-path src-tauri/crates/language-service/Cargo.toml -- --check",
     "cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked",
-    "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked",
+    "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --no-default-features",
+    "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --features synthetic-stdio",
   ]);
 });

@@ -279,13 +279,13 @@ export async function runtimeProbe(standalone, isolated, options={}) {
   // successful first private prompt below can issue it after child reap.
   return runtimeProbeInternal(standalone,isolated,options);
 }
-const windowsStartupStages=new Set(["preload-start","listen-called","expected-loopback-listening","different-listener","uncaught","process-exit"]);
+const windowsStartupStages=new Set(["preload-start","listen-called","expected-loopback-listening","different-listener","uncaught","process-exit","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s"]);
 export function parseWindowsStartupEvidence(bytes){
   if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>1024)return {status:"invalid"};
   const text=bytes.toString("utf8");
   if(!text.endsWith("\n"))return {status:"invalid"};
   const stages=text.slice(0,-1).split("\n");
-  if(stages.length>6||stages[0]!=="preload-start"||stages.some(x=>!windowsStartupStages.has(x))||new Set(stages).size!==stages.length)return {status:"invalid"};
+  if(stages.length>11||stages[0]!=="preload-start"||stages.some(x=>!windowsStartupStages.has(x))||new Set(stages).size!==stages.length)return {status:"invalid"};
   return {status:"observed",stages};
 }
 function readWindowsStartupEvidence(isolated,custody){
