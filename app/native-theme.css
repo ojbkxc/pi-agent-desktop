@@ -18586,7 +18586,8 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
    provided by ChatInput, not by this presentation layer. */
 .composer-support-rail {
   min-width: 0;
-  max-height: min(32dvh, 260px);
+  --composer-support-rail-limit: min(32dvh, 260px);
+  max-height: var(--composer-support-rail-limit);
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior-y: contain;
@@ -18599,7 +18600,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   border-radius: var(--radius-md);
 }
 .composer-support-rail:empty { display: none; }
-.composer-support-rail[data-compact="true"] { max-height: min(25dvh, 180px); }
+.composer-support-rail[data-compact="true"] { --composer-support-rail-limit: min(25dvh, 180px); }
 .composer-support-rail:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
@@ -18755,7 +18756,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .composer-support-rail .composer-paste-notice .composer-file-action { min-height: 44px; min-width: 44px; }
 }
 @media (max-height: 500px) {
-  .composer-support-rail { max-height: min(120px, 22dvh); }
+  .composer-support-rail { --composer-support-rail-limit: min(120px, 22dvh); }
   .composer-outbox { max-height: min(100px, 16dvh); }
   .chat-input-shell { --composer-editor-max-height: min(160px, 25dvh); }
 }
@@ -20012,4 +20013,43 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   .mermaid-zoom-icon-button {
     flex-basis: 44px;
   }
+}
+
+/* Selected draft file preview stays inspectable inside the same bounded
+   support rail, even while a phone keyboard reduces the available height. */
+.composer-file-inspector {
+  min-width: 0;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+.composer-file-inspector-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 4px 0 8px;
+  font-size: var(--fs-small);
+}
+.composer-file-inspector-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-file-preview-close {
+  flex: 0 0 auto;
+  min-height: 32px;
+}
+.composer-file-inspector .composer-file-preview {
+  max-height: min(180px, max(24px, calc(var(--composer-support-rail-limit, 260px) - 52px)));
+  margin: 0;
+  overscroll-behavior: contain;
+}
+.composer-file-inspector .composer-file-preview:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .composer-file-preview-close { min-width: 44px; min-height: 44px; }
 }

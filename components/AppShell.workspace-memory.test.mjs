@@ -75,7 +75,7 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
   const sidebarRestoreEnd=sidebarSource.indexOf("  // The worktree behind",sidebarRestoreStart);
   const sidebarEffects=stripTypeScriptTypes(sidebarSource.slice(sidebarSyncStart,sidebarSyncEnd)+sidebarSource.slice(sidebarRestoreStart,sidebarRestoreEnd));
   const deleteCallback = callbackBody("handleSessionDeleted", "handleOpenFile");
-  const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
+  const parkedKeyHelper = source.slice(source.indexOf("function closeTopLayerOnEscape"), source.indexOf("export function AppShell"));
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
   const cleanupStart = hookSource.indexOf("    return () => {", hookSource.indexOf("  // Load session on mount"));
   const cleanupEnd = hookSource.indexOf("    // eslint-disable-next-line", cleanupStart);
@@ -608,5 +608,84 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       for (const id of ["late-fork", "old-same-source", "old-team-fork", "side-child", "old-before-detail", "normal-child"]) draftStore.clearDraft(id);
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
     });
+  }
+});
+
+// Each browser realm has its own draft-store module and sessionStorage, while
+// localStorage is shared. Invoke the actual New callback to park/resume drafts.
+test("two tabs park fresh drafts in the same project without borrowing one another's text or attachments", async () => {
+  const originalWindow=Object.getOwnPropertyDescriptor(globalThis,"window");
+  const localValues=new Map();
+  const storage=values=>({
+    get length(){return values.size;},key(i){return [...values.keys()][i]??null;},
+    getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key),
+  });
+  const localStorage=storage(localValues);
+  const cwd="/two-tabs/project",other="/two-tabs/other";
+  const callbacks=callbackBody("handleNewSession","handleProjectsChange");
+  const helperStart=source.indexOf("function closeTopLayerOnEscape");
+  const helperEnd=source.indexOf("export function AppShell");
+  const helpers=helperStart===-1?"":source.slice(helperStart,helperEnd);
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,300));
+  async function tab(tabValues, name, initialCwd=cwd){
+    const sessionStorage=storage(tabValues);
+    Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage,sessionStorage}});
+    const store=await createJiti(import.meta.url,{moduleCache:false}).import("../lib/draft-store.ts");
+    const context=vm.createContext({
+      ...store,window:{location:{pathname:"/",search:""}},router:{replace(){}},
+      useCallback:fn=>fn,abandonInitialCwdRestore(){},invalidateWorkspaceRestore(){},
+      openSessionRequestRef:{current:0},activeNewSessionDraftKeyRef:{current:`new:${name}-initial:${initialCwd}`},
+      selectedSessionForDeleteRef:{current:null},branchLeafChangeFnRef:{current:null},
+      chatWorkspaceCwd:null,activeCwd:initialCwd,newSessionCwd:initialCwd,selectedSession:null,
+      newSessionWorkspaceKind:"project",isMobile:false,sessionKey:0,
+    });
+    for(const [setter] of callbacks.matchAll(/\bset[A-Z]\w*(?=\()/g)){
+      const state=setter[3].toLowerCase()+setter.slice(4);
+      context[setter]=value=>{context[state]=typeof value==="function"?value(context[state]):value;};
+    }
+    vm.runInContext(stripTypeScriptTypes(`${helpers}\n${callbacks}\nglobalThis.newSession=handleNewSession;`),context);
+    const makeActive=()=>Object.defineProperty(globalThis,"window",{configurable:true,value:{localStorage,sessionStorage}});
+    return {store,context,makeActive,open(id,path){makeActive();context.newSession(id,path,"project");},
+      key:()=>context.activeNewSessionDraftKeyRef.current};
+  }
+  try {
+    const aValues=new Map(),bValues=new Map();
+    const a=await tab(aValues,"a");
+    const aDraft={value:"tab A draft",images:[{data:"YWJj",mimeType:"image/png"}],files:[{id:"file-a",name:"a.txt",size:1,text:"a"}]};
+    a.store.setDraft(a.key(),aDraft);
+    a.open("a-other",other);
+    await wait();
+    const aStoredSnapshot=new Map(aValues); // browser Duplicate Tab copies sessionStorage once
+    const b=await tab(bValues,"b",other);
+    b.open("b-first",cwd);
+    assert.equal(b.store.getDraft(b.key()),null,"fresh unrelated tab must not resume A's parked draft");
+    const bDraft={value:"tab B draft",images:[],files:[{id:"file-b",name:"b.txt",size:1,text:"b"}]};
+    b.store.setDraft(b.key(),bDraft);
+    b.open("b-other",other);
+    await wait();
+    a.open("a-return",cwd);
+    assert.deepEqual(a.store.getDraft(a.key()),aDraft,"live A retains its own file attachment and text");
+    await wait();
+    b.open("b-return",cwd);
+    assert.deepEqual(b.store.getDraft(b.key()),bDraft,"live B retains its own attachment despite A's clear");
+    await wait();
+    // A duplicated tab has a copy of the earlier snapshot, but not a shared
+    // mutable sessionStorage namespace. Its restored text is legitimate.
+    const duplicate=await tab(aStoredSnapshot,"duplicate",other);
+    duplicate.open("duplicate-return",cwd);
+    assert.deepEqual(duplicate.store.getDraft(duplicate.key()),{value:aDraft.value,images:aDraft.images});
+    await wait();
+    // Live A parks again, then reloads in the same tab. File content remains
+    // in page memory only; persisted text/image survive the page boundary.
+    a.open("a-other-again",other);
+    await wait();
+    const reload=await tab(aValues,"a-reloaded",other);
+    reload.open("a-resumed",cwd);
+    assert.deepEqual(reload.store.getDraft(reload.key()),{value:aDraft.value,images:aDraft.images});
+    await wait();
+    assert.equal([...localValues.values(),...aValues.values(),...bValues.values()].some(raw=>raw.includes('"text":"a"')||raw.includes('"text":"b"')),false);
+  }finally{
+    if(originalWindow)Object.defineProperty(globalThis,"window",originalWindow);
+    else delete globalThis.window;
   }
 });

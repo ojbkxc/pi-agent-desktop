@@ -74,7 +74,10 @@ test("source review preserves platform-local evidence bytes while parsing CRLF C
     return /Cargo\.(toml|lock)$/.test(path) ? Buffer.from(data.toString("utf8").replace(/\r?\n/g, "\r\n")) : data;
   } });
   assert.equal(normalized.sourceStatus, "recorded");
-  assert.ok(normalized.declaredProjectLicenses.every(row => row.declaration === "MIT"));
+  const language=normalized.declaredProjectLicenses.find(row=>row.path==="src-tauri/crates/language-service/Cargo.toml");
+  assert.ok(language,"original crate must remain in source inventory");
+  assert.equal(language.declaration,null,"private original crate has no independent license declaration yet");
+  assert.ok(normalized.declaredProjectLicenses.filter(row=>row!==language).every(row=>row.declaration==="MIT"));
   assert.notEqual(normalized.inputs.find(row => row.path === "src-tauri/Cargo.lock").sha256, inventory.inputs.find(row => row.path === "src-tauri/Cargo.lock").sha256);
 });
 

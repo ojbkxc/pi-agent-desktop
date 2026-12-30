@@ -2,6 +2,7 @@
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 //! Explicit local policy: one tracker per fresh transport; never reuse an admitted ID
 //! within its origin direction, even after local abandonment or completion.
+use crate::documents::{parse_initialize_result, PositionEncoding};
 use crate::jsonrpc::{Id, Message, Outcome};
 use std::collections::{HashMap, HashSet};
 
@@ -108,6 +109,7 @@ struct Pending {
 
 pub struct Tracker {
     phase: Phase,
+    encoding: Option<PositionEncoding>,
     now: u64,
     pending: HashMap<Key, Pending>,
     seen: HashSet<Key>,
@@ -116,6 +118,7 @@ impl Default for Tracker {
     fn default() -> Self {
         Self {
             phase: Phase::New,
+            encoding: None,
             now: 0,
             pending: HashMap::new(),
             seen: HashSet::new(),
@@ -134,6 +137,9 @@ impl Tracker {
     }
     pub fn seen_count(&self) -> usize {
         self.seen.len()
+    }
+    pub fn negotiated_encoding(&self) -> Option<PositionEncoding> {
+        self.encoding
     }
     pub fn now(&self) -> u64 {
         self.now
@@ -312,15 +318,22 @@ impl Tracker {
         let reply = match outcome {
             Outcome::Failure(_) => Reply::Error,
             Outcome::Success(raw) => match pending.kind {
-                RequestKind::Initialize if !raw.get().starts_with('{') => {
-                    Reply::InvalidLifecycleResult
-                }
+                RequestKind::Initialize => match parse_initialize_result(raw) {
+                    Ok(encoding) => {
+                        self.encoding = Some(encoding);
+                        Reply::Success
+                    }
+                    Err(_) => {
+                        self.encoding = None;
+                        Reply::InvalidLifecycleResult
+                    }
+                },
                 RequestKind::Shutdown if raw.get() != "null" => Reply::InvalidLifecycleResult,
                 _ => Reply::Success,
             },
         };
         match pending.kind {
-            // Object shape alone does not validate InitializeResult capabilities.
+            // Selected capability schema validated, not authority to use unvalidated capabilities.
             RequestKind::Initialize => {
                 self.phase = if reply == Reply::Success {
                     Phase::AwaitInitialized
@@ -782,5 +795,37 @@ mod tests {
         assert!(closed.after_protocol_exit);
         assert!(closed.abandoned.is_empty());
         assert_eq!(t.phase(), Phase::Exited);
+    }
+    #[test]
+    fn initialize_requires_capabilities_and_selects_encoding() {
+        for result in [
+            "{}",
+            r#"{"capabilities":null}"#,
+            r#"{"capabilities":{"positionEncoding":"other"}}"#,
+        ] {
+            let mut t = Tracker::new();
+            request(&mut t, C, "0", "initialize", 10).unwrap();
+            assert!(matches!(
+                response(&mut t, S, "0", result),
+                Ok(Observation::Matched {
+                    reply: Reply::InvalidLifecycleResult,
+                    ..
+                })
+            ));
+            assert_eq!(t.phase(), Phase::Failed);
+            assert_eq!(t.negotiated_encoding(), None);
+        }
+        let mut t = Tracker::new();
+        request(&mut t, C, "0", "initialize", 10).unwrap();
+        response(
+            &mut t,
+            S,
+            "0",
+            r#"{"capabilities":{"positionEncoding":"utf-8"}}"#,
+        )
+        .unwrap();
+        assert_eq!(t.phase(), Phase::AwaitInitialized);
+        assert_eq!(t.negotiated_encoding(), Some(PositionEncoding::Utf8));
+        assert_eq!(ready().negotiated_encoding(), Some(PositionEncoding::Utf16));
     }
 }

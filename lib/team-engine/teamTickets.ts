@@ -1005,11 +1005,32 @@ export async function recordAck(teamName: string, messageId: string, reader: str
   });
   try {
     await guard?.();
-    const existing = await readReceipts(teamName);
+    // The read-only projection intentionally tolerates damaged historical
+    // lines; a writer must not use that lossy view to overwrite the ledger.
+    // Preserve all original valid bytes (including additional legacy fields)
+    // and the first receipt's time/order when a caller repeats an ACK.
+    let original = "";
+    try {
+      original = new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await readFile(path));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        throw new TeamTicketError("已读回执记录不可完整读取，请人工核对；不会覆盖历史记录。",409);
+    }
+    let duplicate: Receipt | undefined;
+    try {
+      for (const line of original.split("\n")) {
+        if (!line.trim()) continue;
+        const entry = parseReceipt(JSON.parse(line));
+        if (!duplicate && entry.messageId === messageId && entry.reader === reader) duplicate=entry;
+      }
+    } catch {
+      throw new TeamTicketError("已读回执记录损坏，请人工核对；不会覆盖历史记录。",409);
+    }
+    await guard?.();
+    if (duplicate) return duplicate;
     const receipt: Receipt = { messageId, reader, ackedAt: Date.now() };
-    const merged = existing.filter((entry) => !(entry.messageId === messageId && entry.reader === reader));
-    merged.push(receipt);
-    await writeAtomicFile(path, merged.map((entry) => JSON.stringify(entry)).join("\n") + "\n", guard);
+    const separator = original && !original.endsWith("\n") ? "\n" : "";
+    await writeAtomicFile(path, original + separator + JSON.stringify(receipt) + "\n", guard);
     return receipt;
   } finally {
     await release().catch(() => {});

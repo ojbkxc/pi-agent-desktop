@@ -2,6 +2,7 @@
 //! Source contract: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 //! A malformed stream is terminal: never scan ahead for a new header on the same connection.
 
+pub mod documents;
 pub mod jsonrpc;
 pub mod lifecycle;
 

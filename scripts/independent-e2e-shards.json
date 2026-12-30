@@ -35,6 +35,7 @@
         "e2e/independent-diagram-viewer-focus.mjs",
         "e2e/independent-attachment-history.mjs",
         "e2e/independent-composer-menu-keyboard.mjs",
+        "e2e/independent-composer-file-preview.mjs",
         "e2e/composer-support-shelf.mjs",
         "e2e/independent-composer-disclosure.mjs",
         "e2e/independent-compaction-scope.mjs",

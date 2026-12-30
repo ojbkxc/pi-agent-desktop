@@ -33,13 +33,16 @@ const MAX_PERSISTED_IMAGE_BYTES = 400_000; // approx decoded size via base64 len
 const MAX_PERSISTED_DRAFTS = 40;
 
 const STORAGE_PREFIX = "pi-chat-draft-v2:";
+const PARKED_PREFIX = "parked-new-v2:";
 const pending = new Set<string>();
 let migrated = false;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Where a fresh composer's draft waits once the page leaves it; the next fresh composer in that cwd takes it back. */
+/** Park a fresh composer in this tab's cwd. Its text/images persist only in
+ * sessionStorage, not in a shared per-cwd localStorage record. Old unscoped
+ * parked records cannot be attributed to this tab and are not consumed. */
 export function parkedNewSessionDraftKey(cwd: string): string {
-  return `parked-new:${cwd}`;
+  return `${PARKED_PREFIX}${cwd}`;
 }
 
 function cloneDraft(draft: ChatDraft): ChatDraft {
@@ -90,6 +93,10 @@ function trimStoredDrafts(storage: Storage): void {
   for (const { key } of oldestFirst.slice(0, keys.length - MAX_PERSISTED_DRAFTS)) storage.removeItem(key);
 }
 
+function isTabParkedKey(key: string): boolean {
+  return key.startsWith(PARKED_PREFIX);
+}
+
 function schedulePersist(key: string): void {
   if (typeof window === "undefined") return;
   pending.delete(key);
@@ -97,31 +104,37 @@ function schedulePersist(key: string): void {
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = null;
-    try {
-      const storage = window.localStorage;
-      migrateDrafts(storage);
-      const now = Date.now();
-      const count = pending.size;
-      let index = 0;
-      for (const changed of pending) {
-        const draft = drafts.get(changed);
-        const target = STORAGE_PREFIX + changed;
-        try {
-          if (draft) {
-            // Preserve edit order within a single debounced batch.
-            const at = now + index++ / count;
-            storage.setItem(target, JSON.stringify({ ...storedFields(draft), at }));
-          } else {
-            storage.removeItem(target);
+    const now = Date.now();
+    const count = pending.size;
+    let index = 0;
+    // Each destination has independent persistence failure handling. An
+    // unavailable tab store must not prevent saving other session drafts.
+    for (const tabScoped of [false, true]) {
+      if (![...pending].some(changed => isTabParkedKey(changed) === tabScoped)) continue;
+      try {
+        const storage = tabScoped ? window.sessionStorage : window.localStorage;
+        if (!storage) continue;
+        if (!tabScoped) migrateDrafts(storage);
+        for (const changed of pending) {
+          if (isTabParkedKey(changed) !== tabScoped) continue;
+          const draft = drafts.get(changed);
+          const target = STORAGE_PREFIX + changed;
+          try {
+            if (draft) {
+              const at = now + index++ / count;
+              storage.setItem(target, JSON.stringify({ ...storedFields(draft), at }));
+            } else {
+              storage.removeItem(target);
+            }
+            pending.delete(changed);
+          } catch {
+            // Retry this key on the next save; other drafts can still fit.
           }
-          pending.delete(changed);
-        } catch {
-          // Retry this key on the next save; other drafts can still fit.
         }
+        trimStoredDrafts(storage);
+      } catch {
+        // Storage may be full or unavailable. Keep unsaved edits in memory.
       }
-      trimStoredDrafts(storage);
-    } catch {
-      // Storage may be full or unavailable. Keep unsaved edits in memory.
     }
   }, 250);
 }
@@ -132,11 +145,14 @@ export function getDraft(key: string): ChatDraft | null {
   if (pending.has(key) || typeof window === "undefined") return null;
 
   let saved: ChatDraft | undefined;
+  const tabScoped = isTabParkedKey(key);
   try {
-    const storage = window.localStorage;
-    migrateDrafts(storage);
+    const storage = tabScoped ? window.sessionStorage : window.localStorage;
+    if (!tabScoped) migrateDrafts(storage);
     saved = JSON.parse(storage.getItem(STORAGE_PREFIX + key) ?? "null");
   } catch {
+    // Never fall back to shared storage for a tab-owned parked draft.
+    if (tabScoped) return null;
     // A failed migration leaves the original snapshot readable.
     saved = getPrefJson<Record<string, ChatDraft>>(APP_PREF_KEYS.chatDrafts)?.[key];
   }

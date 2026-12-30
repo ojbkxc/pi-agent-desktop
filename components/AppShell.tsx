@@ -97,7 +97,7 @@ import { setupPushSubscription } from "@/lib/push-client";
 import { withTabOpen } from "@/lib/initial-navigation";
 import { clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
 import { mergeCatalogRow } from "./session-catalog-helpers";
-import { rekeyDraft } from "@/lib/draft-store";
+import { parkedNewSessionDraftKey, rekeyDraft } from "@/lib/draft-store";
 import {
   clearLastOpen,
   getLastOpenSession,
@@ -159,10 +159,6 @@ const FILE_TREE_PREVIEW_MIN_WIDTH = 240;
 // shown: the viewer's toolbar (path, mode switch, actions) needs ~320px, and a
 // 220px tree beside it left the preview clipped.
 const FILE_TREE_AUTO_COLLAPSE_WIDTH = FILE_TREE_MIN_WIDTH + 320;
-
-function parkedNewSessionDraftKey(cwd: string): string {
-  return `parked-new:${cwd}`;
-}
 
 // 顶栏下拉面板与 More 菜单的 Esc。它们监听在 document 冒泡段，而全局快捷键
 // （hooks/useKeyboardShortcuts.ts）挂在 window 上、以 defaultPrevented 判定

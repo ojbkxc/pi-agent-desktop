@@ -220,7 +220,7 @@ test("late cold cwd validation cannot replace a newer explicit New or selected c
   const abandonEnd=source.indexOf("  const invalidateWorkspaceRestore",abandonStart);
   assert.ok(abandonStart>=0&&abandonEnd>abandonStart);
   const callbacks=source.slice(abandonStart,abandonEnd)+source.slice(cwdStart,newEnd);
-  const helpers=source.slice(source.indexOf("function parkedNewSessionDraftKey"),source.indexOf("export function AppShell"));
+  const helpers=source.slice(source.indexOf("function closeTopLayerOnEscape"),source.indexOf("export function AppShell"));
   for(const action of ["new","select","project"]){
     await t.test(action,async()=>{
       const gate=Promise.withResolvers(),urls=[];
