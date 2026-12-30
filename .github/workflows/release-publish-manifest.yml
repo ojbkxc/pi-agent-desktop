@@ -1,0 +1,45 @@
+name: Publish signed draft release with component manifest
+
+# Uploads component-versions.json to an existing draft release built by
+# release.yml and marks it published / latest / non-prerelease.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Draft release version to publish, e.g. 0.9.5"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-agent-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # Stable publication/sync is never run from the independent development ref.
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out pi-agent-desktop
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify version and existing draft assets
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $VERSION" >&2; exit 1; }
+          test "$(node -p "require('./src-tauri/pi-agent-desktop-package.json').version")" = "$VERSION"
+          release="$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json isDraft,assets)"
+          jq -e '.assets | any(.name == "latest.json")' <<<"$release" >/dev/null
+
+      - name: Upload component manifest and publish release
+        run: |
+          set -euo pipefail
+          gh release upload "v$VERSION" src-tauri/resources/component-versions.json --clobber -R "$GITHUB_REPOSITORY"
+          gh release edit "v$VERSION" --draft=false --latest --prerelease=false -R "$GITHUB_REPOSITORY"
