@@ -63,7 +63,9 @@ let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
  const widths=process.env.R23_DEPENDENCY_WIDTH?[Number(process.env.R23_DEPENDENCY_WIDTH)]:[1280,390,320];
- for(const width of widths)for(const colorScheme of (process.env.R23_DEPENDENCY_WIDTH?["light"]:["light","dark"])){
+ const themes=process.env.R23_DEPENDENCY_THEME?[process.env.R23_DEPENDENCY_THEME]:(process.env.R23_DEPENDENCY_WIDTH?["light"]:["light","dark"]);
+ assert.ok(widths.every(width=>[1280,390,320].includes(width))&&themes.every(theme=>["light","dark"].includes(theme)));
+ for(const width of widths)for(const colorScheme of themes){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const writes=[],errors=[],external=[];let repaired=false;
@@ -84,6 +86,11 @@ try{
    const warning=page.getByTestId("dispatch-dependency-blocks");
    await card.waitFor();await warning.waitFor();
    assert.equal(await card.getAttribute("data-state"),"blocked");
+   assert.equal(await card.locator(".agent-teams-board-task-deps").textContent(),"3 blocked");
+   const readyCard=page.locator('[data-ticket-id="ready"][role="button"]');
+   assert.equal(await readyCard.getAttribute("data-state"),"available");
+   assert.equal(await readyCard.locator(".agent-teams-board-task-deps").count(),0,
+     "a settled prerequisite must not make an available task advertise a blocked count");
    assert.equal(await page.locator('[data-ticket-id="closed"][role="button"]').getAttribute("data-state"),"failed");
    assert.match(await warning.textContent(),/Wait for prerequisites/);
    const suggestions=page.locator('[data-kind="assign"]');
@@ -108,10 +115,21 @@ try{
    repaired=true;
    await evidence.getByText("Observed runtime prerequisites are not blocking dispatch.",{exact:true}).waitFor();
    await page.waitForFunction(()=>document.querySelector('[data-ticket-id="blocked"][role="button"]')?.getAttribute("data-state")==="available");
+   assert.equal(await card.locator(".agent-teams-board-task-deps").count(),0,"settled prerequisites remove old blocked badge on live refresh");
    await warning.waitFor({state:"detached"});
    await detail.getByRole("button",{name:"Close",exact:true}).click();
    await detail.waitFor({state:"detached"});
    assert.equal(await page.locator('[data-kind="assign"]').count(),2);
+   // Replaying the original ordinary display frame retains its original
+   // blocked badge; return to live shows the repaired empty badge again.
+   await page.locator(".agent-teams-timeline button").filter({hasText:/^Review history$/i}).click();
+   await page.getByTestId("agent-teams-replay-range").focus();await page.keyboard.press("Home");
+   await page.waitForFunction(()=>document.querySelector('[data-ticket-id="blocked"][role="button"]')?.getAttribute("data-state")==="blocked");
+   assert.equal(await card.locator(".agent-teams-board-task-deps").textContent(),"3 blocked");
+   assert.equal(await readyCard.locator(".agent-teams-board-task-deps").count(),0);
+   await page.getByRole("button",{name:"Back to live",exact:true}).click();
+   await page.waitForFunction(()=>document.querySelector('[data-ticket-id="blocked"][role="button"]')?.getAttribute("data-state")==="available");
+   assert.equal(await card.locator(".agent-teams-board-task-deps").count(),0);
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
    console.log(`${width}/${colorScheme}: actual runtime missing/plan-only/open blockers, no false staffing, live repaired frame, independent failed prerequisite, three locales, zero writes`);
   }finally{await page.close();}

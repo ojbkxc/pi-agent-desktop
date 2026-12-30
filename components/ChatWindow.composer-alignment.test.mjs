@@ -146,7 +146,7 @@ test("only the empty new-session workspace can scroll when a tall draft or short
   assert.match(css, /\.chat-window\.chat-window--empty\s*\{\s*overflow-y: auto;/);
   // Existing staffed transcript owns its own scrollport and overlay; changing
   // empty-state sizing must not relocate or duplicate the actual composer.
-  assert.match(source, /\{isEmptyNew && \(\s*<NewSessionWelcome\s+cwd=\{newSessionCwd\}\s+isChat=\{chatOnly\}\s*\/>/);
+  assert.match(source, /\{isEmptyNew && \(\s*<NewSessionWelcome\s+cwd=\{newSessionCwd\}\s+isChat=\{chatOnly\}\s+projectOptions=\{projectOptions\}\s*\/>/);
   assert.match(source, /\{chatInputElement\}/);
 });
 

@@ -10,6 +10,8 @@ import { pinLocale } from "./helpers/locale.mjs";
 const longProject="Design-system-workspace-with-an-extraordinarily-long-directory-name";
 const fixturePath=`/fixture/projects/${longProject}`;
 const hiddenChat="/fixture/private-chat-location";
+const north="/fixture/north/workshop",south="/fixture/south/workshop";
+const projectOptions=[fixturePath,north,south];
 const source=`
 import React,{useState} from "react";
 import {createRoot} from "react-dom/client";
@@ -18,15 +20,16 @@ import {ChatInput} from "./components/ChatInput";
 import {I18nProvider,useI18n} from "./hooks/useI18n";
 function Fixture(){
  const [chat,setChat]=useState(true);
+ const [project,setProject]=useState(${JSON.stringify(fixturePath)});
  const {setLocale}=useI18n();
  window.setFixtureLocale=setLocale;
- window.setFixtureScope=setChat;
- const cwd=chat?${JSON.stringify(hiddenChat)}:${JSON.stringify(fixturePath)};
+ window.setFixtureScope=setChat;window.setFixtureProject=setProject;
+ const cwd=chat?${JSON.stringify(hiddenChat)}:project;
  return <main className="chat-window chat-content relative flex h-full min-w-0 flex-col overflow-hidden chat-window--empty"
  style={{display:"flex",flexDirection:"column",height:"100dvh",minWidth:0,position:"relative"}}>
  <div style={{flex:"1 1 0",minHeight:0}}/>
  <div style={{flexShrink:0}}>
- <NewSessionWelcome cwd={cwd} isChat={chat}/>
+ <NewSessionWelcome cwd={cwd} isChat={chat} projectOptions={${JSON.stringify(projectOptions)}}/>
  <ChatInput draftKey={chat?"fixture-chat":"fixture-project"} chatOnly={chat}
   cwd={chat?undefined:cwd} isStreaming={false} model={{provider:"fixture",modelId:"fixture"}}
   modelList={[{id:"fixture",name:"Fixture model",provider:"fixture",input:["text","image"]}]}
@@ -104,6 +107,17 @@ try{
     if(width<=390)assert.ok(await projectName.evaluate(el=>el.scrollWidth>el.clientWidth),"long path should truncate before clipping other controls");
     await page.screenshot({path:`${out}/${width}-${colorScheme}-${locale}-project.png`});
    }
+   // Identical basenames in separate projects must remain visibly distinct,
+   // not rely on a hover-only tooltip to communicate the active project.
+   for(const [path,label] of [[north,"north/workshop"],[south,"south/workshop"]]){
+    await page.evaluate(path=>window.setFixtureProject(path),path);
+    await page.waitForFunction(path=>document.querySelector(".new-session-welcome-project")?.title===path,path);
+    assert.equal(await projectName.textContent(),label,"welcome identity must use the same disambiguated project label as the project picker");
+    assert.equal(await projectName.getAttribute("title"),path,"label never changes the exact project path");
+   }
+   await page.evaluate(path=>window.setFixtureProject(path),fixturePath);
+   await page.waitForFunction(path=>document.querySelector(".new-session-welcome-project")?.title===path,fixturePath);
+   assert.equal(await projectName.textContent(),longProject);
    // Distinct provisional drafts still survive changing project/chat.
    await textarea.fill("project draft");
    await page.evaluate(()=>window.setFixtureScope(true));

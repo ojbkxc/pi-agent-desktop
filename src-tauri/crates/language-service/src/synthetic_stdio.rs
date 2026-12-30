@@ -2,7 +2,7 @@
 //! server installation, networking, real project/model or arbitrary method handling.
 //! Only built under explicit development/test feature; NOT a shipped LSP server.
 use crate::{
-    documents::{DiagnosticObservation, DocumentEvent, Documents, PositionEncoding},
+    documents::{DiagnosticObservation, DocumentEvent, Documents, PositionEncoding, SchemaError},
     encode,
     jsonrpc::{parse, Message},
     lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
@@ -19,24 +19,29 @@ pub const MAX_FIXTURE_FRAME: usize = 4096;
 pub const URI: &str = "fixture:///note.rs";
 pub const OPEN_TEXT: &str = "a😀b\r\nc";
 pub const CHANGED_TEXT: &str = "a界X\r\nc";
-pub const CLIENT: [&str; 8] = [
-    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{"general":{"positionEncodings":["utf-16"]}}}}"#,
+pub const CLIENT: [&str; 9] = [
+    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#,
     r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"fixture:///note.rs","languageId":"fixture","version":1,"text":"a😀b\r\nc"}}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"fixture:///note.rs","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"rangeLength":2,"text":"界"},{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"rangeLength":1,"text":"X"}]}}"#,
     r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
     r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
-    r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#,
+    r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"fixture:///note.rs"}}}"#,
+    r#"{"jsonrpc":"2.0","id":5,"method":"shutdown"}"#,
     r#"{"jsonrpc":"2.0","method":"exit"}"#,
 ];
-pub const SERVER: [&str; 6] = [
-    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true}}}"#,
+pub const SERVER: [&str; 7] = [
+    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true}}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"message":"fixture initial"}]}}"#,
-    r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":2,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"fixture changed"}]}}"#,
+    r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":2,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"fixture changed"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"message":"fixture cross CRLF"}]}}"#,
     r#"{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"plaintext","value":"fixture hover"}}}"#,
     r#"{"jsonrpc":"2.0","id":3,"result":{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}}"#,
-    r#"{"jsonrpc":"2.0","id":4,"result":null}"#,
+    r#"{"jsonrpc":"2.0","id":4,"result":[{"name":"fixture parent","kind":5,"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"children":[{"name":"fixture child","kind":6,"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}]}]}"#,
+    r#"{"jsonrpc":"2.0","id":5,"result":null}"#,
 ];
+/// One exact finite alternative for an invalid current diagnostic.
+pub const BAD_DIAGNOSTIC_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"clientInfo":{"name":"fixture-invalid-diagnostic"},"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#;
+pub const BAD_DIAGNOSTIC: &str = r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"message":"fixture half surrogate"}]}}"#;
 const C: Flow = Flow::ClientToServer;
 const S: Flow = Flow::ServerToClient;
 fn epoch() -> NonZeroU64 {
@@ -51,11 +56,13 @@ pub enum FixtureError {
     Unexpected,
     State,
     Incomplete,
+    IntentionalInvalidDiagnostic,
 }
 struct Fixture {
     tracker: Tracker,
     documents: Option<Documents>,
     step: usize,
+    bad_diagnostic: bool,
 }
 impl Fixture {
     fn new() -> Self {
@@ -63,6 +70,7 @@ impl Fixture {
             tracker: Tracker::new(),
             documents: None,
             step: 0,
+            bad_diagnostic: false,
         }
     }
     fn send(
@@ -102,7 +110,19 @@ impl Fixture {
             .map_err(|_| FixtureError::Write)
     }
     fn receive(&mut self, body: &str, out: &mut impl Write) -> Result<(), FixtureError> {
-        if body.len() > MAX_FIXTURE_FRAME || CLIENT.get(self.step).copied() != Some(body) {
+        if self.step == 0 && body == BAD_DIAGNOSTIC_INIT {
+            self.bad_diagnostic = true;
+        }
+        let expected = if self.bad_diagnostic {
+            match self.step {
+                0 => Some(BAD_DIAGNOSTIC_INIT),
+                1 | 2 => CLIENT.get(self.step).copied(),
+                _ => None,
+            }
+        } else {
+            CLIENT.get(self.step).copied()
+        };
+        if body.len() > MAX_FIXTURE_FRAME || expected != Some(body) {
             return Err(FixtureError::Unexpected);
         }
         let message = parse(body).map_err(|_| FixtureError::State)?;
@@ -157,9 +177,28 @@ impl Fixture {
                 {
                     return Err(FixtureError::State);
                 }
+                if self.bad_diagnostic && self.step == 2 {
+                    // Fixed negative peer: local validation must refuse the exact
+                    // invalid range; emit only this constant and terminate nonzero.
+                    let invalid = parse(BAD_DIAGNOSTIC).map_err(|_| FixtureError::State)?;
+                    if docs.observe(epoch(), S, &invalid) != Err(SchemaError::InvalidDiagnostics) {
+                        return Err(FixtureError::State);
+                    }
+                    if !matches!(
+                        self.tracker.observe(S, &invalid, None),
+                        Ok(Observation::Notification)
+                    ) {
+                        return Err(FixtureError::State);
+                    }
+                    let frame = encode(BAD_DIAGNOSTIC).map_err(|_| FixtureError::State)?;
+                    out.write_all(&frame)
+                        .and_then(|_| out.flush())
+                        .map_err(|_| FixtureError::Write)?;
+                    return Err(FixtureError::IntentionalInvalidDiagnostic);
+                }
                 self.send(expected.3, None, out)?;
             }
-            4 | 5 => {
+            4 | 5 | 6 => {
                 if !matches!(observed, Observation::Admitted(RequestKind::Ordinary)) {
                     return Err(FixtureError::State);
                 }
@@ -187,16 +226,16 @@ impl Fixture {
                 // Fixed result for the exact synthetic request only; no dynamic method handler.
                 self.send(self.step - 1, Some(RequestKind::Ordinary), out)?;
             }
-            6 => {
+            7 => {
                 if !matches!(observed, Observation::Admitted(RequestKind::Shutdown)) {
                     return Err(FixtureError::State);
                 }
-                self.send(5, Some(RequestKind::Shutdown), out)?;
+                self.send(6, Some(RequestKind::Shutdown), out)?;
                 if self.tracker.phase() != Phase::AwaitExit {
                     return Err(FixtureError::State);
                 }
             }
-            7 => {
+            8 => {
                 if !matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
                 {
                     return Err(FixtureError::State);
@@ -208,7 +247,8 @@ impl Fixture {
         Ok(())
     }
 }
-/// Exactly eight fixed fixture input frames, actual EOF required after clean exit.
+/// Nine fixed positive input frames, actual EOF after clean exit; one exact
+/// three-frame adversarial alternative emits the invalid diagnostic and terminates nonzero.
 /// Intermediate frames are consumed by the original production-independent decoder.
 pub fn run(mut input: impl Read, mut output: impl Write) -> Result<(), FixtureError> {
     let mut state = Fixture::new();

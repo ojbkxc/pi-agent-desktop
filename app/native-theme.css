@@ -6442,6 +6442,11 @@ html.dark {
   border: var(--hairline) solid var(--border);
   border-radius: var(--radius-lg);
 }
+.markdown-table-wrap:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  mask-image: none;
+}
 .markdown-body table {
   border-collapse: separate;
   border-spacing: 0;

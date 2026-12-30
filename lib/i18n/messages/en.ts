@@ -749,6 +749,7 @@ export const enLocale: LocalePlugin = {
     "chat.hideProcessThinking": "Hide thinking",
     "chat.processThinkingHint": "Thinking rows of the working steps, in every conversation",
     "chat.turnDuration": "took {time}",
+    "chat.markdownTableScroll": "Table, scroll horizontally",
     "chat.viewFullOutput": "view full output",
     "chat.loadingFullOutput": "loading…",
     "chat.downloadFullOutput": "download full output",

@@ -106,13 +106,13 @@ pub(crate) fn report_independent_packaged_workbench_phase(
         if phase.len() > 64 {
             return serde_json::json!({"status":"rejected"});
         }
-        let Some(index) = PHASES.iter().position(|allowed| *allowed == phase.as_str()) else {
+        let Some(index) = packaged_phase_index(&phase) else {
             return serde_json::json!({"status":"rejected"});
         };
         static REPORTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let bit = 1_u64 << index;
         if REPORTED.fetch_or(bit, std::sync::atomic::Ordering::AcqRel) & bit == 0 {
-            println!("INDEPENDENT_PACKAGED_PHASE_V1:{}", PHASES[index]);
+            println!("INDEPENDENT_PACKAGED_PHASE_V1:{}", phase);
         }
         serde_json::json!({"status":"diagnostic"})
     }
@@ -221,8 +221,6 @@ const PHASES: &[&str] = &[
     "token-verified",
     "session-http-ok",
     "session-list-verified",
-    "session-state-verified",
-    "session-state-rejected",
     "update-denied",
     "token-rejected",
     "session-http-rejected",
@@ -232,6 +230,16 @@ const PHASES: &[&str] = &[
     "observer-error",
     "observer-timeout",
 ];
+
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+const PACKAGED_ONLY_PHASES: &[&str] = &["session-state-verified", "session-state-rejected"];
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+fn packaged_phase_index(phase: &str) -> Option<usize> {
+    PHASES
+        .iter()
+        .chain(PACKAGED_ONLY_PHASES.iter())
+        .position(|allowed| *allowed == phase)
+}
 
 #[tauri::command]
 pub(crate) fn report_independent_combined_workbench_phase(
@@ -308,6 +316,17 @@ pub(crate) fn report_independent_combined_workbench_probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packaged_only_phases_are_not_allowed_in_combined_probe() {
+        for phase in PACKAGED_ONLY_PHASES {
+            assert!(!PHASES.contains(phase));
+            assert!(packaged_phase_index(phase).is_some());
+        }
+        assert_eq!(packaged_phase_index("unknown-phase"), None);
+        for phase in PHASES {
+            assert!(packaged_phase_index(phase).is_some());
+        }
+    }
     #[test]
     fn packaged_v2_receipt_requires_exact_idle_variant_instance_and_fields() {
         let instance = "a".repeat(64);

@@ -208,6 +208,28 @@ test("renders owner name and a blockedBy count badge on task cards", () => {
   assert.match(html, /agent-teams-board-edge agent-teams-board-edge--done/);
 });
 
+test("task badges count only actual visible blockers, never all dependency edges",()=>{
+  const closed=ticket("closed",{source:"runtime",status:"ended",assignments:[assignment("ended","cancelled")],runtimeDependencies:[]});
+  const open=ticket("open",{source:"runtime",runtimeDependencies:[]});
+  const deps=["closed","open","open"];
+  const runtime=ticket("runtime",{source:"runtime",dependencies:deps,runtimeDependencies:deps});
+  const planned=ticket("planned",{source:"plan",dependencies:deps});
+  const ready=ticket("ready",{source:"runtime",dependencies:["closed"],runtimeDependencies:["closed"]});
+  const unknown=ticket("unknown",{source:"merged",dependencies:["closed"],runtimeDependencies:null});
+  const html=render(snapshot([closed,open,runtime,planned,ready,unknown]));
+  const card=id=>html.match(new RegExp(`<article[^>]*data-ticket-id="${id}"[^>]*>[\\s\\S]*?</article>`))?.[0];
+  for(const id of ["runtime","planned"]){
+    assert.match(card(id),/data-state="blocked"/);
+    assert.match(card(id),/title="Depends on open">1 blocked</);
+    assert.doesNotMatch(card(id),/2 blocked|3 blocked/);
+  }
+  assert.match(card("ready"),/data-state="available"/);
+  assert.doesNotMatch(card("ready"),/agent-teams-board-task-deps/);
+  assert.match(card("unknown"),/data-state="blocked"/);
+  assert.match(card("unknown"),/Runtime dependency evidence is unavailable[^"]*">Blocked</);
+  assert.doesNotMatch(card("unknown"),/1 blocked/);
+});
+
 test("dependency connectors agree with the visible readiness state for settled and plan-only prerequisites",()=>{
   const plan=ticket("planned",{source:"plan",status:"ended"});
   const dependent=ticket("runtime-next",{source:"runtime",dependencies:[plan.id],runtimeDependencies:[plan.id]});
@@ -284,8 +306,10 @@ test("G16：截断到 5 条时必须说出还有几条（否则读者以为悬�
 
 test("G16：分隔符跟随语言——英文界面不出现中文顿号", () => {
   const html = render(snapshot([ticket("a", { dependencies: ["ghost1", "ghost2"] })]));
-  assert.doesNotMatch(html, /ghost1、ghost2/, "英文 locale 下分隔符必须是逗号");
-  assert.match(html, /ghost1, ghost2/);
+  // The localized dangling-edge warning lists complete source→target
+  // pairs, not the now-absent false blocked badge on an available plan card.
+  assert.doesNotMatch(html, /a → ghost1、a → ghost2/, "英文 locale 下分隔符必须是逗号");
+  assert.match(html, /a → ghost1, a → ghost2/);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────

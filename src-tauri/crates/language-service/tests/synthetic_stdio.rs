@@ -1,14 +1,15 @@
 #![cfg(feature = "synthetic-stdio")]
 use language_service::{
-    connection::{Connection, Inbound, WriteConfirmation},
-    documents::{DiagnosticObservation, DocumentEvent, Documents, PositionEncoding},
+    connection::{Connection, Inbound, SessionError, WriteConfirmation},
+    documents::{DiagnosticObservation, DocumentEvent, Documents, PositionEncoding, SchemaError},
     encode,
     jsonrpc::{parse, Id, Message, Outcome},
     lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
     positions::Position,
-    query::{HoverTextKind, QueryDisposition, QueryKind, QueryResult},
+    query::{HoverTextKind, QueryDisposition, QueryKind, QueryResult, QueryTarget},
     synthetic_stdio::{
-        CHANGED_TEXT, CLIENT, MAX_FIXTURE_BYTES, MAX_FIXTURE_FRAME, OPEN_TEXT, SERVER, URI,
+        BAD_DIAGNOSTIC_INIT, CHANGED_TEXT, CLIENT, MAX_FIXTURE_BYTES, MAX_FIXTURE_FRAME, OPEN_TEXT,
+        SERVER, URI,
     },
     Decoder,
 };
@@ -281,14 +282,14 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                     DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate)
                 );
             }
-            4 | 5 => {
+            4 | 5 | 6 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Ordinary)
                 ));
                 let frame = fixture.frame(step - 1);
                 let response = parse(&frame).unwrap();
-                let id = if step == 4 { 2 } else { 3 };
+                let id = step as i32 - 2;
                 assert!(
                     matches!(&response,Message::Response{id:Id::Number(value),outcome:Outcome::Success(_)}if *value==id)
                 );
@@ -301,15 +302,15 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.pending_count(), 0);
             }
-            6 => {
+            7 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Shutdown)
                 ));
-                let frame = fixture.frame(5);
+                let frame = fixture.frame(6);
                 let response = parse(&frame).unwrap();
                 assert!(
-                    matches!(&response,Message::Response{id:Id::Number(4),outcome:Outcome::Success(value)}if value.get()=="null")
+                    matches!(&response,Message::Response{id:Id::Number(5),outcome:Outcome::Success(value)}if value.get()=="null")
                 );
                 assert!(matches!(
                     tracker.observe(S, &response, None).unwrap(),
@@ -320,7 +321,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.phase(), Phase::AwaitExit);
             }
-            7 => assert!(
+            8 => assert!(
                 matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
             ),
             _ => panic!("unreachable fixture step"),
@@ -417,7 +418,7 @@ fn actual_fixed_stdio_through_owned_connection() {
     let mut connection = Connection::new(epoch());
     for (step, body) in CLIENT.into_iter().enumerate() {
         connection.advance(epoch(), step as u64).unwrap();
-        let deadline = matches!(step, 0 | 4 | 5 | 6).then_some(100);
+        let deadline = matches!(step, 0 | 4 | 5 | 6 | 7).then_some(100);
         let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
         match step {
             0 => {
@@ -544,10 +545,84 @@ fn actual_fixed_stdio_through_owned_connection() {
             }
             6 => {
                 assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(4),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::DocumentSymbols(symbols)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::DocumentSymbol);
+                        assert_eq!(context.target(), QueryTarget::WholeDocument);
+                        assert_eq!(context.position(), None);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(symbols.len(), 1);
+                        let parent = &symbols[0];
+                        assert_eq!(parent.name, "fixture parent");
+                        assert_eq!(parent.kind, 5);
+                        assert_eq!(
+                            parent.range.start,
+                            Position {
+                                line: 0,
+                                character: 0
+                            }
+                        );
+                        assert_eq!(
+                            parent.range.end,
+                            Position {
+                                line: 1,
+                                character: 1
+                            }
+                        );
+                        assert_eq!(
+                            parent.selection_range.start,
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert_eq!(
+                            parent.selection_range.end,
+                            Position {
+                                line: 0,
+                                character: 2
+                            }
+                        );
+                        assert_eq!(parent.children.len(), 1);
+                        let child = &parent.children[0];
+                        assert_eq!(child.name, "fixture child");
+                        assert_eq!(child.kind, 6);
+                        assert_eq!(
+                            child.range.start,
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert_eq!(
+                            child.range.end,
+                            Position {
+                                line: 0,
+                                character: 2
+                            }
+                        );
+                        assert_eq!(child.selection_range, child.range);
+                    }
+                    _ => panic!("missing exact typed document symbols"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            7 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
                 assert!(matches!(
                     receive_connection(&fixture, &mut connection),
                     Inbound::Response {
-                        id: Id::Number(4),
+                        id: Id::Number(5),
                         observation: Observation::Matched {
                             kind: RequestKind::Shutdown,
                             reply: Reply::Success
@@ -556,7 +631,7 @@ fn actual_fixed_stdio_through_owned_connection() {
                 ));
                 assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
             }
-            7 => {
+            8 => {
                 assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
                 assert_eq!(connection.admitted_phase(), Phase::Exited);
                 assert_eq!(connection.pending_request_count(), 0);
@@ -598,6 +673,75 @@ fn actual_partial_fixture_write_timeout_leaves_connection_request_unresolved() {
     assert!(closure.abandoned[0].id == Id::Number(1));
     assert!(connection.is_closed());
     let status = fixture.kill_and_reap().unwrap();
+    assert!(!status.success());
+    assert!(fixture.reaped);
+    assert!(fixture.child.try_wait().unwrap().is_some());
+}
+
+#[test]
+fn actual_adversarial_current_diagnostic_range_refused_from_raw_pipe() {
+    let mut fixture = FixtureChild::spawn_raw();
+    let mut connection = Connection::new(epoch());
+    assert_eq!(
+        transmit_connection(
+            &mut fixture,
+            &mut connection,
+            BAD_DIAGNOSTIC_INIT,
+            Some(100)
+        ),
+        WriteConfirmation::Recorded
+    );
+    assert!(matches!(
+        receive_connection(&fixture, &mut connection),
+        Inbound::Response {
+            id: Id::Number(1),
+            observation: Observation::Matched {
+                kind: RequestKind::Initialize,
+                reply: Reply::Success
+            }
+        }
+    ));
+    assert_eq!(
+        transmit_connection(&mut fixture, &mut connection, CLIENT[1], None),
+        WriteConfirmation::Recorded
+    );
+    assert_eq!(
+        transmit_connection(&mut fixture, &mut connection, CLIENT[2], None),
+        WriteConfirmation::Document(DocumentEvent::Opened)
+    );
+    assert_eq!(connection.document_text(epoch(), URI), Some(OPEN_TEXT));
+    let end = Instant::now() + WAIT;
+    loop {
+        let remaining = end
+            .checked_duration_since(Instant::now())
+            .expect("adversarial fixture deadline");
+        let ReadEvent::Bytes(bytes) = fixture.receive(remaining).expect("adversarial raw output")
+        else {
+            panic!("peer ended before invalid diagnostic")
+        };
+        let batch = connection
+            .ingest(epoch(), &bytes)
+            .expect("bounded adversarial bytes");
+        assert!(
+            batch.events.is_empty(),
+            "invalid diagnostic became an observation"
+        );
+        if let Some(failure) = batch.terminal {
+            assert_eq!(
+                failure.reason,
+                SessionError::Document(SchemaError::InvalidDiagnostics)
+            );
+            assert!(!failure.closure.after_protocol_exit);
+            assert!(failure.closure.abandoned.is_empty());
+            break;
+        }
+    }
+    assert!(connection.is_closed());
+    assert_eq!(connection.document_text(epoch(), URI), None);
+    assert_eq!(connection.pending_request_count(), 0);
+    fixture.close_input();
+    assert!(matches!(fixture.receive(WAIT), Ok(ReadEvent::End)));
+    let status = fixture.wait(WAIT).unwrap();
     assert!(!status.success());
     assert!(fixture.reaped);
     assert!(fixture.child.try_wait().unwrap().is_some());

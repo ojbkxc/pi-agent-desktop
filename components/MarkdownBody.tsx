@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, memo, useContext, useEffect, useMemo, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import { type Components, type ExtraProps } from "react-markdown";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import type { Element, Root } from "hast";
@@ -60,6 +60,38 @@ function MathDisplay({ source, children }: { source: string; children: ReactNode
       <button type="button" onClick={() => void copy(source)} className="markdown-code-action markdown-math-copy">
         {failed ? t("i18n.copyFailed") : copied ? t("i18n.copied") : t("i18n.copy")}
       </button>
+    </div>
+  );
+}
+
+/** Native table semantics stay inside the overflow-only reading region. */
+function MarkdownTable({ children, dir }: { children: ReactNode; dir?: string }) {
+  const { t } = useI18n();
+  const wrapper = useRef<HTMLDivElement>(null);
+  const table = useRef<HTMLTableElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  useEffect(() => {
+    const scroller = wrapper.current;
+    const content = table.current;
+    if (!scroller || !content) return;
+    const measure = () => setOverflow(scroller.scrollWidth > scroller.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div
+      ref={wrapper}
+      className="markdown-table-wrap"
+      dir={dir}
+      tabIndex={overflow ? 0 : undefined}
+      role={overflow ? "region" : undefined}
+      aria-label={overflow ? t("chat.markdownTableScroll") : undefined}
+    >
+      <table ref={table}>{children}</table>
     </div>
   );
 }
@@ -352,11 +384,7 @@ function buildComponents(
     },
     table({ children, dir }) {
       // Put the direction on the wrapper so both the scroller and table follow it.
-      return (
-        <div className="markdown-table-wrap" dir={dir}>
-          <table>{children}</table>
-        </div>
-      );
+      return <MarkdownTable dir={dir}>{children}</MarkdownTable>;
     },
   };
 }

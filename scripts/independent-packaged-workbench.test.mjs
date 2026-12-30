@@ -6,7 +6,7 @@ import {spawnSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {seedCombinedSession} from "./independent-combined-workbench.mjs";
+import {seedCombinedSession,combinedDiagnosticPhases,packagedDiagnosticPhases} from "./independent-combined-workbench.mjs";
 import {rehearsalEnvironment} from "./independent-standalone-probe.mjs";
 import {prepareIndependentStorage} from "./independent-dev.mjs";
 import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution,expectedPackagedVariant} from "./independent-packaged-workbench.mjs";
@@ -150,4 +150,11 @@ test("owned observer refuses malformed, active, wrong and late fixed session evi
  assert.equal(expectedPackagedVariant(1,1,["owned"],true),true);assert.equal(expectedPackagedVariant(1,1,["compatible"],false),true);
  for(const markers of [[],["compatible"],["owned","owned"],["owned\n"],["bogus"]])assert.equal(expectedPackagedVariant(1,1,markers,true),false);
  assert.equal(expectedPackagedVariant(0,1,["owned"],true),false);
+});
+
+test("packaged diagnostic phases include only their two additional fixed state checks",async()=>{
+  const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
+  assert.deepEqual([...new Set([...observer.matchAll(/checkpoint\("([^"]+)"\)/g)].map(m=>m[1]))].sort(),[...packagedDiagnosticPhases].sort());
+  assert.deepEqual(packagedDiagnosticPhases.filter(p=>!combinedDiagnosticPhases.includes(p)).sort(),["session-state-rejected","session-state-verified"]);
+  assert.equal(new Set(packagedDiagnosticPhases).size,packagedDiagnosticPhases.length);
 });

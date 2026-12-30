@@ -1,10 +1,13 @@
 "use client";
 
 import { useI18n } from "@/hooks/useI18n";
+import { getProjectDisplayName } from "@/lib/project-display";
 
 interface Props {
-  /** Folder the new session will run in; its last segment names the project. */
+  /** Exact folder the new session will run in. */
   cwd?: string | null;
+  /** Existing active project inventory, for same-basename disambiguation. */
+  projectOptions?: readonly string[];
   /** Chats have no project, so they get the chat subtitle. */
   isChat: boolean;
 }
@@ -12,9 +15,10 @@ interface Props {
 /** The empty conversation is a safe, scope-aware starting point, never a
  * second dashboard or a placeholder brand. Project identity is kept separate
  * from the task prompt; chat mode does not expose its hidden workspace path. */
-export function NewSessionWelcome({ cwd, isChat }: Props) {
+export function NewSessionWelcome({ cwd, isChat, projectOptions = [] }: Props) {
   const { t } = useI18n();
-  const project = isChat ? null : cwd?.split(/[\\/]/).filter(Boolean).pop();
+  const project = !isChat && cwd && cwd.split(/[\\/]/).some(Boolean)
+    ? getProjectDisplayName(cwd, projectOptions) : null;
   const modeLabel = t(isChat ? "welcome.modeChat" : "welcome.modeProject");
 
   return (

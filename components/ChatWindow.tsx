@@ -2103,6 +2103,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
           <NewSessionWelcome
             cwd={newSessionCwd}
             isChat={chatOnly}
+            projectOptions={projectOptions}
           />
         )}
         {/* B3: plan card dock above the composer.

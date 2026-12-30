@@ -749,6 +749,7 @@ export const zhCNLocale: LocalePlugin = {
     "chat.hideProcessThinking": "隐藏思考",
     "chat.processThinkingHint": "过程步骤里的思考行，对所有对话生效",
     "chat.turnDuration": "耗时 {time}",
+    "chat.markdownTableScroll": "表格，可横向滚动",
     "chat.viewFullOutput": "查看完整输出",
     "chat.loadingFullOutput": "加载中…",
     "chat.downloadFullOutput": "下载完整输出",

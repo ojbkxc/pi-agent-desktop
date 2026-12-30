@@ -52,4 +52,5 @@ test("combined failure diagnostics expose only exact fixed checkpoints, never re
   const observer=await readFile(new URL("../src-tauri/src/combined_workbench_probe.js",import.meta.url),"utf8");
   for(const phase of combinedDiagnosticPhases){assert.ok(source.includes('"'+phase+'"'));assert.ok(observer.includes('checkpoint("'+phase+'")'));}
   assert.equal(new Set(combinedDiagnosticPhases).size,combinedDiagnosticPhases.length);
+  assert.deepEqual([...new Set([...observer.matchAll(/checkpoint\("([^"]+)"\)/g)].map(m=>m[1]))].sort(),[...combinedDiagnosticPhases].sort());
 });

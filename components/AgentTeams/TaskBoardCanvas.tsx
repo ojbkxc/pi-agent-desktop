@@ -254,6 +254,11 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
   const maxDepth = Math.max(0, ...layout.lanes.map((lane) => lane.depth));
   const positionedById = new Map(layout.tasks.map((task) => [task.ticket.id, task]));
   const ticketsById = new Map(snapshot.tickets.map(ticket => [ticket.id,ticket]));
+  // Both connector and badge presentation use the existing runtime
+  // readiness projection, without recalculating it for every edge.
+  const runtimeBlockersById = new Map(layout.tasks.map(({ticket})=>[
+    ticket.id,new Set(runtimeDependencyBlockers(ticket,ticketsById).map(blocker=>blocker.dependencyId)),
+  ]));
   // 同一张票的 dependencies 可能重复（计划文件手写/common case）：去重后建边，
   // 否则 React 会拿到重复 key（重复 SVG path + 控制台警告）。
   const edges = layout.tasks.flatMap((to) => {
@@ -261,7 +266,7 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
     // Visual planning closure does not establish actual runtime readiness.
     // Build the blocker set once per target, with the same read-only
     // predicate used by its task card and counts.
-    const blockers = new Set(runtimeDependencyBlockers(to.ticket,ticketsById).map(blocker=>blocker.dependencyId));
+    const blockers = runtimeBlockersById.get(to.ticket.id)!;
     return to.ticket.dependencies.flatMap((dependencyId) => {
       if (seen.has(dependencyId)) return [];
       seen.add(dependencyId);
@@ -385,6 +390,16 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
             const stalled = ticketStalled(ticket, snapshot.members);
             const inChain = chainState(ticket.id);
             const concurrent = concurrencyById.get(ticket.id);
+            // A dependency edge is not necessarily a current blocker.
+            // Only a blocked card gets a badge, using the same normal
+            // planning/runtime readiness facts as its displayed state.
+            const blockedIds = task.urgency === "blocked"
+              ? ticket.source === "plan" ? [...new Set(ticket.dependencies)].filter(id=>{
+                const dependency=ticketsById.get(id);
+                return dependency!==undefined&&dependency.status!=="ended";
+              }) : [...(runtimeBlockersById.get(ticket.id)??[])]
+              : [];
+            const unknownBlockers=blockedIds.includes(null);
             // 「刚解锁」= 上一帧还被依赖卡着、本帧不再被卡——与它落到 available 还是
             // assigned 无关。旧判定写死目标态 `=== "available"`，而计划票几乎都有 owner
             // （解析成功就合成一条派活），解锁后落到 assigned ⇒ 这个瞬时反馈对有主的票
@@ -474,12 +489,12 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
                       {t("teams.workload.running", { count: concurrent.running })}
                     </span>
                   )}
-                  {ticket.dependencies.length > 0 && (
+                  {blockedIds.length > 0 && (
                     <span
                       className="agent-teams-board-task-deps"
-                      title={t("teams.dependsOn", { deps: ticket.dependencies.join(", ") })}
+                      title={unknownBlockers?t("teams.task.dependencyUnverified"):t("teams.dependsOn", { deps: blockedIds.join(", ") })}
                     >
-                      {t("teams.boardBlockedBadge", { count: ticket.dependencies.length })}
+                      {unknownBlockers?t("teams.stats.blocked"):t("teams.boardBlockedBadge", { count: blockedIds.length })}
                     </span>
                   )}
                 </span>
