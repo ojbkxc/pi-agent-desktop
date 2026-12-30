@@ -20275,10 +20275,6 @@ button.message-tool-disclosure:focus-visible,
     border-color var(--dur-fast) var(--ease-native);
 }
 
-.chat-input-textarea {
-  line-height: 1.55;
-}
-
 .chat-input-shell :is(
   .composer-attach-button,
   .composer-goal-button,
@@ -20328,10 +20324,6 @@ button.message-tool-disclosure:focus-visible,
   transition:
     background-color var(--dur-fast) var(--ease-native),
     color var(--dur-fast) var(--ease-native);
-}
-
-.new-session-welcome-subtitle {
-  line-height: 1.6;
 }
 
 .web-login-composer {
