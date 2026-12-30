@@ -73,6 +73,16 @@
       "kind": "runtime"
     },
     {
+      "path": "lib/app-session-factory-contract.ts",
+      "specifier": "@earendil-works/pi-coding-agent",
+      "kind": "type"
+    },
+    {
+      "path": "lib/app-session-factory.ts",
+      "specifier": "@earendil-works/pi-coding-agent",
+      "kind": "runtime"
+    },
+    {
       "path": "lib/artifact-favorites.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

@@ -293,10 +293,28 @@ impl ChatCompletionStream {
     }
     /// False means terminal failure; caller must stop reading promptly.
     pub fn push(&mut self, bytes: &[u8], emit: &mut impl FnMut(Delta)) -> bool {
+        self.push_checked(bytes, emit, &mut || Ok(()))
+    }
+    /// Cooperative checkpoint inside buffered data, not only between reads.
+    /// A synchronous callback already in flight cannot be interrupted. Its
+    /// return is an exact boundary before another field/delta is processed.
+    pub(crate) fn push_checked(
+        &mut self,
+        bytes: &[u8],
+        emit: &mut impl FnMut(Delta),
+        check: &mut impl FnMut() -> Result<(), StreamError>,
+    ) -> bool {
         if self.failure.is_some() {
             return false;
         }
-        for &byte in bytes {
+        for (i, &byte) in bytes.iter().enumerate() {
+            // Bounded checkpoint even for long lines/heartbeats without deltas.
+            if i % 1024 == 0 {
+                if let Err(error) = check() {
+                    self.fail(error);
+                    return false;
+                }
+            }
             self.bytes += 1;
             if self.bytes > MAX_STREAM_BYTES {
                 self.fail(StreamError::Limit);
@@ -311,9 +329,18 @@ impl ChatCompletionStream {
             if matches!(byte, b'\n' | b'\r') {
                 self.skip_lf = byte == b'\r';
                 let line = std::mem::take(&mut self.line);
-                let result = std::str::from_utf8(&line)
-                    .map_err(|_| StreamError::InvalidUtf8)
-                    .and_then(|line| self.line(line, emit));
+                let result = check().and_then(|()| {
+                    let mut checked_emit = |event| {
+                        // Stop before the next callback if cancellation was
+                        // observed, and stop immediately when it returns.
+                        check()?;
+                        emit(event);
+                        check()
+                    };
+                    std::str::from_utf8(&line)
+                        .map_err(|_| StreamError::InvalidUtf8)
+                        .and_then(|line| self.line(line, &mut checked_emit))
+                });
                 // Reuse line allocation instead of allocating per SSE field.
                 self.line = line;
                 self.line.clear();
@@ -331,6 +358,10 @@ impl ChatCompletionStream {
                 self.line.push(byte);
             }
         }
+        if let Err(error) = check() {
+            self.fail(error);
+            return false;
+        }
         true
     }
     /// Report a transport read failure, even after a [DONE] marker.
@@ -342,7 +373,11 @@ impl ChatCompletionStream {
             self.failure = Some(Termination::Unknown { error });
         }
     }
-    fn line(&mut self, line: &str, emit: &mut impl FnMut(Delta)) -> Result<(), StreamError> {
+    fn line(
+        &mut self,
+        line: &str,
+        emit: &mut impl FnMut(Delta) -> Result<(), StreamError>,
+    ) -> Result<(), StreamError> {
         if line.is_empty() {
             if self.has_data {
                 self.has_data = false;
@@ -376,7 +411,11 @@ impl ChatCompletionStream {
         }
         Ok(())
     }
-    fn frame(&mut self, data: &str, emit: &mut impl FnMut(Delta)) -> Result<(), StreamError> {
+    fn frame(
+        &mut self,
+        data: &str,
+        emit: &mut impl FnMut(Delta) -> Result<(), StreamError>,
+    ) -> Result<(), StreamError> {
         if self.done {
             return Err(StreamError::AfterFinish);
         }
@@ -410,7 +449,7 @@ impl ChatCompletionStream {
         }
         if self.response.is_none() {
             self.response = Some((chunk.id, chunk.model));
-            emit(Delta::Start);
+            emit(Delta::Start)?;
         }
         let has_usage = chunk.usage.is_some();
         if let Some(usage) = chunk.usage {
@@ -493,7 +532,7 @@ impl ChatCompletionStream {
         &mut self,
         thinking: bool,
         value: String,
-        emit: &mut impl FnMut(Delta),
+        emit: &mut impl FnMut(Delta) -> Result<(), StreamError>,
     ) -> Result<(), StreamError> {
         self.charge(value.len())?;
         let existing = matches!(
@@ -507,10 +546,10 @@ impl ChatCompletionStream {
             let content_index = self.blocks.len();
             if thinking {
                 self.blocks.push(Block::Thinking(String::new()));
-                emit(Delta::ThinkingStart { content_index });
+                emit(Delta::ThinkingStart { content_index })?;
             } else {
                 self.blocks.push(Block::Text(String::new()));
-                emit(Delta::TextStart { content_index });
+                emit(Delta::TextStart { content_index })?;
             }
         }
         let content_index = self.blocks.len() - 1;
@@ -520,20 +559,24 @@ impl ChatCompletionStream {
                 emit(Delta::TextDelta {
                     content_index,
                     delta: value,
-                });
+                })?;
             }
             Block::Thinking(text) => {
                 text.push_str(&value);
                 emit(Delta::ThinkingDelta {
                     content_index,
                     delta: value,
-                });
+                })?;
             }
             _ => unreachable!(),
         }
         Ok(())
     }
-    fn tool(&mut self, wire: WireTool, emit: &mut impl FnMut(Delta)) -> Result<(), StreamError> {
+    fn tool(
+        &mut self,
+        wire: WireTool,
+        emit: &mut impl FnMut(Delta) -> Result<(), StreamError>,
+    ) -> Result<(), StreamError> {
         if wire.kind.as_deref().is_some_and(|kind| kind != "function") {
             return Err(StreamError::UnsupportedResponse);
         }
@@ -575,7 +618,7 @@ impl ChatCompletionStream {
                     content_index: index,
                     id,
                     tool_name: name,
-                });
+                })?;
                 index
             }
         };
@@ -599,13 +642,25 @@ impl ChatCompletionStream {
                 delta,
                 id: id.clone(),
                 tool_name: name.clone(),
-            });
+            })?;
         }
         Ok(())
     }
     /// Finalize only at a clean body EOF. No tool-call end is emitted unless
     /// every call is valid and an explicit tool_calls finish and [DONE] agree.
-    pub fn finish_clean_eof(mut self, emit: &mut impl FnMut(Delta)) -> Step {
+    pub fn finish_clean_eof(self, emit: &mut impl FnMut(Delta)) -> Step {
+        self.finish_clean_eof_checked(emit, &mut || Ok(()))
+    }
+    pub(crate) fn finish_clean_eof_checked(
+        mut self,
+        emit: &mut impl FnMut(Delta),
+        check: &mut impl FnMut() -> Result<(), StreamError>,
+    ) -> Step {
+        if self.failure.is_none() {
+            if let Err(error) = check() {
+                self.fail(error);
+            }
+        }
         if self.failure.is_none() && (!self.done || !self.line.is_empty() || self.has_data) {
             self.fail(StreamError::Truncated);
         }
@@ -617,6 +672,13 @@ impl ChatCompletionStream {
                     self.fail(StreamError::InvalidTool);
                 }
                 for (i, block) in self.blocks.iter().enumerate() {
+                    if self.failure.is_some() {
+                        break;
+                    }
+                    if let Err(error) = check() {
+                        self.failure = Some(Termination::Unknown { error });
+                        break;
+                    }
                     if let Block::Tool { raw, .. } = block {
                         match strict_json(raw) {
                             Ok(Value::Object(args)) => {
@@ -637,6 +699,14 @@ impl ChatCompletionStream {
                 } else if !self.tool_indices.is_empty() {
                     self.fail(StreamError::InvalidTool);
                 }
+            }
+        }
+        // This is the terminal evidence linearization point. Once clean
+        // EOF and all validation have passed, end callbacks reflect a genuine
+        // provider finish rather than being additional transport reads.
+        if self.failure.is_none() {
+            if let Err(error) = check() {
+                self.fail(error);
             }
         }
         let termination = self
@@ -730,7 +800,15 @@ pub fn decode_chat_completion(
                     decoder.cancel();
                     break;
                 }
-                if n == 0 || !decoder.push(&buffer[..n], &mut emit) {
+                if n == 0
+                    || !decoder.push_checked(&buffer[..n], &mut emit, &mut || {
+                        if cancelled() {
+                            Err(StreamError::CancelledLocally)
+                        } else {
+                            Ok(())
+                        }
+                    })
+                {
                     break;
                 }
             }
@@ -741,7 +819,13 @@ pub fn decode_chat_completion(
             }
         }
     }
-    decoder.finish_clean_eof(&mut emit)
+    decoder.finish_clean_eof_checked(&mut emit, &mut || {
+        if cancelled() {
+            Err(StreamError::CancelledLocally)
+        } else {
+            Ok(())
+        }
+    })
 }
 
 use serde::{
@@ -982,6 +1066,82 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c, Content::PartialToolCall { .. })));
         }
+    }
+    #[test]
+    fn synchronous_reader_stops_within_buffered_frame_when_callback_cancels() {
+        use std::cell::Cell;
+        let stopped = Cell::new(false);
+        let mut events = Vec::new();
+        let bytes = format!(
+            "{}data: [DONE]\n\n",
+            frame(
+                json!({
+                    "reasoning_content":"visible",
+                    "content":"must not arrive",
+                    "tool_calls":[{"index":0,"id":"fixture-tool","type":"function","function":{"name":"fixture","arguments":"{}"}}]
+                }),
+                Some("tool_calls")
+            )
+        );
+        let step = decode_chat_completion(
+            bytes.as_bytes(),
+            || stopped.get(),
+            |event| {
+                if matches!(event, Delta::ThinkingDelta { .. }) {
+                    stopped.set(true);
+                }
+                events.push(event);
+            },
+        );
+        assert_eq!(
+            events,
+            vec![
+                Delta::Start,
+                Delta::ThinkingStart { content_index: 0 },
+                Delta::ThinkingDelta {
+                    content_index: 0,
+                    delta: "visible".into()
+                }
+            ]
+        );
+        assert_eq!(
+            step.termination,
+            Termination::Unknown {
+                error: StreamError::CancelledLocally
+            }
+        );
+        assert_eq!(
+            step.content,
+            vec![Content::Thinking {
+                thinking: "visible".into()
+            }]
+        );
+    }
+    #[test]
+    fn long_buffer_without_events_checks_local_control_and_never_resumes() {
+        let mut decoder = ChatCompletionStream::new();
+        let mut bytes = vec![b':'];
+        bytes.extend(std::iter::repeat_n(b'a', 4096));
+        let mut polls = 0;
+        let mut stopped = || {
+            polls += 1;
+            if polls >= 3 {
+                Err(StreamError::CancelledLocally)
+            } else {
+                Ok(())
+            }
+        };
+        assert!(!decoder.push_checked(&bytes, &mut |_| panic!("no event"), &mut stopped));
+        assert_eq!(polls, 3);
+        assert!(!decoder.push(b"data: [DONE]\n\n", &mut |_| panic!("late event")));
+        assert_eq!(
+            decoder
+                .finish_clean_eof(&mut |_| panic!("no end"))
+                .termination,
+            Termination::Unknown {
+                error: StreamError::CancelledLocally
+            }
+        );
     }
     #[test]
     fn eof_cancel_or_transport_error_never_settles_a_provider_step() {

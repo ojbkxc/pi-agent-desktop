@@ -204,7 +204,9 @@ function buildMembersDeps(teamDirName: string, teamDir: string, rawTeamName: str
       const lifecycle = getLifecycle(rawTeamName, resolveTeamHost());
       return {
         get: (name) => lifecycle.get(name),
-        adopt: (name, info) => lifecycle.adopt(name, info),
+        adopt: (name, info,assertCurrent) => lifecycle.adopt(name, info,assertCurrent),
+        verifyStartAdmission:name=>lifecycle.verifyStartAdmission(name),
+        verifyRegistration:(name,info)=>lifecycle.verifyRegistration(name,info),
         release: (name, options) => lifecycle.release(name, options),
         ensureLive: (name) => lifecycle.ensureLive(name),
       };
@@ -214,7 +216,7 @@ function buildMembersDeps(teamDirName: string, teamDir: string, rawTeamName: str
       const gate=await teamExecutionDecision(rawTeamName,"start",{name:request.agentName??request.name});
       if(!gate.allowed)throw Error(gate.reason);
       const handle = await resolveTeamHost().start(request);
-      return { sessionId: handle.sessionId, sessionFile: handle.sessionFile };
+      return handle;
     },
     stopSession: async (sessionId) => {
       await resolveTeamHost().stop(sessionId);

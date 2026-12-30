@@ -373,3 +373,98 @@ test("scoped REMOVE rejects stale client scope before writes and removes exact p
  assert.equal(await readFile(configPath,"utf8"),before);
  const saved=JSON.parse(await readFile(join(dir,"plan.json"),"utf8"));assert.deepEqual(saved.members,[]);assert.equal(saved.revision,2);
 });
+
+async function scopedStartFixture(t,hostOverrides={}){
+  const {createHash}=await import("node:crypto");
+  const config=structuredClone(BASE_CONFIG);
+  const identity={incarnationId:createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId,config.createdAt])).digest("hex"),leadSessionId:config.leadSessionId};
+  const plan={planId:"p1",incarnationId:identity.incarnationId,sessionId:identity.leadSessionId,createdAt:1,revision:1,state:"running",members:[],tasks:[]};
+  const fixture=await setup(t,{config,plan});
+  const engine=await jiti.import("@/lib/team-engine/index.ts");
+  const oldHost=engine.getInjectedHost(),previousPersist=process.env.PI_TEAM_PERSIST_LIFECYCLE;
+  process.env.PI_TEAM_PERSIST_LIFECYCLE="1";
+  engine.dropLifecycle("demo");engine.dropBus("demo");
+  const calls={starts:[],stops:[]};
+  const host={...engine.createNoopHost(),kind:"subagent",
+    async start(req){calls.starts.push(req);return {sessionId:"s-new",executionId:"d1fa86af-0d59-4b32-91a4-41b60a721ca6",sessionFile:"/fixture/new.jsonl",status:"running",teamName:req.teamName,agentName:req.agentName};},
+    async stop(id){calls.stops.push(id);},
+    ...hostOverrides};
+  engine.setInjectedHost(host);
+  t.after(()=>{engine.dropLifecycle("demo");engine.dropBus("demo");engine.setInjectedHost(oldHost);
+    if(previousPersist===undefined)delete process.env.PI_TEAM_PERSIST_LIFECYCLE;else process.env.PI_TEAM_PERSIST_LIFECYCLE=previousPersist;});
+  const post=body=>route.POST(new Request("http://localhost/api/teams/demo/members",{
+    method:"POST",headers:{"content-type":"application/json",host:"localhost"},body:JSON.stringify(body)
+  }),{params:Promise.resolve({team:"demo"})});
+  return {...fixture,identity,host,engine,calls,post};
+}
+test("actual scoped ADD ambiguous host start never reissues through scoped or legacy ADD after registry restart",async t=>{
+  const f=await scopedStartFixture(t);
+  let attempts=0;
+  f.host.start=async req=>{attempts++;if(attempts===1)throw Error("host disconnected after admission");return {sessionId:"duplicate",teamName:req.teamName,agentName:req.agentName,status:"running"};};
+  const add={action:"add",identity:f.identity,members:[{name:"new-worker"}]};
+  const first=await f.post(add);
+  assert.equal((await first.json()).results[0].status,"uncertain");
+  f.engine.dropLifecycle("demo");f.engine.dropBus("demo");
+  const duplicate=await f.post(add);
+  assert.notEqual((await duplicate.json()).results[0].status,"respawned");
+  assert.equal(attempts,1);
+  const legacy=await f.post({action:"add",members:add.members});
+  assert.notEqual((await legacy.json()).results[0].status,"respawned");
+  assert.equal(attempts,1);
+  const roster=(await readConfig(f.configPath)).members.find(row=>row.name==="new-worker");
+  assert.ok(roster.scopedStartIntent);
+  const remove=await f.post({action:"remove",identity:f.identity,names:["new-worker"],targets:[{name:"new-worker",memberId:roster.agentId,expectedSessionId:null}]});
+  assert.equal(remove.status,409);
+  assert.deepEqual((await readConfig(f.configPath)).members.find(row=>row.name==="new-worker"),roster);
+});
+test("actual scoped ADD binds exact host execution and never adopts/stops a foreign receipt",async t=>{
+  const f=await scopedStartFixture(t);
+  const good=await f.post({action:"add",identity:f.identity,newOnly:true,members:[{name:"new-worker",prompt:"perform exactly once"}]});
+  assert.equal((await good.json()).results[0].status,"spawned");
+  assert.equal(f.calls.starts[0].task,"perform exactly once");
+  assert.equal(f.engine.peekBus("demo"),undefined); // no duplicate prompt delivery
+
+  const persisted=JSON.parse(await readFile(join(f.dir,"lifecycle.json"),"utf8"));
+  assert.equal(persisted.members["new-worker"].executionId,"d1fa86af-0d59-4b32-91a4-41b60a721ca6");
+  assert.equal((await readConfig(f.configPath)).members.find(row=>row.name==="new-worker").scopedStartIntent,undefined);
+  f.host.start=async()=>({sessionId:"foreign",teamName:"other-team",agentName:"wrong-worker",status:"running"});
+  const bad=await f.post({action:"add",identity:f.identity,newOnly:true,members:[{name:"second"}]});
+  assert.equal((await bad.json()).results[0].status,"uncertain");
+  assert.deepEqual(f.calls.stops,[]);
+  assert.equal((await f.engine.peekLifecycle("demo").get("second")),undefined);
+  assert.ok((await readConfig(f.configPath)).members.find(row=>row.name==="second").scopedStartIntent);
+});
+
+
+test("scoped ADD refuses a stale durable lifecycle before issuing any host start",async t=>{
+  const f=await scopedStartFixture(t);
+  const registry=f.engine.getLifecycle("demo",f.host);
+  await registry.get("impl");
+  const path=join(f.dir,"lifecycle.json"),external=JSON.parse(await readFile(path,"utf8"));
+  external.members.impl.generation=2;
+  await writeFile(path,JSON.stringify(external));
+  const result=await f.post({action:"add",identity:f.identity,newOnly:true,members:[{name:"new-worker"}]});
+  assert.equal((await result.json()).results[0].status,"failed");
+  assert.deepEqual(f.calls.starts,[]);
+  assert.equal((await readConfig(f.configPath)).members.some(row=>row.name==="new-worker"),false);
+  assert.deepEqual(JSON.parse(await readFile(path,"utf8")),external);
+});
+
+
+test("pending scoped start holds an older same-name session against scoped revive",async t=>{
+  const f=await scopedStartFixture(t);
+  const lifePath=join(f.dir,"lifecycle.json"),life=JSON.parse(await readFile(lifePath,"utf8"));
+  life.members["new-worker"]={name:"new-worker",sessionId:"retired",status:"parked",generation:2,updatedAt:1};
+  await writeFile(lifePath,JSON.stringify(life));
+  let reviveCalls=0;
+  f.host.start=async()=>{throw Error("unknown start");};
+  f.host.revive=async()=>{reviveCalls++;return {sessionId:"retired",status:"running"};};
+  const started=await f.post({action:"add",identity:f.identity,newOnly:true,members:[{name:"new-worker"}]});
+  assert.equal((await started.json()).results[0].status,"uncertain");
+  const member=(await readConfig(f.configPath)).members.find(row=>row.name==="new-worker");
+  const revived=await f.post({action:"revive",identity:f.identity,names:["new-worker"],resetCircuit:true,
+    targets:[{name:"new-worker",memberId:member.agentId,expectedSessionId:"retired"}]});
+  assert.equal(revived.status,409);
+  assert.equal(reviveCalls,0);
+  assert.deepEqual(JSON.parse(await readFile(lifePath,"utf8")),life);
+});

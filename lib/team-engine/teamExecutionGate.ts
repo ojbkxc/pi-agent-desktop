@@ -119,6 +119,10 @@ export async function teamExecutionDecision(teamName:string|undefined,kind:Kind,
       if(!target.name)return denied();
       const matches=config.members.filter(item=>item && typeof item==="object" && (item as Record<string,unknown>).name===target.name) as Array<Record<string,unknown>>;
       if(matches.length>1)return denied();
+      // A newly staged desktop start may have reached the host without an
+      // adoption receipt. The retained older session is not safe to wake or
+      // revive by name until that start is explicitly reconciled.
+      if(matches.some(member=>Object.hasOwn(member,"scopedStartIntent")))return denied(true);
       const life=await readObject(join(dir,"lifecycle.json"));
       const table=life?.members;
       if(life && (!table||typeof table!=="object"||Array.isArray(table)))return denied();

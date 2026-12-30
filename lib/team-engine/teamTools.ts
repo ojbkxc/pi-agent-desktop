@@ -360,6 +360,9 @@ export function createTeamRuntime(
       };
       try {
         await assertTeamExecutionAllowed(teamName,"start",{name:agentName});
+        const roster=await env.readTeam();
+        if(!roster||roster.members.some(member=>member.name.toLowerCase()===agentName.toLowerCase()&&
+          Object.hasOwn(member,"scopedStartIntent")))throw Error("成员启动结果待人工核对，未发起另一会话。");
         if(!current())throw new Error("团队已关闭或被替换，未发出派发。");
         const handle = await host.start(request, ctx);
         if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");

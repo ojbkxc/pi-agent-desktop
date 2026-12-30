@@ -937,3 +937,35 @@ disabled, not an independently compiled older executable; this measures
 algorithmic differences under shared-cloud variation. No conclusion
 about production latency, concurrency, hardware sizing or comparison
 with another product follows from this single sample.
+
+### Cooperative cancellation inside buffered provider frames
+
+The prior local HTTP/reader loop checked cancellation before another read,
+but a single already-buffered SSE JSON frame could contain multiple
+thinking/text/tool fields. A callback cancelling on the first visible delta
+could consequently receive later fields in the same frame before the old
+loop observed cancellation. The real loopback regression demonstrated
+that the later text delta was delivered despite the eventual unknown
+termination.
+
+The checked decoder now consults local control during long buffered lines
+(at most every 1024 input bytes), at SSE line/frame dispatch, before each
+incremental event callback, immediately when that callback returns, and
+before/through final tool argument validation. A stopped decode is sticky;
+later buffered data cannot produce more incremental callbacks, tool-call
+ends, or a successful step. The synchronous reader uses the same boundary;
+the HTTP transport additionally checks its watch receiver (including
+disconnect) and overall deadline during decode/validation, rather than
+only while waiting for the next Hyper body frame. The unchanged no-control
+public decoder methods preserve successful stream output.
+
+This remains cooperative, not preemptive: a blocking reader, JSON parse
+within the existing frame/argument bounds, or synchronous callback already
+running cannot be interrupted by this API. Its return is a checkpoint. A
+local timeout or cancellation preserves unknown provider outcome and
+observed partial data, not confirmed remote cancellation or no charge.
+The final provider finish linearizes only after clean HTTP body EOF,
+valid [DONE]/finish and all tool validation plus the last control check.
+End notifications for that genuine terminal evidence do not authorize
+execution or whole-agent completion. No real provider or production
+execution path is enabled.

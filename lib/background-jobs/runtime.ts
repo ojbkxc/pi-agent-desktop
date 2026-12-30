@@ -15,6 +15,7 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { resolve } from "node:path";
 import { childProcessEnvironment } from "../project-command-env";
 import { defaultAgentDir } from "../agent-dir";
 import { resolveJobShell, SHELL_COMMAND_ENV_VAR, type JobShell, type JobShellResolution } from "./shell";
@@ -63,6 +64,8 @@ interface ActiveJob {
   /** New entries pin their profile across callbacks; old hot-reload entries may omit it. */
   agentDir?: string;
   launchUnconfirmed?: boolean;
+  /** Immutable launch identity and latest locally observed receipt. */
+  receipt?: Readonly<BackgroundJob>;
   pendingTermination?: { status: BackgroundJob["status"]; details: FinishDetails };
   killTree?: (pid: number) => void;
   notifyTerminal?: (job: BackgroundJob) => void;
@@ -181,7 +184,7 @@ export function startBackgroundJob(request: StartJobRequest, port: BackgroundJob
   const timeoutSec = clampTimeoutSec(request.timeoutSec);
   const id = (port.makeId ?? newJobId)();
   if (activeJobs().has(id)) throw new BackgroundJobError("validation", "Background job ID is already active");
-  const agentDir = defaultAgentDir();
+  const agentDir = resolve(defaultAgentDir());
   const outputPath = jobOutputPath(id, agentDir);
   const intent: BackgroundJob = {
     version: 1,
@@ -251,6 +254,7 @@ export function startBackgroundJob(request: StartJobRequest, port: BackgroundJob
     sessionId: request.sessionId,
     agentDir,
     launchUnconfirmed: true,
+    receipt: Object.freeze({ ...intent }),
     ...(typeof child.pid === "number" && Number.isSafeInteger(child.pid) && child.pid > 0 ? { pid: child.pid } : {}),
     ...(port.killTree ? { killTree: port.killTree } : {}),
     ...(port.notifyTerminal ? { notifyTerminal: port.notifyTerminal } : {}),
@@ -266,7 +270,7 @@ export function startBackgroundJob(request: StartJobRequest, port: BackgroundJob
     if (entry.settled) return;
     // An error of an already-launched child is not proof of exit when
     // ownership persistence is uncertain. Keep the handle until exit.
-    if (entry.launchUnconfirmed && entry.pid !== undefined) {
+    if (entry.pid !== undefined && (entry.launchUnconfirmed || !hasMatchingDurableReceipt(id, entry))) {
       console.error(`[pi-web] Background job ${id} reported an error while launch ownership is unconfirmed`);
       return;
     }
@@ -322,7 +326,59 @@ export function startBackgroundJob(request: StartJobRequest, port: BackgroundJob
     entry.timer.unref?.();
   }
 
+  entry.receipt = Object.freeze({ ...job });
   return { job };
+}
+
+/** A UUID alone does not prove that a replacement on disk belongs to
+ * the child we launched. Keep the immutable admission facts pinned. */
+function matchesLaunchReceipt(current: BackgroundJob, entry: ActiveJob): boolean {
+  const receipt = entry.receipt;
+  if (!receipt) return true; // an older hot-reload entry
+  return current.status === "running"
+    && current.id === receipt.id
+    && current.sessionId === receipt.sessionId
+    && current.toolCallId === receipt.toolCallId
+    && current.startedAt === receipt.startedAt
+    && current.cwd === receipt.cwd
+    && current.command === receipt.command
+    && current.label === receipt.label
+    && current.outputPath === receipt.outputPath
+    && current.timeoutSec === receipt.timeoutSec
+    && current.pid === receipt.pid
+    && current.launchUnconfirmed === receipt.launchUnconfirmed;
+}
+
+function hasMatchingDurableReceipt(id: string, entry: ActiveJob): boolean {
+  const durable = readJob(id, entry.agentDir);
+  return durable !== null && matchesLaunchReceipt(durable, entry);
+}
+
+function activeEntryForProfile(id: string, agentDir: string): ActiveJob | undefined {
+  const entry = activeJobs().get(id);
+  return entry && (!entry.agentDir || resolve(entry.agentDir) === resolve(agentDir)) ? entry : undefined;
+}
+
+/** Read-only process evidence, never written back as durable proof. */
+export function observeBackgroundJob(id: string, durable: BackgroundJob | null, agentDir = defaultAgentDir()): BackgroundJob | null {
+  const entry = activeEntryForProfile(id, agentDir);
+  if (!entry?.receipt) return durable;
+  if (durable && matchesLaunchReceipt(durable, entry) && !entry.pendingTermination) return durable;
+  const uncertain: BackgroundJob = {
+    ...entry.receipt,
+    status: "running",
+    launchUnconfirmed: true,
+    error: entry.pendingTermination && durable && matchesLaunchReceipt(durable, entry)
+      ? "Stop requested; exit has not been confirmed. Do not restart this job. Check the same job ID."
+      : "Active process handle retained; its durable job receipt is missing, damaged or mismatched. Do not restart this job. Check the same job ID.",
+    outputTruncated: entry.outputTruncated,
+  };
+  delete uncertain.pid;
+  return uncertain;
+}
+
+export function activeBackgroundJobIds(agentDir = defaultAgentDir()): string[] {
+  return [...activeJobs().keys()].filter((id) => activeEntryForProfile(id, agentDir) !== undefined);
 }
 
 interface FinishDetails {
@@ -340,8 +396,10 @@ function finish(id: string, status: BackgroundJob["status"], details: FinishDeta
   if (!entry || entry.settled) return;
   // Unconfirmed launch custody must not be discarded just because a stop
   // signal was requested. Preserve its map entry until an observed exit.
-  if (entry.launchUnconfirmed && !observedExit) {
+  const custodyUnconfirmed = entry.launchUnconfirmed || (entry.receipt && !hasMatchingDurableReceipt(id, entry));
+  if (custodyUnconfirmed && !observedExit) {
     if (!entry.pendingTermination && (status === "timedout" || status === "stopped")) {
+      entry.launchUnconfirmed = true;
       entry.pendingTermination = { status, details };
       if (entry.timer) clearTimeout(entry.timer);
       if (entry.pid !== undefined) (entry.killTree ?? killProcessTree)(entry.pid);
@@ -368,6 +426,7 @@ function finish(id: string, status: BackgroundJob["status"], details: FinishDeta
   let current: BackgroundJob;
   try {
     current = readJob(id, entry.agentDir) ?? (() => { throw new Error(`job ${id} record missing`); })();
+    if (!matchesLaunchReceipt(current, entry)) throw new Error(`job ${id} launch receipt mismatch`);
   } catch (error) {
     console.error("[pi-web] 后台 job 记录读取失败:", error instanceof Error ? error.message : error);
     forgetOutputBytes(id);
@@ -402,7 +461,7 @@ function finish(id: string, status: BackgroundJob["status"], details: FinishDeta
   forgetOutputBytes(id);
   // For an unconfirmed launch, a failed terminal commit must not be reported
   // as a durable resolution. Preserve the intent for manual reconciliation.
-  if (entry.launchUnconfirmed && !persisted) return;
+  if (!persisted) return;
   if (entry.notifyTerminal) entry.notifyTerminal(done);
   else void notifyJobDone(done);
   try { pruneJobs(entry.agentDir); } catch { /* 保留策略失败不影响本次 */ }
@@ -446,12 +505,12 @@ async function notifyJobDone(job: BackgroundJob): Promise<void> {
  */
 export function stopBackgroundJob(id: string): BackgroundJob | null {
   if (!isJobId(id)) return null;
-  const entry = activeJobs().get(id);
+  const entry = activeEntryForProfile(id, defaultAgentDir());
   if (!entry) return null;
   finish(id, "stopped", { exitCode: null, signal: null, error: "用户停止" });
   try {
     const job = readJob(id, entry.agentDir);
-    return job?.status === "stopped" ? job : null;
+    return !activeJobs().has(id) && job?.status === "stopped" ? job : null;
   } catch {
     return null;
   }
@@ -459,7 +518,7 @@ export function stopBackgroundJob(id: string): BackgroundJob | null {
 
 /** 本进程内是否还持有该 job 的句柄。 */
 export function isJobActive(id: string): boolean {
-  return activeJobs().has(id);
+  return activeEntryForProfile(id, defaultAgentDir()) !== undefined;
 }
 
 /** 启动时清理：上次进程带着 job 一起死了，落盘的 running 要结算成 interrupted。 */

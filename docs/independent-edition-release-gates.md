@@ -1317,3 +1317,54 @@ remain forbidden; no registration, signature, public version/identity,
 repository, feed or public release is produced. Actual full-size CI still
 must pass. This development-only archive cannot be claimed as a
 release-grade standalone OS installer.
+
+### Actual Windows x64 private portable preassembly gate
+
+The Windows lane must not infer native launch support from the Linux
+launcher or from the native V2 refusal/NTFS fixtures. Its separate actual
+Windows CI job compiles the checked-in independent **nonprobe development
+app** for x86_64-pc-windows-msvc from the exact locked Cargo graph, without
+default/custom-protocol, Linux-only app-owned launcher or team-store
+features. The compiler's actual root executable artifact, x64 PE32+
+header, debug console subsystem, byte digest and independent config/ACL
+are verified. An Authenticode certificate table observation is not
+signature verification. The native Windows installer remains blocked.
+
+An actual private Windows ZIP is built and extracted on the Windows host
+from the compiled PE, exact setup-node 22.19.0 Windows node.exe and its
+actual official npm file tree, original fixed source/runtime notices, and
+the development config. The distribution npm root configuration file is
+explicitly excluded without reading it if present (other credential/config
+paths fail closed); npm package/notice identities are checked against actual
+source bytes. The Windows path contract refuses devices, alternate
+streams, traversal, case-colliding names/ancestors and redirected/aliased
+files. The actual .NET ZipArchive member set is matched against a fixed
+inventory before private extraction. NTFS fixed local volume and
+reparse-point checks, ordinary single-link file identities and SHA-256
+readback must pass; the private archive is removed, not installed or
+published.
+
+From the actual extracted directory, the separately pinned Windows Node
+executes only fixed offline platform/architecture/version and npm/npx
+version queries with a fresh synthetic home, distinct empty npm config
+files, no provider environment or package install, and a test-only
+network-denying preload. The actual compiled Windows app is invoked only
+with four fixed early refusal cases (missing independent marker, wrong
+independent root, forbidden packaged launcher opt-in, unavailable native
+materializer). These must exit with the precise pre-setup refusal status
+and message. No WebView, Windows KnownFolder profile plumbing or Tauri
+native runtime state is entered by these cases; the synthetic private
+profile sentinel/tree must remain unchanged. Full native package and
+source inventories must remain exact afterward.
+
+This is real Windows native binary/Node/npm portable preassembly evidence
+only after the matching Windows runner executes it. The app-owned
+packaged launcher feature currently compiles only on Linux x64. Actual
+Windows WebView startup cannot safely be inferred from isolated HOME/
+APPDATA environment overrides: Tauri KnownFolder paths, WebView2 profile,
+window-state plugin, crash/cache/preferences/log paths need a proven
+independent native storage boundary. Windows-produced Next standalone
+and SDK/dynamic runtime bytes, a Windows app-owned launcher and
+release-grade installer/updater/signing/coexistence verification are
+distinct unfinished gates. No existing stable profile, public identity,
+repository, feed or signing material is used.

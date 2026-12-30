@@ -49,3 +49,24 @@ preservation, sync launch failure cleanup, a durable PID, launch
 uncertainty on PID write failure, restart preservation, actual exit-based
 cleanup, and bounded metadata. No actual shell, model or user command is
 executed by these tests.
+
+### Active receipt loss and readback
+
+The in-process launch handle pins the original v1 identity and latest launch receipt.
+GET detail/list and model inspection overlay an explicit unresolved running observation
+if the durable receipt is missing, damaged or belongs to a different launch under the
+same UUID. This is **process-local observation**, not a new durable receipt; PID is
+withheld and inspection neither recreates the file nor launches another child. A stop
+in that condition requests termination once, then remains unresolved until observed
+exit. The tool does not describe this as a missing or finished job. For a current
+matching receipt, normal readback is unchanged. Active handles are scoped to the
+agent directory captured at launch (resolved absolute path).
+
+Terminal writes require the original launch identity, running state and same durable
+launch acknowledgment, not merely the filename/UUID. A missing/foreign record is
+not repaired or overwritten and no terminal notification is emitted on persistence
+failure. This is a process-local comparison, not a cross-process filesystem CAS;
+external concurrent replacement after validation is not prevented. Once the process
+restarts, a deleted receipt cannot be reconstructed. The surviving original unresolved
+intent, if present, remains the only durable uncertainty evidence. No automatic
+resubmission, kill by stale PID, or scan of other profiles is introduced.

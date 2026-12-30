@@ -1,9 +1,9 @@
 import {
-  createAgentSessionServices,
   getAgentDir,
   SettingsManager,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionServices } from "./app-session-factory";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createAppModelRuntime } from "./app-model-runtime";

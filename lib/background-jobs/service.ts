@@ -6,7 +6,7 @@
  * 上层各自只做参数适配。
  */
 import { isJobId, listJobs, readJob, settleOrphanedJobs } from "./store";
-import { ensureJobsDir, isJobActive, startBackgroundJob, stopBackgroundJob, stopAllBackgroundJobs, type StartJobRequest } from "./runtime";
+import { activeBackgroundJobIds, observeBackgroundJob, ensureJobsDir, isJobActive, startBackgroundJob, stopBackgroundJob, stopAllBackgroundJobs, type StartJobRequest } from "./runtime";
 import type { BackgroundJob } from "./types";
 
 export interface StartJobFromToolRequest extends Omit<StartJobRequest, "cwd"> {
@@ -24,7 +24,7 @@ export function startJobFromTool(request: StartJobFromToolRequest): { job: Backg
 /** 取一条 job；不存在或 id 形状非法都返回 null（路由据此 404，不做路径拼接）。 */
 export function getBackgroundJob(id: string): BackgroundJob | null {
   if (!isJobId(id)) return null;
-  return readJob(id);
+  return observeBackgroundJob(id, readJob(id));
 }
 
 /** 停一条 job；返回终态记录，已结束/不存在返回 null。 */
@@ -34,7 +34,12 @@ export function stopJobFromTool(id: string): BackgroundJob | null {
 }
 
 export function listBackgroundJobs(): BackgroundJob[] {
-  return listJobs();
+  const jobs = new Map(listJobs().map((job) => [job.id, job]));
+  for (const id of activeBackgroundJobIds()) {
+    const job = observeBackgroundJob(id, jobs.get(id) ?? null);
+    if (job) jobs.set(id, job);
+  }
+  return [...jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 /**

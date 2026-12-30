@@ -505,7 +505,7 @@ export class TeamLifecycle {
     this.#timers.set(name, timer);
   }
 
-  async adopt(name: string, info: { sessionId?: string; sessionFile?: string; executionId?: string }): Promise<MemberLifecycleEntry> {
+  async adopt(name: string, info: { sessionId?: string; sessionFile?: string; executionId?: string },assertCurrent?:()=>Promise<void>): Promise<MemberLifecycleEntry> {
     const entry = await this.#apply(name, undefined, (current) => {
       if (current.scopedReviveIntent || current.scopedReviveIntentInvalid) {
         // Reusing this roster slot for another session would erase unresolved
@@ -525,9 +525,41 @@ export class TeamLifecycle {
       consecutiveFailures: 0,
       circuitBroken: false,
       };
-    });
+    },undefined,assertCurrent);
     this.#armIdleTimer(name, entry.generation);
     return entry;
+  }
+
+  /** Do not enter the host start boundary with an already stale registry or
+   * an unresolved revival. A first start needs durable registration enabled. */
+  verifyStartAdmission(name:string):Promise<void>{
+    const operation=this.#mutations.then(async()=>{
+      await this.#ensureLoaded();
+      if(!isLifecyclePersisted()||this.#loadFailed||this.#disposed)throw Error("成员启动登记不可用。");
+      await this.#assertDurableCurrent();
+      const row=this.#members.get(name);
+      if(row&&(row.status==="running"||row.status==="idle"||
+        row.scopedReviveIntent||row.scopedReviveIntentInvalid||row.completionEvidenceInvalid))
+        throw Error("成员仍有活动或未确认的执行，未启动另一会话。");
+    });
+    this.#mutations=operation.catch(()=>{});
+    return operation;
+  }
+
+  /** Read-only confirmation of the exact scoped start adoption before releasing
+   * its durable roster hold. Serialize with the shared lifecycle writer. */
+  verifyRegistration(name:string,info:{sessionId:string;sessionFile?:string;executionId?:string}):Promise<void>{
+    const operation=this.#mutations.then(async()=>{
+      await this.#ensureLoaded();
+      if(!isLifecyclePersisted()||this.#loadFailed||this.#disposed)throw Error("成员启动登记不可确认。");
+      await this.#assertDurableCurrent();
+      const row=this.#members.get(name);
+      if(!row||row.sessionId!==info.sessionId||row.sessionFile!==info.sessionFile||
+         row.executionId!==info.executionId||row.completionEvidenceInvalid||
+         row.scopedReviveIntent||row.scopedReviveIntentInvalid)throw Error("成员启动登记身份不匹配。");
+    });
+    this.#mutations=operation.catch(()=>{});
+    return operation;
   }
 
   async markRunning(name: string): Promise<MemberLifecycleEntry> {

@@ -201,8 +201,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs | tee "$report"
-          grep -Fx '# tests 33' "$report"
-          grep -Fx '# pass 33' "$report"
+          grep -Fx '# tests 34' "$report"
+          grep -Fx '# pass 34' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -517,3 +517,5 @@ jobs:
           grep -F '"nodeVersion":"22.19.0"' "$report"
           grep -F '"treeSha256"' "$report"
           grep -F '"closureSha256"' "$report"
+          grep -F '"applicationSessionFactory":"owned-two-phase-services"' "$report"
+          grep -F '"foreignServicesRejected":true' "$report"

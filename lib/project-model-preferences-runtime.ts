@@ -1,7 +1,8 @@
 // The Pi compatibility implementation of the app model-preferences port.
 // Runtime/auth details never cross this boundary into the HTTP handlers.
 import { join } from "node:path";
-import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionServices } from "./app-session-factory";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { createAppModelRuntime } from "./app-model-runtime";
 import { projectTrustReloadOptions } from "./project-trust";

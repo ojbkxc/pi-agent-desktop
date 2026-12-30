@@ -16,6 +16,8 @@ const {
   BACKGROUND_JOB_STATUS_KEY,
   backgroundCommandPreview,
   backgroundStatusTone,
+  backgroundJobKey,
+  confirmedStopReceipt,
 } = await jiti.import("./BackgroundJobsSection.tsx");
 
 const component = await readFile(new URL("./BackgroundJobsSection.tsx", import.meta.url), "utf8");
@@ -99,16 +101,19 @@ test("a finished job shows no Stop button and shows its exit code", () => {
   assert.doesNotMatch(html, /class="tasks-action tasks-background-stop"/);
 });
 
-test("a failed stop surfaces an alert for that row", () => {
+test("an unconfirmed stop surfaces a warning for only that exact row, with read-only recheck", () => {
   const html = renderWithI18n(
     React.createElement(BackgroundJobsList, {
       jobs: [job({ status: "running" })],
-      stopFailedId: "job-1",
+      stopStates: new Map([[backgroundJobKey(job()), "unknown"]]),
+      onRecheck() {},
       onStop() {},
     }),
   );
-  assert.match(html, /role="alert"/);
-  assert.match(html, /Could not stop this command\./);
+  assert.match(html, /role="status"/);
+  assert.match(html, /Stop unconfirmed/);
+  assert.match(html, /Check status/);
+  assert.doesNotMatch(html, /tasks-dot--running|tasks-background-stop/);
 });
 
 test("the section is mounted in the Tasks page", () => {
@@ -130,4 +135,20 @@ test("the background-command styling lives in the fork theme file", () => {
   assert.match(theme, /\.tasks-background-card \{/);
   assert.match(theme, /\.tasks-background-command \{/);
   assert.match(theme, /\.tasks-background-stop \{/);
+});
+
+ test("launch uncertainty overrides running or contradictory terminal evidence", () => {
+  for (const status of ["running", "completed"]) {
+    const html = renderWithI18n(React.createElement(BackgroundJobsList, { jobs:[job({status, launchUnconfirmed:true, exitCode:0})], onStop(){}, onRecheck(){} }));
+    assert.match(html,/Launch unconfirmed/);
+    assert.match(html,/job-1/);
+    assert.doesNotMatch(html,/tasks-dot--running|tasks-background-stop|exit 0/);
+  }
+});
+ test("only a matching terminal receipt clears the stop uncertainty", () => {
+  const original=job();
+  const terminal={status:"stopped",finishedAt:"2026-11-23T00:01:00Z"};
+  const stopped=job(terminal);
+  assert.deepEqual(confirmedStopReceipt({job:stopped},original),stopped);
+  for (const bad of [job(),job({status:"stopped"}),job({...terminal,id:"other"}),job({...terminal,toolCallId:"old"}),job({...terminal,startedAt:"2026-11-23T00:00:00Z"}),job({...terminal,launchUnconfirmed:true})]) assert.equal(confirmedStopReceipt({job:bad},original),null);
 });

@@ -1,13 +1,12 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
-  createAgentSessionFromServices,
-  createAgentSessionServices,
   getAgentDir,
   initTheme,
   SessionManager,
   SettingsManager,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionFromServices, createAgentSessionServices } from "./app-session-factory";
 import type { AgentSessionLike } from "./pi-types";
 import { withWindowsBashFallback } from "./windows-bash-fallback";
 import { createScheduledCachePolicy, type ScheduledCachePolicy } from "./team-engine/scheduledCachePolicy";

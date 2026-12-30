@@ -1,7 +1,7 @@
 //! Development-only fixture-owned HTTP/1.1 transport. Hyper owns HTTP
 //! framing; no public URL/endpoint selection, proxy, DNS, credentials, TLS
 //! bypass, redirect, retry, pooling or connection reuse exists here.
-use crate::provider_stream::{ChatCompletionStream, Delta, Step, MAX_STREAM_BYTES};
+use crate::provider_stream::{ChatCompletionStream, Delta, Step, StreamError, MAX_STREAM_BYTES};
 use http_body_util::{BodyExt, Full};
 use hyper::{
     body::Bytes,
@@ -217,6 +217,23 @@ fn accept_headers(headers: &HeaderMap) -> Result<(), Issue> {
     Ok(())
 }
 
+/// Cooperative parsing/delivery boundary. The watch sender may disconnect,
+/// which is also fail-closed. No local check asserts a remote request stopped.
+fn decode_control(
+    cancel: &watch::Receiver<bool>,
+    overall: Instant,
+    issue: &mut Option<Issue>,
+) -> Result<(), StreamError> {
+    if *cancel.borrow() || cancel.has_changed().is_err() {
+        *issue = Some(Issue::CancelledLocally);
+        return Err(StreamError::CancelledLocally);
+    }
+    if Instant::now() >= overall {
+        *issue = Some(Issue::OverallTimeout);
+        return Err(StreamError::Transport);
+    }
+    Ok(())
+}
 async fn send_fixture(
     endpoint: FixtureEndpoint,
     mut cancel: watch::Receiver<bool>,
@@ -307,7 +324,9 @@ async fn send_fixture(
             match bounded(body.frame(), &mut cancel, overall, limits.idle).await {
                 Ok(Some(Ok(frame))) => match frame.into_data() {
                     Ok(bytes) => {
-                        if !decoder.push(&bytes, &mut emit) {
+                        if !decoder.push_checked(&bytes, &mut emit, &mut || {
+                            decode_control(&cancel, overall, &mut transport_issue)
+                        }) {
                             break;
                         }
                     }
@@ -336,7 +355,9 @@ async fn send_fixture(
             }
         }
         Report::Response {
-            step: decoder.finish_clean_eof(&mut emit),
+            step: decoder.finish_clean_eof_checked(&mut emit, &mut || {
+                decode_control(&cancel, overall, &mut transport_issue)
+            }),
             transport_issue,
         }
     }
@@ -497,7 +518,7 @@ pub fn run_synthetic_provider_http() -> Result<serde_json::Value, &'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider_stream::{FinishReason, StreamError, Termination};
+    use crate::provider_stream::{FinishReason, Termination};
     type FixtureFn = Box<dyn FnOnce(StdTcpStream) -> std::io::Result<()> + Send>;
     // A local cancellation drops an unfinished response. TCP may terminate
     // with FIN or RST (notably if unread chunk bytes remain). Both prove
@@ -652,6 +673,79 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Delta::ToolcallEnd { .. })));
         }
+    }
+    #[test]
+    fn cancellation_inside_one_buffered_sse_frame_stops_later_fields() {
+        use crate::provider_stream::Content;
+        let (report, events) = exchange(
+            Box::new(|mut s| {
+                write_chunked_header(&mut s)?;
+                // One logical provider frame: even if Hyper splits TCP bytes,
+                // the decoder handles both fields in one synchronous call.
+                let body = b"data: {\"id\":\"fixture-response\",\"model\":\"fixture-model\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"visible\",\"content\":\"must not arrive\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                write_chunk(&mut s, body)?;
+                s.write_all(b"0\r\n\r\n")?;
+                expect_client_teardown(&mut s)
+            }),
+            Limits::FIXTURE,
+            true,
+        );
+        assert_eq!(
+            events,
+            vec![
+                Delta::Start,
+                Delta::ThinkingStart { content_index: 0 },
+                Delta::ThinkingDelta {
+                    content_index: 0,
+                    delta: "visible".into()
+                }
+            ]
+        );
+        assert!(
+            matches!(report, Report::Response {step:Step{termination:Termination::Unknown{error:StreamError::CancelledLocally},content,..},transport_issue:Some(Issue::CancelledLocally)} if content==vec![Content::Thinking{thinking:"visible".into()}])
+        );
+    }
+    #[test]
+    fn callback_overall_deadline_stops_later_fields_without_false_finish() {
+        use crate::provider_stream::Content;
+        let rt = runtime().unwrap();
+        let (endpoint, listener) = FixtureEndpoint::bind().unwrap();
+        let peer = thread::spawn(move || {
+            let mut s = accept_request(&listener)?;
+            write_chunked_header(&mut s)?;
+            let body=b"data: {\"id\":\"fixture-response\",\"model\":\"fixture-model\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"visible\",\"content\":\"after deadline\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            write_chunk(&mut s, body)?;
+            s.write_all(b"0\r\n\r\n")
+        });
+        let (_tx, rx) = watch::channel(false);
+        let limits = Limits {
+            total: Duration::from_secs(1),
+            ..Limits::FIXTURE
+        };
+        let mut events = Vec::new();
+        let report = rt.block_on(send_fixture(endpoint, rx, limits, |event| {
+            if matches!(event, Delta::ThinkingDelta { .. }) {
+                // Synchronous consumer is intentionally blocked; it cannot
+                // be preempted, but no subsequent delta may be delivered.
+                thread::sleep(Duration::from_millis(1100));
+            }
+            events.push(event);
+        }));
+        peer.join().unwrap().unwrap();
+        assert_eq!(
+            events,
+            vec![
+                Delta::Start,
+                Delta::ThinkingStart { content_index: 0 },
+                Delta::ThinkingDelta {
+                    content_index: 0,
+                    delta: "visible".into()
+                }
+            ]
+        );
+        assert!(
+            matches!(report,Report::Response{step:Step{termination:Termination::Unknown{error:StreamError::Transport},content,..},transport_issue:Some(Issue::OverallTimeout)} if content==vec![Content::Thinking{thinking:"visible".into()}])
+        );
     }
     #[test]
     fn cancellation_stops_blocked_body_and_preserves_partial_unknown() {

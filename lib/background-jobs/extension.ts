@@ -27,7 +27,7 @@ const NOT_OUTPUT_REMINDER =
   "This is NOT the command's output. The command is still running in the background. Its output will arrive later as a separate message in this conversation.";
 
 const UNCONFIRMED_REMINDER =
-  "The launch intent exists but durable process ownership is unconfirmed. This is not command output or proof of completion. Do not start a duplicate; use the same job id to inspect it.";
+  "Durable process ownership or its receipt is unconfirmed. This is not command output or proof of completion. Do not start a duplicate; use the same job id to inspect it.";
 
 function runningReminder(job: BackgroundJob): string {
   return job.launchUnconfirmed ? UNCONFIRMED_REMINDER : NOT_OUTPUT_REMINDER;
@@ -125,7 +125,7 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
       pi.registerTool(defineTool({
         name: "stop_background_job",
         label: "Stop background job",
-        description: "Stop a running background command and its child processes. Returns the job's final record.",
+        description: "Stop a running background command and its child processes. Returns the final record when available, or explicit uncertainty while waiting for confirmed exit.",
         parameters: Type.Object({
           job_id: Type.String({ description: "The job id returned by bash_background." }),
         }),
@@ -133,6 +133,10 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
           try {
             const job = stopJobFromTool(params.job_id);
             if (!job) {
+              const observed = getBackgroundJob(params.job_id);
+              if (isJobActive(params.job_id) || observed?.launchUnconfirmed) {
+                return { content: [{ type: "text", text: `Stop outcome is unconfirmed for job ${params.job_id}. Do not restart this job. Check the same job ID.` }], details: { kind: "pi-web-background-job", jobId: params.job_id, status: "running", ...(observed ? { command: observed.command, outputPath: observed.outputPath } : {}) } };
+              }
               return { content: [{ type: "text", text: `No running background job with id ${params.job_id} (it may have already finished).` }], details: undefined, isError: true };
             }
             return {

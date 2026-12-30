@@ -535,6 +535,7 @@ export async function withTeamConfigLock<T>(
   teamDir: string,
   fn: (config: Record<string, unknown>) => { value: T; next: Record<string, unknown> | null } | Promise<{ value: T; next: Record<string, unknown> | null }>,
   unreadableError: string,
+  beforeCommit?:()=>Promise<void>,
 ): Promise<T> {
   const target = join(teamDir, "config.json");
   const release = await lockfile.lock(target, {
@@ -545,10 +546,14 @@ export async function withTeamConfigLock<T>(
   try {
     const config = readTeamConfigSync(teamDir);
     if (!config) throw new Error(unreadableError);
+    const previous=beforeCommit?JSON.stringify(config):undefined;
     const { value, next } = await fn(config);
     // 必须在持锁期间 await 写盘（lead 复审核实）：漏 await 会先放锁再写——
     // 与 pi-team 无锁写者竞态、写失败被吞后调用方却当成功。
-    if (next) await writeTeamConfigWithRetry(teamDir, next);
+    if (next) await writeTeamConfigWithRetry(teamDir, next,beforeCommit?async()=>{
+      await beforeCommit();
+      if(JSON.stringify(readTeamConfigSync(teamDir))!==previous)throw Error("团队名册在提交前已变化。");
+    }:undefined);
     return value;
   } finally {
     await release().catch(() => undefined);
@@ -887,7 +892,7 @@ export async function readGlobalRosterWorkers(excludeTeamDirName?: string): Prom
 }
 
 /** config.json 原子写回：随机临时文件（防并发同写一个 temp）+ rename（Windows 瞬时错误有界 **async** 重试，不冻结事件循环）；失败清掉临时。 */
-async function writeTeamConfigWithRetry(teamDir: string, config: unknown): Promise<void> {
+async function writeTeamConfigWithRetry(teamDir: string, config: unknown,beforeRename?:()=>Promise<void>): Promise<void> {
   const target = join(teamDir, "config.json");
   const temp = join(teamDir, `config.json.${randomUUID()}.tmp`);
   try {
@@ -897,6 +902,7 @@ async function writeTeamConfigWithRetry(teamDir: string, config: unknown): Promi
     // 同步 sleep 会冻结整个 Node 事件循环（不止单团队）；等待期间锁在手，本团队
     // 队列自然串行，其它团队与请求不受影响。
     for (let attempt = 0; ; attempt += 1) {
+      if(beforeRename)await beforeRename();
       try {
         await renamePromise(temp, target);
         return;

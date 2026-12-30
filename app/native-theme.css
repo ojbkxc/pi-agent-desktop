@@ -19675,3 +19675,15 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 .conversation-goal-strip[data-compact] [data-active-goal-toggle] { min-block-size: 44px; }
 .conversation-goal-strip [data-active-goal-status-error] { order: 2; }
 .conversation-goal-awaiting { padding: 8px; color: var(--text-dim); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+
+/* Background command evidence is a single row, not an inferred shell outcome. */
+.tasks-background-unknown { color: var(--warning); font-size: var(--fs-caption); overflow-wrap: anywhere; white-space: normal; }
+.tasks-background-unknown code { white-space: normal; overflow-wrap: anywhere; }
+.tasks-background-main { min-inline-size: 0; }
+.tasks-background-recheck { flex-shrink: 0; }
+.tasks-background-stop[aria-disabled="true"] { opacity: .65; cursor: default; }
+@media (max-width: 640px) {
+  .tasks-background-card { flex-wrap: wrap; }
+  .tasks-background-card .tasks-background-stop,
+  .tasks-background-card .tasks-background-recheck { min-block-size: 44px; margin-inline-start: auto; }
+}
