@@ -64,6 +64,7 @@
         "e2e/independent-model-selector.mjs",
         "e2e/appearance.mjs",
         "e2e/settings-controls.mjs",
+        "e2e/independent-release-settings.mjs",
         "e2e/plugin-discovery.mjs",
         "e2e/terminal-settings.mjs",
         "e2e/stream-preview.mjs",

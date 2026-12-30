@@ -2,12 +2,13 @@
  * No legacy host.get, registry creation, session-file open, effects, marker
  * deletion, or implicit permission to retry. */
 import {createHash} from "node:crypto";
-import {realpath} from "node:fs/promises";
+import {lstat,realpath} from "node:fs/promises";
 import {join} from "node:path";
 import {DESKTOP_LEAD_FILE,sanitizeTeamName,teamsRootDir,UNKNOWN_LEAD_SESSION} from "../agent-teams-swimlane-store";
 import {SnapshotReader} from "./read-legacy-execution";
 import {ScopedTeamObservationChanged} from "./scoped-team-observation";
 import {getInjectedHost} from "../team-engine/teamHost";
+import {teamExecutionDecision} from "../team-engine/teamExecutionGate";
 import {MAX_START_RECOVERY_CANDIDATES,validStartEvidenceId,validStartEvidenceTime,validStartExecutionId,
   validStartRecoveryCandidate,validStartRecoveryRequest,type StartRecoveryCandidate,type StartRecoveryObservation,type StartRecoveryRequest} from "./member-start-recovery";
 
@@ -20,6 +21,12 @@ export async function readStartRecoveryObservation(request:StartRecoveryRequest)
   const reader=new SnapshotReader(),slug=sanitizeTeamName(request.team);
   const dir=join(await realpath(teamsRootDir()),slug);
   if(!await reader.directory(dir))throw new ScopedTeamObservationChanged();
+  const directoryIdentity=async()=>{
+    const stat=await lstat(dir,{bigint:true});
+    if(!stat.isDirectory()||stat.isSymbolicLink())throw new ScopedTeamObservationChanged();
+    return [stat.dev,stat.ino,stat.birthtimeNs].join(":");
+  };
+  const originalDirectory=await directoryIdentity();
   const config=await reader.json(join(dir,"config.json"));
   if(!obj(config)||!validStartEvidenceId(config.name)||sanitizeTeamName(config.name)!==slug||
      (request.team!==slug&&request.team!==config.name)||typeof config.createdAt!=="number"||!Number.isFinite(config.createdAt)||
@@ -55,7 +62,15 @@ export async function readStartRecoveryObservation(request:StartRecoveryRequest)
   const lifecycle=roster.length?await reader.json(join(dir,"lifecycle.json")):null;
   if(lifecycle!==null&&(!obj(lifecycle)||(lifecycle.version!==undefined&&lifecycle.version!==1)||!obj(lifecycle.members)))
     throw Error("Lifecycle evidence unavailable");
-  const members=obj(lifecycle)&&obj(lifecycle.members)?lifecycle.members:{};
+  const members:Record<string,unknown>=obj(lifecycle)&&obj(lifecycle.members)?lifecycle.members:{};
+  let recoveryRuntime:unknown=null,recoveryGate=false;
+  // No runtime mutation. Read the same exact epoch as the admission gate;
+  // unavailable/paused/closing evidence only withholds the review key.
+  if(roster.length)try{
+    recoveryRuntime=await reader.json(join(dir,"runtime-control.json"));
+    const locked=await reader.directory(join(dir,"runtime-control.json.lock"));
+    recoveryGate=!locked&&(await teamExecutionDecision(config.name,"start",{},dir)).allowed;
+  }catch{/* no key if runtime proof cannot be read */}
   const candidates:StartRecoveryCandidate[]=roster.map(member=>{
     const row:StartRecoveryCandidate={name:String(member.name),memberId:String(member.agentId),
       admittedAt:null,status:"blocked",reasonCode:"marker_invalid"};
@@ -89,6 +104,7 @@ export async function readStartRecoveryObservation(request:StartRecoveryRequest)
   });
   if(!candidates.every(validStartRecoveryCandidate))throw Error("Pending start evidence unavailable");
   await reader.verify();
+  if(await directoryIdentity()!==originalDirectory)throw new ScopedTeamObservationChanged();
   // The narrow owned host proof port is synchronous and memory-only. Sample
   // it after verifying the on-disk scope; no get()/disk fallback or new host.
   const host=getInjectedHost();
@@ -102,6 +118,13 @@ export async function readStartRecoveryObservation(request:StartRecoveryRequest)
         !["queued","starting","running"].includes(observed.status))continue;
       row.hostObservation={sessionId:observed.sessionId,executionId:observed.executionId,status:observed.status};
       if(row.reasonCode==="host_proof_unavailable")row.reasonCode="host_observation_confirmed";
+      const registration=members[row.name],rosterEntry=roster.find(member=>member.name===row.name&&member.agentId===row.memberId);
+      if(recoveryGate&&row.reasonCode==="host_observation_confirmed"&&row.registration&&
+        ["idle","running"].includes(row.registration.status)&&obj(registration)&&
+        registration.completionReceipt===undefined&&rosterEntry&&rosterEntry.scopedStartReconciliation===undefined){
+        row.reconciliationKey=digest(JSON.stringify([originalDirectory,config.name,request.identity,plan.planId,
+          row.memberId,row.name,rosterEntry.scopedStartIntent,registration,recoveryRuntime]));
+      }
     }catch{/* proof unavailable, remains blocked */}
   }
   if(!candidates.every(validStartRecoveryCandidate))throw Error("Pending start evidence unavailable");

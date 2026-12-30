@@ -16,6 +16,7 @@ import {independentDataRoot,independentEnvironment,independentIdentifier,prepare
 import {auditBundledRuntime} from "./independent-license-audit.mjs";
 import {scanPayload} from "./packaged-payload.mjs";
 import {verifyPortableNodeCustody,fixturePath as custodyFixturePath} from "./independent-portable-node-custody.mjs";
+import {stageCompilerOutput} from "./independent-compiler-output.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url)),configPath="src-tauri/tauri.independent.nonprobe.conf.json";
 const targetTriple="x86_64-pc-windows-msvc",nodeVersion="22.19.0",npmPrefix="resources/node/node_modules/npm/";
 const binaryRel="bin/pi-agent-independent-dev.exe",nodeRel="resources/node/node.exe",maxFile=512*1024*1024,maxBytes=1024*1024*1024,maxFiles=30000;
@@ -55,7 +56,12 @@ export function parsePeHeader(bytes){
 }
 async function ordinary(path,file=true){
   const stat=await lstat(path);
-  if(!canonical(await realpath(path),path)||(file?(!stat.isFile()||stat.nlink!==1||stat.size>maxFile):!stat.isDirectory()))throw fail("ordinary-path");
+  const redirected=!canonical(await realpath(path),path);
+  const invalidType=file?!stat.isFile():!stat.isDirectory();
+  if(redirected||invalidType||(file&&(stat.nlink!==1||stat.size>maxFile))){
+    console.error(JSON.stringify({phase:"windows-ordinary-path",kind:file?"file":"directory",redirected,invalidType,links:stat.nlink,sizeBound:stat.size>maxFile}));
+    throw fail("ordinary-path");
+  }
   return stat;
 }
 async function fileProof(path){
@@ -205,7 +211,10 @@ export async function windowsNativePreassembly(){
     const configBytes=await readFile(join(project,configPath)),config=JSON.parse(configBytes);
     // Native compiler target is on this actual Windows CI runner only.
     const compiled=await compile({target:join(root,"target"),config});
-    const native=await peProof(compiled.binary),nodePath=await realpath(process.execPath),node=await peProof(nodePath);
+    const compilerOutput=await stageCompilerOutput({root,targetTriple,binary:compiled.binary});
+    console.log(JSON.stringify({phase:"windows-compiler-output-staged",...compilerOutput.receipt}));
+    const native=await peProof(compilerOutput.destination),nodePath=await realpath(process.execPath),node=await peProof(nodePath);
+    console.log(JSON.stringify({phase:"windows-node-source-admitted",nodeSha256:node.sha256}));
     if(native.subsystem!=="windows-console"||native.certificateTablePresent||node.subsystem!=="windows-console")throw fail("pe-scope");
     const npmRoot=join(dirname(nodePath),"node_modules","npm");
     await ordinary(npmRoot,false);
@@ -214,7 +223,7 @@ export async function windowsNativePreassembly(){
     const packageRoot=join(root,"package"),extracted=join(root,"extracted"),archive=join(root,"pixh-windows-development-preassembly.zip");
     await mkdir(packageRoot);
     const nativeBytes={bytes:native.bytes,sha256:native.sha256},nodeBytes={bytes:node.bytes,sha256:node.sha256};
-    await copyRow(compiled.binary,packageRoot,binaryRel,nativeBytes);await copyRow(nodePath,packageRoot,nodeRel,nodeBytes);
+    await copyRow(compilerOutput.destination,packageRoot,binaryRel,nativeBytes);await copyRow(nodePath,packageRoot,nodeRel,nodeBytes);
     for(let i=0;i<npmInventory.length;i+=16)await Promise.all(npmInventory.slice(i,i+16).map(row=>copyRow(join(npmRoot,row.path),packageRoot,npmPrefix+row.path,{bytes:row.bytes,sha256:row.sha256})));
     const noticeTexts=new Map();let noticeBytes=0;
     const capture=(hash,bytes)=>{
@@ -243,7 +252,7 @@ export async function windowsNativePreassembly(){
     await mkdir(join(packageRoot,"metadata"));await writeFile(join(packageRoot,"metadata/development-config.json"),configBytes,{flag:"wx"});
     const payload=await inventory(packageRoot),layout=verifyWindowsPortableRows(payload);
     const manifest={schemaVersion:1,scope:"actual-windows-private-portable-preassembly-not-installer",source,run,platform:"win32",architecture:"x64",
-      identifier:independentIdentifier,native,graph:compiled.graph,configSha256:digest(configBytes),capabilities:nonprobeCapabilities,node,nodeVersion,npmVersion:npmMeta.version,
+      identifier:independentIdentifier,native,graph:compiled.graph,compilerOutput:compilerOutput.receipt,configSha256:digest(configBytes),capabilities:nonprobeCapabilities,node,nodeVersion,npmVersion:npmMeta.version,
       npmTree:{files:npmInventory.length,bytes:npmInventory.reduce((n,r)=>n+r.bytes,0),inventorySha256:digest(JSON.stringify(npmInventory)),distributionRootNpmrc},
       noticeFiles:notices.length,runtimeAuditSha256:digest(JSON.stringify(runtimeAudit)),payload,layout,
       fullNextSdkWindowsPayload:false,appOwnedLauncherSupported:false,systemInstallerVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
@@ -262,7 +271,8 @@ export async function windowsNativePreassembly(){
     execution.nativeCustody=await verifyPortableNodeCustody({root,nodePath:join(extracted,nodeRel),nodeProof:node,
       sourceProof:before.inputs.find(row=>row.path===custodyFixturePath),compilerEnvironment:windowsCompilerEnvironment(),nodeVersion});
     if(!equal(await inventory(extracted),rows)||!equal(await fileProof(archive),archiveBytes)||!equal(await inventory(packageRoot),rows)||
-      !equal(await peProof(compiled.binary),native)||!equal(await peProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("post-probe-mutation");
+      !equal(await peProof(compilerOutput.destination),native)||!equal(await peProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("post-probe-mutation");
+    await compilerOutput.verify();
     const after=createIndependentInventory();if(!equal(after.source,before.source)||!equal(after.inputs,before.inputs))throw fail("source-mutation");
     const receipt={...manifest,archive:archiveBytes,archiveInventory:verifyWindowsPortableRows(rows),execution,
       actualNativePeCompiled:true,actualPrivateZipBuilt:true,actualZipExtracted:true,exactExtractedBytesVerified:true,ntfsOrdinaryTreeVerified:true,
@@ -275,5 +285,5 @@ export async function windowsNativePreassembly(){
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   try{if(process.argv.length!==2)throw fail("arguments");await windowsNativePreassembly();}
-  catch(error){console.error(JSON.stringify({status:"windows-native-preassembly-failed",code:/^windows-native-preassembly-[a-z-]+$/.test(error?.message)?error.message:"windows-native-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
+  catch(error){console.error(JSON.stringify({status:"windows-native-preassembly-failed",code:/^(?:windows-native-preassembly|compiler-output)-[a-z-]+$/.test(error?.message)?error.message:"windows-native-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
 }

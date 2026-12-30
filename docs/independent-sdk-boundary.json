@@ -248,6 +248,11 @@
       "kind": "runtime"
     },
     {
+      "path": "lib/local-rpc-session-starter.ts",
+      "specifier": "@earendil-works/pi-coding-agent",
+      "kind": "runtime"
+    },
+    {
       "path": "lib/mcp-add.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"

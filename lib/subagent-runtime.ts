@@ -677,13 +677,16 @@ export function createSubagentController(
   const observationOwner=Symbol("subagent-observation-owner");
   const ownedChildren = new Map<string, AgentSessionLike>();
   const ownedParents = new Map<string, { sessionId: string; inner: AgentSessionLike }>();
-  const requireOwnedChild = (sessionId: string, wrapper = dependencies.getSession(sessionId)) => {
-    if (injected && (!wrapper?.isAlive() || ownedChildren.get(sessionId) !== wrapper.inner)) throw new Error("subagent session does not belong to this provider");
-  };
-  const requireOwnedParent = (run: SubagentRunInfo, wrapper = dependencies.getSession(run.parentSessionId)) => {
+  const requireOwnedChild = (sessionId: string, wrapper?: HostSession) => {
     if (!injected) return;
+    const current = wrapper ?? dependencies.getSession(sessionId);
+    if (!current?.isAlive() || ownedChildren.get(sessionId) !== current.inner) throw new Error("subagent session does not belong to this provider");
+  };
+  const requireOwnedParent = (run: SubagentRunInfo, wrapper?: HostSession) => {
+    if (!injected) return;
+    const current = wrapper ?? dependencies.getSession(run.parentSessionId);
     const expected = ownedParents.get(run.sessionId);
-    if (!expected || expected.sessionId !== run.parentSessionId || !wrapper?.isAlive() || expected.inner !== wrapper.inner) throw new Error("subagent parent does not belong to this provider");
+    if (!expected || expected.sessionId !== run.parentSessionId || !current?.isAlive() || expected.inner !== current.inner) throw new Error("subagent parent does not belong to this provider");
   };
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
     const enabled = dependencies.isBuiltInSubagentsEnabled ?? isBuiltInSubagentsEnabled;

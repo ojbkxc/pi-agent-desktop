@@ -19713,3 +19713,16 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 @media (max-width: 640px) { .outage-banner-actions .tasks-action { min-block-size: 44px; } }
 .tasks-card-actions:has(.outage-banner-actions) { flex-wrap: wrap; }
 .outage-banner-actions { max-inline-size: 100%; }
+
+/* Show actual edition/build/feed evidence in the existing settings card. */
+.settings-updates .settings-update-versions { flex: 1 1 16rem; min-inline-size: 0; }
+.settings-updates .settings-update-row { display: grid; grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr); gap: 6px 12px; }
+.settings-updates .settings-update-row dd { min-inline-size: 0; flex-wrap: wrap; overflow-wrap: anywhere; }
+.settings-updates .settings-update-row code { white-space: normal; overflow-wrap: anywhere; }
+.settings-updates .settings-update-side { max-inline-size: 100%; overflow-wrap: anywhere; }
+.settings-updates .config-button[aria-disabled="true"] { opacity: .65; cursor: default; }
+@media (max-width: 640px) {
+  .settings-updates .settings-update-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .settings-updates .settings-update-side { margin-inline-start: 0; inline-size: 100%; align-items: flex-start; text-align: start; }
+  .settings-updates .config-button { min-block-size: 44px; }
+}

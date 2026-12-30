@@ -15,6 +15,7 @@ import {independentDataRoot,independentEnvironment,independentIdentifier,prepare
 import {auditBundledRuntime} from "./independent-license-audit.mjs";
 import {scanPayload} from "./packaged-payload.mjs";
 import {verifyPortableNodeCustody,fixturePath as custodyFixturePath} from "./independent-portable-node-custody.mjs";
+import {stageCompilerOutput} from "./independent-compiler-output.mjs";
 import {windowsPortablePath,verifyWindowsPortableRows} from "./independent-windows-native-preassembly.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url)),configPath="src-tauri/tauri.independent.nonprobe.conf.json",templatePath="desktop/server-helper-Info.plist";
 const targetTriple="x86_64-apple-darwin",nodeVersion="22.19.0",appName="PIXH Development Rehearsal.app",helperName="PIXH Development Server.app";
@@ -255,7 +256,9 @@ export async function macosIntelPreassembly(){
     const configBytes=await readFile(join(project,configPath)),config=JSON.parse(configBytes),template=await readFile(join(project,templatePath));
     if(plist("template",template).toString()!=="TEMPLATE_ADMITTED"||before.inputs.find(row=>row.path===templatePath)?.sha256!==digest(template))throw fail("helper-template");
     const compiled=await compile({target:join(root,"target"),config,sdkRoot});
-    const native=await machProof(compiled.binary),nodePath=await realpath(process.execPath),node=await machProof(nodePath);
+    const compilerOutput=await stageCompilerOutput({root,targetTriple,binary:compiled.binary});
+    console.log(JSON.stringify({phase:"macos-compiler-output-staged",...compilerOutput.receipt}));
+    const native=await machProof(compilerOutput.destination),nodePath=await realpath(process.execPath),node=await machProof(nodePath);
     if(!native.sdk.startsWith("26."))throw fail("native-sdk");
     const npmRoot=resolve(dirname(nodePath),"../lib/node_modules/npm");await ordinary(npmRoot,false);
     const distributionRootNpmrc=await lstat(join(npmRoot,".npmrc")).then(()=>"excluded-without-read",e=>{if(e.code==="ENOENT")return "absent";throw e;});
@@ -263,7 +266,7 @@ export async function macosIntelPreassembly(){
     if(npmMeta.name!=="npm"||!/^\d+\.\d+\.\d+$/.test(npmMeta.version)||!["bin/npm-cli.js","bin/npx-cli.js"].every(path=>npmInventory.some(row=>row.path===path)))throw fail("npm-identity");
     const packageRoot=join(root,"package"),extracted=join(root,"extracted"),archive=join(root,"pixh-macos-intel-development-preassembly.app.tar.gz");
     await mkdir(packageRoot,{mode:0o700});
-    await copyRow(compiled.binary,packageRoot,binaryRel,{bytes:native.bytes,sha256:native.sha256,mode:native.mode},0o700);
+    await copyRow(compilerOutput.destination,packageRoot,binaryRel,{bytes:native.bytes,sha256:native.sha256,mode:native.mode},0o700);
     await copyRow(nodePath,packageRoot,nodeRel,{bytes:node.bytes,sha256:node.sha256,mode:node.mode},0o700);
     for(let i=0;i<npmInventory.length;i+=16)await Promise.all(npmInventory.slice(i,i+16).map(row=>copyRow(join(npmRoot,row.path),packageRoot,npmPrefix+row.path,{bytes:row.bytes,sha256:row.sha256,mode:row.mode},0o600)));
     const parentInfo=plist("project",JSON.stringify(privateMacParentPlist)),helperInfo=plist("project",JSON.stringify(privateMacHelperPlist));
@@ -284,7 +287,7 @@ export async function macosIntelPreassembly(){
     await writeFile(join(packageRoot,res+"notices/manifest.json"),JSON.stringify(noticeManifest)+"\n",{flag:"wx",mode:0o600});
     await writeFile(join(packageRoot,res+"development-config.json"),configBytes,{flag:"wx",mode:0o600});
     const payload=await inventory(packageRoot),layout=verifyWindowsPortableRows(payload);
-    const manifest={schemaVersion:1,scope:"actual-macos-intel-private-app-preassembly-not-installer",source,run,runner,identifier:independentIdentifier,native,graph:compiled.graph,
+    const manifest={schemaVersion:1,scope:"actual-macos-intel-private-app-preassembly-not-installer",source,run,runner,identifier:independentIdentifier,native,graph:compiled.graph,compilerOutput:compilerOutput.receipt,
       configSha256:digest(configBytes),capabilities:nonprobeCapabilities,node,npmVersion:npmMeta.version,
       npmTree:{files:npmInventory.length,bytes:npmInventory.reduce((n,r)=>n+r.bytes,0),inventorySha256:digest(JSON.stringify(npmInventory)),distributionRootNpmrc},
       parentPlistSha256:digest(parentInfo),helperPlistSha256:digest(helperInfo),helperTemplateSha256:digest(template),noticeFiles:noticeRows.length,runtimeAuditSha256:digest(JSON.stringify(runtimeAudit)),payload,layout,
@@ -306,7 +309,8 @@ export async function macosIntelPreassembly(){
     execution.nativeCustody=await verifyPortableNodeCustody({root,nodePath:join(extracted,nodeRel),nodeProof:node,
       sourceProof:before.inputs.find(row=>row.path===custodyFixturePath),compilerEnvironment:{...osEnv(),SDKROOT:sdkRoot,MACOSX_DEPLOYMENT_TARGET:"11.0"},nodeVersion});
     if(!equal(await inventory(extracted),files)||!equal(await inventory(packageRoot),files)||!equal(await fileProof(archive),archiveProof)||
-      !equal(await machProof(compiled.binary),native)||!equal(await machProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("probe-mutation");
+      !equal(await machProof(compilerOutput.destination),native)||!equal(await machProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("probe-mutation");
+    await compilerOutput.verify();
     const after=createIndependentInventory();if(!equal(after.source,before.source)||!equal(after.inputs,before.inputs))throw fail("source-mutation");
     const receipt={...manifest,archive:archiveProof,archiveInventorySha256:digest(JSON.stringify(rows)),execution,actualIntelMachOCompiled:true,actualPrivateAppTarBuilt:true,
       actualPrivateAppExtracted:true,exactExtractedBytesVerified:true,actualHelperPlistVerified:true,privateScratchRemoved:true,systemInstallationPerformed:false,signedVerified:false,notarizedVerified:false,nativeV2Supported:false};
@@ -317,5 +321,5 @@ export async function macosIntelPreassembly(){
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   try{if(process.argv.length!==2)throw fail("arguments");await macosIntelPreassembly();}
-  catch(error){console.error(JSON.stringify({status:"macos-intel-preassembly-failed",code:/^macos-intel-preassembly-[a-z-]+$/.test(error?.message)?error.message:"macos-intel-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
+  catch(error){console.error(JSON.stringify({status:"macos-intel-preassembly-failed",code:/^(?:macos-intel-preassembly|compiler-output)-[a-z-]+$/.test(error?.message)?error.message:"macos-intel-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
 }

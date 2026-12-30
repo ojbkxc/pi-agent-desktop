@@ -69,6 +69,12 @@ test("full small fixture actual files roundtrip and serve independently checked 
   assert.deepEqual(result.servedAssets,[{kind:"static",...hash(f.staticBytes)},{kind:"public",...hash(f.publicBytes)}]);
   console.log(JSON.stringify({fixture:"small real HTTP process not Next build",actualFiles:actual.files,servedAssets:result.servedAssets}));
 });
+test("HTTP identity and static fixture cannot satisfy actual creation/state startup proof",{skip:!linux},async t=>{
+  const f=await fixture(t);await f.stage();await f.readback();
+  const verifiedAssets=await f.assets();
+  const assetChecks=await overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets});
+  await assert.rejects(runtimeProbe(f.destination,join(f.dir,"startup-isolated"),{assetChecks,verifySessionStartup:true}),/standalone-payload-app-session-start-rejected/);
+});
 test("actual readback refuses receipt-only, missing/extra/tampered files, untrusted lock and wrong source", {skip:!linux},async t=>{
   const f=await fixture(t);await f.stage();
   const extra=join(f.directory,"standalone","extra.js");

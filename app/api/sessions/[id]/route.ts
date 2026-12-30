@@ -35,6 +35,7 @@ import { disposeComposerQueueState } from "@/lib/composer-queue";
 import { replaceFileAtomicStream } from "@/lib/atomic-file";
 import { normalizeSessionName } from "@/lib/session-names";
 import { forgetSessionUiState } from "@/lib/session-ui-state";
+import { isIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 
 export async function GET(
   req: Request,
@@ -53,6 +54,9 @@ export async function GET(
     // processes writing one JSONL is unsupported, so post-turn reads must not
     // scan disk. Eviction is idle-only; mid-run the wrapper owns the write path.
     let liveWrapper = getLiveRpcSession(id);
+    if (liveWrapper?.sessionFile && !isIndependentSessionStoragePath(liveWrapper.sessionFile, { allowMissing: true })) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
     let wrapperRebuilt = false;
     if (force && liveWrapper?.evictIfDiskAhead()) {
       wrapperRebuilt = true;
@@ -70,7 +74,7 @@ export async function GET(
     // 审计 P1-1). Reads answer 404 here; DELETE still uses the path to shut down a
     // runtime for a session that has not been flushed yet, which is why this check
     // lives on the read path and not inside `resolveSessionPath`.
-    if (resolvedPath && !existsSync(resolvedPath)) {
+    if (resolvedPath && (!existsSync(resolvedPath) || !isIndependentSessionStoragePath(resolvedPath))) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
@@ -224,11 +228,14 @@ export async function PATCH(
     // set_session_name command this accepts "", which clears the title.
     const live = getRpcSession(id);
     if (live?.isAlive()) {
+      if (live.sessionFile && !isIndependentSessionStoragePath(live.sessionFile, { allowMissing: true })) {
+        return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      }
       live.inner.setSessionName(normalizeSessionName(name));
       invalidateSessionListCache();
       return NextResponse.json({ ok: true });
     }
-    if (!existsSync(filePath)) {
+    if (!existsSync(filePath) || !isIndependentSessionStoragePath(filePath)) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
@@ -343,6 +350,7 @@ export async function DELETE(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     let parentSessionId: string | undefined;
+    if (parentSessionPath && !isIndependentSessionStoragePath(parentSessionPath)) parentSessionPath = undefined;
     if (parentSessionPath) {
       try {
         // The parent may have been deleted or moved already; treat it as absent.
@@ -371,7 +379,7 @@ export async function DELETE(
     try {
       for (const file of readdirSync(dir).filter((name) => name.endsWith(".jsonl"))) {
         const childPath = join(dir, file);
-        if (sessionPathKey(childPath) === targetPathKey) continue;
+        if (sessionPathKey(childPath) === targetPathKey || !isIndependentSessionStoragePath(childPath)) continue;
         try {
           // Bounded read (header lines + subagent tail): a sibling transcript
           // can be hundreds of MB, and this loop runs for every file in the
@@ -411,6 +419,9 @@ export async function DELETE(
         if (resolvedPath) deletedPaths.set(deletedId, resolvedPath);
       }
     }
+    if ([...deletedPaths.values()].some((path) => !isIndependentSessionStoragePath(path, { allowMissing: true }))) {
+      return NextResponse.json({ error: "Session storage ownership changed" }, { status: 409 });
+    }
     const deletedPathKeys = new Set([...deletedPaths.values()].map((path) => sessionPathKey(path)));
 
     // Re-attach all direct children to this session's parent (cascade re-parent)
@@ -425,7 +436,7 @@ export async function DELETE(
     }
     for (const file of siblings) {
       const childPath = join(dir, file);
-      if (deletedPathKeys.has(sessionPathKey(childPath))) continue;
+      if (deletedPathKeys.has(sessionPathKey(childPath)) || !isIndependentSessionStoragePath(childPath)) continue;
       // Bounded header read decides the rewrite; the file body itself is
       // streamed through a line-level rewrite instead of a whole-file
       // readFileSync (a sibling transcript can be hundreds of MB). A sibling
@@ -454,6 +465,7 @@ export async function DELETE(
         invalidateSessionPathCache(childId);
         invalidateSessionManagerCache(childPath);
       }
+      if (!isIndependentSessionStoragePath(childPath)) return NextResponse.json({ error: "Session storage ownership changed" }, { status: 409 });
       await reattachSessionFile(childPath, {
         header,
         parentSessionPath,
@@ -469,6 +481,7 @@ export async function DELETE(
     try { await abortSubagent(id); } catch { /* ordinary session */ }
     await getRpcSession(id)?.shutdown();
     for (const [deletedId, deletedPath] of deletedPaths) {
+      if (!isIndependentSessionStoragePath(deletedPath, { allowMissing: true })) return NextResponse.json({ error: "Session storage ownership changed" }, { status: 409 });
       try {
         unlinkSync(deletedPath);
       } catch (error) {

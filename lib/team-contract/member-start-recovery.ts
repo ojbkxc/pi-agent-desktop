@@ -1,4 +1,5 @@
-/** Client-safe, read-only pending start evidence. Never a start/retry permit. */
+/** Client-safe pending start evidence and explicit reconciliation CAS contract.
+ * An observation remains blocked; a key is never a start/retry permit. */
 export interface StartRecoveryRequest {
   team:string;
   identity:{incarnationId:string;leadSessionId:string};
@@ -21,6 +22,8 @@ export interface StartRecoveryCandidate {
   registration?:StartRecoveryRegistration;
   /** Current in-process host identity only; never a terminal or unlock permit. */
   hostObservation?:StartRecoveryHostObservation;
+  /** Non-authorizing compare-and-swap evidence for an explicit review. */
+  reconciliationKey?:string;
 }
 export interface StartRecoveryObservation extends StartRecoveryRequest {candidates:StartRecoveryCandidate[]}
 export const MAX_START_RECOVERY_CANDIDATES=64;
@@ -37,6 +40,8 @@ export function validStartRecoveryCandidate(v:unknown):v is StartRecoveryCandida
   if(!object(v)||typeof v.name!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v.name)||
     v.name.toLowerCase()==="team-lead"||!validStartEvidenceId(v.memberId)||v.status!=="blocked"||
     !START_RECOVERY_REASONS.includes(v.reasonCode as StartRecoveryReason))return false;
+  if(v.reconciliationKey!==undefined&&(typeof v.reconciliationKey!=="string"||!/^[a-f0-9]{64}$/.test(v.reconciliationKey)||
+    v.reasonCode!=="host_observation_confirmed"||!object(v.registration)||!["idle","running"].includes(String(v.registration.status))))return false;
   if(v.reasonCode==="marker_invalid")return v.admittedAt===null&&v.receipt===undefined&&v.registration===undefined&&v.hostObservation===undefined;
   if(!validStartEvidenceTime(v.admittedAt))return false;
   if(v.reasonCode==="start_receipt_missing")return v.receipt===undefined&&v.registration===undefined&&v.hostObservation===undefined;
@@ -70,5 +75,37 @@ export function decodeStartRecoveryObservation(value:unknown,request:StartRecove
     ...(row.registration?{registration:{sessionId:row.registration.sessionId,executionId:row.registration.executionId,
       generation:row.registration.generation,status:row.registration.status}}:{}),
     ...(row.hostObservation?{hostObservation:{sessionId:row.hostObservation.sessionId,executionId:row.hostObservation.executionId,
-      status:row.hostObservation.status}}:{})}))};
+      status:row.hostObservation.status}}:{}),
+    ...(row.reconciliationKey?{reconciliationKey:row.reconciliationKey}:{})}))};
+}
+
+
+export interface StartRecoveryReconcileTarget {
+  name:string;memberId:string;admittedAt:number;sessionId:string;executionId:string;observedAt:number;
+  generation:number;status:"idle"|"running";
+}
+export interface StartRecoveryReconcileRequest extends StartRecoveryRequest {
+  reconciliationKey:string;target:StartRecoveryReconcileTarget;
+}
+export function validStartRecoveryReconcileRequest(value:unknown):value is StartRecoveryReconcileRequest {
+  if(!validStartRecoveryRequest(value))return false;
+  const v=value as unknown as Record<string,unknown>,target=v.target;
+  return Object.keys(value.identity).every(key=>["incarnationId","leadSessionId"].includes(key))&&
+    typeof v.reconciliationKey==="string"&&/^[a-f0-9]{64}$/.test(v.reconciliationKey)&&object(target)&&
+    Object.keys(target).every(key=>["name","memberId","admittedAt","sessionId","executionId","observedAt","generation","status"].includes(key))&&
+    typeof target.name==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(target.name)&&target.name.toLowerCase()!=="team-lead"&&
+    validStartEvidenceId(target.memberId)&&validStartEvidenceTime(target.admittedAt)&&validStartEvidenceId(target.sessionId)&&
+    target.sessionId!==value.identity.leadSessionId&&target.sessionId!=="unknown-session"&&validStartExecutionId(target.executionId)&&
+    validStartEvidenceTime(target.observedAt)&&target.observedAt>=target.admittedAt&&Number.isSafeInteger(target.generation)&&Number(target.generation)>0&&
+    (target.status==="idle"||target.status==="running");
+}
+export function candidateMatchesStartReconciliation(candidate:StartRecoveryCandidate,request:StartRecoveryReconcileRequest):boolean {
+  const t=request.target;
+  return validStartRecoveryCandidate(candidate)&&candidate.reasonCode==="host_observation_confirmed"&&
+    candidate.reconciliationKey===request.reconciliationKey&&candidate.name===t.name&&candidate.memberId===t.memberId&&
+    candidate.admittedAt===t.admittedAt&&candidate.receipt?.sessionId===t.sessionId&&candidate.receipt.executionId===t.executionId&&
+    candidate.receipt.observedAt===t.observedAt&&candidate.registration?.generation===t.generation&&candidate.registration.status===t.status;
+}
+export interface StartRecoveryReconcileReceipt extends StartRecoveryReconcileRequest {
+  action:"reconcile-start";status:"reconciled";reconciledAt:number;
 }

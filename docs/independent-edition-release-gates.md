@@ -1430,3 +1430,19 @@ installer/signature/update/coexistence remain separate requirements.
 The local Linux tests exercise Mach-O/runner/archive contracts and
 a real generic POSIX tar extraction fixture, not macOS compilation
 or operation.
+
+### Actual byte-readback Next session startup
+
+The private Linux candidate readback now requires two actual existing
+`/api/agent/new` `ensure_session` calls on the verified own packaged Next
+child, then live `get_state` and `get_tools` through the actual route and
+wrapper. The temporary profile contains only a fixed synthetic provider with
+a private loopback request trap and no real credential. An ordinary static
+HTTP fixture cannot satisfy this gate. It proves the default scoped reasoning
+pin and explicit nonreasoning clamp, no active tools, no prompt, no persisted
+transcript, no configuration mutation, and zero trap socket connections or
+requests including after teardown. The exact receipt is required in preassembly
+evidence. This is the **compatible packaged SDK** application path, not a claim
+the privately owned, unbundled SDK is executing the packaged application.
+The new real candidate CI must actually pass; public release, production provider
+execution, updater, and installer gates stay blocked.

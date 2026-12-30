@@ -11,15 +11,16 @@
 // it, forces a full read. Use content hashes if detecting those edits becomes
 // necessary.
 import { createHash } from "node:crypto";
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import type { Dirent } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { attachmentAwareTitle } from "./chat-attachments";
 import { stripAgentTeamRequest } from "./agent-team-request";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
+import { independentSessionStorageEnabled, isIndependentSessionStoragePath } from "./independent-session-storage";
 
 export interface ScannedSessionInfo {
 	path: string;
@@ -96,6 +97,7 @@ declare global {
 /** A queued index write: where it goes and what, both fixed by the last scan that changed it. */
 interface PendingIndexSave {
 	path: string;
+	independent?: boolean;
 	entries: Array<[string, IndexEntry]>;
 	timer: NodeJS.Timeout;
 }
@@ -519,10 +521,12 @@ async function scanSessionFile(
 export async function scanSessionFileInfo(
 	filePath: string,
 ): Promise<ScannedSessionInfo | null> {
+	if (!isIndependentSessionStoragePath(filePath)) return null;
 	return (await scanSessionFile(filePath))?.info ?? null;
 }
 
 async function enumerateSessionFiles(sessionsDir: string): Promise<string[]> {
+	if (!isIndependentSessionStoragePath(sessionsDir, { directory: true })) return [];
 	let dirs: Dirent[];
 	try {
 		const entries = await readdir(sessionsDir, { withFileTypes: true });
@@ -536,9 +540,13 @@ async function enumerateSessionFiles(sessionsDir: string): Promise<string[]> {
 	const files: string[] = [];
 	for (const dir of dirs) {
 		const dirPath = join(sessionsDir, dir.name);
+		if (!isIndependentSessionStoragePath(dirPath, { directory: true })) continue;
 		try {
 			for (const f of await readdir(dirPath)) {
-				if (f.endsWith(".jsonl")) files.push(join(dirPath, f));
+				if (f.endsWith(".jsonl")) {
+					const filePath = join(dirPath, f);
+					if (isIndependentSessionStoragePath(filePath)) files.push(filePath);
+				}
 			}
 		} catch {
 			// unreadable project dir: same skip-as-absent semantics as the SDK
@@ -568,7 +576,7 @@ function getIndex(): Map<string, IndexEntry> {
 }
 
 function indexFilePath(agentDir = getAgentDir()): string {
-	return join(agentDir, "pi-web-session-index.json");
+	return join(agentDir, independentSessionStorageEnabled() ? "pi-web-session-index-independent-v1.json" : "pi-web-session-index.json");
 }
 
 /** A persisted resume point, or undefined when it is missing or malformed (the entry stays). */
@@ -599,6 +607,10 @@ function loadPersistedIndex(): void {
 	const path = indexFilePath();
 	if (!existsSync(path)) return;
 	try {
+		if (independentSessionStorageEnabled()) {
+			const entry = lstatSync(path);
+			if (!entry.isFile() || entry.isSymbolicLink() || entry.nlink !== 1) return;
+		}
 		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
 		if (!isRecord(parsed) || parsed.version !== INDEX_FORMAT_VERSION || !isRecord(parsed.entries)) return;
 		const index = getIndex();
@@ -650,6 +662,8 @@ function persistIndex(): void {
 	clearTimeout(pending.timer);
 	globalThis.__piWebScanIndexSave = undefined;
 	try {
+		if (pending.independent && (!independentSessionStorageEnabled() || pending.path !== indexFilePath()
+			|| !isIndependentSessionStoragePath(join(dirname(pending.path), "sessions"), { directory: true }))) return;
 		writePrivateFileAtomicSync(
 			pending.path,
 			JSON.stringify({ version: INDEX_FORMAT_VERSION, entries: Object.fromEntries(pending.entries) }),
@@ -675,7 +689,7 @@ function queueIndexPersist(path: string): void {
 	const timer = setTimeout(persistIndex, INDEX_PERSIST_DELAY_MS);
 	// A pending write never holds a process open: a lost one means a rescan.
 	timer.unref?.();
-	globalThis.__piWebScanIndexSave = { path, entries, timer };
+	globalThis.__piWebScanIndexSave = { path, entries, timer, independent: independentSessionStorageEnabled() };
 }
 
 /**
@@ -686,11 +700,11 @@ function queueIndexPersist(path: string): void {
 export async function listSessionsIncremental(
 	options: { deferDetails?: boolean } = {},
 ): Promise<ScannedSessionInfo[]> {
-	loadPersistedIndex();
-	const deferDetails = options.deferDetails ?? false;
-
 	const agentDir = getAgentDir();
 	const sessionsDir = join(agentDir, "sessions");
+	if (!isIndependentSessionStoragePath(sessionsDir, { directory: true })) return [];
+	loadPersistedIndex();
+	const deferDetails = options.deferDetails ?? false;
 	const files = await enumerateSessionFiles(sessionsDir);
 	globalThis.__piSessionMembership = { files: new Set(files) };
 
@@ -705,6 +719,7 @@ export async function listSessionsIncremental(
 	const fingerprints = await Promise.all(
 		files.map(async (filePath) => {
 			try {
+				if (!isIndependentSessionStoragePath(filePath)) return { filePath, fp: null as Fingerprint | null };
 				const s = await stat(filePath);
 				return {
 					filePath,
@@ -746,13 +761,13 @@ export async function listSessionsIncremental(
 	}
 
 	await runPool(deferred, async ({ filePath, fp, resultIndex }) => {
-		const summary = deferredSessionInfo(filePath, fp);
+		const summary = isIndependentSessionStoragePath(filePath) ? deferredSessionInfo(filePath, fp) : null;
 		if (summary) results[resultIndex] = summary;
 		else index.delete(filePath);
 	});
 
 	await runPool(changed, async ({ filePath, fp, resultIndex, previous }) => {
-		const scanned = await scanSessionFile(filePath, previous);
+		const scanned = isIndependentSessionStoragePath(filePath) ? await scanSessionFile(filePath, previous) : null;
 		if (scanned) {
 			index.set(filePath, { fp, ...scanned });
 			results[resultIndex] = scanned.info;
@@ -769,7 +784,7 @@ export async function listSessionsIncremental(
 	// show results progressively, and its stable sort keeps that order for
 	// sessions with equal activity time.
 	return results
-		.flatMap((info, resultIndex) => (info ? [{ info, mtimeMs: mtimes[resultIndex] }] : []))
+		.flatMap((info, resultIndex) => (info && isIndependentSessionStoragePath(info.path) ? [{ info, mtimeMs: mtimes[resultIndex] }] : []))
 		.sort((a, b) =>
 			b.info.modified.getTime() - a.info.modified.getTime()
 			|| b.mtimeMs - a.mtimeMs

@@ -17,6 +17,7 @@ import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
 import { isChatFolderPath, isChatWorkspacePath } from "./chat-workspace";
+import { independentSessionStorageEnabled, isIndependentSessionStoragePath } from "./independent-session-storage";
 
 export { getAgentDir };
 
@@ -329,7 +330,7 @@ function mapScannedSession(
 async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
   const pathToId = new Map<string, string>();
   for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
-  return attachSessionProjectInfo(scanned.map((session) => mapScannedSession(session, pathToId)));
+  return attachSessionProjectInfo(scanned.filter((session) => isIndependentSessionStoragePath(session.path)).map((session) => mapScannedSession(session, pathToId)));
 }
 
 /**
@@ -364,7 +365,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
   // and re-spawning git processes on every page load).
   const cache = globalThis.__piSessionListCache;
   if (cache && cache.generation === generation && Date.now() - cache.ts < SESSION_LIST_CACHE_TTL_MS) {
-    return cache.data;
+    return independentSessionStorageEnabled() ? cache.data.filter((session) => isIndependentSessionStoragePath(session.path)) : cache.data;
   }
 
   // Callers that only need session metadata — mapping search hits onto sidebar
@@ -374,7 +375,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
   // activity rather than by anything the caller did.
   if (options.allowStale && cache) {
     void listAllSessions().catch(() => undefined);
-    return cache.data;
+    return independentSessionStorageEnabled() ? cache.data.filter((session) => isIndependentSessionStoragePath(session.path)) : cache.data;
   }
 
   // Coalescing dedup: concurrent callers share the same in-flight promise
@@ -445,6 +446,7 @@ async function findSessionPathById(sessionId: string): Promise<string | null> {
 
   let projectDirs: Dirent[];
   const sessionsDir = resolvePath(defaultSessionsDir());
+  if (!isIndependentSessionStoragePath(sessionsDir, { directory: true })) return null;
   try {
     projectDirs = await readdir(sessionsDir, { withFileTypes: true });
   } catch {
@@ -459,7 +461,7 @@ async function findSessionPathById(sessionId: string): Promise<string | null> {
       join(sessionsDir, projectDir.name),
       sessionsDir,
     );
-    if (!projectPath) continue;
+    if (!projectPath || !isIndependentSessionStoragePath(projectPath, { directory: true })) continue;
 
     let files: string[];
     try {
@@ -474,7 +476,7 @@ async function findSessionPathById(sessionId: string): Promise<string | null> {
         join(projectPath, file),
         sessionsDir,
       );
-      if (!candidate) continue;
+      if (!candidate || !isIndependentSessionStoragePath(candidate)) continue;
       try {
         if (readSessionHeader(candidate)?.id !== sessionId) continue;
       } catch {
@@ -493,7 +495,7 @@ async function findSessionPathById(sessionId: string): Promise<string | null> {
 function findSessionIdByPath(filePath: string): string | undefined {
   if (!filePath.endsWith(".jsonl")) return undefined;
   const candidate = resolvePathWithinDefaultSessions(filePath);
-  if (!candidate) return undefined;
+  if (!candidate || !isIndependentSessionStoragePath(candidate)) return undefined;
   try {
     const sessionId = readSessionHeader(candidate)?.id;
     if (!sessionId) return undefined;
@@ -704,21 +706,25 @@ export async function resolveSessionPath(sessionId: string): Promise<string | nu
   // is answered one level up, where a *read* can tell the two apart: see
   // `assertLiveSessionFile` in app/api/sessions/[id]/route.ts.
   const cached = getPathCache().get(sessionId);
-  if (cached) return cached;
+  if (cached && isIndependentSessionStoragePath(cached, { allowMissing: true })) return cached;
+  if (cached) invalidateSessionPathCache(sessionId);
 
   const targetedPath = await findSessionPathById(sessionId);
   if (targetedPath) {
     cacheSessionPath(sessionId, targetedPath);
-    return getPathCache().get(sessionId) ?? null;
+    const admitted = getPathCache().get(sessionId);
+    return admitted && isIndependentSessionStoragePath(admitted) ? admitted : null;
   }
 
   // Unknown layouts, malformed candidates, and duplicate IDs retain the
   // existing authoritative catalogue scan instead of negative-caching a miss.
   await listAllSessions();
-  return getPathCache().get(sessionId) ?? null;
+  const admitted = getPathCache().get(sessionId);
+  return admitted && isIndependentSessionStoragePath(admitted) ? admitted : null;
 }
 
 export async function resolveSessionIdByPath(filePath: string): Promise<string | undefined> {
+  if (!isIndependentSessionStoragePath(filePath)) return undefined;
   const pathKey = sessionPathKey(filePath);
   const cached = getPathToIdCache().get(pathKey);
   if (cached) return cached;
@@ -731,6 +737,7 @@ export async function resolveSessionIdByPath(filePath: string): Promise<string |
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
+  if (!isIndependentSessionStoragePath(filePath, { allowMissing: true })) return;
   const normalizedPath = normalizePath(filePath);
   const pathKey = sessionPathKey(normalizedPath);
   const pathCache = getPathCache();

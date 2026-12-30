@@ -162,3 +162,22 @@ test("chat creation ignores even a crafted tool preset and uses a real restricte
   assert.ok(!tools.includes("bash") && !tools.includes("powershell"), "chat shell policy cannot be replaced by a client tool preset");
   assert.equal(fetches, 0);
 });
+
+test("actual ensure_session private startup wrapper state, no tools or persisted transcript",async()=>{
+  const {GET:readAgent,POST:agentCommand}=await jiti.import("../[id]/route.ts");
+  for(const item of [{request:{},modelId:"default",thinking:"high"},{request:{provider:"synthetic",modelId:"plain",thinkingLevel:"high"},modelId:"plain",thinking:"off"}]){
+    const {result,wrapper}=await ensure({...item.request,toolNames:[]});
+    assert.equal(result.thinkingLevel,item.thinking);
+    const path="http://localhost/api/agent/"+encodeURIComponent(result.sessionId),args={params:Promise.resolve({id:result.sessionId})};
+    const read=await readAgent(new Request(path+"?systemPrompt=0",{headers:{Host:"localhost"}}),args);
+    assert.equal(read.status,200);const {running,state}=await read.json();
+    assert.equal(running,true);assert.equal(state.sessionId,result.sessionId);assert.deepEqual(state.model,{provider:"synthetic",id:item.modelId});
+    assert.equal(state.thinkingLevel,item.thinking);assert.equal(state.isRunning,false);assert.equal(state.isStreaming,false);assert.equal(state.isAgentRunActive,false);
+    assert.equal(state.pendingMessageCount,0);assert.equal(state.queuedMessages.steering.length,0);assert.equal(state.queuedMessages.followUp.length,0);assert.equal(state.queuedMessages.pending.length,0);
+    const tools=await agentCommand(new Request(path,{method:"POST",headers:{Host:"localhost","Content-Type":"application/json"},body:JSON.stringify({type:"get_tools"})}),args);
+    assert.equal(tools.status,200);const resultTools=await tools.json();
+    assert.equal(resultTools.success,true);assert.ok(Array.isArray(resultTools.data));assert.equal(resultTools.data.every(t=>t?.active===false),true);
+    assert.ok(!wrapper.sessionFile||!existsSync(wrapper.sessionFile));assert.equal(fetches,0);
+    assert.deepEqual(await readFile(settingsPath),settingsBefore);assert.deepEqual(await readFile(modelsPath),modelsBefore);
+  }
+});

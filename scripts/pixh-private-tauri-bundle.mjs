@@ -41,9 +41,30 @@ export function createPrivateTauriCliLock(original){
   }
   return {packageJson:{name,version,private:true,dependencies},lock:projected};
 }
-export function privateTauriControl(bytes){
-  if(!Number.isSafeInteger(bytes)||bytes<1||bytes>1664*1024*1024)throw fail("control-bound");
-  return Buffer.from(["Package: "+tauriPrivatePackage,"Version: "+tauriPrivateVersion,"Architecture: amd64","Installed-Size: "+Math.ceil(bytes/1024),
+const maxDirectoryMetadataBytes=512*1024*1024,maxIndividualDirectoryBytes=16*1024*1024;
+// Tauri CLI 2.12.1 generate_control_file uses integer division of the
+// original data tree's metadata lengths, including the root and directories.
+// Tar directory rows have size 0 and cannot reconstruct this filesystem-
+// dependent value. Keep the ordered measured directory inventory separately.
+// Source: tauri-apps/tauri tag tauri-cli-v2.12.1, debian.rs,
+// generate_control_file / total_dir_size.
+export function privateTauriDirectoryProof(archiveRows,directoryRows){
+  if(!Array.isArray(archiveRows)||archiveRows.length>60000||!Array.isArray(directoryRows))throw fail("directory-metadata-bound");
+  const paths=[".",...archiveRows.filter(row=>row.type==="directory").map(row=>row.path)].sort(cmp);
+  if(directoryRows.length!==paths.length||new Set(paths).size!==paths.length)throw fail("directory-metadata-layout");
+  let bytes=0;
+  const rows=directoryRows.map((row,i)=>{
+    if(!row||!equal(Object.keys(row).sort(),["bytes","path"])||row.path!==paths[i]||
+      !Number.isSafeInteger(row.bytes)||row.bytes<0||row.bytes>maxIndividualDirectoryBytes)throw fail("directory-metadata-row");
+    bytes+=row.bytes;if(bytes>maxDirectoryMetadataBytes)throw fail("directory-metadata-bound");
+    return {path:row.path,bytes:row.bytes};
+  });
+  const serialized=JSON.stringify(rows);if(Buffer.byteLength(serialized)>8*1024*1024)throw fail("directory-metadata-bound");
+  return {rows,bytes,sha256:digest(serialized)};
+}
+export function privateTauriControl(bytes,directoryBytes){
+  if(!Number.isSafeInteger(bytes)||bytes<1||bytes>1664*1024*1024||!Number.isSafeInteger(directoryBytes)||directoryBytes<0||directoryBytes>maxDirectoryMetadataBytes)throw fail("control-bound");
+  return Buffer.from(["Package: "+tauriPrivatePackage,"Version: "+tauriPrivateVersion,"Architecture: amd64","Installed-Size: "+Math.floor((bytes+directoryBytes)/1024),
     "Maintainer: Private CI Rehearsal","Priority: optional","Depends: libayatana-appindicator3-1 | libappindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0",
     "Description: Private PIXH development rehearsal"," Private development rehearsal, not public release",""].join("\n"));
 }
@@ -82,8 +103,37 @@ async function fileHash(path,algorithm="sha256"){
   const st=await lstat(path),h=createHash(algorithm);let bytes=0;
   if(await realpath(path)!==path||!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||st.size>512*1024*1024)throw fail("file");
   for await(const part of createReadStream(path,{flags:constants.O_RDONLY|constants.O_NOFOLLOW})){bytes+=part.length;h.update(part);}
-  const after=await lstat(path);if(bytes!==st.size||after.size!==st.size||after.ino!==st.ino||after.dev!==st.dev||after.mode!==st.mode)throw fail("file-changed");
+  const after=await lstat(path);if(bytes!==st.size||after.size!==st.size||after.ino!==st.ino||after.dev!==st.dev||after.mode!==st.mode||after.uid!==st.uid||after.nlink!==1)throw fail("file-changed");
   return {bytes,hash:h.digest("hex"),mode:st.mode&0o777};
+}
+async function verifyGeneratedDataTree(root,archiveRows,expected,manifest){
+  const expectedRows=new Map(archiveRows.map(row=>[row.path,row])),fileHashes=new Map();
+  for(const [rel,row] of expected)fileHashes.set(rel===binaryRel?"usr/bin/"+bin:libRoot+"/"+rel,row.sha256);
+  fileHashes.set(libRoot+"/manifest.json",digest(manifest));fileHashes.set(desktopPath,digest(privateTauriDesktop));fileHashes.set(iconPath,digest(privateTauriIcon));
+  const seen=new Set(),directories=[];
+  async function walk(dir,rel="."){
+    const initial=await lstat(dir);
+    if(await realpath(dir)!==dir||!initial.isDirectory()||initial.uid!==process.getuid()||(initial.mode&0o7000)!==0||
+      !Number.isSafeInteger(initial.size)||initial.size<0||initial.size>maxIndividualDirectoryBytes)throw fail("generated-directory");
+    directories.push({path:rel,bytes:initial.size});
+    for(const entry of await readdir(dir,{withFileTypes:true})){
+      const path=rel==="."?entry.name:rel+"/"+entry.name,full=join(dir,entry.name),expectedRow=expectedRows.get(path),st=await lstat(full);
+      if(!safe(path)||!expectedRow||seen.has(path)||entry.isSymbolicLink()||st.uid!==process.getuid()||(st.mode&0o7000)!==0||await realpath(full)!==full)throw fail("generated-member");
+      seen.add(path);
+      if(entry.isDirectory()&&st.isDirectory()&&expectedRow.type==="directory")await walk(full,path);
+      else if(entry.isFile()&&st.isFile()&&st.nlink===1&&expectedRow.type==="file"){
+        const proof=await fileHash(full);
+        if(proof.bytes!==expectedRow.bytes||proof.hash!==fileHashes.get(path)||(proof.mode&0o111?0o755:0o644)!==expectedRow.mode)throw fail("generated-byte");
+      }else throw fail("generated-member");
+    }
+    const after=await lstat(dir);
+    if(after.dev!==initial.dev||after.ino!==initial.ino||after.uid!==initial.uid||after.mode!==initial.mode||after.size!==initial.size||
+      after.mtimeMs!==initial.mtimeMs||after.ctimeMs!==initial.ctimeMs)throw fail("generated-directory-changed");
+  }
+  await walk(root);
+  if(seen.size!==archiveRows.length||fileHashes.size!==archiveRows.filter(r=>r.type==="file").length)throw fail("generated-layout");
+  directories.sort((a,b)=>cmp(a.path,b.path));
+  return privateTauriDirectoryProof(archiveRows,directories);
 }
 async function privateDir(path){
   const st=await lstat(path);if(await realpath(path)!==path||!st.isDirectory()||st.uid!==process.getuid()||(st.mode&0o777)!==0o700)throw fail("private-directory");return st;
@@ -178,9 +228,13 @@ export async function rehearsePrivateTauriBundle({sourceParent,expected,manifest
     privateDebCommand(["--control",archive,control]);privateDebCommand(["--extract",archive,extracted]);
     if(!equal((await readdir(control)).sort(),["control","md5sums"]))throw fail("control-files");
     const controlBytes=await readFile(join(control,"control"));
-    // Generated control/desktop metadata is independently read back from
-    // the real Tauri package, never installed/registered.
-    if(!equal(controlBytes,privateTauriControl(payloadBytes)))throw fail("control-metadata");
+    // Recompute the exact upstream size from independently verified actual
+    // pre-archive generated data bytes and directory metadata; archive rows
+    // alone intentionally carry no filesystem directory metadata lengths.
+    const dataTree=join(bundleDir,archiveName.slice(0,-4),"data");
+    const directoryMetadata=await verifyGeneratedDataTree(dataTree,archiveRows,expected,manifest);
+    const installedSizeKiB=Math.floor((payloadBytes+directoryMetadata.bytes)/1024);
+    if(!equal(controlBytes,privateTauriControl(payloadBytes,directoryMetadata.bytes)))throw fail("control-metadata");
     const md5=await readFile(join(control,"md5sums"),"utf8"),md5Rows=new Map();
     for(const line of md5.trimEnd().split("\n")){const m=/^([a-f0-9]{32})  (.+)$/.exec(line);if(!m||md5Rows.has(m[2])||!safe(m[2]))throw fail("control-md5");md5Rows.set(m[2],m[1]);}
     const actual=[];async function walk(dir,rel=""){for(const entry of await readdir(dir,{withFileTypes:true})){const path=rel?rel+"/"+entry.name:entry.name,full=join(dir,entry.name),st=await lstat(full);
@@ -207,7 +261,7 @@ export async function rehearsePrivateTauriBundle({sourceParent,expected,manifest
     success=true;
     return {schemaVersion:1,status:"verified-actual-private-tauri-deb-bundle",scope:"tauri-bundle-only-private-development-not-system-install",package:tauriPrivatePackage,product:tauriPrivateProduct,
       version:tauriPrivateVersion,identifier:tauriPrivateIdentifier,architecture:"amd64",toolVersion:cliVersion,cliLockSha256:tool.lockSha256,cliSha256:tool.cliSha256,cliNativeSha256:tool.nativeSha256,cliTree:tool.tree,
-      configSha256:digest(configBytes),archive:archiveProof,controlSha256:digest(controlBytes),archiveRowsSha256:digest(JSON.stringify(archiveRows)),desktopSha256:digest(privateTauriDesktop),iconSha256:digest(privateTauriIcon),
+      configSha256:digest(configBytes),archive:archiveProof,controlSha256:digest(controlBytes),directoryMetadata,installedSizeKiB,archiveRowsSha256:digest(JSON.stringify(archiveRows)),desktopSha256:digest(privateTauriDesktop),iconSha256:digest(privateTauriIcon),
       files:archiveRows.filter(r=>r.type==="file").length,bytes:payloadBytes,packageManifestSha256:digest(manifest),actualTauriBundleBuilt:true,noNativeRebuild:true,noBinaryPatching:true,
       exactExtractedBytesVerified:true,archiveModeNormalizationVerified:true,privateModesRestored:true,desktopNotRegistered:true,noMaintainerScripts:true,extractionConsumedByMaterializer:true,
       temporaryBundleRemoved:true,systemInstallationPerformed:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};

@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { join } from "node:path";
+import { defaultAgentDir } from "@/lib/agent-dir";
 import { jsonResponse } from "@/lib/json-response";
 import {
   attachSessionProjectInfo,
@@ -19,6 +21,7 @@ import { attachScheduledRelations } from "@/lib/scheduled-tasks/run-index";
 import { ensureChatWorkspace, pruneEmptyChatFolders } from "@/lib/chat-workspace";
 import { allowFileRoot } from "@/lib/file-access";
 import { sessionListFirstMessage } from "@/lib/slash-display";
+import { isIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +32,9 @@ let lastChatFolderPrune = 0;
 export async function GET(req: Request) {
   const perf = startServerPerf("GET /api/sessions");
   try {
+    if (!isIndependentSessionStoragePath(join(defaultAgentDir(), "sessions"), { directory: true })) {
+      return NextResponse.json({ error: "Independent session storage ownership changed" }, { status: 409, headers: { "Cache-Control": "no-store" } });
+    }
     const searchParams = new URL(req.url).searchParams;
     const force = searchParams.get("force") === "1";
     // `summary=1` serves header/stat metadata so the sidebar can paint without
@@ -42,7 +48,7 @@ export async function GET(req: Request) {
     const sessionListVersion = getSessionListVersion();
     const [persistedSessions, runtimeSessions, chatWorkspaceCwd] = await Promise.all([
       persistedSessionsPromise,
-      attachSessionProjectInfo(getRpcSessionInfos()),
+      attachSessionProjectInfo(getRpcSessionInfos().filter((session) => !session.path || isIndependentSessionStoragePath(session.path, { allowMissing: true }))),
       ensureChatWorkspace(),
     ]);
     allowFileRoot(chatWorkspaceCwd);

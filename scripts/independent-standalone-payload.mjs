@@ -239,7 +239,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
 
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});
     console.log("Independent exact SDK/runtime overlay module imports verified; starting production Next workbench");
-    const probe=await runtimeProbe(execution.runtime,isolated,{executable:execution.nodePath,assetChecks});
+    const probe=await runtimeProbe(execution.runtime,isolated,{executable:execution.nodePath,assetChecks,verifySessionStartup:true});
     const combinedWorkbench=await verifyCombinedWorkbench({...execution,verifiedNative,verifiedNode});
     console.log("Independent actual combined native/Next WebView returned verified closed receipt; auditing byte boundaries");
     const executionClone=await auditExecutionClone({assemblyInput,directory:executionDirectory,before,overlay});
@@ -248,11 +248,11 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     // Prove exact byte boundary both before launch and after cleanup of the
     // child. A hidden mutation or extra resource file must not go unnoticed.
     if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("standalone-payload-assembly-mutation");
-    if(probe.identity!=="verified-own-child"||probe.compiledIndependentUpdate!=="denied-stable-feed"||probe.servedAssets?.length!==2)throw new Error("standalone-payload-loopback-proof");
+    if(probe.identity!=="verified-own-child"||probe.compiledIndependentUpdate!=="denied-stable-feed"||probe.servedAssets?.length!==2||probe.appSessionStartup?.status!=="verified-real-compatible-app-session-startup")throw new Error("standalone-payload-loopback-proof");
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
       ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage,packagedLauncher,pixhResourceStage},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
-      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,
+      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){
     const safe=typeof error?.message==="string"&&/^(?:standalone-payload|development-assembly)-[a-z-]{1,65}$/.test(error.message)?error.message:"standalone-payload-unreadable-or-probe-failed";

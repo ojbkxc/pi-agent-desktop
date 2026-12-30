@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {mkdtemp,mkdir,readFile,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,readFile,rename,rm,writeFile} from "node:fs/promises";
+import {readdirSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
@@ -86,6 +87,15 @@ test("actual start reply survives adoption failure and readback exposes only obs
   const res=await f.get();assert.equal(res.status,200);const body=await res.json(),row=body.candidates[0];
   assert.equal(row.reasonCode,"registration_missing");assert.deepEqual(row.receipt,{sessionId,executionId,observedAt:marker.receipt.observedAt});
   assert.equal(row.registration,undefined);assert.doesNotMatch(JSON.stringify(body),/private-session-file|sensitive|sessionFileSha256/);
+  f.host.observeActiveExecution=expected=>({...expected,status:"running"});
+  const observed=(await (await f.get()).json()).candidates[0];
+  assert.equal(observed.reasonCode,"registration_missing");assert.equal(observed.hostObservation.executionId,executionId);
+  assert.equal(observed.reconciliationKey,undefined);
+  const missing=await reconcile({action:"reconcile-start",identity:f.identity,reconciliationKey:"a".repeat(64),target:{
+    name:row.name,memberId:row.memberId,admittedAt:row.admittedAt,sessionId,executionId,
+    observedAt:row.receipt.observedAt,generation:1,status:"idle"}});
+  assert.equal(missing.status,409);
+  assert.equal(JSON.parse(await readFile(f.lifePath,"utf8")).members.qa,undefined);
   assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
 });
 test("actual adoption with interrupted marker release remains blocked after registry reopen even when receipt matches",async t=>{
@@ -128,7 +138,7 @@ test("corrupt marker fails closed; stale/duplicate scopes and forged decoded res
   f.config.createdAt++;
   await writeFile(f.configPath,JSON.stringify(f.config));
   assert.equal((await f.get()).status,409);
-  assert.equal(typeof recovery.POST,"undefined");
+  assert.equal(typeof recovery.POST,"function"); // explicit review only; GET still never mutates
   assert.equal(decodeStartRecoveryObservation({...envelope,candidates:[{...envelope.candidates[0],status:"reconcilable"}]},f.request),null);
   assert.equal(decodeStartRecoveryObservation({...envelope,candidates:[envelope.candidates[0],envelope.candidates[0]]},f.request),null);
   assert.equal(decodeStartRecoveryObservation({...envelope,team:"different"},f.request),null);
@@ -173,4 +183,137 @@ test("exact live host observation enriches blocked evidence without granting an 
   assert.deepEqual(await readFile(f.configPath),bytes);
   assert.equal((await (await f.add()).json()).results[0].status,"uncertain");
   assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+
+async function registeredHold(f){
+  const registry=engine.getLifecycle(team,f.host),verify=registry.verifyRegistration.bind(registry);
+  registry.verifyRegistration=async()=>{throw Error("fixture interrupted marker release");};
+  try{assert.equal((await (await f.add()).json()).results[0].status,"uncertain");}
+  finally{registry.verifyRegistration=verify;}
+  f.host.observeActiveExecution=expected=>({...expected,status:"running"});
+  const envelope=await (await f.get()).json();
+  const candidate=decodeStartRecoveryObservation(envelope,f.request).candidates[0];
+  assert.equal(candidate.status,"blocked");assert.equal(candidate.reasonCode,"host_observation_confirmed");
+  assert.match(candidate.reconciliationKey,/^[a-f0-9]{64}$/);
+  return {action:"reconcile-start",identity:f.identity,reconciliationKey:candidate.reconciliationKey,target:{
+    name:candidate.name,memberId:candidate.memberId,admittedAt:candidate.admittedAt,
+    sessionId:candidate.receipt.sessionId,executionId:candidate.receipt.executionId,observedAt:candidate.receipt.observedAt,
+    generation:candidate.registration.generation,status:candidate.registration.status}};
+}
+function reconcile(body,host="localhost",contentType="application/json"){
+  return recovery.POST(new Request("http://localhost/api/teams/"+team+"/members/start-recovery",{
+    method:"POST",headers:{host,"content-type":contentType},body:JSON.stringify(body)
+  }),{params:Promise.resolve({team})});
+}
+test("explicit reconciliation releases only the exact already registered start and leaves a durable provenance receipt",async t=>{
+  const f=await setup(t),body=await registeredHold(f);
+  const lifecycleBefore=await readFile(f.lifePath);
+  const prior=JSON.parse(await readFile(f.configPath,"utf8")).members.find(row=>row.name==="qa");
+  const concurrent=await Promise.all([reconcile(body),reconcile(body)]);
+  assert.deepEqual(concurrent.map(response=>response.status).sort(),[200,409]);
+  const result=concurrent.find(response=>response.status===200);
+  const receipt=await result.json();
+  assert.equal(receipt.status,"reconciled");assert.equal(receipt.action,"reconcile-start");
+  assert.deepEqual(receipt.target,body.target);assert.equal(receipt.reconciliationKey,body.reconciliationKey);
+  const bytes=await readFile(f.configPath),row=JSON.parse(bytes).members.find(item=>item.name==="qa");
+  assert.equal(row.scopedStartIntent,undefined);
+  assert.deepEqual(row.scopedStartReconciliation.originalIntent,prior.scopedStartIntent);
+  assert.deepEqual(row.scopedStartReconciliation.target,body.target);
+  assert.equal(row.scopedStartReconciliation.reconciledAt,receipt.reconciledAt);
+  assert.deepEqual(await readFile(f.lifePath),lifecycleBefore);
+  assert.deepEqual((await (await f.get()).json()).candidates,[]);
+  // Duplicate and stale commands do not clear another marker or replay a start.
+  const duplicate=await reconcile(body);assert.equal(duplicate.status,409);
+  assert.deepEqual(await readFile(f.configPath),bytes);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+test("missing, foreign, stale or unauthorized proof never releases the reconciliation hold",async t=>{
+  const f=await setup(t),body=await registeredHold(f),before=await readFile(f.configPath);
+  assert.equal((await reconcile(body,"attacker.invalid")).status,403);
+  assert.equal((await reconcile(body,"localhost","text/plain")).status,415);
+  assert.equal((await reconcile({...body,target:{...body.target,extra:"unapproved"}})).status,400);
+  assert.equal((await reconcile({...body,identity:{...body.identity,leadSessionId:"foreign"}})).status,409);
+  assert.equal((await reconcile({...body,target:{...body.target,memberId:"foreign"}})).status,409);
+  assert.equal((await reconcile({...body,reconciliationKey:"0".repeat(64)})).status,409);
+  f.host.observeActiveExecution=expected=>({...expected,executionId:"foreign",status:"running"});
+  assert.equal((await reconcile(body)).status,409);
+  f.host.observeActiveExecution=expected=>({...expected,status:"running"});
+  // A paused revision is not the reviewed running epoch.
+  await writeFile(join(f.dir,"runtime-control.json"),JSON.stringify({schemaVersion:1,teamName:team,
+    leadSessionId:f.identity.leadSessionId,incarnationId:f.identity.incarnationId,revision:2,epoch:1,status:"paused",
+    ownerId:"session:"+f.identity.leadSessionId,updatedAt:2,pausedAt:2}));
+  const paused=(await (await f.get()).json()).candidates[0];
+  assert.equal(paused.reasonCode,"host_observation_confirmed");assert.equal(paused.reconciliationKey,undefined);
+  assert.equal((await reconcile(body)).status,409);
+  const resumedPath=join(f.dir,"runtime-control.json"),resumed=JSON.parse(await readFile(resumedPath,"utf8"));
+  resumed.status="running";resumed.revision++;resumed.epoch++;
+  await writeFile(resumedPath,JSON.stringify(resumed));
+  assert.notEqual((await (await f.get()).json()).candidates[0].reconciliationKey,body.reconciliationKey);
+  assert.equal((await reconcile(body)).status,409);
+  await rm(resumedPath);
+  engine.dropLifecycle(team);
+  assert.equal((await reconcile(body)).status,409);
+  assert.equal(engine.peekLifecycle(team),undefined);
+  assert.deepEqual(await readFile(f.configPath),before);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+test("proof disappearing at actual atomic config rename boundary preserves exact pending marker",async t=>{
+  const f=await setup(t),body=await registeredHold(f),before=await readFile(f.configPath);
+  let sawTemp=false;
+  f.host.observeActiveExecution=expected=>{
+    if(readdirSync(f.dir).some(name=>/^config\.json\..+\.tmp$/.test(name))){sawTemp=true;return null;}
+    return {...expected,status:"running"};
+  };
+  const result=await reconcile(body);
+  assert.equal(result.status,409);assert.equal(sawTemp,true);
+  assert.deepEqual(await readFile(f.configPath),before);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+test("copied same-name directory and genuine generation change cannot reuse a reviewed key",async t=>{
+  const f=await setup(t),body=await registeredHold(f);
+  const config=await readFile(f.configPath),plan=await readFile(f.planPath),life=await readFile(f.lifePath);
+  const changed=JSON.parse(life);changed.members.qa.generation++;
+  await writeFile(f.lifePath,JSON.stringify(changed));
+  assert.equal((await reconcile(body)).status,409);
+  await writeFile(f.lifePath,life);
+  const oldDir=f.dir+"-retired";
+  await rename(f.dir,oldDir);await mkdir(f.dir);
+  await writeFile(f.configPath,config);await writeFile(f.planPath,plan);await writeFile(f.lifePath,life);
+  assert.notEqual((await (await f.get()).json()).candidates[0].reconciliationKey,body.reconciliationKey);
+  assert.equal((await reconcile(body)).status,409);
+  assert.deepEqual(await readFile(f.configPath),config);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+
+test("actual native host adapter exact active execution authorizes only explicit existing-registration reconciliation",async t=>{
+  const f=await setup(t);
+  const {createSubagentTeamHost}=await jiti.import("@/lib/pi-team-host.ts");
+  const deferred=Promise.withResolvers();
+  let starts=0,legacyGets=0,active=false,run;
+  const controller={
+    extensionRuntime:{async start(){starts++;active=true;run={sessionId,status:"running",sessionPath:"/synthetic/native"};
+      return {run,completion:deferred.promise};}},
+    observeActiveExecution(id,completion){return active&&id===sessionId&&completion===deferred.promise?{sessionId,status:"running"}:null;},
+    async get(){legacyGets++;throw Error("legacy get is not reconciliation evidence");},
+  };
+  const host=createSubagentTeamHost(controller,{getContext:()=>({})});
+  engine.setInjectedHost(host);
+  const registry=engine.getLifecycle(team,host),verify=registry.verifyRegistration.bind(registry);
+  registry.verifyRegistration=async()=>{throw Error("fixture marker-release interruption");};
+  try{
+    assert.equal((await (await f.add()).json()).results[0].status,"uncertain");
+    registry.verifyRegistration=verify;
+    const candidate=decodeStartRecoveryObservation(await (await f.get()).json(),f.request).candidates[0];
+    assert.equal(candidate.reasonCode,"host_observation_confirmed");
+    assert.notEqual(candidate.receipt.executionId,executionId); // actual native binding generated its own ID
+    assert.deepEqual(candidate.hostObservation,{sessionId,executionId:candidate.receipt.executionId,status:"running"});
+    const body={action:"reconcile-start",identity:f.identity,reconciliationKey:candidate.reconciliationKey,target:{
+      name:candidate.name,memberId:candidate.memberId,admittedAt:candidate.admittedAt,
+      sessionId:candidate.receipt.sessionId,executionId:candidate.receipt.executionId,observedAt:candidate.receipt.observedAt,
+      generation:candidate.registration.generation,status:candidate.registration.status}};
+    const result=await reconcile(body);
+    assert.equal(result.status,200,JSON.stringify(await result.clone().json()));
+    assert.equal((await result.json()).status,"reconciled");
+    assert.equal(starts,1);assert.equal(legacyGets,0);
+  }finally{active=false;deferred.resolve({...run,status:"completed"});await deferred.promise;}
 });
