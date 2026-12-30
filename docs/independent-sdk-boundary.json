@@ -423,11 +423,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/prompt-history.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/prompt-optimize-server.ts",
       "specifier": "@earendil-works/pi-ai",
       "kind": "type"

@@ -10,6 +10,7 @@ import { verifyIndependentAttribution } from "./independent-attribution-verify.m
 import { candidateRun, sameCandidateRun } from "./independent-evidence-run.mjs";
 import { nativeInputEvidence, nativeSmokeChecks, nativeProbeFeatures } from "./independent-native-evidence.mjs";
 import { verifyIndependentWebAssets } from "./independent-web-assets.mjs";
+import { verifyIndependentNpmRuntime } from "./independent-npm-runtime.mjs";
 import { verifyIndependentNodeBinary } from "./independent-node-binary.mjs";
 import { verifyStandalonePayloadReadback } from "./independent-standalone-payload.mjs";
 import { verifyRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
@@ -118,7 +119,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   try {
     if (process.argv.length !== 2 || process.env.GITHUB_ACTIONS !== "true" || !process.env.RUNNER_TEMP) throw new Error("same-run CI only");
     const root = resolve(process.env.RUNNER_TEMP, "independent-candidate-evidence");
-    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "assets|attribution|native|native-binary|native-nonprobe|node|packaged-launcher|runtime|sdk-packages|standalone|trace") throw new Error("invalid candidate readback layout");
+    if (realpathSync(root) !== root || readdirSync(root).sort(compare).join("|") !== "assets|attribution|native|native-binary|native-nonprobe|node|npm-runtime|packaged-launcher|runtime|sdk-packages|standalone|trace") throw new Error("invalid candidate readback layout");
     for (const [dir, name] of [["runtime", "independent-runtime-inputs.json"], ["trace", "independent-standalone-trace.json"], ["native", "independent-native-smoke-evidence.json"]]) {
       if (realpathSync(resolve(root, dir)) !== resolve(root, dir) || readdirSync(resolve(root, dir)).join("|") !== name) throw new Error("unexpected candidate receipt files");
     }
@@ -141,15 +142,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         const nonprobe=result.evidenceStatus==="verified-same-run-development-receipts"?await verifyNonprobeNative({directory:resolve(root,"native-nonprobe"),native:n.value,source:inventory.source,run:candidateRun()}):null;
         if(nonprobe&&nonprobe.status!=="verified-actual-independent-nonprobe-native-byte-readback")result=invalid(nonprobe.code);
         const packagedNative=result.evidenceStatus==="verified-same-run-development-receipts"?await verifyPackagedNative({directory:resolve(root,"packaged-launcher"),source:inventory.source,run:candidateRun(),otherBinaries:[nativeBinary.binary.sha256,nonprobe.binary.sha256]}):null;
-        let standalone;
+        let standalone,npmRuntime;
         const nodeBinary = result.evidenceStatus==="verified-same-run-development-receipts"?await verifyIndependentNodeBinary({directory:resolve(root,"node"),runtime:r.value,source:inventory.source,run:candidateRun(),
           onVerifiedExecutable:async(executable,verifiedNode)=>{
+            npmRuntime=await verifyIndependentNpmRuntime({directory:resolve(root,"npm-runtime"),runtime:r.value,source:inventory.source,run:candidateRun(),executable,verifiedNode});
+            if(npmRuntime.status!=="verified-actual-pinned-npm-runtime-offline-cli")return;
             standalone=await verifyStandalonePayloadReadback({directory:resolve(root,"standalone"),assetsDirectory:resolve(root,"assets"),trace:t.value,source:inventory.source,run:candidateRun(),lock,runtimeReceipt:r.value,verifiedAssets:assets,verifiedNode,verifiedNative:nativeBinary,nativeDirectory:resolve(root,"native-binary"),executable,verifiedSdkPackages:sdkPackages,sdkDirectory:resolve(root,"sdk-packages"),verifiedNonprobeNative:nonprobe,nonprobeDirectory:resolve(root,"native-nonprobe"),verifiedPackagedNative:packagedNative,packagedDirectory:resolve(root,"packaged-launcher"),attributionDirectory:resolve(root,"attribution"),verifiedAttribution,readCommitted:createCommittedBlobReader(inventory.source)});
           }}):null;
         if(nodeBinary&&nodeBinary.status!=="verified-actual-node-binary-offline-execution")result=invalid(nodeBinary.code);
+        if(result.evidenceStatus==="verified-same-run-development-receipts"&&npmRuntime?.status!=="verified-actual-pinned-npm-runtime-offline-cli")result=invalid(npmRuntime?.code||"npm-runtime-proof-missing");
         if(result.evidenceStatus==="verified-same-run-development-receipts"&&standalone?.status!=="verified-actual-standalone-bytes-loopback-runtime")result=invalid(standalone?.code||"standalone-payload-proof-missing");
         const preassembly = result.evidenceStatus==="verified-same-run-development-receipts"?createPreassemblyEvidence({candidate:result,run:candidateRun(),attribution:a.value,runtime:r.value,trace:t.value,native:n.value,verifiedAttribution,
-          receiptSha256:result.receiptSha256,verifiedAssets:assets,verifiedNodeBinary:nodeBinary,verifiedNativeBinary:nativeBinary,verifiedStandalone:standalone,verifiedSdkPackages:sdkPackages,verifiedNonprobeNative:nonprobe,verifiedPackagedNative:packagedNative,readCommitted:createCommittedBlobReader(inventory.source)}):{status:"invalid",code:result.code};
+          receiptSha256:result.receiptSha256,verifiedAssets:assets,verifiedNodeBinary:nodeBinary,verifiedNativeBinary:nativeBinary,verifiedStandalone:standalone,verifiedSdkPackages:sdkPackages,verifiedNonprobeNative:nonprobe,verifiedPackagedNative:packagedNative,verifiedNpmRuntime:npmRuntime,readCommitted:createCommittedBlobReader(inventory.source)}):{status:"invalid",code:result.code};
         if (preassembly.status !== "verified-preassembly-relationships-payload-unavailable") result = invalid(preassembly.code);
         else {
           const bytes=Buffer.from(`${JSON.stringify(preassembly,null,2)}\n`);

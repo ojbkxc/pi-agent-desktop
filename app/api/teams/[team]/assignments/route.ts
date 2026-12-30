@@ -153,8 +153,8 @@ export async function POST(
       },
       now: () => Date.now(),
       uuid: () => randomUUID(),
-      send: (to: string, bodyText: string, summary: string) =>
-        dispatchViaBus(teamDirName, rawTeamName, to, bodyText, summary, guard),
+      send: (to: string, bodyText: string, summary: string, assertAssignmentCurrent:()=>Promise<void>) =>
+        dispatchViaBus(teamDirName, rawTeamName, to, bodyText, summary, guard, assertAssignmentCurrent),
     };
     const result = await dispatchAssignment(deps, input);
     return NextResponse.json({ ...echo, ...result }, { headers: { "Cache-Control": "no-store" } });

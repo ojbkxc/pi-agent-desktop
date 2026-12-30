@@ -783,3 +783,36 @@ Native source drain/recall receipts have distinct semantics from
 retirement and provider completion; a missing native row is never
 interpreted as consumption. This remains isolated synthetic development
 evidence, no SDK production migration or browser/app route enabled.
+
+### Native row-removal receipts (synthetic v1)
+
+The same app-owned adapter exposes a separate explicitly enabled one-shot
+removal mapping. It validates the complete quiescent source removal ledger,
+exact fixture identity/bytes/proof and chronological source revisions. A
+single bounded `observe_native_removals` journal event atomically validates
+and commits all observed rows, including several rows from one native
+all-mode dequeue revision. Every native row and receipt ID is unique and
+source revisions must advance beyond the journal's accepted source pin.
+A malformed row rejects the entire batch. The canonical removal digest is
+persisted with each changed row, including after writer stop/reopen. Exact
+request replay is historical duplicate evidence, not permission to retry.
+
+* `dequeued_for_delivery` proves native loop removal only: accepted with
+  consumed mark, **not** model execution, delivery success or tool settlement.
+* `recalled` additionally requires the app adapter's explicit selected source
+  capture reference and matching direct compare-recall receipt. It returns
+  custody as held/extracted with a distinct recalled mark; only explicit
+  review may issue a new ticket. The unselected native rows remain untouched.
+* `legacy_cleared` is held uncertain with a distinct legacy-clear mark. A later
+  original enqueue receipt cannot rewrite it as not queued or enable resend.
+
+The current JS mapper accepts the first complete ledger of up to eight
+fixture rows; it refuses previously committed/unknown history rather than
+silently dropping entries. An incremental durable source cursor, explicit
+recovery of a lost/corrupt recall receipt, and production admission are
+future work. If source recall occurs before a lost or rejected durable
+commit, the historical accepted row is retained; absence never authorizes
+automatic replay or inventory retirement. Source capture/receipt mapping
+is not SDK authenticity or a cross-process transaction. The real synthetic
+SDK loop callbacks (one/all) and exact compare-recall + clear are exercised
+against the real Rust subprocess and SQLite, with zero provider calls.

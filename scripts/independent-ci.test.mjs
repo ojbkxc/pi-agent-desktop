@@ -171,6 +171,10 @@ test("runtime input gate uses public locked packages and publishes inventory plu
   assert.match(payload.path,/independent-node-binary-payload\/$/);
   assert.equal(payload["if-no-files-found"],"error");
   assert.equal(payload["retention-days"],7);
+  const npmPayload=job.steps.find(step=>step.with?.name==="independent-npm-runtime-payload").with;
+  assert.match(npmPayload.path,/independent-npm-runtime-payload\/$/);
+  assert.equal(npmPayload["include-hidden-files"],true);
+  assert.equal(npmPayload["if-no-files-found"],"error");
 });
 
 
@@ -199,7 +203,7 @@ test("candidate readback binds only same-run independent artifacts with required
   const job = config.jobs["candidate-evidence-readback"];
   assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke", "packaged-launcher-native"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload", "independent-native-nonprobe-binary", "independent-packaged-launcher-native"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-npm-runtime-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload", "independent-native-nonprobe-binary", "independent-packaged-launcher-native"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.equal(commandList(job).length,2);
   assert.match(commandList(job)[0],/libwebkit2gtk-4.1-dev/);
@@ -371,7 +375,7 @@ test("real synthetic queue custody and SDK fixture are mandatory on stable Linux
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 15','# pass 15','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
+  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 19','# pass 19','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
   assert.ok(steps.indexOf(step)>steps.findIndex(s=>s.env?.PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST==="1"));
   assert.ok(steps.indexOf(step)<steps.findIndex(s=>s.name==="Verify real opt-in native loopback provider HTTP framing and cancellation"));
 });
@@ -382,5 +386,5 @@ test("pinned SDK before/after actual queue overlay fixture must pass with no ski
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs","# tests 28","# pass 28","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 30","# pass 30","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });

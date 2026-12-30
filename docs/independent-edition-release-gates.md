@@ -1180,3 +1180,42 @@ signature, updater or active bundle is claimed. The public identity
 guard remains mandatory. The candidate uses Python3 only for this
 bounded plist metadata transformation/verify step; no package
 installation, actual macOS tools, or network activity are needed.
+
+### Actual pinned npm runtime artifact and offline CLI proof
+
+The compatible launcher expects bundled npm beside the Node executable;
+the independent runtime input rehearsal previously audited npm metadata
+without transporting its files. The exact setup-node 22.19.0 runtime
+producer now stages the physical `lib/node_modules/npm` distribution
+under `resources/node/node_modules/npm` as a separate CI artifact.
+No source checkout/user npm configuration, symlink, hardlink, redirected
+path or nonordinary file is admitted. Only an existing **empty** official
+distribution-root `.npmrc` may be omitted; a non-empty one fails closed.
+The actual per-file SHA-256/length inventory is bound to exact source/run,
+Node/npm version, and original audited package/notice byte identities.
+The output tree is non-executable, and the existing payload scanner
+must accept it. This is not an npm install or a public dependency fetch.
+
+The same-run candidate runner independently repeats the trusted pinned
+distribution inventory and package/notice audit, compares all artifact
+bytes and manifest relationships, and then copies the exact verified bytes
+into a private scratch tree. Only the already verified separately pinned
+Node executable may invoke the two fixed CLI entrypoints with
+`--version`, empty isolated HOME/config, offline/no-scripts flags,
+network-denying test preload and bounded process execution; no arbitrary
+npm command or installation is allowed. Actual npm and npx version output
+must match the distribution package manifest. Private, transported and
+trusted source byte inventories must remain unchanged and the scratch
+copy is removed before success. The preassembly gate checks the exact
+artifact binding and same-source attribution metadata; missing, mutated,
+mixed-run or falsely installed receipts are rejected.
+
+This proves real npm runtime transport and fixed offline execution, not
+dependency installation, complete public license compliance, or native
+package integration. The separately verified npm tree still must be
+admitted into the private native package and exercised there. The
+experimental owned SDK artifact retains its own external pinned
+dependencies and is not admitted by this distribution proof. Public
+PIXH version, dedicated signing/feed/repository, final native and
+other-platform artifacts and signed coexistence/update verification
+remain separate release gates.

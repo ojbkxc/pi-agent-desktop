@@ -108,8 +108,9 @@ export function isActiveTeamPhase(status: string | undefined): boolean {
  * @param sessionId  当前会话 id（null = 不拉取）。
  * @param refreshKey 刷新键：会话消息数变化（发消息）时重拉一次，使新团队及时出现、
  *                   已完成的旧团队被替换；缺省 0。
+ * @param creationRefreshKey Newly recorded successful creation in an active turn (deduplicated by the caller).
  */
-export function useActiveTeamStrip(sessionId: string | null, refreshKey: number = 0): ActiveTeamStrip {
+export function useActiveTeamStrip(sessionId: string | null, refreshKey: number = 0, creationRefreshKey: number = 0): ActiveTeamStrip {
   // Key the last snapshot/error to the request's session. Passive effects can
   // run after a new session paints, so clearing bare state in an effect lets
   // another team's button briefly open the wrong workbench.
@@ -209,7 +210,7 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
       clear();
       doc?.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [sessionId, refreshKey]);
+  }, [sessionId, refreshKey, creationRefreshKey]);
 
   return useMemo(() => ({
     snapshot,

@@ -384,19 +384,6 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     && prev.onOpenModelSettings === next.onOpenModelSettings;
 });
 
-/**
- * 打开「团队」工作台页。AppShell 是通过 URL 的 `?view=teams` 进入该页的
- * （`parseWorkspaceView(searchParams.get("view"))`）；MessageView 拿不到 AppShell 的
- * `setWorkspaceView`，只能走整页导航——这是本仓既有的入口方式（同 SettingsPanel 的
- * `window.location.replace("/login")`）。团队内联卡的「打开 ›」用它作为默认行为。
- */
-function openTeamsWorkspace(): void {
-  if (typeof window === "undefined") return;
-  const url = new URL(window.location.href);
-  url.searchParams.set("view", "teams");
-  window.location.assign(url.toString());
-}
-
 function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, onEditContent, editDisabled, onCancelEdit, isEditing }: {
   message: UserMessage;
   cwd?: string;
@@ -931,7 +918,7 @@ function AssistantMessageView({
             onOpenSession={onOpenSession}
           />
         ) : (
-          <BlockView key={`${entryId ?? "stream"}-${item.originalIndex}`} block={item.block} searchTarget={item.block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} toolsPending={toolsPending} streamingDuration={streamingDurations.get(item.originalIndex) ?? (item.block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} entryId={entryId} blockIndex={item.originalIndex} />
+          <BlockView key={`${entryId ?? "stream"}-${item.originalIndex}`} block={item.block} searchTarget={item.block === searchBlock} toolResults={toolResults} isStreaming={isStreaming} toolsPending={toolsPending} streamingDuration={streamingDurations.get(item.originalIndex) ?? (item.block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} sessionId={sessionId} assistantTimestamp={message.timestamp} entryId={entryId} blockIndex={item.originalIndex} />
         ))}
       </div>
 
@@ -1139,7 +1126,7 @@ function ToolGroupBlock({ calls, searchTarget, toolResults, isStreaming, toolCal
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, isStreaming, toolsPending, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; toolsPending?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+function BlockView({ block, searchTarget, toolResults, isStreaming, toolsPending, streamingDuration, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, assistantTimestamp, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; toolsPending?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string, target?: FileLinkTarget) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; assistantTimestamp?: number; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
     return <div data-message-text data-search-target={searchTarget || undefined}><TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} /></div>;
   }
@@ -1165,9 +1152,13 @@ function BlockView({ block, searchTarget, toolResults, isStreaming, toolsPending
       return (
         <AgentTeamInlineCard
           sessionId={sessionId}
-          isError={result?.isError}
+          requestedTeamName={typeof tc.input?.team_name==="string"?tc.input.team_name:undefined}
+          callTimestamp={assistantTimestamp}
+          resultTimestamp={result?.timestamp}
+          toolCallId={callId??undefined}
+          isError={result?.isError||!!(result?.toolName&&result.toolName!==AGENT_TEAM_CREATE_TOOL_NAME)}
           hasResult={!!result}
-          onOpen={sessionId ? openTeamsWorkspace : undefined}
+          pendingRun={!!(isStreaming||toolsPending)}
         />
       );
     }

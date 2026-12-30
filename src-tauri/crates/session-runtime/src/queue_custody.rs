@@ -231,11 +231,47 @@ pub struct NativeConsumptionReceipt {
     pub evidence_id: String,
     pub row: NativeQueueRow,
 }
+/// Exact historical removal from the native queue; never model settlement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeRemovalDisposition {
+    DequeuedForDelivery,
+    Recalled,
+    LegacyCleared,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRemovalRow {
+    pub receipt_id: String,
+    pub previous_source_revision: u64,
+    pub source_revision: u64,
+    pub disposition: NativeRemovalDisposition,
+    pub row: NativeQueueRow,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRemovalReceipt {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub source_epoch: String,
+    pub observed_revision: u64,
+    pub rows: Vec<NativeRemovalRow>,
+}
+pub fn native_removal_sha256(receipt: &NativeRemovalReceipt) -> Result<String, QueueError> {
+    Ok(hash(
+        b"pi-independent-native-queue-removal-v1\0",
+        &[json(receipt)?.as_bytes()],
+    ))
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeQueueMarkKind {
     Consumed,
     Extracted,
+    Recalled,
+    LegacyCleared,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -383,6 +419,9 @@ pub enum Command {
     ObserveNativeConsumed {
         receipt: NativeConsumptionReceipt,
     },
+    ObserveNativeRemovals {
+        receipt: NativeRemovalReceipt,
+    },
     PrepareNativeRetirement {
         next_owner_id: String,
         capture: NativeInventoryCapture,
@@ -464,6 +503,9 @@ pub enum Effect {
     Discarded,
     Transferred,
     NativeConsumed {
+        source_receipt_sha256: String,
+    },
+    NativeRemovalsObserved {
         source_receipt_sha256: String,
     },
     NativeRetirementPrepared {
@@ -1069,6 +1111,7 @@ impl QueueState {
                     entry.phase == Phase::HandoffPending && entry.ticket_generation == e.generation
                 };
                 if !phase_allowed
+                    || entry.native_queue_mark.is_some()
                     || entry.attempt_id.as_ref() != Some(attempt_id)
                     || entry.admission_proof_sha256.as_ref() != Some(proof_sha256)
                 {
@@ -1150,6 +1193,95 @@ impl QueueState {
                 }
                 entry.phase = Phase::DiscardedUnsent;
                 Effect::Discarded
+            }
+            Command::ObserveNativeRemovals { receipt } => {
+                if receipt.schema_version != 1
+                    || receipt.scope != e.scope
+                    || receipt.owner_id != e.owner_id
+                    || receipt.generation != e.generation
+                    || receipt.rows.is_empty()
+                    || receipt.rows.len() > 8
+                    || !self.source_scope_ok(
+                        &receipt.source_epoch,
+                        &receipt.owner_id,
+                        receipt.observed_revision,
+                    )
+                {
+                    return Err(QueueError::Conflict);
+                }
+                // Validate every row before any mutation. Same revision denotes
+                // one native batch, not duplicate events. Never infer absence.
+                let mut ids = BTreeSet::new();
+                let mut row_ids = BTreeSet::new();
+                let mut indexes = BTreeSet::new();
+                let mut last_revision = 0;
+                let mut last_disposition = None;
+                let previous_observed = self
+                    .native_source_revisions
+                    .get(&receipt.source_epoch)
+                    .copied();
+                for removal in &receipt.rows {
+                    if !valid_id(&removal.receipt_id)
+                        || !ids.insert(&removal.receipt_id)
+                        || self.native_source_ids.contains(&removal.receipt_id)
+                        || !row_ids.insert(&removal.row.queue_row_id)
+                        || self.consumed_or_extracted_rows.contains(&(
+                            receipt.source_epoch.clone(),
+                            removal.row.queue_row_id.clone(),
+                        ))
+                        || removal.previous_source_revision.checked_add(1)
+                            != Some(removal.source_revision)
+                        || removal.source_revision > receipt.observed_revision
+                        || previous_observed.is_some_and(|p| removal.source_revision <= p)
+                        || removal.source_revision < last_revision
+                        || (removal.source_revision == last_revision
+                            && last_disposition != Some(removal.disposition))
+                    {
+                        return Err(QueueError::Conflict);
+                    }
+                    let index = self.entry(&removal.row.message_id, &removal.row.ticket_id)?;
+                    if !indexes.insert(index) {
+                        return Err(QueueError::Conflict);
+                    }
+                    self.row_matches(&removal.row, &self.projection.entries[index], &e.owner_id)?;
+                    last_revision = removal.source_revision;
+                    last_disposition = Some(removal.disposition);
+                }
+                let source_receipt_sha256 = native_removal_sha256(receipt)?;
+                for removal in &receipt.rows {
+                    let index = self.entry(&removal.row.message_id, &removal.row.ticket_id)?;
+                    self.record_source(
+                        &receipt.source_epoch,
+                        &receipt.owner_id,
+                        receipt.observed_revision,
+                        &removal.receipt_id,
+                    );
+                    self.consumed_or_extracted_rows.insert((
+                        receipt.source_epoch.clone(),
+                        removal.row.queue_row_id.clone(),
+                    ));
+                    let entry = &mut self.projection.entries[index];
+                    let kind = match removal.disposition {
+                        NativeRemovalDisposition::DequeuedForDelivery => {
+                            NativeQueueMarkKind::Consumed
+                        }
+                        NativeRemovalDisposition::Recalled => {
+                            entry.phase = Phase::HeldExtracted;
+                            NativeQueueMarkKind::Recalled
+                        }
+                        NativeRemovalDisposition::LegacyCleared => {
+                            entry.phase = Phase::HeldUncertain;
+                            NativeQueueMarkKind::LegacyCleared
+                        }
+                    };
+                    entry.native_queue_mark = Some(NativeQueueMark {
+                        kind,
+                        source_receipt_sha256: source_receipt_sha256.clone(),
+                    });
+                }
+                Effect::NativeRemovalsObserved {
+                    source_receipt_sha256,
+                }
             }
             Command::ObserveNativeConsumed { receipt } => {
                 if receipt.schema_version != 1
@@ -1281,8 +1413,10 @@ impl QueueState {
                 let index = self.entry(message_id, ticket_id)?;
                 let entry = &mut self.projection.entries[index];
                 if entry.phase != Phase::HeldExtracted
-                    || entry.native_queue_mark.as_ref().map(|m| m.kind)
-                        != Some(NativeQueueMarkKind::Extracted)
+                    || !matches!(
+                        entry.native_queue_mark.as_ref().map(|m| m.kind),
+                        Some(NativeQueueMarkKind::Extracted | NativeQueueMarkKind::Recalled)
+                    )
                     || entry.normalized.is_none()
                 {
                     return Err(QueueError::Transition);
@@ -1757,6 +1891,15 @@ mod persisted {
                 next_owner_id,
                 custody_sha256,
             } => is_fixture_id(next_owner_id) && digest(custody_sha256),
+            Command::ObserveNativeRemovals { receipt } => {
+                is_fixture_id(&receipt.owner_id)
+                    && is_fixture_id(&receipt.source_epoch)
+                    && receipt.rows.len() <= 8
+                    && receipt
+                        .rows
+                        .iter()
+                        .all(|r| is_fixture_id(&r.receipt_id) && row_valid(&r.row))
+            }
             Command::ObserveNativeConsumed { receipt } => {
                 is_fixture_id(&receipt.owner_id)
                     && is_fixture_id(&receipt.source_epoch)
@@ -2863,6 +3006,115 @@ mod persisted {
                     capture_sha256: digest,
                 },
             )
+        }
+        #[test]
+        fn removal_batch_atomicity_and_replay_preserve_exact_receipts() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            let a = proven_queued_row(&mut store, 1, Mode::Steer);
+            let b = proven_queued_row(&mut store, 2, Mode::Steer);
+            let c = proven_queued_row(&mut store, 3, Mode::FollowUp);
+            let before = store.inspect().unwrap();
+            let receipt = NativeRemovalReceipt {
+                schema_version: 1,
+                scope: before.scope.clone(),
+                owner_id: before.owner_id.clone(),
+                generation: before.generation,
+                source_epoch: "fixture-removal-epoch".into(),
+                observed_revision: 5,
+                rows: vec![
+                    NativeRemovalRow {
+                        receipt_id: "fixture-remove-a".into(),
+                        previous_source_revision: 3,
+                        source_revision: 4,
+                        disposition: NativeRemovalDisposition::DequeuedForDelivery,
+                        row: a,
+                    },
+                    NativeRemovalRow {
+                        receipt_id: "fixture-remove-b".into(),
+                        previous_source_revision: 3,
+                        source_revision: 4,
+                        disposition: NativeRemovalDisposition::DequeuedForDelivery,
+                        row: b,
+                    },
+                    NativeRemovalRow {
+                        receipt_id: "fixture-remove-c".into(),
+                        previous_source_revision: 4,
+                        source_revision: 5,
+                        disposition: NativeRemovalDisposition::Recalled,
+                        row: c,
+                    },
+                ],
+            };
+            let mut bad = receipt.clone();
+            bad.rows[2].row.normalized_sha256 = "0".repeat(64);
+            let mut reordered = receipt.clone();
+            reordered.rows.swap(0, 2);
+            let mut duplicate = receipt.clone();
+            duplicate.rows[1].receipt_id = duplicate.rows[0].receipt_id.clone();
+            let mut mixed = receipt.clone();
+            mixed.rows[1].disposition = NativeRemovalDisposition::LegacyCleared;
+            for (i, invalid) in [bad, reordered, duplicate, mixed].into_iter().enumerate() {
+                assert_eq!(
+                    apply(
+                        &mut store,
+                        &format!("invalid-removal-{i}"),
+                        Command::ObserveNativeRemovals { receipt: invalid }
+                    ),
+                    Err(QueueError::Conflict)
+                );
+                assert_eq!(store.inspect().unwrap(), before);
+            }
+            let request = envelope(
+                &before,
+                "fixture-remove-batch",
+                Command::ObserveNativeRemovals {
+                    receipt: receipt.clone(),
+                },
+            );
+            let result = store.apply(request.clone()).unwrap();
+            let digest = native_removal_sha256(&receipt).unwrap();
+            assert_eq!(
+                result.effect,
+                Effect::NativeRemovalsObserved {
+                    source_receipt_sha256: digest.clone()
+                }
+            );
+            let after = store.inspect().unwrap();
+            assert_eq!(
+                after.entries[0].native_queue_mark.as_ref().unwrap().kind,
+                NativeQueueMarkKind::Consumed
+            );
+            assert_eq!(after.entries[1].phase, Phase::Accepted);
+            assert_eq!(after.entries[2].phase, Phase::HeldExtracted);
+            assert_eq!(
+                after.entries[2].native_queue_mark.as_ref().unwrap().kind,
+                NativeQueueMarkKind::Recalled
+            );
+            for (old, new) in before.entries.iter().zip(&after.entries) {
+                assert_eq!(old.original, new.original);
+                assert_eq!(old.normalized, new.normalized);
+                assert_eq!(
+                    new.native_queue_mark
+                        .as_ref()
+                        .unwrap()
+                        .source_receipt_sha256,
+                    digest
+                );
+            }
+            drop(store);
+            let mut store = Store::reopen(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            assert_eq!(store.inspect().unwrap(), after);
+            assert!(store.apply(request).unwrap().duplicate);
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "fixture-new-duplicate",
+                    Command::ObserveNativeRemovals { receipt }
+                ),
+                Err(QueueError::Conflict)
+            );
+            assert_eq!(store.inspect().unwrap(), after);
         }
         #[test]
         fn exact_full_native_capture_rejects_partial_reordered_extra_and_unmapped_rows() {

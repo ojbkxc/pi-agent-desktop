@@ -20,11 +20,15 @@ function fixture(){
   const common={source,candidateRun:{runId:"123",attempt:"1"},licenseStatus:"unverified",releaseStatus:"blocked"};
   const digest=file(Buffer.from("same locked bytes")),changed=file(Buffer.from("SDK rewritten")),committed=Buffer.from("exact committed blob"),guard=Buffer.from("exact committed network guard");
   const sdk="node_modules/@earendil-works/pi-coding-agent/package.json",jiti="node_modules/jiti/index.js";
-  const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[]}};
+  const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[{version:"10.9.3"}],omitted:[]}};
   const receipts={attribution:"c".repeat(64),runtime:"d".repeat(64),trace:"e".repeat(64),native:"f".repeat(64)};
   const native={...common,binarySha256:"9".repeat(64),binaryPayload:{manifestSha256:"3".repeat(64),binarySha256:"9".repeat(64),bytes:128},nonprobePayload:{manifestSha256:"a".repeat(64),binarySha256:"b".repeat(64),bytes:100},packagedPayloadVerified:false,signedVerified:false};
   const runtime={...common,runtime:runtimeMetadata,nodeBinaryPayload:{manifestSha256:"6".repeat(64),binarySha256:digest.sha256,bytes:digest.bytes,version:"22.19.0"},packages:[{path:"@earendil-works/pi-coding-agent"},{path:"jiti"}],bytes:changed.bytes+2*digest.bytes,files:[{path:`resources/server/${sdk}`,sourcePath:sdk,original:digest,staged:changed,transform:"sdk-bundle-entry-rewrite"},{path:`resources/server/${jiti}`,sourcePath:jiti,original:digest,staged:digest,transform:null},{path:"resources/node/node",sourcePath:"node-distribution/executable",original:digest,staged:digest,transform:null}]};
   runtime.sdkPackagePayload={manifestSha256:"1".repeat(64),inventorySha256:"0".repeat(64),files:2,bytes:changed.bytes+digest.bytes};
+  runtime.npmRuntimePayload={manifestSha256:"a".repeat(64),inventorySha256:"b".repeat(64),npmVersion:"10.9.3",files:100,bytes:1000};
+  const verifiedNpmRuntime={schemaVersion:1,status:"verified-actual-pinned-npm-runtime-offline-cli",scope:"actual-pinned-node-npm-runtime-bytes-not-installer",
+    ...common,...runtime.npmRuntimePayload,nodeVersion:"22.19.0",packageCount:1,npmAuditSha256:sha(JSON.stringify(runtimeMetadata.npm)),actualBytesVerified:true,
+    trustedPinnedDistributionMatched:true,npmVersionExecuted:true,npxVersionExecuted:true,privateCopyRemoved:true,packageInstallPerformed:false,materializedInNativePackage:false};
   const verifiedSdkPackages={status:"verified-actual-sdk-runtime-package-byte-readback",...common,...runtime.sdkPackagePayload,
     platform:"linux",architecture:"x64",packages:2,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
     mergedIntoExecutableAssembly:false,payloadVerified:false};
@@ -117,7 +121,7 @@ function fixture(){
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -135,7 +139,7 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.developmentAssembly.nativeExecutionInAssembly,false);
   assert.equal(r.components.runtime.actualPayloadReadback,true);
   assert.equal(r.components.runtime.sdkPackages.mergedIntoExecutableAssembly,false);
-  assert.ok(r.requiredMissingPayload.includes("Node-npm-full-runtime-byte-inventory"));
+  assert.ok(r.requiredMissingPayload.includes("integrate-verified-npm-runtime-into-private-native-package"));
   assert.equal(r.payloadVerified,false);assert.equal(r.installerVerified,false);assert.equal(r.releaseStatus,"blocked");
 });
 test("preassembly refuses mixed receipts, shared-original mismatch, absent attribution/entry and forbidden paths",()=>{
@@ -169,6 +173,9 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeOutputDeletedToPass=true],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.originalTranscriptPrefixPreserved=false],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeTranscriptAddedRecords=2],
+    ["actual-npm-runtime-proof-missing",f=>delete f.verifiedNpmRuntime],
+    ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.packageInstallPerformed=true],
+    ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.manifestSha256="0".repeat(64)],
     ["actual-pixh-stage-consumption-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource],
     ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.resourceInventorySha256="0".repeat(64)],
     ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.noticesInstalled=false],

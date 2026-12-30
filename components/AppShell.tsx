@@ -24,6 +24,7 @@ import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
 import { TabBar, type Tab } from "./TabBar";
 import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./LazyTerminalPanel";
 import { AgentTeamStrip } from "./AgentTeams/AgentTeamStrip";
+import { TeamConversationContext, matchesTeamOpeningIdentity, type TeamOpeningIdentity, type TeamConversationNavigation } from "./AgentTeams/TeamConversationContext";
 
 // Heavy, rarely-used surfaces are code-split out of the main bundle. The
 // config modals may never be opened at all; FileViewer drags in markdown +
@@ -253,6 +254,7 @@ export function AppShell() {
   // D2：从会话团队条点「打开」时记下要选中的团队（目录名），供工作台初始选中；
   // 从侧栏入口打开时为 null，由工作台自选（最新创建的团队）。
   const [openedTeamName, setOpenedTeamName] = useState<string | null>(null);
+  const [openedTeamIdentity,setOpenedTeamIdentity]=useState<TeamOpeningIdentity|null>(null);
   const { rememberTeamOpener, requestTeamReturnFocus } = useTeamWorkbenchReturnFocus(selectedSession?.id ?? null, teamsOpen);
   // Read by restoreWorkspaceContext and handleSelectSession; those identities
   // must not change when a page opens.
@@ -1616,9 +1618,10 @@ export function AppShell() {
   const handleOpenMarket = useCallback(() => openWorkspaceView("market"), [openWorkspaceView]);
   // 会话团队条「打开」：带着该会话所属团队（目录名）打开，工作台初始即选中它。
   // 这是团队工作台**唯一**入口（侧栏那一行已移除，与 cc-haha 一致）。
-  const handleOpenTeamWorkbench = useCallback((teamName: string | null, trigger?: HTMLButtonElement) => {
+  const handleOpenTeamWorkbench = useCallback((teamName: string | null, trigger?: HTMLButtonElement, identity?:TeamOpeningIdentity) => {
     rememberTeamOpener(trigger);
     setOpenedTeamName(teamName);
+    setOpenedTeamIdentity(identity??null);
     openWorkspaceView("teams");
   }, [openWorkspaceView, rememberTeamOpener]);
 
@@ -2179,10 +2182,31 @@ export function AppShell() {
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
   // 会话头部团队条（B1）：当前会话关联 Agent Team 时展示。
   // refreshKey 取会话消息数——发消息后重拉一次，新团队及时出现、已完成的旧团队被替换。
-  const activeTeamStrip = useActiveTeamStrip(selectedSession?.id ?? null, selectedSession?.messageCount ?? 0);
+  const [inlineCreationRefresh,setInlineCreationRefresh]=useState(0);
+  const inlineCreationSeen=useRef<{sessionId:string;keys:Set<string>}|null>(null);
+  const activeTeamStrip = useActiveTeamStrip(selectedSession?.id ?? null, selectedSession?.messageCount ?? 0, inlineCreationRefresh);
+  const requestInlineTeamRefresh=useCallback((sessionId:string,key:string)=>{
+    if(selectedSession?.id!==sessionId)return;
+    if(inlineCreationSeen.current?.sessionId!==sessionId)inlineCreationSeen.current={sessionId,keys:new Set()};
+    const keys=inlineCreationSeen.current.keys;
+    if(keys.has(key))return;
+    keys.add(key);
+    if(keys.size>128)keys.delete(keys.values().next().value!);
+    setInlineCreationRefresh(value=>value+1);
+  },[selectedSession?.id]);
+  const teamConversationNavigation=useMemo<TeamConversationNavigation>(()=>({
+    sessionId:selectedSession?.id??null,snapshot:activeTeamStrip.snapshot,error:activeTeamStrip.error,
+    openTeam:(identity,trigger)=>{
+      if(selectedSession?.id===identity.leadSessionId&&activeTeamStrip.snapshot&&!activeTeamStrip.error&&
+        matchesTeamOpeningIdentity(activeTeamStrip.snapshot,identity)){
+        handleOpenTeamWorkbench(identity.teamId,trigger,identity);
+      }
+    },
+    requestRefresh:requestInlineTeamRefresh,
+  }),[selectedSession?.id,activeTeamStrip.snapshot,activeTeamStrip.error,handleOpenTeamWorkbench,requestInlineTeamRefresh]);
   // 离开团队工作台（含「← 返回对话」与选择会话）后清掉初始选中，下次从侧栏打开自选。
   useEffect(() => {
-    if (!teamsOpen) setOpenedTeamName(null);
+    if (!teamsOpen) {setOpenedTeamName(null);setOpenedTeamIdentity(null);}
   }, [teamsOpen]);
   // W2：会话 token 用量摘要（↑输入 · ↓输出 · $费用 · ctx%），常驻在会话头部，
   // 同时供「更多」菜单里的「会话统计」项复用。无任何数据时为空串 → 头部不渲染。
@@ -3194,6 +3218,7 @@ export function AppShell() {
       centerNotice={isMobile && projectTrustWarning && <MobileWorkspaceTrustNotice action={projectTrustWarning} />}
       conversation={<>
           {showChat ? (
+            <TeamConversationContext.Provider value={teamConversationNavigation}>
             <ChatWindow
               key={sessionKey}
               session={selectedSession}
@@ -3251,6 +3276,7 @@ export function AppShell() {
               playDoneSound={playDoneSound}
               unlockAudio={unlockAudio}
             />
+            </TeamConversationContext.Provider>
           ) : initialCwdStatus === "validating" ? (
             <div
               role="status"
@@ -3306,6 +3332,7 @@ export function AppShell() {
           <AgentTeamsView
             teamName={openedTeamName ?? undefined}
             initialTeamName={openedTeamName ?? undefined}
+            expectedOpeningIdentity={openedTeamIdentity??undefined}
             sourceSessionId={selectedSession?.id ?? null}
             sessionCwd={selectedSession?.cwd ?? null}
             onRequestClose={closeWorkspaceView}

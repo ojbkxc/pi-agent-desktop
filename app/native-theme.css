@@ -19628,3 +19628,16 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 .agent-teams-custody-recovery button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .agent-teams-custody-recovery:focus-visible,.agent-teams-custody-recovery button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 @media (pointer: coarse), (max-width: 640px) { .agent-teams-custody-recovery button { min-height: 44px; } }
+
+
+/* Current-team navigation from exact recorded creations shares the mounted
+   conversation overlay. Historical names and evidence remain readable. */
+.agent-team-inline-recorded-name {
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-team-inline-open:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (pointer: coarse), (max-width: 640px) { .agent-team-inline-open { min-height: 44px; } }

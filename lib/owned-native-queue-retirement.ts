@@ -91,7 +91,7 @@ type EntryPhase = typeof PHASES[number];
 type Entry = {
   messageId: string; ticketId: string; ticketGeneration: number; mode: Mode; original: Input; normalized: Input | null;
   phase: EntryPhase; attemptId: string | null; evidenceId: string | null; admissionProofSha256?: string;
-  nativeQueueMark?: { kind: "consumed" | "extracted"; sourceReceiptSha256: string };
+  nativeQueueMark?: { kind: "consumed" | "extracted" | "recalled" | "legacy_cleared"; sourceReceiptSha256: string };
 };
 type Retirement = { captureSha256: string; proofSha256: string; nextOwnerId: string; state: "prepared" | "uncertain" };
 type Projection = {
@@ -113,7 +113,7 @@ function projection(raw: unknown): Projection {
     const result: Entry = { messageId, ticketId: id(e.ticketId), ticketGeneration: integer(e.ticketGeneration, 1, MAX_REVISION + 1), mode: mode(e.mode), original: fixtureInput(e.original, messageId, false), normalized: e.normalized === null ? null : fixtureInput(e.normalized, messageId, true), phase: e.phase as EntryPhase, attemptId: e.attemptId === null ? null : id(e.attemptId), evidenceId: e.evidenceId === null ? null : id(e.evidenceId) };
     if (Object.hasOwn(e, "admissionProofSha256")) result.admissionProofSha256 = digest(e.admissionProofSha256);
     if (Object.hasOwn(e, "nativeQueueMark")) {
-      const m = record(e.nativeQueueMark, ["kind", "sourceReceiptSha256"]); requireFact(m.kind === "consumed" || m.kind === "extracted");
+      const m = record(e.nativeQueueMark, ["kind", "sourceReceiptSha256"]); requireFact(m.kind === "consumed" || m.kind === "extracted" || m.kind === "recalled" || m.kind === "legacy_cleared");
       result.nativeQueueMark = { kind: m.kind, sourceReceiptSha256: digest(m.sourceReceiptSha256) };
     }
     return result;
@@ -277,6 +277,91 @@ export function createExperimentalNativeQueueRetirementV1(options: {
       requireFact(equal(projection(current), expected), "stale");
       phase = "reconciled";
       return freeze({ ...completion, kind: "reconcile_native_retirement" });
+    },
+  });
+}
+
+type RemovalDisposition = "dequeued_for_delivery" | "recalled" | "legacy_cleared";
+type RemovalRow = { receiptId: string; previousSourceRevision: number; sourceRevision: number; disposition: RemovalDisposition; row: Row };
+
+/** One-shot mapping of an actual complete removal ledger in an isolated fixture.
+ * Dequeue is delivery to the native loop, not model completion. A legacy clear
+ * is uncertain. Exact explicit recall is held for review, never auto-replayed.
+ * The caller must supply the actual local source result, not a remote assertion.
+ * A ledger containing previously committed rows is intentionally rejected;
+ * incremental cursor/restart admission requires a separate durable source pin.
+ */
+export function createExperimentalNativeQueueRemovalV1(options: {
+  sourceIdentity: object; sourceSessionId: string; projection: unknown; admissionProofs: readonly unknown[];
+}) {
+  enabled();
+  const identity = options.sourceIdentity;
+  requireFact(identity !== null && typeof identity === "object" && options.sourceSessionId === SCOPE.sessionId);
+  const initial = freeze(projection(options.projection)), family = bindProofs(initial, options.admissionProofs);
+  let phase: "fresh" | "recall_claimed" | "mapped" | "uncertain" = "fresh";
+  let capture: ReturnType<typeof sourceCapture> | undefined, token: unknown, selected: NativeRow[] = [];
+  function current(source: object, raw: unknown) {
+    enabled(); requireFact(source === identity && equal(projection(raw), initial), "stale");
+  }
+  function parseRemoval(raw: unknown, epoch: string, observedRevision: number) {
+    const r = record(raw, ["receiptId", "epoch", "queueRowId", "ticketId", "proofSha256", "behavior", "text", "images", "timestamp", "previousRevision", "revision", "disposition"]);
+    requireFact(r.epoch === epoch && (r.behavior === "steer" || r.behavior === "followUp"));
+    requireFact(r.disposition === "dequeued_for_delivery" || r.disposition === "recalled" || r.disposition === "legacy_cleared");
+    const previousSourceRevision = integer(r.previousRevision), sourceRevision = integer(r.revision, 1);
+    requireFact(sourceRevision === previousSourceRevision + 1 && sourceRevision <= observedRevision);
+    const mapped = mapRows([{ queueRowId: r.queueRowId, ticketId: r.ticketId, proofSha256: r.proofSha256, behavior: r.behavior, text: r.text, images: r.images, timestamp: r.timestamp }], r.behavior, family)[0];
+    const row: RemovalRow = { receiptId: id(r.receiptId, "fixture-row-removal-"), previousSourceRevision, sourceRevision, disposition: r.disposition, row: mapped.row };
+    return { row, native: mapped.native };
+  }
+  return Object.freeze({
+    schemaVersion: 1 as const,
+    get state() { return phase; },
+    claimRecall(source: object, rawProjection: unknown, sourceToken: unknown, queueRowIds: readonly string[]) {
+      current(source, rawProjection); requireFact(phase === "fresh", "duplicate");
+      const actual = sourceCapture(sourceToken, initial, family);
+      const ids = array(queueRowIds).map(x => id(x, "fixture-queue-row-"));
+      requireFact(ids.length && new Set(ids).size === ids.length);
+      const rows = [...actual.steering, ...actual.followUp].map(x => x.native).filter(x => ids.includes(x.queueRowId));
+      requireFact(rows.length === ids.length);
+      token = sourceToken; capture = freeze(actual); selected = freeze(rows); phase = "recall_claimed";
+    },
+    mapObservation(source: object, rawProjection: unknown, observed: unknown, recalled?: { sourceToken: unknown; result: unknown }) {
+      requireFact(phase === "fresh" || phase === "recall_claimed", "duplicate");
+      // Deny cross-source or stale journal requests before changing local state.
+      current(source, rawProjection);
+      try {
+        const o = record(observed, ["status", "epoch", "revision", "coverageComplete", "opaqueRemovedCount", "receipts"]);
+        requireFact(o.status === "observed" && o.coverageComplete === true && o.opaqueRemovedCount === 0);
+        const sourceEpoch = id(o.epoch, "fixture-queue-epoch-"), observedRevision = integer(o.revision);
+        const mapped = array(o.receipts).map(x => parseRemoval(x, sourceEpoch, observedRevision));
+        requireFact(mapped.length && new Set(mapped.map(x => x.row.receiptId)).size === mapped.length
+          && new Set(mapped.map(x => x.row.row.queueRowId)).size === mapped.length && new Set(mapped.map(x => x.row.row.proofSha256)).size === mapped.length);
+        for (let i = 1; i < mapped.length; i++) {
+          const a = mapped[i - 1].row, b = mapped[i].row;
+          requireFact(b.sourceRevision >= a.sourceRevision && (b.sourceRevision !== a.sourceRevision || b.disposition === a.disposition));
+        }
+        const recalls = mapped.filter(x => x.row.disposition === "recalled");
+        if (phase === "recall_claimed") {
+          requireFact(capture && recalled && recalled.sourceToken === token && equal(sourceCapture(token, initial, family), capture));
+          const r = record(recalled.result, ["status", "recallId", "captureId", "epoch", "previousRevision", "revision", "receipts", "remainingSteering", "remainingFollowUp", "remainingOpaque", "remainingPending"]);
+          id(r.recallId, "fixture-recall-");
+          requireFact(r.status === "recalled" && r.captureId === capture.captureId && r.epoch === capture.epoch && sourceEpoch === capture.epoch
+            && r.previousRevision === capture.revision && r.revision === capture.revision + 1 && observedRevision === r.revision
+            && r.remainingOpaque === 0 && r.remainingPending === 0);
+          const selectedIds = new Set(selected.map(x => x.queueRowId));
+          requireFact(r.remainingSteering === capture.steering.filter(x => !selectedIds.has(x.row.queueRowId)).length
+            && r.remainingFollowUp === capture.followUp.filter(x => !selectedIds.has(x.row.queueRowId)).length);
+          const direct = array(r.receipts).map(x => parseRemoval(x, sourceEpoch, observedRevision));
+          requireFact(equal(direct, recalls) && equal(direct.map(x => x.native), selected)
+            && direct.every(x => x.row.previousSourceRevision === capture?.revision && x.row.sourceRevision === r.revision));
+        } else requireFact(!recalled && !recalls.length);
+        const receipt = { schemaVersion: 1 as const, scope: initial.scope, ownerId: initial.ownerId, generation: initial.generation, sourceEpoch, observedRevision, rows: mapped.map(x => x.row) };
+        phase = "mapped";
+        return freeze({ kind: "observe_native_removals" as const, receipt });
+      } catch {
+        phase = "uncertain";
+        throw new NativeRetirementAdapterError("uncertain");
+      }
     },
   });
 }

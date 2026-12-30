@@ -1,10 +1,9 @@
 "use client";
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useContext, useEffect, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { deriveTeamStripPhase } from "@/hooks/useActiveTeamStrip";
-import { getTicketUrgency } from "@/lib/agent-teams-task-layout";
-import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
+import { deriveTeamStripPhase, deriveTeamStripProgress } from "@/hooks/useActiveTeamStrip";
+import { TeamConversationContext, teamForRecordedCreation, teamOpeningIdentity } from "./TeamConversationContext";
 
 /**
  * `team_create` 的工具名。与 pi-team 的 `TEAM_CREATE_TOOL_NAME` 一致；
@@ -19,26 +18,16 @@ export const AGENT_TEAM_CREATE_TOOL_NAME = "team_create";
 export const AGENT_TEAM_DELETE_TOOL_NAME = "team_delete";
 
 export type AgentTeamInlineCardProps = {
-  /** 发起该团队的会话 id；用来反查团队快照。缺省时渲染 disabled 占位。 */
   sessionId?: string;
-  /** `team_create` 的工具结果是否为错误；错误时不编造团队，渲染 disabled 占位。 */
+  requestedTeamName?: string;
+  callTimestamp?: number;
+  resultTimestamp?: number;
+  toolCallId?: string;
   isError?: boolean;
-  /**
-   * `team_create` 是否已经有工具结果。成功结果的 `isError` 通常是 undefined，
-   * 只靠它无法感知「结果刚到达」，所以单独给一个信号，让卡片在工具完成时重拉快照
-   * （流式过程中首次挂载往往还没有团队，不能一次 404 就一直停在占位）。
-   */
   hasResult?: boolean;
-  /** 打开团队工作台。缺省时「打开」不可点（例如历史记录里没有可用的导航回调）。 */
-  onOpen?: () => void;
+  /** Only results newly recorded during an active turn request a strip refresh. */
+  pendingRun?: boolean;
 };
-
-type SnapshotState =
-  | { kind: "loading" }
-  /** 查到团队快照（团队已建好）。 */
-  | { kind: "ready"; snapshot: TeamWorkbenchSnapshot }
-  /** 还没有团队 / 会话对不上 / 拉取失败——都按「尚未创建」处理，绝不编造数据。 */
-  | { kind: "absent" };
 
 /**
  * 阶段（含派生出的 interrupted / failed）→ 界面标签。
@@ -83,69 +72,29 @@ const CARD_SHELL_STYLE: CSSProperties = {
   lineHeight: 1.5,
 };
 
-/**
- * `team_create` 工具调用处的内联卡（对齐 cc-haha 的内联团队卡）。
- * 数据来源单一：`GET /api/teams/session/[id]/workbench`（按会话 id 反查团队并返回
- * 泳道快照）。拿不到快照时不编造数据源，只渲染「尚未创建」的 disabled 占位。
- *
- * 阶段不直接读 `snapshot.team.status`，而是复用头部条同款派生 `deriveTeamStripPhase`
- * （有 failed 派活 → failed、成员 aborted → interrupted），避免「头部条说中断、卡还停在
- * running」的自相矛盾。
- */
-export function AgentTeamInlineCard({ sessionId, isError, hasResult, onOpen }: AgentTeamInlineCardProps) {
-  const { t } = useI18n();
-  const [state, setState] = useState<SnapshotState>({ kind: "loading" });
-
-  useEffect(() => {
-    if (!sessionId || isError) {
-      setState({ kind: "absent" });
-      return;
-    }
-    let cancelled = false;
-    setState({ kind: "loading" });
-    (async () => {
-      try {
-        const response = await fetch(
-          `/api/teams/session/${encodeURIComponent(sessionId)}/workbench`,
-          { cache: "no-store" },
-        );
-        if (!response.ok) {
-          if (!cancelled) setState({ kind: "absent" });
-          return;
-        }
-        // 会话不属于任何团队时路由回 200 `{team: null}`（常态，不是错误）。
-        const snapshot = await response.json() as TeamWorkbenchSnapshot | { team?: null };
-        if (!cancelled) setState(snapshot.team ? { kind: "ready", snapshot: snapshot as TeamWorkbenchSnapshot } : { kind: "absent" });
-      } catch {
-        if (!cancelled) setState({ kind: "absent" });
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [sessionId, isError, hasResult]);
-
-  const snapshot = state.kind === "ready" ? state.snapshot : null;
-  const teamName = snapshot?.team.name ?? "";
-  // 派生阶段；"none" 仅表示空名册（未进成员就取消），不能据此把卡片判成不可见——
-  // 退回团队自身阶段做标签，卡片照常显示。
-  const derivedPhase = snapshot ? deriveTeamStripPhase(snapshot) : null;
-  const phase: string | null = derivedPhase === "none" ? (snapshot?.team.status ?? null) : derivedPhase;
-  // 「已取消 / 已结束」的团队不再提供打开入口；其余（组队中/运行中/收尾中/已完成/中断/失败）可点。
-  const canOpen = state.kind === "ready" && phase !== "ended" && !!onOpen;
-
-  const phaseLabelText = phase ? resolvePhaseLabel(phase, t) : "";
-  const phaseColor = phase === "failed"
-    ? "var(--danger)"
-    : phase === "interrupted"
-      ? "var(--warning)"
-      : "var(--accent)";
-
-  // 完成口径与画布一致：唯一真源 getTicketUrgency —— 已 ended 但派活失败的票
-  // 算 failed，不计入 completed（否则进度条会把失败算成完成）。
-  const tickets = snapshot?.tickets ?? [];
-  const ticketsById = new Map(tickets.map((ticket) => [ticket.id, ticket]));
-  const totalTasks = tickets.length;
-  const doneTasks = tickets.filter((ticket) => getTicketUrgency(ticket, ticketsById) === "completed").length;
-  const memberCount = snapshot?.members.length ?? 0;
+/** A recorded creation belongs to the historical message. Only the
+ * canonical matching current conversation team may open the existing overlay. */
+export function AgentTeamInlineCard(props:AgentTeamInlineCardProps) {
+  const {t}=useI18n();
+  const navigation=useContext(TeamConversationContext);
+  const {sessionId,requestedTeamName,callTimestamp,resultTimestamp,toolCallId,isError,hasResult,pendingRun}=props;
+  const requestRefresh=navigation?.requestRefresh;
+  const navigationSession=navigation?.sessionId;
+  useEffect(()=>{
+    if(pendingRun&&hasResult&&!isError&&sessionId&&sessionId===navigationSession&&toolCallId&&requestRefresh)
+      requestRefresh(sessionId,JSON.stringify([toolCallId,callTimestamp,resultTimestamp]));
+  },[pendingRun,hasResult,isError,sessionId,navigationSession,toolCallId,callTimestamp,resultTimestamp,requestRefresh]);
+  const snapshot=teamForRecordedCreation(navigation,props);
+  const identity=snapshot?teamOpeningIdentity(snapshot):null;
+  const derivedPhase=snapshot?deriveTeamStripPhase(snapshot):null;
+  const phase=derivedPhase==="none"?(snapshot?.team.status??null):derivedPhase;
+  const canOpen=!!identity&&phase!=="ended"&&!!navigation;
+  const phaseLabelText=phase?resolvePhaseLabel(phase,t):"";
+  const phaseColor=phase==="failed"?"var(--danger)":phase==="interrupted"?"var(--warning)":"var(--accent)";
+  const progress=deriveTeamStripProgress(snapshot);
+  const memberCount=snapshot?.members.length??0;
+  const recordedState=isError?"teams.inline.creationUnconfirmed":hasResult?"teams.inline.recordedUnverified":
+    pendingRun?"teams.inline.creating":"teams.inline.resultUnavailable";
 
   return (
     <div
@@ -160,17 +109,9 @@ export function AgentTeamInlineCard({ sessionId, isError, hasResult, onOpen }: A
         <path d="M15 19.5a4.5 4.5 0 0 1 6-4.2" />
       </svg>
 
-      {state.kind === "loading" ? (
-        <span style={{ color: "var(--text-dim)" }}>…</span>
-      ) : snapshot ? (
+      {requestedTeamName&&<span data-agent-team-inline-name className="agent-team-inline-recorded-name">{requestedTeamName}</span>}
+      {snapshot ? (
         <>
-          <span
-            data-agent-team-inline-name
-            style={{ color: "var(--text)", fontWeight: "var(--fw-semibold)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 220 }}
-          >
-            {teamName}
-          </span>
-
           {phase && (
             <span
               data-agent-team-inline-phase
@@ -190,26 +131,28 @@ export function AgentTeamInlineCard({ sessionId, isError, hasResult, onOpen }: A
           )}
 
           <span style={{ flexShrink: 0, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-            {t("teams.inline.created", { count: memberCount })}
+            {t("teams.inline.currentMembers", { count: memberCount })}
           </span>
 
           <span
             data-agent-team-inline-progress
             style={{ flexShrink: 0, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
           >
-            {`${doneTasks}/${totalTasks}`}
+            {`${progress.completed}/${progress.total}`}
           </span>
         </>
       ) : (
         <span data-agent-team-inline-not-started style={{ color: "var(--text-dim)" }}>
-          {t("teams.inline.notStarted")}
+          {t(recordedState)}
         </span>
       )}
 
       <button
         type="button"
         data-agent-team-inline-open
-        onClick={canOpen ? onOpen : undefined}
+        className="agent-team-inline-open"
+        onClick={canOpen&&identity&&navigation ? event=>navigation.openTeam(identity,event.currentTarget) : undefined}
+        aria-label={t("teams.inline.openSpecific", {name:requestedTeamName??""})}
         disabled={!canOpen}
         aria-disabled={!canOpen || undefined}
         style={{

@@ -646,3 +646,91 @@ test("availability never lists stale registry, unresolved journal or dependency-
   assert.deepEqual((await (await get()).json()).candidates,[]);
   assert.equal(host.calls.wake.length,0);
 });
+
+async function scopedTicketTool(f,agentName,sessionId,host){
+  const {createTeamRuntime,registerTeamTools}=await jiti.import("@/lib/team-engine/teamTools.ts");
+  const {asCompatApi}=await jiti.import("@/lib/team-engine/compat.ts");
+  const runtime=createTeamRuntime(host,{agentName,teamName:f.team},{getSessionInfo:()=>({sessionId,cwd:f.dir})});
+  const defs=new Map();
+  registerTeamTools(asCompatApi({registerTool:def=>defs.set(def.name,def),registerCommand(){},on(){},appendEntry(){}}),runtime);
+  return {runtime,call:params=>defs.get("team_ticket").execute("fixture-ticket",{team_name:f.team,...params})};
+}
+async function holdAssignmentInbox(f){
+  const inbox=join(f.dir,"inboxes");
+  await mkdir(inbox,{recursive:true});
+  await writeFile(join(inbox,"alice.json"),"[]");
+  const lock=join(inbox,"alice.json.lock");
+  await mkdir(lock);
+  return async()=>rm(lock,{recursive:true,force:true});
+}
+async function waitPendingAssignment(f,flight){
+  const deadline=Date.now()+5000;
+  while(Date.now()<deadline){
+    try {if((await readSidecar(f)).records[0].outcome==="pending-send")return (await readTicket(f)).assignments[0];}catch{}
+    const early=await Promise.race([flight.then(response=>({response})),new Promise(ok=>setTimeout(()=>ok(null),10))]);
+    if(early)throw Error("Early assignment response "+early.response.status);
+  }
+  throw Error("Pending assignment not observed");
+}
+
+test("lead cannot cancel an admitted unresolved assignment while delivery waits on actual mailbox lock",async t=>{
+  const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);
+  await engine.getLifecycle(f.team,host).adopt("alice",{sessionId:f.target.expectedSessionId,executionId:"f35eef00-2cff-4fb4-8c65-08176fcc8941"});
+  const lead=await scopedTicketTool(f,"team-lead",f.identity.leadSessionId,host);
+  t.after(()=>lead.runtime.dispose());
+  const release=await holdAssignmentInbox(f),flight=post(f);
+  try{
+    const assignment=await waitPendingAssignment(f,flight);
+    const cancel={operation:"progress",ticket_id:f.ticket.id,assignment_id:assignment.id,status:"ended",outcome:"cancelled"};
+    const denied=await lead.call(cancel);
+    assert.equal(denied.isError,true,"unresolved delivery must not be falsely cancelled");
+    assert.equal((await readTicket(f)).assignments[0].status,"pending");
+    await release();
+    assert.equal((await flight).status,200);
+    assert.equal(host.calls.wake.length,1);
+    assert.notEqual((await lead.call(cancel)).isError,true,"explicit cancellation allowed after confirmed delivery");
+    assert.equal((await readTicket(f)).assignments[0].status,"ended");
+  }finally{await release();await flight.catch(()=>{});}
+});
+
+test("actual worker progress while dispatch queues stops stale wake without fabricating a delivery outcome",async t=>{
+  const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);
+  await engine.getLifecycle(f.team,host).adopt("alice",{sessionId:f.target.expectedSessionId,executionId:"1417dc2d-5c59-4aeb-9ce8-136858a6a27d"});
+  const worker=await scopedTicketTool(f,"alice",f.target.expectedSessionId,host);
+  t.after(()=>worker.runtime.dispose());
+  const release=await holdAssignmentInbox(f),flight=post(f);
+  try{
+    const assignment=await waitPendingAssignment(f,flight);
+    assert.notEqual((await worker.call({operation:"progress",ticket_id:f.ticket.id,assignment_id:assignment.id,status:"running"})).isError,true);
+    await release();
+    const result=await flight;
+    assert.equal(result.status,409);
+    assert.equal((await result.json()).code,"assignment_delivery_uncertain");
+    assert.equal((await readTicket(f)).assignments[0].status,"running");
+    assert.equal((await readSidecar(f)).records[0].outcome,"pending-send");
+    assert.equal(host.calls.wake.length,0);
+    assert.deepEqual(await readMailbox("alice",f.team),[]);
+    assert.equal((await post(f)).status,409);
+  }finally{await release();await flight.catch(()=>{});}
+});
+
+test("real worker progress after admitted host wake still permits historical confirmed delivery receipt",async t=>{
+  const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);
+  await engine.getLifecycle(f.team,host).adopt("alice",{sessionId:f.target.expectedSessionId,executionId:"a92f9207-89f0-4a46-ab2a-2218d07aba5b"});
+  const worker=await scopedTicketTool(f,"alice",f.target.expectedSessionId,host);
+  t.after(()=>worker.runtime.dispose());
+  host.wake=async req=>{
+    host.calls.wake.push(req);
+    const assignment=(await readTicket(f)).assignments[0];
+    assert.notEqual((await worker.call({operation:"progress",ticket_id:f.ticket.id,assignment_id:assignment.id,status:"running"})).isError,true);
+    return true;
+  };
+  const result=await post(f);
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).delivery.outcome,"woken");
+  assert.equal((await readTicket(f)).assignments[0].status,"running");
+  assert.equal((await readSidecar(f)).records[0].outcome,"woken");
+  assert.equal(host.calls.wake.length,1);
+  assert.equal((await post(f)).status,200);
+  assert.equal(host.calls.wake.length,1);
+});

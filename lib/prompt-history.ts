@@ -1,6 +1,7 @@
-import { appendFileSync, mkdirSync, readFileSync } from "fs";
+import { appendFileSync, closeSync, constants, fstatSync, mkdirSync, openSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname, join, resolve } from "path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 
 /**
  * Cross-session prompt history (ISSUE-11).
@@ -12,14 +13,22 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
  * and/or session — the server side of the cc-haha `promptHistoryApi` contract.
  *
  * The file is append-only: `appendFileSync` with flag `"a"` never truncates, so
- * a crash mid-write leaves at most a partial last line, which `listPromptHistory`
- * skips on parse failure. This is the same append-only pattern pi's
+ * a crash mid-write can leave a partial last line. Each subsequent append fences
+ * its own record with a leading newline, so that line cannot swallow the next
+ * complete prompt. Reads skip malformed lines. This is the same append-only pattern pi's
  * `lib/background-jobs/store.ts` and `lib/scheduled-tasks/store.ts` rely on.
  */
 
 export const DEFAULT_PROMPT_HISTORY_LIMIT = 100;
 export const MAX_PROMPT_HISTORY_LIMIT = 200;
 const MAX_DISPLAY_LENGTH = 100_000;
+// The normal writer caps display at 100k UTF-16 units; even worst-case JSON
+// escaping fits this record bound, with room for project/session metadata.
+const MAX_RECORD_BYTES = 1024 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
+const NONBLOCK = constants.O_NONBLOCK || 0;
+
+export class PromptHistoryInputError extends Error {}
 
 export type PromptHistoryItem = {
   display: string;
@@ -51,7 +60,7 @@ type HistoryLogEntry = {
 
 /** `<agentDir>/prompt-history.jsonl` — the shared prompt log. */
 export function getPromptHistoryFilePath(): string {
-  return join(getAgentDir(), "prompt-history.jsonl");
+  return join(defaultAgentDir(), "prompt-history.jsonl");
 }
 
 /**
@@ -78,10 +87,86 @@ function parseLine(line: string): HistoryLogEntry | null {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const entry = parsed as HistoryLogEntry;
     if (typeof entry.display !== "string" || entry.display.trim().length === 0) return null;
-    return entry;
+    // Retain only the contract fields, not unrelated stored metadata, in
+    // the bounded result window.
+    return {
+      display: entry.display,
+      ...(typeof entry.timestamp === "number" ? { timestamp: entry.timestamp } : {}),
+      ...(typeof entry.project === "string" ? { project: entry.project } : {}),
+      ...(typeof entry.sessionId === "string" ? { sessionId: entry.sessionId } : {}),
+    };
   } catch {
     // A partial line from a crash mid-append is skipped, not fatal.
     return null;
+  }
+}
+
+/** Read backwards from the size observed on this descriptor. Decode only a
+ * whole bounded record, not chunks: multibyte UTF-8 may cross an arbitrary
+ * chunk boundary. A very large line is discarded through its preceding LF.
+ * Small asynchronous reads yield to the server between chunks and the caller
+ * can stop as soon as its result window is full.
+ */
+async function* newestHistoryLines(path: string): AsyncGenerator<string> {
+  const handle = await open(path, constants.O_RDONLY | NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error("Prompt history is not a regular file");
+    let end = stat.size;
+    let parts: Buffer[] = [];
+    let length = 0;
+    let oversized = false;
+    const add = (part: Buffer) => {
+      if (oversized || !part.length) return;
+      if (length + part.length > MAX_RECORD_BYTES) {
+        parts = [];
+        length = 0;
+        oversized = true;
+        return;
+      }
+      parts.push(part);
+      length += part.length;
+    };
+    const finish = (): string | undefined => {
+      const result = !oversized && length
+        ? Buffer.concat(parts.reverse(), length).toString("utf8")
+        : undefined;
+      parts = [];
+      length = 0;
+      oversized = false;
+      return result;
+    };
+
+    while (end > 0) {
+      const size = Math.min(READ_CHUNK_BYTES, end);
+      const start = end - size;
+      const chunk = Buffer.allocUnsafe(size);
+      // Regular-file reads can be short; do not splice noncontiguous bytes
+      // if the file has been externally truncated during a request.
+      let offset = 0;
+      while (offset < size) {
+        const { bytesRead } = await handle.read(chunk, offset, size - offset, start + offset);
+        if (!bytesRead) throw new Error("Prompt history changed while reading");
+        offset += bytesRead;
+      }
+      let right = size;
+      while (right > 0) {
+        const newline = chunk.lastIndexOf(10, right - 1);
+        if (newline < 0) {
+          add(chunk.subarray(0, right));
+          break;
+        }
+        add(chunk.subarray(newline + 1, right));
+        const line = finish();
+        if (line !== undefined) yield line;
+        right = newline;
+      }
+      end = start;
+    }
+    const first = finish();
+    if (first !== undefined) yield first;
+  } finally {
+    await handle.close();
   }
 }
 
@@ -94,9 +179,9 @@ function parseLine(line: string): HistoryLogEntry | null {
  * project nor a session scope is given, so an unscoped request cannot enumerate
  * prompts across every project on disk.
  */
-export function listPromptHistory(
+export async function listPromptHistory(
   options: ListPromptHistoryOptions = {},
-): PromptHistoryItem[] {
+): Promise<PromptHistoryItem[]> {
   const limit = clampLimit(options.limit);
   const sessionId = options.sessionId?.trim() || undefined;
   const sessionOnly = options.sessionOnly === true;
@@ -113,11 +198,7 @@ export function listPromptHistory(
   const otherSessionRaw: HistoryLogEntry[] = [];
 
   try {
-    const content = readFileSync(getPromptHistoryFilePath(), "utf8");
-    const lines = content.split("\n");
-    // Iterate newest-first (the file is append-only, so the tail is newest).
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i]!;
+    for await (const line of newestHistoryLines(getPromptHistoryFilePath())) {
       if (!line.trim()) continue;
       const entry = parseLine(line);
       if (!entry) continue;
@@ -181,7 +262,20 @@ export function appendPromptHistory(input: AppendPromptHistoryInput): void {
     ...(sessionId ? { sessionId } : {}),
   };
 
+  const record = JSON.stringify(entry);
+  if (Buffer.byteLength(record, "utf8") > MAX_RECORD_BYTES) {
+    throw new PromptHistoryInputError("Prompt history record is too large");
+  }
   const path = getPromptHistoryFilePath();
   mkdirSync(dirname(path), { recursive: true });
-  appendFileSync(path, `${JSON.stringify(entry)}\n`, { encoding: "utf8", mode: 0o600 });
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | NONBLOCK, 0o600);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Prompt history is not a regular file");
+    // Every append fences itself, avoiding a separate tail-check race and
+    // never rewriting a prior record, including a valid legacy non-LF tail.
+    // Blank separator lines are ignored by JSONL readers.
+    appendFileSync(fd, `\n${record}\n`, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }

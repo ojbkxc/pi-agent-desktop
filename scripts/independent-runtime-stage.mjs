@@ -12,6 +12,7 @@ import { createIndependentInventory } from "./independent-release-inventory.mjs"
 import { externalPackageSpecifiers, stageCompletePackage, stageResolvedClosure } from "./stage-package.mjs";
 import { SDK_BUNDLE_KEEP, SDK_BUNDLE_ENTRY, switchSdkToBundle } from "./sdk-bundle.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
+import { stageIndependentNpmRuntime } from "./independent-npm-runtime.mjs";
 import { auditBundledRuntime } from "./independent-license-audit.mjs";
 import { stageRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
 import { stageIndependentNodeBinary } from "./independent-node-binary.mjs";
@@ -231,6 +232,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           destination:join(process.env.RUNNER_TEMP,"independent-sdk-runtime-package-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun,
           lock:JSON.parse(await readFile(join(project,"package-lock.json"),"utf8"))});
         receipt.nodeBinaryPayload=await stageIndependentNodeBinary({stagedRoot:join(parent,"candidate"),destination:join(process.env.RUNNER_TEMP,"independent-node-binary-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun});
+        receipt.npmRuntimePayload=await stageIndependentNpmRuntime({destination:join(process.env.RUNNER_TEMP,"independent-npm-runtime-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun});
       }
       const receiptBytes = Buffer.from(`${JSON.stringify(receipt, null, 2)}\n`);
       await writeFile(output, receiptBytes, { flag: "wx" });

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
-import { appendPromptHistory, listPromptHistory } from "@/lib/prompt-history";
+import { appendPromptHistory, listPromptHistory, PromptHistoryInputError } from "@/lib/prompt-history";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +26,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Invalid limit parameter" }, { status: 400 });
   }
   try {
-    const entries = listPromptHistory({
+    const entries = await listPromptHistory({
       project: searchParams.get("project") ?? undefined,
       projectRoot: searchParams.get("projectRoot") ?? undefined,
       sessionId: searchParams.get("sessionId") ?? undefined,
@@ -69,6 +69,7 @@ export async function POST(req: Request) {
     });
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if (error instanceof PromptHistoryInputError) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json(
       { error: error instanceof Error ? error.message : String(error) },
       { status: 500 },

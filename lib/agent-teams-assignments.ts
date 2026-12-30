@@ -24,8 +24,9 @@ import type { ObservedAssignmentCustody } from "./team-engine/assignmentCustodyS
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename, writeFile, readdir } from "node:fs/promises";
+import { readFile, rename, writeFile, readdir, lstat, open } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { constants, type BigIntStats } from "node:fs";
 import { getTeamDir } from "./team-engine/teamHelpers";
 import { withTicketsListLock, bumpTicketsRevision, safeParseTicket } from "./team-engine/teamTickets";
 import * as lockfile from "proper-lockfile";
@@ -186,6 +187,52 @@ async function readSidecar(path: string, ticketId: string): Promise<DispatchSide
   return parseDispatchSidecar(decoded,ticketId);
 }
 
+/** No ticket lock is acquired during a mailbox/host effect. A bounded
+ * observational fence checks both original durable records before each
+ * effect, not after a potentially successful host wake. */
+async function readEffectSnapshot(path:string) {
+  const fingerprint=(stat:BigIntStats)=>[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(":");
+  const before=await lstat(path,{bigint:true});
+  if(!before.isFile()||before.nlink!==BigInt(1)||before.size>BigInt(4*1024*1024))throw uncertain();
+  const expected=fingerprint(before),handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+  let value:unknown;
+  try{
+    if(fingerprint(await handle.stat({bigint:true}))!==expected)throw uncertain();
+    const bytes=Buffer.alloc(Number(before.size));
+    let offset=0;
+    while(offset<bytes.length){
+      const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset);
+      if(!bytesRead)throw uncertain();
+      offset+=bytesRead;
+    }
+    if(fingerprint(await handle.stat({bigint:true}))!==expected)throw uncertain();
+    value=JSON.parse(bytes.toString("utf8"));
+  }finally{await handle.close();}
+  const verify=async()=>{if(fingerprint(await lstat(path,{bigint:true}))!==expected)throw uncertain();};
+  await verify();
+  return {value,verify};
+}
+async function assertDispatchEffectCurrent(
+  deps:DispatchAssignmentDeps,input:DispatchAssignmentInput,assignment:DispatchAssignmentResult["assignment"],
+){
+  const paths=ticketPaths(deps.teamDir,input.ticketId);
+  const [ticket,sidecar]=await Promise.all([readEffectSnapshot(paths.ticket),readEffectSnapshot(paths.sidecar)]);
+  const parsed=safeParseTicket(ticket.value),journal=parseDispatchSidecar(sidecar.value,input.ticketId);
+  const record=journal.records.find(row=>row.clientRequestId===input.clientRequestId);
+  if(!parsed.success||parsed.data.id!==input.ticketId||parsed.data.teamName!==deps.rawTeamName||parsed.data.status!=="open"
+    ||!record||record.outcome!=="pending-send"||record.assignmentId!==assignment.id||record.toMember!==input.toMember
+    ||!sameScope(record.scope,deps.scope,true)||record.recoverCustody!==input.recoverCustody||record.action!==input.action
+    ||record.note!==normalizeNote(input.note)||record.replacedAssignmentId!==(input.action==="reassign"?input.assignmentId??"":"")
+    ||record.expectedUpdatedAt!==(input.action==="reassign"?input.expectedUpdatedAt??null:null)
+    ||journal.records.some(row=>row!==record&&(row.outcome==="pending-send"||row.outcome==="prepared")))throw uncertain();
+  const existing=parsed.data.assignments.filter(item=>item.id===assignment.id);
+  if(existing.length!==1||existing[0].assignee!==assignment.assignee||existing[0].status!=="pending"
+    ||existing[0].updatedAt!==assignment.updatedAt
+    ||parsed.data.assignments.some(item=>item.id!==assignment.id&&item.status!=="ended")
+    ||JSON.stringify(existing[0].custody)!==JSON.stringify(record.custody))throw uncertain();
+  await ticket.verify();await sidecar.verify();
+}
+
 /** Same strict record decoder for the writer and bounded read-only evidence. */
 export function parseDispatchSidecar(decoded: unknown,ticketId:string): DispatchSidecar {
   const invalid = () => new AssignmentConflictError("工单的调度记录损坏或不一致。请核对记录后再派发。");
@@ -292,7 +339,7 @@ export interface DispatchAssignmentDeps {
    * bus.send 的桌面装配（route 注入：getBus(rawName, 完整 BusContext) + from:"human"）。
    * 返回 receipt.outcome（injected/woken/revived/buffered/failed）。
    */
-  send(to: string, body: string, summary: string): Promise<{ outcome: string; error?: string }>;
+  send(to: string, body: string, summary: string, assertAssignmentCurrent: () => Promise<void>): Promise<{ outcome: string; error?: string }>;
 }
 
 export interface DispatchAssignmentInput {
@@ -582,6 +629,10 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
       if (existing.status !== "pending") {
         throw new AssignmentConflictError(`该派活已结束（${existing.status}），无需重发`);
       }
+      // A legacy failed record cannot bypass another unresolved effect or
+      // competing live assignment on this ticket.
+      if(sidecar.records.some(row=>row!==mine&&row.outcome==="pending-send"))throw uncertain();
+      if(assignmentViews(ticket).some(row=>row.id!==existing.id&&row.status!=="ended"))throw new AssignmentConflictError("工单存在其他未结束派活，禁止重新投递。");
       // 在释放票锁之前为本次重试占位；其他进程不能同时消费同一失败回执。
       await originalCustodyGuard();
       await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
@@ -690,9 +741,17 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   const body = `[工单 ${input.ticketId}]（Pi Web 人工调度）工单「${subject}」已${isReassign ? "改派" : "分配"}给你${note ? `：${note}` : ""}。派活 ID：${staged.assignment.id}。${input.recoverCustody ? `旧派活 ${input.assignmentId} 已撤销，禁止续用。请只执行新的派活。` : ""}请用 team_ticket 查看该派活及当前归属后执行。`;
   let delivery: { outcome: string; error?: string };
   try {
-    if (effectGuard) await effectGuard();
+    // Before entering the bus, verify even a genuinely unbound target's
+    // original observation. The bus may legitimately instantiate a registry
+    // for that target; only a bound live custody must survive every effect.
     if ("assertCustody" in staged) await staged.assertCustody?.();
-    delivery = await deps.send(toMember, body, subject);
+    const assertAssignmentCurrent=async()=>{
+      await effectGuard?.();
+      if ("assertCustody" in staged && "custodyBound" in staged && staged.custodyBound) await staged.assertCustody?.();
+      await assertDispatchEffectCurrent(deps,input,staged.assignment);
+    };
+    await assertAssignmentCurrent();
+    delivery = await deps.send(toMember, body, subject, assertAssignmentCurrent);
   } catch {
     // A thrown send may have persisted the message. Keep the durable pending marker.
     throw uncertain();
@@ -757,6 +816,7 @@ export async function dispatchViaBus(
   summary: string,
   guard?: { assertCurrent(phase: "effect" | "receipt"): Promise<void>; assertRuntimeCurrent?():Promise<void>;strictTarget: boolean; expectedSessionId?: string | null;
     expectedGeneration?: number | null; expectedStatus?: string | null },
+  assertAssignmentCurrent?: () => Promise<void>,
 ): Promise<{ outcome: string; error?: string }> {
   const piTeam = await import("./team-engine");
   const bus = piTeam.getBus(rawTeamName, {
@@ -777,6 +837,7 @@ export async function dispatchViaBus(
     ...guard,
     assertCurrent: async (phase: "effect" | "receipt") => {
       await guard.assertCurrent(phase);
+      if(phase==="effect")await assertAssignmentCurrent?.();
       if (piTeam.peekBus(rawTeamName) !== bus) throw new AssignmentScopeConflict();
     },
   };

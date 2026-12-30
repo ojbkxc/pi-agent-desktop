@@ -51,7 +51,7 @@ export function createCommittedBlobReader(source){
   };
 }
 
-export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,readCommitted }){
+export function createPreassemblyEvidence({ candidate,run,attribution,runtime,trace,native,verifiedAttribution,receiptSha256,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,readCommitted }){
   try{
     if(candidate?.evidenceStatus!=="verified-same-run-development-receipts"||candidate.platform!=="linux"||candidate.releaseStatus!=="blocked"||candidate.licenseStatus!=="unverified"
       ||candidate.runId!==run?.runId||!isDeepStrictEqual(Object.keys(receiptSha256||{}).sort(),keys)||keys.some(k=>!sha.test(receiptSha256[k])))return invalid("candidate-verification-required");
@@ -118,6 +118,20 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||verifiedNodeBinary.payloadVerified!==false||verifiedNodeBinary.releaseStatus!=="blocked"||verifiedNodeBinary.licenseStatus!=="unverified"||verifiedNodeBinary.platform!==candidate.platform||verifiedNodeBinary.architecture!==candidate.architecture
       ||!isDeepStrictEqual(verifiedNodeBinary.source,candidate.source)||!isDeepStrictEqual(verifiedNodeBinary.candidateRun,runtime.candidateRun)||verifiedNodeBinary.manifestSha256!==runtime.nodeBinaryPayload?.manifestSha256
       ||!sha.test(verifiedNodeBinary.manifestSha256)||verifiedNodeBinary.version!==runtime.runtime?.node?.version||!/^\d{1,8}$/.test(verifiedNodeBinary.abi)||!sameBytes(node.staged,verifiedNodeBinary.binary))return invalid("actual-node-binary-proof-missing");
+    const npmBinding=runtime.npmRuntimePayload,npmAudit=runtime.runtime?.npm;
+    if(verifiedNpmRuntime?.schemaVersion!==1||verifiedNpmRuntime.status!=="verified-actual-pinned-npm-runtime-offline-cli"||
+      verifiedNpmRuntime.scope!=="actual-pinned-node-npm-runtime-bytes-not-installer"||!isDeepStrictEqual(verifiedNpmRuntime.source,candidate.source)||
+      !isDeepStrictEqual(verifiedNpmRuntime.candidateRun,runtime.candidateRun)||!sameCandidateRun(verifiedNpmRuntime.candidateRun,run)||
+      verifiedNpmRuntime.nodeVersion!==verifiedNodeBinary.version||verifiedNpmRuntime.npmVersion!==npmAudit?.packages?.[0]?.version||
+      verifiedNpmRuntime.packageCount!==npmAudit?.packages?.length||verifiedNpmRuntime.packageCount<1||
+      verifiedNpmRuntime.npmAuditSha256!==digest(JSON.stringify(npmAudit))||!isDeepStrictEqual(npmAudit,attribution.runtime?.npm)||
+      !npmBinding||!sha.test(npmBinding.manifestSha256)||!sha.test(npmBinding.inventorySha256)||
+      !Number.isSafeInteger(npmBinding.files)||npmBinding.files<3||npmBinding.files>20000||
+      !Number.isSafeInteger(npmBinding.bytes)||npmBinding.bytes<1||npmBinding.bytes>128*1024*1024||
+      !["manifestSha256","inventorySha256","npmVersion","files","bytes"].every(k=>verifiedNpmRuntime[k]===npmBinding[k])||
+      !["actualBytesVerified","trustedPinnedDistributionMatched","npmVersionExecuted","npxVersionExecuted","privateCopyRemoved"].every(k=>verifiedNpmRuntime[k]===true)||
+      verifiedNpmRuntime.packageInstallPerformed!==false||verifiedNpmRuntime.materializedInNativePackage!==false||
+      verifiedNpmRuntime.releaseStatus!=="blocked"||verifiedNpmRuntime.licenseStatus!=="unverified")return invalid("actual-npm-runtime-proof-missing");
     if(verifiedStandalone?.status!=="verified-actual-standalone-bytes-loopback-runtime"||verifiedStandalone.actualStandaloneBytesVerified!==true||verifiedStandalone.runtimeStartupVerified!==true||verifiedStandalone.payloadVerified!==false
       ||verifiedStandalone.releaseStatus!=="blocked"||verifiedStandalone.licenseStatus!=="unverified"||verifiedStandalone.platform!==candidate.platform||verifiedStandalone.architecture!==candidate.architecture
       ||!isDeepStrictEqual(verifiedStandalone.source,candidate.source)||!isDeepStrictEqual(verifiedStandalone.candidateRun,trace.candidateRun)||verifiedStandalone.manifestSha256!==trace.standalonePayload?.manifestSha256||verifiedStandalone.traceInventorySha256!==trace.standalonePayload?.traceInventorySha256
@@ -231,6 +245,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{
         nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
+        npmRuntime:{transport:"actual-pinned-node-npm-tree-bytes",actualPayloadReadback:true,proof:verifiedNpmRuntime},
         runtime:{transport:"actual-locked-runtime-package-bytes-and-separate-Node",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:true,sdkPackages:verifiedSdkPackages},
         standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets},
         native:{transport:"actual-native-debug-probe-bytes",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:true,manifestSha256:verifiedNativeBinary.manifestSha256,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false},
@@ -247,7 +262,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         sameDistributionMetadata:true},
       requiredMissingPayload:[
         "verify-complete-platform-runtime-closure-beyond-admitted-input-recipe","verify-production-runtime-assembly-platform-pruning-and-launcher","release-grade-native-binary-and-transitive-platform-linked-library-audit",
-        "complete-production-platform-pruning-and-nested-package-dedupe","Node-npm-full-runtime-byte-inventory","integrate-verified-static-public-assets-and-builtin-optional-skills",
+        "complete-production-platform-pruning-and-nested-package-dedupe","integrate-verified-npm-runtime-into-private-native-package","integrate-verified-static-public-assets-and-builtin-optional-skills",
         "node-pty-platform-prebuilds-and-native-dependency-inventory","release-grade-packaged-launcher-cross-platform-runtime-integration",
         "assembled-payload-credential-scan-and-app-launch","final-platform-notices-license-review","owner-approved-independent-brand-signing-update-feed","actual-signed-installer-coexistence-updater"],
       payloadVerified:false,installerVerified:false,signingVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};

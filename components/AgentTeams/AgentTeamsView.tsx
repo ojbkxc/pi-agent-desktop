@@ -29,6 +29,7 @@ import { teamRuntimeScope } from "@/hooks/useTeamRuntimeControlStore";
 import { TeamPlanApprovalEvidence } from "./TeamPlanApprovalEvidence";
 import { TeamMailboxEvidence } from "./TeamMailboxEvidence";
 import { TeamExecutionEvidence } from "@/components/AgentTeams/TeamExecutionEvidence";
+import { matchesTeamOpeningIdentity, type TeamOpeningIdentity } from "./TeamConversationContext";
 import { AgentTeamsNeedsYou } from "@/components/AgentTeams/AgentTeamsNeedsYou";
 import { AgentTeamsMemberInspector } from "@/components/AgentTeams/AgentTeamsMemberInspector";
 import { AgentTeamTaskDetail } from "@/components/AgentTeams/AgentTeamTaskDetail";
@@ -99,6 +100,8 @@ interface Props {
    * 且优先于「名册里最新创建的团队」——否则从会话 A 的部门点进来会显示 B 的团队。
    */
   initialTeamName?: string | null;
+  /** An exact current creation card opening, not a name-only deep link. */
+  expectedOpeningIdentity?: TeamOpeningIdentity;
   /** 来源会话 id（返回链标识，透传到根节点 data 属性）。 */
   sourceSessionId?: string | null;
   /** 请求关闭本视图（返回链，由上层提供）。 */
@@ -128,6 +131,7 @@ interface Props {
 export function AgentTeamsView({
   teamName,
   initialTeamName,
+  expectedOpeningIdentity,
   sourceSessionId,
   onRequestClose,
   onOpenSession,
@@ -138,6 +142,7 @@ export function AgentTeamsView({
   const [teams, setTeams] = useState<TeamSummary[]>([]);
   // 初始选中：硬钉 teamName 优先；否则来源会话的 initialTeamName（乐观），名册加载后再校正。
   const [selected, setSelected] = useState<string | null>(teamName ?? initialTeamName ?? null);
+  const [openingIdentity,setOpeningIdentity]=useState(expectedOpeningIdentity??null);
   const [listFailed, setListFailed] = useState(false);
   const [listLoading, setListLoading] = useState(!teamName);
   // 生命周期操作（停止/回收）成功后重拉团队名册的触发键（见 handleLifecycleDone）。
@@ -176,7 +181,11 @@ export function AgentTeamsView({
   }, [t]);
 
   // 当前展示的快照：实时跟随时是末条，回放时是 historyIndex 指向的那一格。
-  const snapshot = timeline.currentSnapshot;
+  const observedSnapshot=timeline.currentSnapshot;
+  const openingMismatch=!!openingIdentity&&!!observedSnapshot&&!matchesTeamOpeningIdentity(observedSnapshot,openingIdentity);
+  // Never show (or act on) a same-name replacement from a recorded creation
+  // card. Explicit team selection can start a separate current workbench.
+  const snapshot = openingMismatch?null:observedSnapshot;
   // 上一帧（同一时间线口径）：任务画布据此判定「上一帧 blocked、本帧 available」的刚解锁高亮。
   const previousSnapshot = timeline.selectedIndex > 0
     ? timeline.snapshots[timeline.selectedIndex - 1]
@@ -586,7 +595,7 @@ export function AgentTeamsView({
               <AppSelect
                 aria-label={t("teams.pickTeam")}
                 value={selected ?? ""}
-                onValueChange={setSelected}
+                onValueChange={name=>{setOpeningIdentity(null);setSelected(name);}}
                 options={teams.map((team) => ({ value: team.name, label: team.displayName }))}
               />
             </div>
@@ -606,7 +615,8 @@ export function AgentTeamsView({
           </p>
         )}
         {loading && !snapshot && !failed && <p className="scheduled-hint">{t("teams.loading")}</p>}
-        {!loading && !failed && !snapshot && <p className="scheduled-hint">{t("teams.empty")}</p>}
+        {openingMismatch&&<p role="alert" className="scheduled-error" data-testid="team-opening-scope-changed">{t("teams.inline.openScopeChanged")}</p>}
+        {!loading && !failed && !snapshot&&!openingMismatch && <p className="scheduled-hint">{t("teams.empty")}</p>}
 
         {snapshot && (
           <>

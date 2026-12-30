@@ -846,6 +846,10 @@ export async function setAssignmentStatus(
         throw new TeamTicketError("原派活所属会话或执行未确认，请由负责人明确重新分配后再执行。", 409);
       }
       if (current.status === "ended") throw new TeamTicketError(`Assignment ${assignmentId} 已结束`, 409);
+      // A lead's administrative status change must not turn an unresolved
+      // effect into an apparent cancellation/settlement. The exact assigned
+      // worker may still record its own independently observed progress.
+      if(params.guard&&params.expectedAssignee===undefined)await assertNoUnconfirmedTicketDispatch(teamName,ticketId);
       const now = Date.now();
       const updated: Assignment = {
         ...current,
