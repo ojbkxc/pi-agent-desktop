@@ -72,6 +72,7 @@ const REASON_KEYS: Record<StartRecoveryCandidate["reasonCode"], string> = {
   registration_missing: "teams.memberStart.recovery.registrationMissing",
   registration_mismatch: "teams.memberStart.recovery.registrationMismatch",
   host_proof_unavailable: "teams.memberStart.recovery.hostUnavailable",
+  host_observation_confirmed: "teams.memberStart.recovery.hostObserved",
 };
 
 export function MemberStartRecovery({ status, rows, onCheck, disabled }: {
@@ -107,6 +108,11 @@ export function MemberStartRecovery({ status, rows, onCheck, disabled }: {
               <dt>{t("teams.memberStart.recovery.receiptSession")}</dt><dd><code>{candidate.receipt.sessionId}</code></dd>
               <dt>{t("teams.memberStart.recovery.execution")}</dt><dd><code>{candidate.receipt.executionId}</code></dd>
               <dt>{t("teams.memberStart.recovery.observedAt")}</dt><dd>{date(candidate.receipt.observedAt)}</dd>
+            </>}
+            {candidate.hostObservation && <>
+              <dt>{t("teams.memberStart.recovery.hostSession")}</dt><dd><code>{candidate.hostObservation.sessionId}</code></dd>
+              <dt>{t("teams.memberStart.recovery.hostExecution")}</dt><dd><code>{candidate.hostObservation.executionId}</code></dd>
+              <dt>{t("teams.memberStart.recovery.hostStatus")}</dt><dd>{t(candidate.hostObservation.status === "queued" ? "teams.memberStart.recovery.hostQueued" : candidate.hostObservation.status === "starting" ? "teams.memberStart.recovery.hostStarting" : "teams.memberStart.recovery.hostRunning")}</dd>
             </>}
             {candidate.registration && <>
               <dt>{t("teams.memberStart.recovery.registration")}</dt><dd><code>{candidate.registration.sessionId}</code> · {t("teams.memberStart.recovery.generation", { value: candidate.registration.generation })}</dd>

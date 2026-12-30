@@ -1,11 +1,13 @@
-/** Bounded, scoped metadata only: no host lookup, registry creation, session
- * file open, effects, marker deletion, or implicit permission to retry. */
+/** Bounded scoped metadata and optional exact in-memory host observation.
+ * No legacy host.get, registry creation, session-file open, effects, marker
+ * deletion, or implicit permission to retry. */
 import {createHash} from "node:crypto";
 import {realpath} from "node:fs/promises";
 import {join} from "node:path";
 import {DESKTOP_LEAD_FILE,sanitizeTeamName,teamsRootDir,UNKNOWN_LEAD_SESSION} from "../agent-teams-swimlane-store";
 import {SnapshotReader} from "./read-legacy-execution";
 import {ScopedTeamObservationChanged} from "./scoped-team-observation";
+import {getInjectedHost} from "../team-engine/teamHost";
 import {MAX_START_RECOVERY_CANDIDATES,validStartEvidenceId,validStartEvidenceTime,validStartExecutionId,
   validStartRecoveryCandidate,validStartRecoveryRequest,type StartRecoveryCandidate,type StartRecoveryObservation,type StartRecoveryRequest} from "./member-start-recovery";
 
@@ -79,13 +81,29 @@ export async function readStartRecoveryObservation(request:StartRecoveryRequest)
        (receipt.sessionFileSha256!==undefined&&(typeof entry.sessionFile!=="string"||digest(entry.sessionFile)!==receipt.sessionFileSha256)))
       return {...evidence,reasonCode:"registration_mismatch"};
     // Matching persisted registration is not independent live host proof.
-    // The owned host currently lacks a safe exact execution observation
-    // across restart. Do not open sessions or infer a new authorization.
+    // After durable metadata verification, optionally observe the exact active
+    // controller execution in memory. Never open sessions or infer authority.
     return {...evidence,reasonCode:"host_proof_unavailable",registration:{
       sessionId:receipt.sessionId,executionId:receipt.executionId,generation:Number(entry.generation),
       status:entry.status as NonNullable<StartRecoveryCandidate["registration"]>["status"]}};
   });
   if(!candidates.every(validStartRecoveryCandidate))throw Error("Pending start evidence unavailable");
   await reader.verify();
+  // The narrow owned host proof port is synchronous and memory-only. Sample
+  // it after verifying the on-disk scope; no get()/disk fallback or new host.
+  const host=getInjectedHost();
+  for(const row of candidates){
+    if(!row.receipt||!host?.observeActiveExecution)continue;
+    try{
+      const target={teamName:config.name as string,agentName:row.name,sessionId:row.receipt.sessionId,executionId:row.receipt.executionId};
+      const observed=host.observeActiveExecution(target);
+      if(!observed||observed.teamName!==target.teamName||observed.agentName!==target.agentName||
+        observed.sessionId!==target.sessionId||observed.executionId!==target.executionId||
+        !["queued","starting","running"].includes(observed.status))continue;
+      row.hostObservation={sessionId:observed.sessionId,executionId:observed.executionId,status:observed.status};
+      if(row.reasonCode==="host_proof_unavailable")row.reasonCode="host_observation_confirmed";
+    }catch{/* proof unavailable, remains blocked */}
+  }
+  if(!candidates.every(validStartRecoveryCandidate))throw Error("Pending start evidence unavailable");
   return {...request,candidates};
 }

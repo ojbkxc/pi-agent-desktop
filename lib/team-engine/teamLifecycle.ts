@@ -752,7 +752,8 @@ export class TeamLifecycle {
       try { handle = await this.#host.get(current.sessionId); } catch { throw uncertain(); }
       await ensureScope(current);
       if (!handle || handle.sessionId !== current.sessionId || handle.settlementUnconfirmed ||
-          (current.executionId && handle.executionId && current.executionId !== handle.executionId) ||
+          (current.executionId && (current.executionId !== handle.executionId ||
+            handle.teamName!==this.#teamName || handle.agentName!==name)) ||
           (handle.teamName !== undefined && handle.teamName !== this.#teamName) ||
           (handle.agentName !== undefined && handle.agentName !== name) ||
           (current.sessionFile && handle.sessionFile && current.sessionFile !== handle.sessionFile) ||

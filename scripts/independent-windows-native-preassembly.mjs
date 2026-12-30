@@ -15,6 +15,7 @@ import {windowsCompilerEnvironment} from "./independent-windows-v2-refusal.mjs";
 import {independentDataRoot,independentEnvironment,independentIdentifier,prepareIndependentStorage} from "./independent-dev.mjs";
 import {auditBundledRuntime} from "./independent-license-audit.mjs";
 import {scanPayload} from "./packaged-payload.mjs";
+import {verifyPortableNodeCustody,fixturePath as custodyFixturePath} from "./independent-portable-node-custody.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url)),configPath="src-tauri/tauri.independent.nonprobe.conf.json";
 const targetTriple="x86_64-pc-windows-msvc",nodeVersion="22.19.0",npmPrefix="resources/node/node_modules/npm/";
 const binaryRel="bin/pi-agent-independent-dev.exe",nodeRel="resources/node/node.exe",maxFile=512*1024*1024,maxBytes=1024*1024*1024,maxFiles=30000;
@@ -258,6 +259,8 @@ export async function windowsNativePreassembly(){
     const archiveBytes=await fileProof(archive);
     if(!equal(await inventory(extracted),rows)||!equal(await inventory(packageRoot),rows))throw fail("zip-byte-readback");
     const execution=await offlineAndRefuse({root,packageRoot:extracted,native,node,npmVersion:npmMeta.version});
+    execution.nativeCustody=await verifyPortableNodeCustody({root,nodePath:join(extracted,nodeRel),nodeProof:node,
+      sourceProof:before.inputs.find(row=>row.path===custodyFixturePath),compilerEnvironment:windowsCompilerEnvironment(),nodeVersion});
     if(!equal(await inventory(extracted),rows)||!equal(await fileProof(archive),archiveBytes)||!equal(await inventory(packageRoot),rows)||
       !equal(await peProof(compiled.binary),native)||!equal(await peProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("post-probe-mutation");
     const after=createIndependentInventory();if(!equal(after.source,before.source)||!equal(after.inputs,before.inputs))throw fail("source-mutation");

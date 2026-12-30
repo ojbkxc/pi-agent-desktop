@@ -32,6 +32,30 @@ pub enum Outcome {
     NotStarted,
 }
 
+/// First private provider step's observed transport disposition, never run
+/// settlement or permission to execute tools. Actual receipt bytes are
+/// returned by the fixture; the journal retains their exact digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProviderStepDisposition {
+    Finished {
+        reason: provider_stream::FinishReason,
+    },
+    ProviderError,
+    Unknown,
+    NotDispatched,
+    NoAcceptedResponse,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderStepEvidence {
+    pub schema_version: u16,
+    pub evidence_id: String,
+    pub request_sha256: String,
+    pub receipt_sha256: String,
+    pub event_count: u32,
+    pub disposition: ProviderStepDisposition,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -49,6 +73,9 @@ pub enum Command {
     RequestCancel {},
     ObserveUnknown {
         evidence_id: String,
+    },
+    ObserveProviderStep {
+        evidence: ProviderStepEvidence,
     },
     Settle {
         outcome: Outcome,
@@ -89,6 +116,8 @@ pub struct Run {
     pub host_started: bool,
     pub cancel_requested: bool,
     pub settlement: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_step: Option<ProviderStepEvidence>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,6 +228,19 @@ fn validate_envelope(e: &Envelope) -> Result<(), Error> {
         Command::Admit { input_sha256 } if !digest(input_sha256) => {
             return Err(Error::InvalidIdentity)
         }
+        Command::ObserveProviderStep { evidence }
+            if evidence.schema_version != 1
+                || !valid_id(&evidence.evidence_id)
+                || !digest(&evidence.request_sha256)
+                || !digest(&evidence.receipt_sha256)
+                || evidence.event_count > 128
+                || (matches!(
+                    evidence.disposition,
+                    ProviderStepDisposition::Finished { .. }
+                ) && evidence.event_count == 0) =>
+        {
+            return Err(Error::InvalidIdentity)
+        }
         Command::ObserveHostStarted { evidence_id }
         | Command::ObserveUnknown { evidence_id }
         | Command::Settle { evidence_id, .. }
@@ -296,6 +338,7 @@ impl State {
                 host_started: false,
                 cancel_requested: false,
                 settlement: None,
+                provider_step: None,
             });
             return Ok(());
         }
@@ -306,6 +349,7 @@ impl State {
             .filter(|r| r.run_id == e.run_id && r.attempt_id == e.attempt_id)
             .ok_or(Error::AttemptMismatch)?;
         let evidence = match &e.command {
+            Command::ObserveProviderStep { evidence } => Some(&evidence.evidence_id),
             Command::ObserveHostStarted { evidence_id }
             | Command::ObserveUnknown { evidence_id }
             | Command::Settle { evidence_id, .. }
@@ -342,6 +386,24 @@ impl State {
                     return Err(Error::InvalidTransition);
                 }
                 run.phase = Phase::Uncertain;
+            }
+            Command::ObserveProviderStep { evidence } => {
+                if !run.host_started
+                    || run.provider_step.is_some()
+                    || run.input_sha256 != evidence.request_sha256
+                {
+                    return Err(Error::InvalidTransition);
+                }
+                // A genuine provider step finish does not complete the agent;
+                // cancellation intent/previous uncertainty are not erased.
+                // No automatic dispatch of another provider step is permitted.
+                if !matches!(
+                    evidence.disposition,
+                    ProviderStepDisposition::Finished { .. }
+                ) {
+                    run.phase = Phase::Uncertain;
+                }
+                run.provider_step = Some(evidence.clone());
             }
             Command::Settle { outcome, .. } | Command::Reconcile { outcome, .. } => {
                 let reconcile = matches!(e.command, Command::Reconcile { .. });

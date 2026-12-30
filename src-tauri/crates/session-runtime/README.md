@@ -1001,3 +1001,46 @@ path/identity checks and pathname cleanup do not provide an atomic
 fd-relative unlink capability against concurrent hostile substitution.
 The test modifies only the generated child-specific directory, waits for
 the child to exit, and removes only its verified fixture files.
+
+### Actual private owned provider run (Linux opt-in fixture)
+
+The run lifecycle journal and provider HTTP/SSE decoder previously ran as
+separate demonstrations. The new explicitly feature-gated
+`--synthetic-owned-provider-run` joins them inside one native Rust
+process, using the real fixed loopback POST, private generated SQLite run
+journal, and the existing strict cancellation/stream decoder. There is no
+client-selected provider, endpoint, credential, request body, data path or
+live worker. The default build and non-Linux builds refuse this command.
+
+For each of two isolated runs, durable admission pins the exact fixed
+request body digest before the local runner/host-ready event and HTTP
+dispatch. The successful fixture returns a genuine provider tool-use
+finish, while the cancellation fixture commits actual cancel intent inside
+the first visible native delta callback before signalling local abort.
+The fixture peer observes TCP FIN/RST; this never proves remote stop or
+no upstream charge. Failed/ambiguous callback commit cannot produce a
+verified success receipt or initiate a retry.
+
+The private orchestrator serializes the exact response report and emitted
+events with scope, run/attempt IDs, request digest, and actual committed
+admission/host/cancel checkpoint revision+head. A domain-separated hash of
+these exact bytes is persisted as an optional `providerStep` observation
+on the existing active run, along with disposition and event count. The
+actual canonical receipt string is returned to the fixture caller, not
+stored as raw provider content in the journal. This first slice accepts
+one provider observation per run and rejects wrong attempt, request
+digest, absent host start or duplicate evidence. The normal JSON run
+transport explicitly refuses client-asserted provider observations.
+Existing projections/events without this field retain their wire format.
+
+A provider finish remains **Running**, not an agent outcome; partial local
+cancellation is **Uncertain**, not Cancelled/Completed. Neither case
+authorizes another run or tool. The native process verifies stop,
+read-only replay, exact reopen and historical duplicate receipt without
+issuing another HTTP request, and only claims temporary store cleanup
+after successful removal. Independent subprocess tests recompute the
+request/receipt/event head hashes and feed the actual native deltas to the
+existing application streaming reducer (no fake agent settlement).
+This is a real synthetic owned execution slice, not a production provider
+registry, public-network/TLS client, multi-step tool executor, or live
+application runtime switch.

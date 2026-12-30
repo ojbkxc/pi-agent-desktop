@@ -15,6 +15,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MemberRunHandle, MemberRunStatus, TeamHost } from "./team-engine";
+import type { ActiveMemberExecutionRequest,ActiveMemberExecutionObservation } from "./team-engine/teamHost";
 import { isLeanMode } from "./lean-mode";
 import { randomUUID } from "node:crypto";
 import { assertTeamExecutionAllowed,teamExecutionDecision } from "./team-engine/teamExecutionGate";
@@ -85,7 +86,9 @@ export interface SubagentTeamHostOptions {
 // Adapters for different lead/member sessions share the desktop controller.
 // Superseding a run on one adapter must invalidate the other adapter's
 // same-session completion too. Controller ownership remains process-local.
-const controllerExecutions = new WeakMap<SubagentController, Map<string, symbol>>();
+type ExecutionScope={teamName?:string;agentName?:string};
+type ExecutionBinding={executionId:string;scope:ExecutionScope;completion:SubagentExecution["completion"]};
+const controllerExecutions = new WeakMap<SubagentController, Map<string, ExecutionBinding>>();
 
 export function createSubagentTeamHost(controller: SubagentController, options: SubagentTeamHostOptions): TeamHost {
   const listeners = new Set<(handle: MemberRunHandle) => void>();
@@ -94,11 +97,24 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
   // execution that registered it, never to the replacement turn.
   let currentExecutions = controllerExecutions.get(controller);
   if (!currentExecutions) {
-    currentExecutions = new Map<string, symbol>();
+    currentExecutions = new Map<string, ExecutionBinding>();
     controllerExecutions.set(controller, currentExecutions);
   }
   const executions = currentExecutions;
-  type Scope = { teamName?: string; agentName?: string };
+  type Scope = ExecutionScope;
+
+  const observeActiveExecution=(expected:ActiveMemberExecutionRequest):ActiveMemberExecutionObservation|null=>{
+    if(!expected.teamName||!expected.agentName||!expected.sessionId||!expected.executionId)return null;
+    const binding=executions.get(expected.sessionId);
+    if(!binding||binding.executionId!==expected.executionId||binding.scope.teamName!==expected.teamName||
+       binding.scope.agentName!==expected.agentName)return null;
+    try{
+      const observed=controller.observeActiveExecution?.(expected.sessionId,binding.completion);
+      if(!observed||observed.sessionId!==expected.sessionId||!["queued","starting","running"].includes(observed.status)||
+         executions.get(expected.sessionId)!==binding)return null;
+      return {...expected,status:observed.status};
+    }catch{return null;}
+  };
 
   const emitFinish = (run: SubagentRunInfo, scope: Scope, executionId: string): void => {
     const handle = { ...toHandle(run), ...scope, executionId };
@@ -114,11 +130,11 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
   /** 订阅一次运行的完成；返回本次运行的首个句柄。 */
   const attach = (exec: SubagentExecution, scope: Scope): MemberRunHandle => {
     const { sessionId } = exec.run;
-    const token = Symbol();
     const executionId = randomUUID();
-    executions.set(sessionId, token);
+    const binding:ExecutionBinding={executionId,scope:{...scope},completion:exec.completion};
+    executions.set(sessionId, binding);
     const finish = (run: SubagentRunInfo): void => {
-      if (executions.get(sessionId) !== token) return;
+      if (executions.get(sessionId) !== binding) return;
       executions.delete(sessionId);
       // Never attribute a different session's result to this worker.
       if (run.sessionId !== sessionId || run.status === "interrupted") return;
@@ -128,7 +144,7 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
       // A missing completion receipt (transport/host promise rejection) is
       // not evidence that the worker failed or stopped. Keep the adopted
       // execution unconfirmed rather than emitting a synthetic terminal.
-      if (executions.get(sessionId) === token) executions.delete(sessionId);
+      if (executions.get(sessionId) === binding) executions.delete(sessionId);
       if (process.env.PI_TEAM_DEBUG) console.error("[team-host] completion receipt unavailable");
     });
     return { ...toHandle(exec.run), ...scope, executionId };
@@ -186,12 +202,25 @@ export function createSubagentTeamHost(controller: SubagentController, options: 
         ()=>assertTeamExecutionAllowed(request.teamName!,"revive",{name:request.agentName??request.name,sessionId:request.sessionId}),effect):await effect();
       return attach(exec,{teamName:request.teamName,agentName:request.agentName??request.name});
     },
+    observeActiveExecution,
     async get(sessionId) {
+      // Capture the old binding before the awaited legacy lookup. Enrich only
+      // when that same owned execution still has exact active proof afterward.
+      const binding=executions.get(sessionId);
       const run = await controller.get(sessionId);
       if (run && run.sessionId !== sessionId) {
         throw new Error("团队宿主返回了不匹配的会话标识，无法核对运行状态。");
       }
-      return run ? toHandle(run) : null;
+      if(!run)return null;
+      const legacy=toHandle(run);
+      if(binding && executions.get(sessionId)===binding && binding.scope.teamName&&binding.scope.agentName&&
+        ["queued","starting","running"].includes(run.status)){
+        const proof=observeActiveExecution({sessionId,executionId:binding.executionId,
+          teamName:binding.scope.teamName,agentName:binding.scope.agentName});
+        if(proof)return {...legacy,teamName:proof.teamName,agentName:proof.agentName,
+          executionId:proof.executionId};
+      }
+      return legacy;
     },
     async steer(sessionId, message) {
       await controller.steer(sessionId, message);

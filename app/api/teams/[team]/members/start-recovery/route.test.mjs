@@ -151,3 +151,26 @@ test("exact terminal-looking start reply is retained for review but never become
   assert.equal((await (await f.add()).json()).results[0].status,"uncertain");
   assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
 });
+
+test("exact live host observation enriches blocked evidence without granting an unlock",async t=>{
+  const f=await setup(t);
+  const registry=engine.getLifecycle(team,f.host);
+  registry.verifyRegistration=async()=>{throw Error("hold intentionally remains");};
+  assert.equal((await (await f.add()).json()).results[0].status,"uncertain");
+  const bytes=await readFile(f.configPath);
+  f.host.observeActiveExecution=expected=>({...expected,status:"running"});
+  const envelope=await (await f.get()).json();
+  const confirmed=decodeStartRecoveryObservation(envelope,f.request).candidates[0];
+  assert.equal(decodeStartRecoveryObservation({...envelope,candidates:[{...confirmed,hostObservation:undefined}]},f.request),null);
+  assert.equal(decodeStartRecoveryObservation({...envelope,candidates:[{...confirmed,hostObservation:{...confirmed.hostObservation,executionId:"foreign"}}]},f.request),null);
+  assert.equal(confirmed.status,"blocked");
+  assert.equal(confirmed.reasonCode,"host_observation_confirmed");
+  assert.deepEqual(confirmed.hostObservation,{sessionId,executionId,status:"running"});
+  f.host.observeActiveExecution=expected=>({...expected,executionId:"foreign",status:"running"});
+  const foreign=(await (await f.get()).json()).candidates[0];
+  assert.equal(foreign.reasonCode,"host_proof_unavailable");
+  assert.equal(foreign.hostObservation,undefined);
+  assert.deepEqual(await readFile(f.configPath),bytes);
+  assert.equal((await (await f.add()).json()).results[0].status,"uncertain");
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});

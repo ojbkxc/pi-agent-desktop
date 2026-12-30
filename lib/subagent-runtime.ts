@@ -94,9 +94,16 @@ export interface SubagentRuntimeDependencies {
   isBuiltInSubagentsEnabled?(): boolean;
 }
 
+/** Current in-process execution only; not a result, persisted receipt, or permit. */
+export interface ActiveSubagentExecutionObservation {
+  sessionId:string;
+  status:"queued"|"starting"|"running";
+}
 export interface SubagentController {
   readonly extensionRuntime: SubagentExtensionRuntime;
   get(sessionId: string): Promise<SubagentRunInfo | null>;
+  /** Requires the exact execution's opaque completion promise; no session-file fallback. */
+  observeActiveExecution?(sessionId:string,completion:Promise<SubagentRunInfo>):ActiveSubagentExecutionObservation|null;
   steer(sessionId: string, message: string): Promise<void>;
   abort(sessionId: string): Promise<void>;
   /** A turn in a child's own chat ended: settles the run a restart cut off, if that is what the file holds. */
@@ -106,6 +113,9 @@ export interface SubagentController {
 type StoredSubagentExecution = {
   run: SubagentRunInfo;
   completion: Promise<SubagentRunInfo>;
+  /** In-memory ownership only; hot-reloaded/legacy rows without these cannot prove identity. */
+  observationOwner?:symbol;
+  observationInner?:AgentSessionLike;
   abortRequested: boolean;
 /** Set once the turn limit ends the run; later steering is refused instead of starting another turn. */
   turnLimitReached?: boolean;
@@ -664,6 +674,7 @@ export function createSubagentController(
     throw new Error("invalid subagent session provider");
   }
   const factory = injected ? bindAppSessionFactory(provided!) : { createAgentSessionServices, createAgentSessionFromServices };
+  const observationOwner=Symbol("subagent-observation-owner");
   const ownedChildren = new Map<string, AgentSessionLike>();
   const ownedParents = new Map<string, { sessionId: string; inner: AgentSessionLike }>();
   const requireOwnedChild = (sessionId: string, wrapper = dependencies.getSession(sessionId)) => {
@@ -1025,6 +1036,8 @@ export function createSubagentController(
       const stored: StoredSubagentExecution = {
         run: initialRun,
         completion,
+        observationOwner,
+        observationInner:inner,
         abortRequested: false,
         active: true,
         dispatchedAt: Date.now(),
@@ -1274,7 +1287,8 @@ export function createSubagentController(
     }
     let resolveCompletion!: (run: SubagentRunInfo) => void;
     const completion = new Promise<SubagentRunInfo>((resolve) => { resolveCompletion = resolve; });
-    const stored: StoredSubagentExecution = { run: initialRun, completion, abortRequested: false, active: true, dispatchedAt: Date.now() };
+    const stored: StoredSubagentExecution = { run: initialRun, completion, observationOwner, observationInner:wrapper.inner,
+      abortRequested: false, active: true, dispatchedAt: Date.now() };
     getSubagentRuns().set(request.sessionId, stored);
     // Only drop our own entry: a stale previous run's `finally` must not delete a
     // newer execution that a revive installed for the same session id.
@@ -1405,6 +1419,30 @@ export function createSubagentController(
       resolveCompletion({ ...initialRun, status: "failed", completedAt: new Date().toISOString(), error: error instanceof Error ? error.message : String(error) });
     });
     return { run: stored.run, completion };
+  }
+
+  // Do not call get(), resolveSessionPath(), or initialize a registry. A
+  // reusable session ID, createdAt or persisted run is never execution proof.
+  // The exact completion promise and owned session object must still be
+  // registered with this specific controller, without cancellation in flight.
+  function observeActiveExecution(sessionId:string,completion:Promise<SubagentRunInfo>):ActiveSubagentExecutionObservation|null {
+    const stored=globalThis.__piSubagentRuns?.get(sessionId);
+    if(!stored||stored.completion!==completion||stored.observationOwner!==observationOwner||
+       !stored.observationInner||!stored.active||stored.abortRequested||stored.turnLimitReached||
+       stored.run.sessionId!==sessionId||!["queued","starting","running"].includes(stored.run.status))return null;
+    try{
+      const wrapper=dependencies.getSession(sessionId);
+      if(!wrapper?.isAlive()||wrapper.inner!==stored.observationInner||
+         (injected&&ownedChildren.get(sessionId)!==wrapper.inner))return null;
+      // A stopped/settling prompt can still have an active registry row.
+      // Only report running when the exact wrapper is actually streaming.
+      if(stored.promptStarted&&!wrapper.isRunning())return null;
+      const status=stored.promptStarted?"running":stored.run.status==="queued"?"queued":"starting";
+      if(dependencies.getSession(sessionId)?.inner!==stored.observationInner||
+         globalThis.__piSubagentRuns?.get(sessionId)!==stored||stored.abortRequested||
+         stored.turnLimitReached||!stored.active)return null;
+      return {sessionId,status};
+    }catch{return null;}
   }
 
   async function get(sessionId: string): Promise<SubagentRunInfo | null> {
@@ -1579,6 +1617,7 @@ export function createSubagentController(
   return {
     extensionRuntime: { start, resume, get, steer, notifyParent, markResultConsumed: (run) => { requireOwnedChild(run.sessionId); markResultConsumed(run); } },
     get,
+    observeActiveExecution,
     steer,
     abort,
     settleDirectTurn,

@@ -70,7 +70,7 @@ try {
     const name=url.pathname.split("/")[3],current=teams[name],identity={incarnationId:current.incarnationId,leadSessionId:current.leadSessionId};
     assert.equal(url.searchParams.get("incarnationId"),identity.incarnationId);assert.equal(url.searchParams.get("leadSessionId"),identity.leadSessionId);
     recoveryReads++;
-    const observation={team:name,identity:recoveryMode==="foreign"?{...identity,incarnationId:"f".repeat(64)}:identity,candidates:recoveryMode==="held"&&name==="team-b"?[recoveryCandidate]:[]};
+    const observation={team:name,identity:recoveryMode==="foreign"?{...identity,incarnationId:"f".repeat(64)}:identity,candidates:(recoveryMode==="held"||recoveryMode==="host")&&name==="team-b"?[recoveryMode==="host"?{...recoveryCandidate,reasonCode:"host_observation_confirmed",hostObservation:{sessionId:recoveryCandidate.receipt.sessionId,executionId:recoveryCandidate.receipt.executionId,status:"running"}}:recoveryCandidate]:[]};
     if(recoveryGate&&name==="team-b"){const gate=recoveryGate;recoveryGate=null;gate.entered();await gate.wait;}
     return route.fulfill({status:recoveryMode==="failed"?503:200,json:observation});
    }
@@ -107,6 +107,7 @@ try {
     await page.evaluate(locale=>window.setFixtureLocale(locale),locale);await held.getByText(copy,{exact:false}).first().waitFor();
     const box=await recovery.evaluate(el=>({scroll:el.scrollWidth,width:el.clientWidth,height:el.querySelector('button').getBoundingClientRect().height}));assert.ok(box.scroll<=box.width+1,JSON.stringify(box));if(width<=390)assert.ok(box.height>=44);
    }
+   recoveryMode="host";await check.focus();await check.press("Enter");await held.getByText("Observed host state (read-only)",{exact:true}).waitFor();assert.ok(await submit.isDisabled(),"verified exact host observation never unlocks start");
    recoveryMode="empty";await check.focus();await check.press("Enter");await page.waitForFunction(()=>document.querySelector('[data-start-recovery-name="remote-pending"]')?.getAttribute('data-start-recovery-observed')==='false');
    assert.ok(await submit.isDisabled(),"missing observation cannot release prior server hold");assert.equal(await check.evaluate(el=>document.activeElement===el),true);
    recoveryMode="foreign";await check.press("Enter");await recovery.getByRole("alert").waitFor();

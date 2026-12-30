@@ -54,11 +54,16 @@ export interface MemberRunHandle {
   resumed?: boolean;
 }
 
+/** Exact, active controller observation only; never terminal/acceptance evidence. */
+export interface ActiveMemberExecutionRequest {teamName:string;agentName:string;sessionId:string;executionId:string}
+export interface ActiveMemberExecutionObservation extends ActiveMemberExecutionRequest {status:"queued"|"starting"|"running"}
 export interface TeamHost {
   readonly kind: "subagent" | "tool" | "none";
   start(request: MemberSpawnRequest, ctx?: CompatToolContext): Promise<MemberRunHandle>;
   revive(request: MemberReviveRequest, ctx?: CompatToolContext): Promise<MemberRunHandle>;
   get(sessionId: string, ctx?: CompatToolContext): Promise<MemberRunHandle | null>;
+  /** Optional proof path, memory-only. A missing proof is unknown, not stopped. */
+  observeActiveExecution?(expected:ActiveMemberExecutionRequest):ActiveMemberExecutionObservation|null;
   steer(sessionId: string, message: string, ctx?: CompatToolContext): Promise<void>;
   stop(sessionId: string, ctx?: CompatToolContext): Promise<void>;
   wake(request: { sessionId: string; text: string; teamName?:string;agentName?:string }, ctx?: CompatToolContext): Promise<boolean>;

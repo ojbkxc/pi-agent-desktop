@@ -27,3 +27,9 @@ test("readback is only read-only and precedes explicit member mutation; local ho
  const start=dispatch.indexOf("const submitMembers =");const submit=dispatch.slice(start,dispatch.indexOf("const candidates =",start));
  assert.ok(submit.indexOf("await checkStartRecovery()")<submit.indexOf('method: "POST"'));assert.match(submit,/if \(!recovery \|\| !runtimeCurrent\(\)/);
 });
+
+test("exact host observation adds read-only execution evidence but never unlocks the pending start",()=>{
+ const observed={...candidate,reasonCode:"host_observation_confirmed",hostObservation:{sessionId:"session-a",executionId:"execution-a",status:"running"}};
+ const html=render({status:"ready",rows:[{candidate:observed,observed:true}]});
+ assert.match(html,/exact active host execution was observed/);assert.match(html,/Observed host state \(read-only\)/);assert.match(html,/Start blocked/);assert.equal((html.match(/<button/g)||[]).length,1);
+});

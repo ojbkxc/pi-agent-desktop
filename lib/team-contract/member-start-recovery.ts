@@ -4,18 +4,23 @@ export interface StartRecoveryRequest {
   identity:{incarnationId:string;leadSessionId:string};
 }
 export const START_RECOVERY_REASONS=[
-  "marker_invalid","start_receipt_missing","registration_missing","registration_mismatch","host_proof_unavailable",
+  "marker_invalid","start_receipt_missing","registration_missing","registration_mismatch","host_proof_unavailable","host_observation_confirmed",
 ] as const;
 export type StartRecoveryReason=typeof START_RECOVERY_REASONS[number];
 export interface StartRecoveryReceipt {sessionId:string;executionId:string;observedAt:number}
 export interface StartRecoveryRegistration {
   sessionId:string;generation:number;executionId:string;status:"idle"|"running"|"parked"|"aborted";
 }
+export interface StartRecoveryHostObservation {
+  sessionId:string;executionId:string;status:"queued"|"starting"|"running";
+}
 export interface StartRecoveryCandidate {
   name:string;memberId:string;admittedAt:number|null;
   status:"blocked";reasonCode:StartRecoveryReason;
   receipt?:StartRecoveryReceipt;
   registration?:StartRecoveryRegistration;
+  /** Current in-process host identity only; never a terminal or unlock permit. */
+  hostObservation?:StartRecoveryHostObservation;
 }
 export interface StartRecoveryObservation extends StartRecoveryRequest {candidates:StartRecoveryCandidate[]}
 export const MAX_START_RECOVERY_CANDIDATES=64;
@@ -32,12 +37,16 @@ export function validStartRecoveryCandidate(v:unknown):v is StartRecoveryCandida
   if(!object(v)||typeof v.name!=="string"||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v.name)||
     v.name.toLowerCase()==="team-lead"||!validStartEvidenceId(v.memberId)||v.status!=="blocked"||
     !START_RECOVERY_REASONS.includes(v.reasonCode as StartRecoveryReason))return false;
-  if(v.reasonCode==="marker_invalid")return v.admittedAt===null&&v.receipt===undefined&&v.registration===undefined;
+  if(v.reasonCode==="marker_invalid")return v.admittedAt===null&&v.receipt===undefined&&v.registration===undefined&&v.hostObservation===undefined;
   if(!validStartEvidenceTime(v.admittedAt))return false;
-  if(v.reasonCode==="start_receipt_missing")return v.receipt===undefined&&v.registration===undefined;
+  if(v.reasonCode==="start_receipt_missing")return v.receipt===undefined&&v.registration===undefined&&v.hostObservation===undefined;
   if(!object(v.receipt)||!validStartEvidenceId(v.receipt.sessionId)||v.receipt.sessionId==="unknown-session"||
     !validStartExecutionId(v.receipt.executionId)||!validStartEvidenceTime(v.receipt.observedAt)||v.receipt.observedAt<v.admittedAt)return false;
-  if(v.reasonCode!=="host_proof_unavailable")return v.registration===undefined;
+  if(v.hostObservation!==undefined&&(!object(v.hostObservation)||v.hostObservation.sessionId!==v.receipt.sessionId||
+    v.hostObservation.executionId!==v.receipt.executionId||!["queued","starting","running"].includes(String(v.hostObservation.status))))return false;
+  if(v.reasonCode==="host_observation_confirmed"&&v.hostObservation===undefined)return false;
+  if(v.reasonCode==="host_proof_unavailable"&&v.hostObservation!==undefined)return false;
+  if(v.reasonCode!=="host_proof_unavailable"&&v.reasonCode!=="host_observation_confirmed")return v.registration===undefined;
   return object(v.registration)&&v.registration.sessionId===v.receipt.sessionId&&
     v.registration.executionId===v.receipt.executionId&&Number.isSafeInteger(v.registration.generation)&&Number(v.registration.generation)>0&&
     ["idle","running","parked","aborted"].includes(String(v.registration.status));
@@ -59,5 +68,7 @@ export function decodeStartRecoveryObservation(value:unknown,request:StartRecove
     admittedAt:row.admittedAt,reasonCode:row.reasonCode,
     ...(row.receipt?{receipt:{sessionId:row.receipt.sessionId,executionId:row.receipt.executionId,observedAt:row.receipt.observedAt}}:{}),
     ...(row.registration?{registration:{sessionId:row.registration.sessionId,executionId:row.registration.executionId,
-      generation:row.registration.generation,status:row.registration.status}}:{})}))};
+      generation:row.registration.generation,status:row.registration.status}}:{}),
+    ...(row.hostObservation?{hostObservation:{sessionId:row.hostObservation.sessionId,executionId:row.hostObservation.executionId,
+      status:row.hostObservation.status}}:{})}))};
 }

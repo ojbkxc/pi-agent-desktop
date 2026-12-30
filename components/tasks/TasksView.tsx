@@ -5,6 +5,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { APP_PREF_KEYS, getPref, setPref } from "@/lib/app-prefs";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import type { OutageSnapshot } from "@/lib/outage/types";
+import { decodeOutageObservation, OutageWaitActions } from "@/components/OutageWaitActions";
 import type { AgentTaskSnapshot, SessionInfo } from "@/lib/types";
 import { createTasksPoller, describeActivity, groupTasks, projectLabel, sessionTitle, type TaskRow } from "./tasks-helpers";
 import { BackgroundJobsSection } from "./BackgroundJobsSection";
@@ -37,7 +38,7 @@ export function TasksView({ sessions, runningSessionIds, onOpenSession, onOpenSc
   // Outage records are supplementary: they add the retry counter to the
   // "waiting for the provider" row, never gate whether the row appears.
   const [outageRecords, setOutageRecords] = useState<Record<string, OutageSnapshot>>({});
-  const [actingSessionId, setActingSessionId] = useState<string | null>(null);
+  const [outageAccess, setOutageAccess] = useState<{ fresh: boolean; local: boolean | null }>({ fresh: false, local: null });
   const [actionTick, setActionTick] = useState(0);
   const [failed, setFailed] = useState(false);
   const rootRef = useRef<HTMLElement>(null);
@@ -64,22 +65,27 @@ export function TasksView({ sessions, runningSessionIds, onOpenSession, onOpenSc
           if (!tasksResponse.ok) throw new Error(`HTTP ${tasksResponse.status}`);
           const data = await tasksResponse.json() as { tasks: AgentTaskSnapshot[] };
           const records: Record<string, OutageSnapshot> = {};
+          let access: { fresh: boolean; local: boolean | null } = { fresh: false, local: null };
           if (outageResponse?.ok) {
             try {
-              const outage = await outageResponse.json() as { records?: OutageSnapshot[] };
-              for (const record of outage.records ?? []) records[record.sessionId] = record;
+              const outage = decodeOutageObservation(await outageResponse.json());
+              if (outage) {
+                access = { fresh: true, local: outage.local };
+                for (const record of outage.records) records[record.sessionId] = record;
+              }
             } catch { /* malformed body: keep the rows, drop the counters */ }
           }
           if (!cancelled) {
             setSnapshots(data.tasks);
-            setOutageRecords(records);
+            if (access.fresh) setOutageRecords(records);
+            setOutageAccess(access);
             setFailed(false);
           }
           return {
             live: data.tasks.some((task) => task.running || task.waiting.length > 0 || task.waitingForProvider === true),
           };
         } catch (error) {
-          if (!cancelled) setFailed(true);
+          if (!cancelled) { setFailed(true); setOutageAccess({ fresh: false, local: null }); }
           throw error;
         }
       },
@@ -98,25 +104,6 @@ export function TasksView({ sessions, runningSessionIds, onOpenSession, onOpenSc
     () => groupTasks(sessions, snapshots ?? [], runningSessionIds),
     [sessions, snapshots, runningSessionIds],
   );
-
-  // One action per row: retry resumes on the next scheduler tick, cancel stops
-  // waiting for good (same path as Stop in the chat, but without the user
-  // needing to open the session first).
-  const actOnOutage = async (action: "retry" | "cancel", sessionId: string) => {
-    setActingSessionId(sessionId);
-    try {
-      await fetch("/api/outage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, sessionId }),
-      });
-    } catch {
-      // The next poll re-reads the truth; a failed action changes nothing.
-    } finally {
-      setActingSessionId(null);
-      setActionTick((tick) => tick + 1);
-    }
-  };
 
   const renderRow = (row: TaskRow) => {
     const { session, snapshot } = row;
@@ -164,22 +151,8 @@ export function TasksView({ sessions, runningSessionIds, onOpenSession, onOpenSc
         </button>
         {row.group === "outage" && (
           <div className="tasks-card-actions">
-            <button
-              type="button"
-              className="tasks-action"
-              disabled={actingSessionId === session.id}
-              onClick={() => void actOnOutage("retry", session.id)}
-            >
-              {t("tasks.retryNow")}
-            </button>
-            <button
-              type="button"
-              className="tasks-action"
-              disabled={actingSessionId === session.id}
-              onClick={() => void actOnOutage("cancel", session.id)}
-            >
-              {t("tasks.cancelWait")}
-            </button>
+            <OutageWaitActions record={outage ?? null} local={outageAccess.local} fresh={outageAccess.fresh && Boolean(outage)}
+              onRefresh={() => setActionTick(tick => tick + 1)} />
           </div>
         )}
       </li>

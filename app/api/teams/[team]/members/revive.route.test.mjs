@@ -350,3 +350,18 @@ test("explicit refresh cannot reopen stale admission while an old stop effect is
   // No automatic reissue on the stop path; the old registry remains stale.
   assert.equal(await registry.hasReadFailure(),true);
 });
+
+test("tracked active scoped revive requires exact execution proof, not same session alone",async t=>{
+  const f=await fixture(t);
+  const registry=engine.getLifecycle(team,f.host),executionId="9973e8c6-0b0f-4312-8296-bc2e0bf85c38";
+  await registry.adopt("qa",{sessionId:"s-qa",executionId});
+  f.host.get=async()=>({sessionId:"s-qa",status:"running"});
+  const ambiguous=await post(request(f.identity));
+  assert.equal(ambiguous.status,409);
+  assert.equal((await ambiguous.json()).results[0].status,"uncertain");
+  f.host.get=async()=>({sessionId:"s-qa",executionId,status:"running",teamName:team,agentName:"qa"});
+  const confirmed=await post(request(f.identity));
+  assert.equal(confirmed.status,200);
+  assert.equal((await confirmed.json()).results[0].status,"revived");
+  assert.deepEqual(f.host.calls.revive,[]);
+});

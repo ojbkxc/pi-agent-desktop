@@ -515,6 +515,334 @@ pub fn run_synthetic_provider_http() -> Result<serde_json::Value, &'static str> 
     )
 }
 
+// Only the Linux fixed private runner can commit an actual provider receipt.
+// No transport operation accepts a caller-supplied ProviderStepEvidence.
+#[cfg(target_os = "linux")]
+mod owned_run {
+    use super::*;
+    use crate::provider_stream::{Content, FinishReason, Termination};
+    use crate::{
+        canonical, hash, journal::SyntheticSession, Command, Envelope, Error, Phase, Projection,
+        ProviderStepDisposition, ProviderStepEvidence, Receipt, Scope,
+    };
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Checkpoint<'a> {
+        revision: u64,
+        head_sha256: &'a str,
+    }
+    impl<'a> From<&'a Projection> for Checkpoint<'a> {
+        fn from(p: &'a Projection) -> Self {
+            Self {
+                revision: p.revision,
+                head_sha256: &p.head_sha256,
+            }
+        }
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ActualProviderReceipt<'a> {
+        schema_version: u16,
+        scope: &'a Scope,
+        run_id: &'a str,
+        attempt_id: &'a str,
+        request_sha256: &'a str,
+        admitted: Checkpoint<'a>,
+        host_started: Checkpoint<'a>,
+        cancel_requested: Option<Checkpoint<'a>>,
+        response: &'a Report,
+        events: &'a [Delta],
+    }
+    fn envelope(
+        p: &Projection,
+        run: &str,
+        attempt: &str,
+        request_id: &str,
+        command: Command,
+    ) -> Envelope {
+        Envelope {
+            schema_version: 1,
+            scope: p.scope.clone(),
+            request_id: request_id.into(),
+            expected_revision: p.revision,
+            run_id: run.into(),
+            attempt_id: attempt.into(),
+            command,
+        }
+    }
+    fn commit(session: &mut SyntheticSession, e: Envelope) -> Result<Projection, &'static str> {
+        let revision = e.expected_revision + 1;
+        let (receipt, p) = session.apply(e).map_err(|_| "owned_run_commit_unknown")?;
+        if receipt != (Receipt::Applied { revision })
+            || p.revision != revision
+            || p.execution_authorized
+        {
+            return Err("owned_run_commit_unverified");
+        }
+        Ok(p)
+    }
+    fn serve_cancelled(mut stream: StdTcpStream) -> std::io::Result<()> {
+        // Real partial HTTP transport. The complete buffered SSE bytes are
+        // deliberately available in one local write, but the consumer
+        // cancels on first delta. No terminal chunk is sent.
+        let mut wire=b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        write!(&mut wire, "{:x}\r\n", FIXTURE_SSE.len())?;
+        wire.extend_from_slice(FIXTURE_SSE);
+        wire.extend_from_slice(b"\r\n");
+        stream.write_all(&wire)?;
+        // Actual peer observes local socket teardown, not remote cancellation.
+        let mut byte = [0u8; 1];
+        match stream.read(&mut byte) {
+            Ok(0) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(std::io::Error::other("unexpected second request")),
+        }
+    }
+    fn run_case(cancelled: bool) -> Result<serde_json::Value, &'static str> {
+        let case = if cancelled {
+            "cancelled_partial"
+        } else {
+            "finished_tool_use"
+        };
+        let run = format!("fixture-provider-run-{case}");
+        let attempt = format!("fixture-provider-attempt-{case}");
+        let request_sha = hash(
+            b"pi-independent-owned-provider-request-v1\0",
+            &[REQUEST.as_bytes()],
+        );
+        let mut session = SyntheticSession::new();
+        let initial = session.open().map_err(|_| "owned_run_open_failed")?;
+        let admitted = commit(
+            &mut session,
+            envelope(
+                &initial,
+                &run,
+                &attempt,
+                "fixture-provider-admit",
+                Command::Admit {
+                    input_sha256: request_sha.clone(),
+                },
+            ),
+        )?;
+        // Native runner is ready; host start is not provider execution or
+        // proof a POST was dispatched. Durable admission precedes network.
+        let rt = runtime().map_err(|_| "runtime_unavailable")?;
+        let (endpoint, listener) = FixtureEndpoint::bind().map_err(|_| "fixture_bind_failed")?;
+        let host_started = commit(
+            &mut session,
+            envelope(
+                &admitted,
+                &run,
+                &attempt,
+                "fixture-provider-host",
+                Command::ObserveHostStarted {
+                    evidence_id: "fixture-native-host-start".into(),
+                },
+            ),
+        )?;
+        let peer = thread::spawn(move || {
+            let stream = accept_request(&listener)?;
+            if cancelled {
+                serve_cancelled(stream)
+            } else {
+                serve_success(stream)
+            }
+        });
+        let (tx, rx) = watch::channel(false);
+        let mut events = Vec::new();
+        let mut cancellation = None;
+        let mut callback_failed = false;
+        let report = rt.block_on(send_fixture(endpoint, rx, Limits::FIXTURE, |event| {
+            let first_delta =
+                matches!(event, Delta::ThinkingDelta { .. } | Delta::TextDelta { .. });
+            events.push(event);
+            if cancelled && first_delta && cancellation.is_none() && !callback_failed {
+                // Persist actual cancellation intent before signalling the
+                // local HTTP decoder. Failed/ambiguous commit remains unknown;
+                // abort local I/O anyway and never fabricate a valid receipt.
+                match commit(
+                    &mut session,
+                    envelope(
+                        &host_started,
+                        &run,
+                        &attempt,
+                        "fixture-provider-cancel",
+                        Command::RequestCancel {},
+                    ),
+                ) {
+                    Ok(p) => cancellation = Some(p),
+                    Err(_) => callback_failed = true,
+                }
+                if tx.send(true).is_err() {
+                    callback_failed = true;
+                }
+            }
+        }));
+        peer.join()
+            .map_err(|_| "fixture_peer_failed")?
+            .map_err(|_| "fixture_peer_failed")?;
+        if callback_failed || events.len() > 128 {
+            return Err("owned_run_callback_unverified");
+        }
+        let disposition = match &report {
+            Report::Response {
+                step:
+                    Step {
+                        termination: Termination::ProviderFinish { reason },
+                        ..
+                    },
+                transport_issue: None,
+            } => ProviderStepDisposition::Finished { reason: *reason },
+            Report::Response {
+                step:
+                    Step {
+                        termination: Termination::ProviderError,
+                        ..
+                    },
+                ..
+            } => ProviderStepDisposition::ProviderError,
+            Report::Response { .. } => ProviderStepDisposition::Unknown,
+            Report::NotDispatched { .. } => ProviderStepDisposition::NotDispatched,
+            Report::NoAcceptedResponse { .. } => ProviderStepDisposition::NoAcceptedResponse,
+        };
+        if cancelled {
+            if cancellation.is_none()
+                || !matches!(&report,Report::Response{
+                step:Step{termination:Termination::Unknown{error:StreamError::CancelledLocally},content,..},
+                transport_issue:Some(Issue::CancelledLocally)
+            } if content==&vec![Content::Thinking{thinking:"思考。".into()}])
+                || events
+                    != vec![
+                        Delta::Start,
+                        Delta::ThinkingStart { content_index: 0 },
+                        Delta::ThinkingDelta {
+                            content_index: 0,
+                            delta: "思考。".into(),
+                        },
+                    ]
+            {
+                return Err("owned_run_cancel_inconclusive");
+            }
+        } else if cancellation.is_some()
+            || disposition
+                != (ProviderStepDisposition::Finished {
+                    reason: FinishReason::ToolUse,
+                })
+        {
+            return Err("owned_run_finish_inconclusive");
+        }
+        let actual = ActualProviderReceipt {
+            schema_version: 1,
+            scope: &initial.scope,
+            run_id: &run,
+            attempt_id: &attempt,
+            request_sha256: &request_sha,
+            admitted: (&admitted).into(),
+            host_started: (&host_started).into(),
+            cancel_requested: cancellation.as_ref().map(Checkpoint::from),
+            response: &report,
+            events: &events,
+        };
+        let serialized = canonical(&actual).map_err(|_| "owned_receipt_invalid")?;
+        if serialized.len() > 16 * 1024 {
+            return Err("owned_receipt_limit");
+        }
+        let evidence = ProviderStepEvidence {
+            schema_version: 1,
+            evidence_id: "fixture-actual-provider-step".into(),
+            request_sha256: request_sha,
+            receipt_sha256: hash(
+                b"pi-independent-owned-provider-receipt-v1\0",
+                &[serialized.as_bytes()],
+            ),
+            event_count: events.len() as u32,
+            disposition,
+        };
+        let before = cancellation.as_ref().unwrap_or(&host_started);
+        let request = envelope(
+            before,
+            &run,
+            &attempt,
+            "fixture-provider-step",
+            Command::ObserveProviderStep {
+                evidence: evidence.clone(),
+            },
+        );
+        let committed = commit(&mut session, request.clone())?;
+        let active = committed
+            .active
+            .as_ref()
+            .ok_or("owned_run_false_settlement")?;
+        if active.provider_step.as_ref() != Some(&evidence)
+            || active.settlement.is_some()
+            || committed.last_settled.is_some()
+            || active.phase
+                != if cancelled {
+                    Phase::Uncertain
+                } else {
+                    Phase::Running
+                }
+            || active.cancel_requested != cancelled
+        {
+            return Err("owned_run_false_settlement");
+        }
+        // Neither a provider finish nor local cancellation authorizes a
+        // successor or a second provider request.
+        let early = envelope(
+            &committed,
+            "fixture-next-run",
+            "fixture-next-attempt",
+            "fixture-provider-early",
+            Command::Admit {
+                input_sha256: "0".repeat(64),
+            },
+        );
+        if session.apply(early) != Err(Error::ActiveRun) {
+            return Err("owned_run_replay_not_fenced");
+        }
+        let stopped = session.stop().map_err(|_| "owned_run_stop_failed")?;
+        let readonly = session.inspect().map_err(|_| "owned_run_read_failed")?;
+        let reopened = session
+            .resume(committed.revision, &committed.head_sha256)
+            .map_err(|_| "owned_run_reopen_failed")?;
+        if stopped != committed || readonly != committed || reopened != committed {
+            return Err("owned_run_replay_mismatch");
+        }
+        let duplicate = session
+            .apply(request)
+            .map_err(|_| "owned_run_duplicate_failed")?;
+        if duplicate
+            != (
+                Receipt::Duplicate {
+                    revision: committed.revision,
+                },
+                committed.clone(),
+            )
+        {
+            return Err("owned_run_duplicate_mismatch");
+        }
+        session.shutdown().map_err(|_| "owned_run_cleanup_failed")?;
+        Ok(
+            serde_json::json!({"case":case,"admitted":admitted,"hostStarted":host_started,"cancelRequested":cancellation,
+            "providerReceipt":serialized,"evidence":evidence,"projection":committed,"reopenedVerified":true,
+            "historicalDuplicateVerified":true,"temporaryStoreRemoved":true,"executionAuthorized":false}),
+        )
+    }
+    pub(super) fn run() -> Result<serde_json::Value, &'static str> {
+        Ok(
+            serde_json::json!({"schemaVersion":1,"status":"verified","cases":[run_case(false)?,run_case(true)?],"executionAuthorized":false}),
+        )
+    }
+}
+/// Fixed native-owned HTTP run rehearsal. The default build, non-Linux,
+/// arbitrary client paths and real provider requests remain unsupported.
+#[cfg(target_os = "linux")]
+pub fn run_synthetic_owned_provider_run() -> Result<serde_json::Value, &'static str> {
+    owned_run::run()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +877,33 @@ mod tests {
         }));
         peer.join().unwrap().unwrap();
         (report, events)
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_owned_provider_run_is_durable_but_never_settles_agent() {
+        let result = run_synthetic_owned_provider_run().unwrap();
+        assert_eq!(result["status"], "verified");
+        let cases = result["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 2);
+        assert_eq!(cases[0]["projection"]["active"]["phase"], "running");
+        assert_eq!(cases[1]["projection"]["active"]["phase"], "uncertain");
+        for c in cases {
+            assert_eq!(
+                c["projection"]["active"]["settlement"],
+                serde_json::Value::Null
+            );
+            assert_eq!(c["projection"]["lastSettled"], serde_json::Value::Null);
+            assert_eq!(c["temporaryStoreRemoved"], true);
+            assert_eq!(c["historicalDuplicateVerified"], true);
+            let receipt = c["providerReceipt"].as_str().unwrap();
+            assert_eq!(
+                c["evidence"]["receiptSha256"],
+                crate::hash(
+                    b"pi-independent-owned-provider-receipt-v1\0",
+                    &[receipt.as_bytes()]
+                )
+            );
+        }
     }
     #[test]
     fn actual_loopback_http_chunks_and_fixed_body() {

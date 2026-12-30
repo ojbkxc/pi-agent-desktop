@@ -1025,6 +1025,79 @@ mod unix {
             }
             rusqlite::ffi::SQLITE_OK
         }
+        #[test]
+        fn durable_provider_step_requires_current_host_and_matching_request_hash() {
+            let scratch = Scratch::create().unwrap();
+            let scope = fixture_scope();
+            let mut store = Store::create(&scratch.path(), scope.clone()).unwrap();
+            store
+                .apply(e(&scope, 0, "provider-admit", admit()))
+                .unwrap();
+            let evidence = ProviderStepEvidence {
+                schema_version: 1,
+                evidence_id: "fixture-step-evidence".into(),
+                request_sha256: "a".repeat(64),
+                receipt_sha256: "b".repeat(64),
+                event_count: 5,
+                disposition: ProviderStepDisposition::Finished {
+                    reason: provider_stream::FinishReason::ToolUse,
+                },
+            };
+            let command = Command::ObserveProviderStep {
+                evidence: evidence.clone(),
+            };
+            assert_eq!(
+                store.apply(e(&scope, 1, "before-host", command.clone())),
+                Err(Error::InvalidTransition)
+            );
+            store
+                .apply(e(
+                    &scope,
+                    1,
+                    "provider-host",
+                    Command::ObserveHostStarted {
+                        evidence_id: "fixture-host-ready".into(),
+                    },
+                ))
+                .unwrap();
+            let wrong = ProviderStepEvidence {
+                request_sha256: "0".repeat(64),
+                ..evidence.clone()
+            };
+            assert_eq!(
+                store.apply(e(
+                    &scope,
+                    2,
+                    "wrong-request",
+                    Command::ObserveProviderStep { evidence: wrong }
+                )),
+                Err(Error::InvalidTransition)
+            );
+            let mut stale = e(&scope, 2, "wrong-attempt", command.clone());
+            stale.attempt_id = "fixture-old-attempt".into();
+            assert_eq!(store.apply(stale), Err(Error::AttemptMismatch));
+            let request = e(&scope, 2, "provider-step", command.clone());
+            assert_eq!(
+                store.apply(request.clone()),
+                Ok(Receipt::Applied { revision: 3 })
+            );
+            let after = store.inspect().unwrap();
+            assert_eq!(after.active.as_ref().unwrap().phase, Phase::Running);
+            assert_eq!(after.active.as_ref().unwrap().provider_step, Some(evidence));
+            assert_eq!(after.active.as_ref().unwrap().settlement, None);
+            assert!(after.last_settled.is_none());
+            assert_eq!(
+                store.apply(e(&scope, 3, "step-replayed", command)),
+                Err(Error::EvidenceConflict)
+            );
+            drop(store);
+            let mut reopened = Store::open(&scratch.path(), scope.clone()).unwrap();
+            assert_eq!(reopened.inspect().unwrap(), after);
+            assert_eq!(
+                reopened.apply(request),
+                Ok(Receipt::Duplicate { revision: 3 })
+            );
+        }
         #[cfg(target_os = "linux")]
         #[test]
         fn stopped_transport_cannot_adopt_byte_identical_replacement_database() {

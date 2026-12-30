@@ -440,22 +440,18 @@ export function forgetOutputBytes(id: string): void {
   }
 }
 
-/**
- * pid 是否还活着。`process.kill(pid, 0)` 不发信号、只做存在性探测：
- * - 正常返回 → 进程存在；
- * - `ESRCH` → 不存在；
- * - `EPERM` → 存在但没权限（同样算活着）。
- *
- * 已知局限：pid 可能被系统复用，探到的未必是当初那个进程。所以这只用来**避免误判死亡**
- * （把活着的进程谎称 interrupted 会导致它永久孤儿），而不是用来证明「还是那条命令」。
- */
-function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+/** Signal-zero is an existence probe only, never a termination or proof of
+ * process identity. Invalid PIDs and any error other than ESRCH are not
+ * evidence of exit; e.g. Node's RangeError or access/host failures. */
+type PidProbe = (pid: number) => void;
+export function probeBackgroundJobPid(pid: number, probe: PidProbe = (value) => { process.kill(value, 0); }): "exists" | "missing" | "unknown" {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return "unknown";
   try {
-    process.kill(pid, 0);
-    return true;
+    probe(pid);
+    return "exists";
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ESRCH" ? "missing" : code === "EPERM" ? "exists" : "unknown";
   }
 }
 
@@ -466,23 +462,26 @@ function isProcessAlive(pid: number): boolean {
  * 存活（dev 与桌面端两个服务进程共用同一 agent dir 时也会发生）。把活着的进程标成
  * interrupted 之后，新进程的 activeJobs 是空的，stop 只能拿 409 —— 进程永久孤儿。
  */
-export function settleOrphanedJobs(agentDir = defaultAgentDir(), activeIds: ReadonlySet<string> = new Set()): BackgroundJob[] {
+export function settleOrphanedJobs(agentDir = defaultAgentDir(), activeIds: ReadonlySet<string> = new Set(), probe?: PidProbe): BackgroundJob[] {
   const settled: BackgroundJob[] = [];
   const now = new Date().toISOString();
   for (const id of jobIds(agentDir)) {
     if (activeIds.has(id)) continue;
-    const job = readJob(id, agentDir);
-    if (!job) continue;
-    if (job.status === "running" && job.pid !== undefined && isProcessAlive(job.pid)) {
-      // 进程还活着：保持 running，交给用户/工具去 stop（本进程没有它的句柄，
-      // 所以 stop 只能靠路由层的进程树终止；至少不会谎报已中断）。
-      console.warn(
-        `[pi-web] 后台 job ${job.id} 的进程 ${job.pid} 仍在运行，保留其 running 状态`,
-      );
+    const receipt = readJobRecord(id, agentDir, true);
+    if (!receipt?.fingerprint) continue;
+    const job = receipt.job;
+    if (job.status !== "running" || job.launchUnconfirmed) continue;
+    if (job.pid !== undefined && probeBackgroundJobPid(job.pid, probe) !== "missing") {
+      console.warn(`[pi-web] 后台 job ${job.id} 的进程归属或退出未确认，保留其 running 状态`);
       continue;
     }
+    // Legacy pre-intent jobs lacking any PID preserve their historical
+    // interrupted classification, explicitly not proof of process exit.
     const next = settleOrphanedJob(job, now);
     if (!next) continue;
+    // Never overwrite a different receipt observed after the existence
+    // check. This is revalidation, not an atomic cross-process CAS.
+    if (activeIds.has(id) || readJobRecord(id, agentDir, true)?.fingerprint !== receipt.fingerprint) continue;
     try {
       writeJob(next, agentDir);
       settled.push(next);

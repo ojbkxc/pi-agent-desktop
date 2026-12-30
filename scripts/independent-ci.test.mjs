@@ -352,9 +352,10 @@ test("optional native HTTP feature is actually tested; default CLI refuses it be
   const provider=steps.findIndex(step=>step.env?.PI_RUST_PROVIDER_STREAM_TEST==="1");
   assert.ok(provider>=0&&provider<actual&&actual<cli);
   assert.match(steps[actual].run,/cargo test .*--features synthetic-http .*provider_http/);
-  assert.ok(steps[actual].run.includes("9 passed; 0 failed"));
+  assert.ok(steps[actual].run.includes("10 passed; 0 failed"));
   assert.ok(steps[cli].run.includes('test "$rejected" = 2'));
   assert.ok(steps[cli].run.includes("-- --synthetic-provider-http"));
+  for(const marker of ["--synthetic-owned-provider-run","PI_RUST_OWNED_PROVIDER_RUN_TEST=1","lib/session-runtime-owned-provider.test.mjs","# tests 2","# pass 2","# fail 0","# skipped 0"])assert.ok(steps[cli].run.includes(marker));
   assert.ok(steps[cli].run.includes(".executionAuthorized == false"));
   assert.equal(steps[cli]["continue-on-error"],undefined);
 });
@@ -410,4 +411,13 @@ test("actual subagent owned factory startup gate uses fixed pinned dependencies,
  assert.equal(step.if,"matrix.toolchain == 'stable'");
  assert.equal(step["continue-on-error"],undefined);
  for(const marker of ["explicit owned SDK provider|explicit invalid subagent","lib/subagent-runtime.integration.test.mjs","# tests 2","# pass 2","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+});
+
+test("actual private RPC state boundary requires a real owned wrapper fixture",()=>{
+  const {config}=workflow("independent-domain");
+  const step=config.jobs["session-runtime"].steps.find(s=>s.name==="Verify actual private owned RPC wrapper startup and state");
+  assert.equal(step.if,"matrix.toolchain == 'stable'");
+  assert.equal(step["continue-on-error"],undefined);
+  assert.equal(step.env.NODE_ENV,"test");
+  for(const marker of ["lib/rpc-local-owned-start.integration.test.mjs","# tests 1","# pass 1","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });

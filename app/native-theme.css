@@ -19704,3 +19704,12 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   .agent-teams-start-recovery-head button { min-block-size: 44px; }
   .agent-teams-start-recovery-list dl { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Provider waiting actions are evidence, not a transient success toast. */
+.outage-banner-actions { flex-wrap: wrap; min-inline-size: 0; }
+.outage-banner-actions [aria-disabled="true"] { opacity: .65; cursor: default; }
+.outage-action-note { flex: 1 0 100%; font-size: var(--fs-caption); color: var(--text-dim); overflow-wrap: anywhere; white-space: normal; }
+.tasks-card-actions .outage-action-note { min-inline-size: 0; }
+@media (max-width: 640px) { .outage-banner-actions .tasks-action { min-block-size: 44px; } }
+.tasks-card-actions:has(.outage-banner-actions) { flex-wrap: wrap; }
+.outage-banner-actions { max-inline-size: 100%; }

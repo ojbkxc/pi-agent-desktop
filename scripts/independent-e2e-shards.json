@@ -26,6 +26,7 @@
         "e2e/team-replay-controls.mjs",
         "e2e/independent-conversation-start.mjs",
         "e2e/independent-conversation-activity.mjs",
+        "e2e/independent-outage-wait-scope.mjs",
         "e2e/independent-message-presentation.mjs",
         "e2e/composer-support-shelf.mjs",
         "e2e/independent-composer-disclosure.mjs",

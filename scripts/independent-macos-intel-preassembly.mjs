@@ -14,6 +14,7 @@ import {checkCargoGraph,checkNonprobeConfig,nonprobeCapabilities} from "./indepe
 import {independentDataRoot,independentEnvironment,independentIdentifier,prepareIndependentStorage} from "./independent-dev.mjs";
 import {auditBundledRuntime} from "./independent-license-audit.mjs";
 import {scanPayload} from "./packaged-payload.mjs";
+import {verifyPortableNodeCustody,fixturePath as custodyFixturePath} from "./independent-portable-node-custody.mjs";
 import {windowsPortablePath,verifyWindowsPortableRows} from "./independent-windows-native-preassembly.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url)),configPath="src-tauri/tauri.independent.nonprobe.conf.json",templatePath="desktop/server-helper-Info.plist";
 const targetTriple="x86_64-apple-darwin",nodeVersion="22.19.0",appName="PIXH Development Rehearsal.app",helperName="PIXH Development Server.app";
@@ -302,6 +303,8 @@ export async function macosIntelPreassembly(){
       tool("/usr/bin/plutil",["-lint",join(extracted,path)],{phase:"plist-lint"});
     }
     const execution=await offlineAndRefuse({root,packageRoot:extracted,native,node,npmVersion:npmMeta.version});
+    execution.nativeCustody=await verifyPortableNodeCustody({root,nodePath:join(extracted,nodeRel),nodeProof:node,
+      sourceProof:before.inputs.find(row=>row.path===custodyFixturePath),compilerEnvironment:{...osEnv(),SDKROOT:sdkRoot,MACOSX_DEPLOYMENT_TARGET:"11.0"},nodeVersion});
     if(!equal(await inventory(extracted),files)||!equal(await inventory(packageRoot),files)||!equal(await fileProof(archive),archiveProof)||
       !equal(await machProof(compiled.binary),native)||!equal(await machProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("probe-mutation");
     const after=createIndependentInventory();if(!equal(after.source,before.source)||!equal(after.inputs,before.inputs))throw fail("source-mutation");

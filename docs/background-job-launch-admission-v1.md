@@ -96,3 +96,26 @@ revalidation, not native filesystem transactions or a cross-process CAS.
 Directory scanning still takes time proportional to the number of records;
 the full historical GET response is unchanged. No process is launched or
 recovered by retention.
+
+### Recovery without a local process handle
+
+A surviving running record does not establish ownership in the current service.
+The HTTP and tool readback project such a record through the existing
+`launchUnconfirmed` warning, omit any stale PID and terminal fields, and explain
+that execution/exit and ownership are unconfirmed. The original durable receipt
+is unchanged. Stop responds with explicit non-retryable uncertainty, not
+"nothing running"; no PID-based reattachment or signal is authorized by that
+receipt. The same warning applies to the list and detail views.
+
+During startup, a valid positive signed-32-bit PID is checked only with a
+signal-zero existence probe. ESRCH alone allows interrupted classification for
+a PID-bearing legacy/confirmed receipt; normal return, EPERM, malformed PID,
+or other probe failure preserve running and unknown ownership. Existence
+does not prove the original process (PIDs can be reused), and absence does
+not prove successful command execution or that all descendants exited. The
+existing pre-intent v1 no-PID interrupted fallback is retained for
+compatibility, but its reason explicitly says exit is not confirmed. New
+unconfirmed launch intents always remain unresolved. Before writing interrupted,
+the exact raw-byte/identity fingerprint observed before the probe is checked
+again; a changed record is not overwritten. This remains a check before
+write, not a cross-process filesystem CAS.

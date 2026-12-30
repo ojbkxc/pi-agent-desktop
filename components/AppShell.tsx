@@ -3243,6 +3243,7 @@ export function AppShell() {
               onRecheckWorkspace={recheckWorkspace}
               chatInputRef={chatInputRef}
               conversationNavigatorEnabled={!rightPanelOpen}
+              conversationVisible={!pageOpen}
               onBranchDataChange={isChatWorkspaceActive ? undefined : handleBranchDataChange}
               onSystemPromptChange={handleSystemPromptChange}
               onSystemToolsChange={handleSystemToolsChange}

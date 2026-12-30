@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {copyFile,mkdtemp,mkdir,readFile,realpath,rm,stat} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {custodyTarget,verifyPortableNodeCustody,fixturePath} from "./independent-portable-node-custody.mjs";
+const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+test("portable custody is architecture-specific and both real preassembly gates use extracted bytes",async()=>{
+  assert.equal(custodyTarget("win32","x64"),"x86_64-pc-windows-msvc");
+  assert.equal(custodyTarget("darwin","x64"),"x86_64-apple-darwin");
+  assert.throws(()=>custodyTarget("darwin","arm64"),/platform/);
+  assert.throws(()=>custodyTarget("freebsd","x64"),/platform/);
+  for(const name of ["windows-native","macos-intel"]){
+    const script=await readFile(new URL("./independent-"+name+"-preassembly.mjs",import.meta.url),"utf8");
+    assert.match(script,/execution\.nativeCustody=await verifyPortableNodeCustody\(\{root,nodePath:join\(extracted,nodeRel\),nodeProof:node/);
+    assert.match(script,/sourceProof:before\.inputs\.find\(row=>row\.path===custodyFixturePath\)/);
+  }
+  const source=await readFile(new URL("../"+fixturePath,import.meta.url),"utf8");
+  assert.match(source,/AssignProcessToJobObject/);
+  assert.match(source,/flags: 0x2000/);
+  assert.match(source,/cmd\.process_group\(0\)/);
+  assert.match(source,/stop-descendant/);
+  assert.match(source,/scope\.empty\(\)/);
+});
+test("actual local extracted Node is contained, descendants reaped and loopback listener closed",{
+  skip:process.env.PI_TEST_PORTABLE_NODE_CUSTODY!=="1",
+  timeout:120000,
+},async()=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),"pixh-portable-custody-test-")));
+  try{
+    await mkdir(join(root,"extracted"));
+    const nodePath=join(root,"extracted","node");
+    await copyFile(process.execPath,nodePath);
+    const fixtureBytes=await readFile(new URL("../"+fixturePath,import.meta.url));
+    const nodeProof={bytes:(await stat(nodePath)).size,sha256:sha(await readFile(nodePath))};
+    const args={root,nodePath,nodeProof,sourceProof:{bytes:fixtureBytes.length,sha256:sha(fixtureBytes)},compilerEnvironment:process.env,nodeVersion:process.versions.node};
+    await assert.rejects(verifyPortableNodeCustody({...args,sourceProof:{bytes:0,sha256:"0".repeat(64)}}),/source-fixture/);
+    await assert.rejects(verifyPortableNodeCustody({...args,nodeProof:{...nodeProof,sha256:"0".repeat(64)}}),/source-node/);
+    const result=await verifyPortableNodeCustody(args);
+    assert.equal(result.actualContainedDescendantReaped,true);
+    assert.equal(result.actualNativeChildTerminatedAndReaped,true);
+    assert.equal(result.containmentEmpty,true);
+    assert.equal(result.loopbackListenerClosed,true);
+    assert.equal(result.negativeScopeRefusals,4);
+    assert.equal(result.appOwnedLauncherVerified,false);
+    assert.equal(result.fullNextSdkVerified,false);
+    assert.equal(result.webViewVerified,false);
+  }finally{await rm(root,{recursive:true,force:true});}
+});

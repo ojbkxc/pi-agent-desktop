@@ -35,11 +35,13 @@ export function stopJobFromTool(id: string): BackgroundJob | null {
 
 export function listBackgroundJobs(): BackgroundJob[] {
   const jobs = new Map(listJobs().map((job) => [job.id, job]));
-  for (const id of activeBackgroundJobIds()) {
+  const ids = new Set([...jobs.keys(), ...activeBackgroundJobIds()]);
+  const observations: BackgroundJob[] = [];
+  for (const id of ids) {
     const job = observeBackgroundJob(id, jobs.get(id) ?? null);
-    if (job) jobs.set(id, job);
+    if (job) observations.push(job);
   }
-  return [...jobs.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  return observations.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 /**

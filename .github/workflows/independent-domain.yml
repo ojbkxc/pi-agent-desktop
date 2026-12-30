@@ -221,6 +221,21 @@ jobs:
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
+      - name: Verify actual private owned RPC wrapper startup and state
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          report="$(mktemp "$RUNNER_TEMP/owned-rpc-state.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --experimental-strip-types --test --test-reporter=tap lib/rpc-local-owned-start.integration.test.mjs | tee "$report"
+          grep -Fx '# tests 1' "$report"
+          grep -Fx '# pass 1' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
       - name: Verify native provider stream step through actual application reducer
         if: matrix.toolchain == 'stable'
         shell: bash
@@ -244,7 +259,7 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/provider-http.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           cargo test --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml provider_http | tee "$report"
-          grep -F 'test result: ok. 9 passed; 0 failed' "$report"
+          grep -F 'test result: ok. 10 passed; 0 failed' "$report"
       - name: Rehearse the fixed opt-in native HTTP CLI without live providers
         if: matrix.toolchain == 'stable'
         shell: bash
@@ -258,10 +273,21 @@ jobs:
           rejected=$?
           set -e
           test "$rejected" = 2
+          set +e
+          "$CARGO_TARGET_DIR/debug/session-runtime" --synthetic-owned-provider-run
+          rejected=$?
+          set -e
+          test "$rejected" = 2
           report="$(mktemp "$RUNNER_TEMP/provider-http-cli.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           cargo run --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml -- --synthetic-provider-http > "$report"
           jq -e '.schemaVersion == 1 and .executionAuthorized == false and .response.step.termination.kind == "provider_finish" and .response.step.termination.reason == "tool_use" and .response.step.usage.output == 3' "$report"
+          PI_RUST_OWNED_PROVIDER_RUN_TEST=1 node --test --test-reporter=tap lib/session-runtime-owned-provider.test.mjs | tee "$report"
+          grep -Fx '# tests 2' "$report"
+          grep -Fx '# pass 2' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
 
   session-history:
     # Standalone Rust read-only conversation history, bounded synthetic stdin only.

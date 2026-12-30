@@ -362,7 +362,24 @@ function activeEntryForProfile(id: string, agentDir: string): ActiveJob | undefi
 /** Read-only process evidence, never written back as durable proof. */
 export function observeBackgroundJob(id: string, durable: BackgroundJob | null, agentDir = defaultAgentDir()): BackgroundJob | null {
   const entry = activeEntryForProfile(id, agentDir);
-  if (!entry?.receipt) return durable;
+  if (!entry) {
+    if (!durable || durable.status !== "running") return durable;
+    // A record surviving a restart (or belonging to a different server)
+    // is not a child handle. Even a live/reused PID cannot authorize stop,
+    // prove command execution or imply a confirmed running state.
+    const uncertain: BackgroundJob = {
+      ...durable,
+      launchUnconfirmed: true,
+      error: "There is no local process handle for this running record; process ownership and completion are unconfirmed. Do not restart this job. Check the same job ID."
+        + (durable.launchUnconfirmed && durable.error ? ` Previous receipt: ${durable.error.slice(0, BACKGROUND_JOB_MAX_ERROR_CHARS)}` : ""),
+    };
+    delete uncertain.pid;
+    delete uncertain.exitCode;
+    delete uncertain.finishedAt;
+    delete uncertain.signal;
+    return uncertain;
+  }
+  if (!entry.receipt) return durable; // older in-process hot-reload handle
   if (durable && matchesLaunchReceipt(durable, entry) && !entry.pendingTermination) return durable;
   const uncertain: BackgroundJob = {
     ...entry.receipt,

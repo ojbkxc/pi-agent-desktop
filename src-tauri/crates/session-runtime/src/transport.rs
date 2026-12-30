@@ -29,6 +29,9 @@ fn fixed_envelope(e: &Envelope) -> bool {
         && fixture_id(&e.run_id)
         && fixture_id(&e.attempt_id)
         && match &e.command {
+            // Only the private owned-provider fixture may commit its actual
+            // native report. Client JSON cannot claim that evidence.
+            Command::ObserveProviderStep { .. } => false,
             Command::ObserveHostStarted { evidence_id }
             | Command::ObserveUnknown { evidence_id }
             | Command::Settle { evidence_id, .. }

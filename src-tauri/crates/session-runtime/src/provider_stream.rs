@@ -29,7 +29,7 @@ pub enum StreamError {
     CancelledLocally,
 }
 /// A provider finish reason is distinct from an agent workflow outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FinishReason {
     Stop,

@@ -274,6 +274,8 @@ type ExtensionUiRequestBody = Record<string, unknown> & {
 type WrapperMcpHost = Pick<McpHost, "prepareForPrompt" | "dispose"> & Partial<Pick<McpHost, "debugSnapshot">>;
 
 type AgentSessionWrapperOptions = {
+  /** Private development instance: state observation only, no shared lifecycle effects. */
+  localDevelopment?: boolean;
   scheduledCachePolicy?: ScheduledCachePolicy;
   exactSystemPrompt?: () => string;
   chatOnly?: boolean;
@@ -571,6 +573,7 @@ export class AgentSessionWrapper {
   private readonly onAttentionNeeded?: AttentionNeededListener;
   private readonly onDirectTurnSettled?: (aborted: boolean) => void;
   private readonly suppressCompletionNotifications: boolean;
+  private readonly localDevelopment: boolean;
   // Overwritten by every `agent_end`, so an auto-retry that recovers reports success.
   private lastRunOutcome: AgentRunOutcome = { status: "done" };
   private runStartedAt: number | null = null;
@@ -639,7 +642,11 @@ export class AgentSessionWrapper {
     this.onAgentRunComplete = options.onAgentRunComplete;
     this.onAttentionNeeded = options.onAttentionNeeded;
     this.onDirectTurnSettled = options.onDirectTurnSettled;
-    this.suppressCompletionNotifications = options.suppressCompletionNotifications ?? false;
+    this.localDevelopment = options.localDevelopment === true;
+    if (this.localDevelopment && (process.env.NODE_ENV === "production" || !process.env.NODE_TEST_CONTEXT)) {
+      throw new Error("Local development RPC wrapper requires an explicit test process");
+    }
+    this.suppressCompletionNotifications = this.localDevelopment || (options.suppressCompletionNotifications ?? false);
     this.mcpHost = options.mcpHost;
     this.afterSessionStart = options.afterSessionStart;
     this.composerQueue = new ComposerQueue(inner.sessionId, {
@@ -653,7 +660,7 @@ export class AgentSessionWrapper {
         type: "prompt_error",
         errorMessage: error instanceof Error ? error.message : String(error),
       }),
-    });
+    }, this.localDevelopment ? "instance" : "shared");
     this.chatOnlyExtensionModel = options.chatOnlyExtensionModel;
     this.sideChat = options.sideChat === true;
     this.afterSessionStart = options.afterSessionStart;
@@ -935,6 +942,9 @@ export class AgentSessionWrapper {
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
+      // A local development instance observes actual SDK events without invoking
+      // shared sidebar, scheduler, telemetry, auto-model or outage effects.
+      if (this.localDevelopment) { this.emit(event); return; }
       if (event.type === "agent_start") {
         this.settledCustodyEpoch++;
         this.agentRunNeedsCompletion = true;
@@ -1041,6 +1051,7 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
       }
       this.checkExtensionShutdown();
     });
+    if (this.localDevelopment) return;
     this.resetIdleTimer();
     // A reopened wrapper may already be running (restored mid-run); make
     // connected sidebars reconcile instead of waiting for the next event.
@@ -1720,6 +1731,7 @@ this.emit(this.promptDoneEvent());
 
   private resetIdleTimer(): void {
     this.lastUsedAt = Date.now();
+    if (this.localDevelopment) return;
     if (!this._alive) {
       if (this.idleTimer) clearTimeout(this.idleTimer);
       this.idleDeadlineAt = null;
@@ -1939,6 +1951,9 @@ this.emit(this.promptDoneEvent());
 
   async send(command: Record<string, unknown>, scheduledGuard?:ScheduledPromptGuard): Promise<unknown> {
     const type = command.type as string;
+    if (this.localDevelopment && (type !== "get_state" || scheduledGuard || !this.isAlive())) {
+      throw new Error("Local development RPC commands beyond live state are unavailable");
+    }
     const promptStopGeneration = this.promptStopGeneration;
     const assertPromptAdmissionCurrent = () => {
       if (promptStopGeneration === this.promptStopGeneration && this.stopCommandsInFlight === 0) return;
@@ -1957,7 +1972,7 @@ this.emit(this.promptDoneEvent());
       this.lastCommandType = typeof type === "string" ? type : null;
       this.lastCommandAt = Date.now();
     }
-    if (COUNTED_COMMAND_TYPES.has(type)) recordUsage(`cmd.${type}`);
+    if (!this.localDevelopment && COUNTED_COMMAND_TYPES.has(type)) recordUsage(`cmd.${type}`);
     const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
     if (this.sessionReplacement && !allowedDuringReplacement) {
       throw new Error("Session is being copied to a new session");
@@ -2873,11 +2888,13 @@ try {
           );
         }
         // Here rather than in the registry's onDestroy callback, which a replacement swaps out.
-        recordSessionClosed(this);
+        if (!this.localDevelopment) recordSessionClosed(this);
         if (this.extensionShutdownRequested) {
-          invalidateSessionPathCache(this.sessionId);
-          if (this.sessionFile) invalidateSessionManagerCache(this.sessionFile);
-          invalidateSessionListCache();
+          if (!this.localDevelopment) {
+            invalidateSessionPathCache(this.sessionId);
+            if (this.sessionFile) invalidateSessionManagerCache(this.sessionFile);
+            invalidateSessionListCache();
+          }
           this.extensionShutdownComplete = true;
           this.emit({ type: "session_ended", sessionId: this.sessionId });
         }

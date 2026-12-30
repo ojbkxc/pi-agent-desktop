@@ -91,8 +91,9 @@ export interface BackgroundJob {
   timeoutSec: number;
   /** 进程 pid（诊断用；重启后无意义）。 */
   pid?: number;
-  /** Durable intent exists, but no durable launch/PID acknowledgment. Do not
-   * infer failure or restart/replay from this state after a process restart. */
+  /** Durable intent without PID acknowledgment, or read-only projection of
+   * unconfirmed local process ownership. Do not infer failure, exit or
+   * authorize restart/replay from this state. */
   launchUnconfirmed?: true;
   /** 失败/中断的原因（不是命令输出）。 */
   error?: string;
@@ -161,7 +162,9 @@ export function settleOrphanedJob(job: BackgroundJob, now: string): BackgroundJo
     status: "interrupted",
     finishedAt: now,
     exitCode: null,
-    error: "服务重启，后台命令的进程已随之结束",
+    error: job.pid === undefined
+      ? "服务重启，旧版后台任务无进程记录；按旧版规则标记中断，未确认实际退出"
+      : "服务重启，记录中的进程 ID 已不存在；未确认命令结果",
   };
 }
 

@@ -59,8 +59,8 @@ export class ComposerQueue {
     deliver: (item: PendingComposerMessage, steer: boolean) => Promise<unknown>;
     changed: (items: PendingComposerMessage[], version: number) => void;
     failed: (error: unknown) => void;
-  }) {
-    this.state = stateFor(sessionId);
+  }, storage: "shared" | "instance" = "shared") {
+    this.state = storage === "instance" ? { items: [], paused: false, version: 0 } : stateFor(sessionId);
   }
 
   snapshot() { return this.state.items.map(item => ({ ...item })); }
