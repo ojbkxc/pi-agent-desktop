@@ -7,6 +7,7 @@ import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-non
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
 import {privateMaterializerSentinel,launcherManifest} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
+import {privateDebControl,privateDebIdentity,privateDebInventory,privateDebDataPath,privateDebVersion} from "./pixh-private-deb.mjs";
 import {mappedResourcePath,projectPixhHelperMetadata} from "./pixh-resource-stage.mjs";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
@@ -124,6 +125,14 @@ function fixture(){
   launcher.materializer.installedFiles+=stage.attributionTextFiles+1+stage.npmFiles;
   launcher.materializer.installedBytes+=physicalManifest.length-launcher.materializer.manifestBytes+stage.attributionTextBytes+stage.attributionManifestBytes+stage.npmBytes;
   launcher.materializer.manifestBytes=physicalManifest.length;
+  const debRows=privateDebInventory(mapped,physicalManifest);
+  launcher.privateDeb={schemaVersion:1,status:"verified-actual-private-linux-deb-extraction",scope:"private-deb-format-not-system-installer",
+    package:privateDebIdentity,version:privateDebVersion,architecture:"amd64",dataPath:privateDebDataPath,toolVersion:"1.22.22",
+    archive:{bytes:1000,sha256:"c".repeat(64)},controlSha256:sha(privateDebControl(launcher.materializer.installedBytes)),
+    dataInventorySha256:sha(JSON.stringify(debRows)),files:launcher.materializer.installedFiles,directories:debRows.filter(r=>r.type==="directory").length,
+    bytes:launcher.materializer.installedBytes,packageManifestSha256:launcher.packageManifestSha256,actualArchiveBuilt:true,rootOwnedArchiveEntriesVerified:true,
+    noMaintainerScripts:true,exactExtractedBytesVerified:true,extractionConsumedByMaterializer:true,originalSourceMovedWithoutCopy:true,privateArchiveRemoved:true,
+    systemInstallationPerformed:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
   launcher.installedNpmProbe={schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:launcher.packageManifestSha256,
     npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,npmVersion:verifiedNpmRuntime.npmVersion,
     files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,
@@ -187,6 +196,10 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-npm-runtime-proof-missing",f=>delete f.verifiedNpmRuntime],
     ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.packageInstallPerformed=true],
     ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.manifestSha256="0".repeat(64)],
+    ["actual-private-deb-extraction-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb],
+    ["actual-private-deb-extraction-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb.noMaintainerScripts=false],
+    ["actual-private-deb-extraction-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb.systemInstallationPerformed=true],
+    ["actual-private-deb-extraction-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb.packageManifestSha256="0".repeat(64)],
     ["actual-installed-npm-proof-missing",f=>f.verifiedNpmRuntime.installedProbe.npxVersionExecuted=false],
     ["actual-pixh-stage-consumption-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource],
     ["actual-pixh-stage-consumption-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.resourceSource.resourceInventorySha256="0".repeat(64)],

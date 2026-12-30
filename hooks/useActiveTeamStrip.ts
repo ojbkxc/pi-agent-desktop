@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TeamWorkbenchSnapshot } from "@/lib/agent-teams-swimlane";
 import { getTicketUrgency } from "@/lib/agent-teams-task-layout";
 
@@ -59,6 +59,8 @@ export interface ActiveTeamStrip {
   progress: TeamStripProgress;
   /** 拉取失败/超时信息；成功、无团队或换会话后清空。 */
   error: string | null;
+  /** A retained snapshot awaits verification from the currently visible conversation. */
+  verifying: boolean;
 }
 
 /**
@@ -109,12 +111,17 @@ export function isActiveTeamPhase(status: string | undefined): boolean {
  * @param refreshKey 刷新键：会话消息数变化（发消息）时重拉一次，使新团队及时出现、
  *                   已完成的旧团队被替换；缺省 0。
  * @param creationRefreshKey Newly recorded successful creation in an active turn (deduplicated by the caller).
+ * @param visibleInConversation False while a workspace covers the mounted chat. Retain the last evidence, but own no poller.
  */
-export function useActiveTeamStrip(sessionId: string | null, refreshKey: number = 0, creationRefreshKey: number = 0): ActiveTeamStrip {
+export function useActiveTeamStrip(sessionId: string | null, refreshKey: number = 0, creationRefreshKey: number = 0, visibleInConversation: boolean = true): ActiveTeamStrip {
   // Key the last snapshot/error to the request's session. Passive effects can
   // run after a new session paints, so clearing bare state in an effect lets
   // another team's button briefly open the wrong workbench.
+  const generation=useMemo(()=>({sessionId,refreshKey,creationRefreshKey,visibleInConversation}),[sessionId,refreshKey,creationRefreshKey,visibleInConversation]);
+  const currentGeneration=useRef(generation);
+  currentGeneration.current=generation;
   const [result, setResult] = useState<{
+    generation: typeof generation;
     sessionId: string;
     snapshot: TeamWorkbenchSnapshot | null;
     error: string | null;
@@ -122,6 +129,10 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
   const current = result?.sessionId === sessionId ? result : null;
   const snapshot = current?.snapshot ?? null;
   const error = current?.error ?? null;
+  // A cover/resume transition is a new verification generation, even if
+  // the session and message count did not change. Keep its last snapshot
+  // visible and focusable but never claim it is freshly checked.
+  const verifying=Boolean(snapshot&&(!visibleInConversation||current?.generation!==generation));
 
   // Forget the previous session's result on navigation; same-session
   // refreshKey changes deliberately keep its last snapshot visible.
@@ -130,11 +141,13 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
   }, [sessionId]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId||!visibleInConversation) return;
     const requestedSessionId = sessionId;
 
     let stopped = false;
     let loading = false;
+    let request:AbortController|null=null;
+    const active=()=>!stopped&&currentGeneration.current===generation;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const url = `/api/teams/session/${encodeURIComponent(sessionId)}/workbench`;
     const doc = typeof document === "undefined" ? null : document;
@@ -146,13 +159,15 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
       }
     };
     const schedule = (delay: number): void => {
-      if (stopped) return;
+      if (!active()) return;
       clear();
       timer = setTimeout(() => { void load(); }, delay);
     };
 
     function recordFailure(message: string) {
+      if(!active())return;
       setResult((previous) => ({
+        generation,
         sessionId: requestedSessionId,
         snapshot: previous?.sessionId === sessionId ? previous.snapshot : null,
         error: message,
@@ -161,18 +176,23 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
     }
 
     async function load(): Promise<void> {
-      if (stopped || loading) return;
+      if (!active() || loading) return;
       // 页面不可见：暂停（不拉取），等 visibilitychange 回到前台再补。
       if (doc && doc.visibilityState !== "visible") return;
       loading = true;
+      const controller=new AbortController();
+      request=controller;
+      // Own both timeout and cancellation. A cover, new generation or
+      // unmount actively aborts the prior HTTP read instead of leaving it
+      // running alongside the new visible workspace poller.
+      const timeout=setTimeout(()=>controller.abort(new DOMException("The operation timed out","TimeoutError")),TEAM_STRIP_FETCH_TIMEOUT_MS);
       try {
-        // 超时按失败处理：半开/挂死的连接不能永久停摆，AbortError 走下面的 catch
-        // 落 error 并按 TEAM_STRIP_RETRY_MS 重排。
         const response = await fetch(url, {
           cache: "no-store",
-          signal: AbortSignal.timeout(TEAM_STRIP_FETCH_TIMEOUT_MS),
+          signal: controller.signal,
         });
-        if (stopped) return;
+        if (!active()) return;
+        if(controller.signal.aborted)throw controller.signal.reason;
         if (!response.ok) {
           // 404 = 团队目录在但读不出快照（真异常）；按网络类失败重试——并且**必须**
           // 重排（失败也要重新排期，不能永久停摆）与暴露 error 供头部条提示。
@@ -180,21 +200,24 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
           return;
         }
         const data = await response.json() as TeamWorkbenchSnapshot | { team?: null };
-        if (stopped) return;
+        if (!active()) return;
+        if(controller.signal.aborted)throw controller.signal.reason;
         // 200 且 team 为 null = 该会话不属于任何团队（常态）。停止轮询、快照置空
         // （条不占位），等 refreshKey / 重新可见再拉。
         if (!data.team) {
-          setResult({ sessionId: requestedSessionId, snapshot: null, error: null });
+          setResult({ generation, sessionId: requestedSessionId, snapshot: null, error: null });
           return;
         }
         const snapshot = data as TeamWorkbenchSnapshot;
-        setResult({ sessionId: requestedSessionId, snapshot, error: null });
+        setResult({ generation, sessionId: requestedSessionId, snapshot, error: null });
         // 仅活跃期继续 3 秒轮询；completed / ended 停止，保留最后一次快照。
         if (isActiveTeamPhase(snapshot.team.status)) schedule(TEAM_STRIP_POLL_MS);
       } catch (err) {
-        if (stopped) return;
+        if (!active()) return;
         recordFailure(err instanceof Error ? err.message : String(err));
       } finally {
+        clearTimeout(timeout);
+        if(request===controller)request=null;
         loading = false;
       }
     }
@@ -207,15 +230,18 @@ export function useActiveTeamStrip(sessionId: string | null, refreshKey: number 
     void load();
     return () => {
       stopped = true;
+      request?.abort();
+      request=null;
       clear();
       doc?.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [sessionId, refreshKey, creationRefreshKey]);
+  }, [sessionId, generation, visibleInConversation]);
 
   return useMemo(() => ({
     snapshot,
     phase: deriveTeamStripPhase(snapshot),
     progress: deriveTeamStripProgress(snapshot),
     error,
-  }), [snapshot, error]);
+    verifying,
+  }), [snapshot, error, verifying]);
 }

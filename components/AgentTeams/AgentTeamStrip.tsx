@@ -36,6 +36,7 @@ interface Props {
   compact?: boolean;
   /** 拉取失败/超时信息（来自 useActiveTeamStrip）；非空时渲染可见提示。 */
   error?: string | null;
+  verifying?: boolean;
 }
 
 /** 成员头像字：取名称首字符，拉丁首字母大写；空名回退 "?"。 */
@@ -54,7 +55,7 @@ function phaseLabelKey(phase: TeamStripPhase): string {
   return phase === "failed" ? "teams.status.failed" : `teams.phase.${phase}`;
 }
 
-export function AgentTeamStrip({ snapshot, phase, progress, sourceSessionId, onOpen, compact = false, error = null }: Props) {
+export function AgentTeamStrip({ snapshot, phase, progress, sourceSessionId, onOpen, compact = false, error = null, verifying = false }: Props) {
   const { t } = useI18n();
   const attention=useMemo(()=>deriveTeamAttentionItems(snapshot),[snapshot]);
   const openingIdentity=teamOpeningIdentityForSession(snapshot,sourceSessionId);
@@ -89,11 +90,12 @@ export function AgentTeamStrip({ snapshot, phase, progress, sourceSessionId, onO
   const blocked = snapshot.tickets.filter((ticket) => getTicketUrgency(ticket, byId) === "blocked").length;
   const blockedLabel = blocked > 0 ? t("teams.boardBlockedBadge", { count: blocked }) : null;
   const progressLabel = t("teams.strip.tasks", { completed: progress.completed, total: progress.total });
-  const staleLabel = errorText ? t("teams.strip.lastKnown") : null;
+  const staleLabel = errorText||verifying ? t("teams.strip.lastKnown") : null;
+  const staleDetail=verifying?t("teams.strip.checkingCurrent"):errorText;
   const attentionLabel=attention.length>0?t("teams.strip.attention",{count:attention.length}):null;
   const highAttention=attention.some(item=>item.severity==="high");
   const unavailableLabel=!openingIdentity?t("teams.strip.identityUnavailable"):null;
-  const label = [openingIdentity?t("teams.strip.openWorkbench"):unavailableLabel, staleLabel, teamName, phaseLabel, progressLabel, blockedLabel,attentionLabel]
+  const label = [openingIdentity?t("teams.strip.openWorkbench"):unavailableLabel, staleLabel, verifying?staleDetail:null, teamName, phaseLabel, progressLabel, blockedLabel,attentionLabel]
     .filter(Boolean).join(" · ");
 
   return (
@@ -101,7 +103,7 @@ export function AgentTeamStrip({ snapshot, phase, progress, sourceSessionId, onO
       type="button"
       className={`agent-team-strip agent-team-strip--${phase}${compact ? " agent-team-strip--compact" : ""}${staleLabel ? " agent-team-strip--stale" : ""}`}
       disabled={!openingIdentity}
-      onClick={(event) => {if(openingIdentity)onOpen(event.currentTarget,openingIdentity,!!attentionLabel&&!errorText);}}
+      onClick={(event) => {if(openingIdentity)onOpen(event.currentTarget,openingIdentity,!!attentionLabel&&!errorText&&!verifying);}}
       title={label}
       aria-label={label}
     >
@@ -150,7 +152,7 @@ export function AgentTeamStrip({ snapshot, phase, progress, sourceSessionId, onO
       {blockedLabel && <span className="agent-team-strip-blocked">{blockedLabel}</span>}
       {attentionLabel&&<span className={`agent-team-strip-attention${highAttention?" agent-team-strip-attention--high":""}`}>{attentionLabel}</span>}
       {unavailableLabel&&<span className="agent-team-strip-stale">{unavailableLabel}</span>}
-      {staleLabel && <span className="agent-team-strip-stale" title={error ?? undefined}>{staleLabel} · {errorText}</span>}
+      {staleLabel && <span className="agent-team-strip-stale" title={error ?? undefined}>{staleLabel} · {staleDetail}</span>}
       {openingIdentity&&<span className="agent-team-strip-open" aria-hidden="true">
         {t("teams.strip.open")}
         <span className="agent-team-strip-open-chevron"> ›</span>

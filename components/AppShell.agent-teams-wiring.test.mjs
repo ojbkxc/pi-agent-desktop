@@ -73,8 +73,10 @@ test("AppShell forwards load errors, proper opener and same-session return focus
   const source = await read("./AppShell.tsx");
   assert.match(source, /activeTeamStrip\.phase !== "none" \|\| activeTeamStrip\.error/);
   assert.match(source, /error=\{activeTeamStrip\.error\}/);
+  assert.match(source, /verifying=\{activeTeamStrip\.verifying\}/);
+  assert.match(source, /useActiveTeamStrip\(selectedSession\?\.id \?\? null, selectedSession\?\.messageCount \?\? 0, inlineCreationRefresh, !pageOpen\)/);
   assert.match(source, /sourceSessionId=\{selectedSession\?\.id\?\?null\}/);
-  assert.match(source, /onOpen=\{\(trigger,identity,focusAttention\)=>\{[\s\S]*?teamOpeningIdentityForSession\(snapshot,selectedSession\?\.id\?\?null\)&&matchesTeamOpeningIdentity\(snapshot,identity\)[\s\S]*?handleOpenTeamWorkbench\(identity\.teamId,trigger,identity,focusAttention&&!activeTeamStrip\.error\)/);
+  assert.match(source, /onOpen=\{\(trigger,identity,focusAttention\)=>\{[\s\S]*?teamOpeningIdentityForSession\(snapshot,selectedSession\?\.id\?\?null\)&&matchesTeamOpeningIdentity\(snapshot,identity\)[\s\S]*?handleOpenTeamWorkbench\(identity\.teamId,trigger,identity,focusAttention&&!activeTeamStrip\.error&&!activeTeamStrip\.verifying\)/);
   assert.match(source, /expectedOpeningIdentity=\{openedTeamIdentity\?\?undefined\}[\s\S]*?focusAttentionOnOpen=\{openedTeamAttention\}/);
   assert.match(source, /requestTeamReturnFocus\(\);\s*setWorkspaceView\(null\)/);
 });

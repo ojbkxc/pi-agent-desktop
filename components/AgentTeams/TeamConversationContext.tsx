@@ -13,6 +13,8 @@ export interface TeamConversationNavigation {
   sessionId:string|null;
   snapshot:TeamWorkbenchSnapshot|null;
   error:string|null;
+  /** The mounted conversation has retained its exact snapshot but is awaiting a fresh read. */
+  verifying?: boolean;
   openTeam:(identity:TeamOpeningIdentity,trigger:HTMLButtonElement)=>void;
   requestRefresh:(sessionId:string,creationKey:string)=>void;
 }

@@ -13,6 +13,9 @@ use std::{
 const MAX_FRAME: usize = 8192;
 const MAX_REPLY: usize = 16 * 1024;
 const MAX_FRAMES: usize = 64;
+// Queue-only explicit fixture supports larger owned projections, not live RPC.
+const MAX_QUEUE_REPLY: usize = 64 * 1024;
+const MAX_QUEUE_FRAMES: usize = 192;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 fn fixed_scope(scope: &Scope) -> bool {
     scope.session_id == "fixture-session" && scope.incarnation_id == "fixture-incarnation"
@@ -82,9 +85,10 @@ enum QueueOperation {
 struct Pipe {
     fd: libc::c_int,
     old: libc::c_int,
+    max_reply: usize,
 }
 impl Pipe {
-    fn new(fd: libc::c_int) -> io::Result<Self> {
+    fn new(fd: libc::c_int, max_reply: usize) -> io::Result<Self> {
         let mut stat = mem::MaybeUninit::<libc::stat>::uninit();
         // SAFETY: live inherited descriptor and writable initialized result.
         if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
@@ -104,7 +108,7 @@ impl Pipe {
         if old < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, old | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { fd, old })
+        Ok(Self { fd, old, max_reply })
     }
     fn unnamed_stream(fd: libc::c_int) -> bool {
         let mut kind: libc::c_int = 0;
@@ -222,7 +226,7 @@ impl Pipe {
     ) -> Result<(), &'static str> {
         let mut raw=serde_json::to_vec(&json!({"schemaVersion":1,"requestId":id,"phase":phase,"status":status,"code":code,"data":data}))
             .map_err(|_|"reply_invalid")?;
-        if raw.len() > MAX_REPLY {
+        if raw.len() > self.max_reply {
             return Err("reply_too_large");
         }
         raw.push(b'\n');
@@ -389,21 +393,25 @@ fn terminal(session: &mut impl FramedSession, out: &Pipe, code: &str) {
     };
 }
 pub(crate) fn run() -> i32 {
-    run_frames(SyntheticSession::new())
+    run_frames(SyntheticSession::new(), MAX_FRAMES, MAX_REPLY)
 }
 pub(crate) fn run_queue() -> i32 {
-    run_frames(SyntheticQueueSession::new())
+    run_frames(
+        SyntheticQueueSession::new(),
+        MAX_QUEUE_FRAMES,
+        MAX_QUEUE_REPLY,
+    )
 }
-fn run_frames<S: FramedSession>(mut session: S) -> i32 {
-    let Ok(input) = Pipe::new(libc::STDIN_FILENO) else {
+fn run_frames<S: FramedSession>(mut session: S, max_frames: usize, max_reply: usize) -> i32 {
+    let Ok(input) = Pipe::new(libc::STDIN_FILENO, max_reply) else {
         return 2;
     };
-    let Ok(output) = Pipe::new(libc::STDOUT_FILENO) else {
+    let Ok(output) = Pipe::new(libc::STDOUT_FILENO, max_reply) else {
         return 2;
     };
     let mut seen = HashSet::new();
     let mut buffer = Vec::new();
-    for _ in 0..MAX_FRAMES {
+    for _ in 0..max_frames {
         let frame = match input.read_frame(&mut buffer) {
             Ok(Some(f)) => f,
             Ok(None) => {

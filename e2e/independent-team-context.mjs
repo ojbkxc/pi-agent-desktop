@@ -25,14 +25,14 @@ function Fixture(){
  const [session,setSession]=useState("one");
  const [refresh,setRefresh]=useState(0);
  const [team,setTeam]=useState(null);
- const state=useActiveTeamStrip(session,refresh);
+ const state=useActiveTeamStrip(session,refresh,0,team===null);
  const {rememberTeamOpener,requestTeamReturnFocus}=useTeamWorkbenchReturnFocus(session,team!==null);
  window.refreshTeam=()=>setRefresh(x=>x+1);
  window.switchSession=s=>{setTeam(null);setSession(s)};
  return <main style={{height:"100dvh",display:"flex",flexDirection:"column",minWidth:0,overflow:"hidden"}}>
  <section inert={team!==null} aria-hidden={team!==null||undefined} style={{minHeight:0,flex:1,display:"flex",flexDirection:"column"}}>
  <div style={{padding:"0 16px"}}>
- {(state.phase!=="none"||state.error)&&<AgentTeamStrip snapshot={state.snapshot} phase={state.phase} progress={state.progress} error={state.error} compact={innerWidth<=640} sourceSessionId={session}
+ {(state.phase!=="none"||state.error)&&<AgentTeamStrip snapshot={state.snapshot} phase={state.phase} progress={state.progress} error={state.error} verifying={state.verifying} compact={innerWidth<=640} sourceSessionId={session}
  onOpen={(trigger,identity,focusAttention)=>{rememberTeamOpener(trigger);setTeam({identity,focusAttention});window.__opened.push({identity,focusAttention})}}/>}
  </div>
  <div style={{flex:1}}>Existing conversation · {session}</div>
@@ -84,13 +84,13 @@ try {
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const errors=[],writes=[];
-  let fail=false,workbenchReplacement=false,headerMode="current",attentionResolved=false;
+  let fail=false,workbenchReplacement=false,headerMode="current",attentionResolved=false,headerReads=0,resumeRead=null;
   page.on("pageerror",e=>errors.push(e.message));
-  await page.route("**/*",route=>{
+  await page.route("**/*",async route=>{
    const request=route.request(),url=request.url();
    if(!url.startsWith(base))return route.abort();
    if(request.method()!=="GET"){writes.push(url);return route.abort();}
-   if(url.endsWith("/api/teams/session/one/workbench"))return route.fulfill({status:fail?503:200,json:fail?{}:headerMode==="foreign"?snapshot("alpha-1",true,"foreign"):snapshot()});
+   if(url.endsWith("/api/teams/session/one/workbench")){headerReads++;if(resumeRead){const gate=resumeRead;resumeRead=null;gate.entered.resolve();await gate.release.promise;}return route.fulfill({status:fail?503:200,json:fail?{}:headerMode==="foreign"?snapshot("alpha-1",true,"foreign"):snapshot()});}
    if(url.endsWith("/api/teams/session/two/workbench"))return route.fulfill({status:503,json:{}});
    if(new URL(url).pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"alpha",displayName:"Alpha team: migration and long-running review",createdAt:new Date(createdAt).toISOString(),memberCount:6}]}});
    if(new URL(url).pathname==="/api/teams/alpha/workbench")return route.fulfill({json:workbenchReplacement?snapshot("replacement"):snapshot("alpha-1",!attentionResolved)});
@@ -128,18 +128,32 @@ try {
    assert.equal(await needs.locator("[data-attention-kind]").count(),1);
    assert.equal(await needs.locator('[data-attention-kind="circuit_broken"]').count(),1);
    assert.equal(await view.getAttribute("data-source-session-id"),"one");
+   const readsWhileCovered=headerReads;
+   for(let i=0;i<2;i++)await page.waitForResponse(response=>{
+     const url=new URL(response.url());return url.pathname==="/api/teams/alpha/workbench"&&url.searchParams.has("since");
+   });
+   assert.equal(headerReads,readsWhileCovered,"the covered conversation must not duplicate the two actual live workbench polls");
+   const resumed={entered:Promise.withResolvers(),release:Promise.withResolvers()};resumeRead=resumed;
+   const resumedRequest=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/teams/session/one/workbench");
    await back.click();await view.waitFor({state:"detached"});
+   await resumedRequest;await resumed.entered.promise;
+   try {
+   assert.equal(headerReads,readsWhileCovered+1,"one immediate revalidation on return");
    await page.waitForFunction(()=>document.activeElement?.classList.contains("agent-team-strip"));
    assert.equal(await textarea.inputValue(),"unsent input in a running turn");assert.equal(await stop.getAttribute("data-action"),"stop");
+   await strip.getByText(/Last known status.*Checking current team/).waitFor();
+   assert.equal(await strip.locator(".agent-team-strip-attention").textContent(),words.en.attention);
+   } finally { resumed.release.resolve(); }
+   await strip.locator(".agent-team-strip-stale").waitFor({state:"hidden"});
    // A real fresh snapshot may resolve the attention during opening. No old
    // issue is focused and the header's original draft remains untouched.
    attentionResolved=true;await strip.click();await view.getByTestId("agent-teams-overview").waitFor();
    assert.equal(await needs.count(),0);
-   await back.click();await view.waitFor({state:"detached"});attentionResolved=false;
+   await back.click();await view.waitFor({state:"detached"});await strip.locator(".agent-team-strip-stale").waitFor({state:"hidden"});attentionResolved=false;
    workbenchReplacement=true;await strip.click();await view.getByTestId("team-opening-scope-changed").waitFor();
    assert.equal(await view.getByTestId("agent-teams-overview").count(),0);
    assert.equal(await needs.count(),0);
-   await back.click();await view.waitFor({state:"detached"});workbenchReplacement=false;
+   await back.click();await view.waitFor({state:"detached"});await strip.locator(".agent-team-strip-stale").waitFor({state:"hidden"});workbenchReplacement=false;
    // Same-name foreign snapshot cannot expose an actionable strip.
    headerMode="foreign";await page.evaluate(()=>window.refreshTeam());
    await strip.getByText("Team identity unverified; opening unavailable",{exact:true}).waitFor();
@@ -147,7 +161,7 @@ try {
    headerMode="current";await page.evaluate(()=>window.refreshTeam());
    await page.waitForFunction(()=>!document.querySelector("button.agent-team-strip")?.disabled);
    fail=true;await page.evaluate(()=>window.refreshTeam());
-   await strip.locator(".agent-team-strip-stale").waitFor();
+   await strip.locator('.agent-team-strip-stale[title="HTTP 503"]').waitFor();
    assert.ok((await strip.getAttribute("aria-label")).includes(words.en.stale));
    assert.equal(await strip.locator(".agent-team-strip-attention").textContent(),words.en.attention);
    await strip.click();await needs.waitFor();
@@ -162,7 +176,7 @@ try {
    assert.ok(events.opened.every(item=>item.identity.teamId==="alpha"&&item.identity.incarnationId==="alpha-1"&&item.identity.leadSessionId==="one"));
    assert.equal(events.sends,0);assert.equal(events.aborts,0);
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
-   console.log(`PASS: team context ${width}px ${colorScheme}: actual Needs You count/focus, exact identity, draft/Stop/focus return, stale/mismatch/session scope, three locales`);
+   console.log(`PASS: team context ${width}px ${colorScheme}: actual Needs You count/focus, zero covered reads across two workbench polls, one delayed return revalidation, exact identity, draft/Stop/focus return, stale/mismatch/session scope, three locales`);
   }finally{await page.close()}
  }
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}

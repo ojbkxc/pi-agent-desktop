@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 const SCOPE = { sessionId: "fixture-session", incarnationId: "fixture-incarnation" } as const;
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC";
 const PNG_BYTES = Buffer.from(PNG, "base64");
-const MAX_ROWS = 8, MAX_REVISION = 512;
+const MAX_ROWS = 32, MAX_CHUNK = 8, MAX_REVISION = 512;
 const sha = (...parts: (string | Uint8Array)[]) => { const h = createHash("sha256"); for (const part of parts) h.update(part); return h.digest("hex"); };
 const hashJson = (domain: string, value: unknown) => sha(domain, JSON.stringify(value));
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -60,7 +60,7 @@ type Mode = "steer" | "follow_up" | "composer";
 function mode(raw: unknown): Mode { requireFact(raw === "steer" || raw === "follow_up" || raw === "composer"); return raw; }
 function queueMode(raw: unknown) { requireFact(raw === "all" || raw === "one-at-a-time"); return raw; }
 function messageNumber(messageId: string) {
-  const m = /^fixture-message-([1-8])$/u.exec(messageId); requireFact(m); return Number(m[1]);
+  const m = /^fixture-message-([1-9]|[12][0-9]|3[0-2])$/u.exec(messageId); requireFact(m); return Number(m[1]);
 }
 type Input = { text: string; textSha256: string; attachments: { id: string; mediaType: string; sha256: string; byteLength: number; bytes: number[] }[] };
 function expectedText(messageId: string, normalized: boolean) { return "fixture input " + messageNumber(messageId) + (normalized ? " normalized" : ""); }
@@ -94,10 +94,13 @@ type Entry = {
   nativeQueueMark?: { kind: "consumed" | "extracted" | "recalled" | "legacy_cleared"; sourceReceiptSha256: string };
 };
 type Retirement = { captureSha256: string; proofSha256: string; nextOwnerId: string; state: "prepared" | "uncertain" };
-type RemovalCursor = { ownerId: string; sourceEpoch: string; observedRevision: number; count: number; prefixSha256: string };
+type RemovalCursor = { ownerId: string; sourceEpoch: string; observedRevision: number; count: number; prefixSha256: string; algorithm?: "rolling_sha256_v1" };
 function removalCursor(raw: unknown): RemovalCursor {
-  const c = record(raw, ["ownerId", "sourceEpoch", "observedRevision", "count", "prefixSha256"]);
-  return { ownerId: id(c.ownerId), sourceEpoch: id(c.sourceEpoch, "fixture-queue-epoch-"), observedRevision: integer(c.observedRevision), count: integer(c.count, 1, MAX_ROWS), prefixSha256: digest(c.prefixSha256) };
+  const c = record(raw, ["ownerId", "sourceEpoch", "observedRevision", "count", "prefixSha256"], ["algorithm"]);
+  requireFact(c.algorithm === undefined || c.algorithm === "rolling_sha256_v1");
+  const cursor: RemovalCursor = { ownerId: id(c.ownerId), sourceEpoch: id(c.sourceEpoch, "fixture-queue-epoch-"), observedRevision: integer(c.observedRevision), count: integer(c.count, 1, c.algorithm ? MAX_ROWS : MAX_CHUNK), prefixSha256: digest(c.prefixSha256) };
+  if (c.algorithm === "rolling_sha256_v1") cursor.algorithm = c.algorithm;
+  return cursor;
 }
 type Projection = {
   schemaVersion: 1; scope: Scope; ownerId: string; generation: number; revision: number; headSha256: string;
@@ -301,17 +304,21 @@ type RemovalRow = { receiptId: string; previousSourceRevision: number; sourceRev
 type RemovalOptions = {
   sourceIdentity: object; sourceSessionId: string; projection: unknown; admissionProofs: readonly unknown[];
 };
-export function createExperimentalNativeQueueRemovalV1(options: RemovalOptions) { return createRemovalAdapter(options, false); }
-export function createExperimentalNativeQueueRemovalLedgerV1(options: RemovalOptions) { return createRemovalAdapter(options, true); }
-function createRemovalAdapter(options: RemovalOptions, ledgerMode: boolean) {
+export function createExperimentalNativeQueueRemovalV1(options: RemovalOptions) { return createRemovalAdapter(options, "legacy"); }
+export function createExperimentalNativeQueueRemovalLedgerV1(options: RemovalOptions) { return createRemovalAdapter(options, "full"); }
+/** Explicit rolling source-prefix proof. It verifies the full actual bounded ledger locally,
+ * while only a new chunk and (once) a ≤8-row legacy prefix witness reach Rust. */
+export function createExperimentalNativeQueueRollingLedgerV1(options: RemovalOptions) { return createRemovalAdapter(options, "rolling"); }
+function createRemovalAdapter(options: RemovalOptions, ledgerMode: "legacy" | "full" | "rolling") {
   // Legacy and cursor mapper share validation, but never share wire shapes.
   enabled();
   const identity = options.sourceIdentity;
   requireFact(identity !== null && typeof identity === "object" && options.sourceSessionId === SCOPE.sessionId);
   const initial = freeze(projection(options.projection));
-  requireFact(ledgerMode || !initial.nativeRemovalCursor, "stale");
+  requireFact(ledgerMode !== "legacy" || !initial.nativeRemovalCursor, "stale");
+  requireFact(ledgerMode === "rolling" || !initial.nativeRemovalCursor?.algorithm, "stale");
   const prior = initial.nativeRemovalCursor;
-  const rawProofs = array(options.admissionProofs), parsedProofs = rawProofs.map(admission);
+  const rawProofs = array(options.admissionProofs, MAX_ROWS * 2), parsedProofs = rawProofs.map(admission);
   const expected = new Set(initial.entries.filter(e => e.phase === "accepted" && !e.nativeQueueMark).map(e => e.admissionProofSha256));
   const family = bindProofs(initial, prior ? parsedProofs.filter(p => expected.has(p.proofSha256)) : rawProofs);
   // Historical proof bytes are not authority over the current ticket. They
@@ -328,6 +335,9 @@ function createRemovalAdapter(options: RemovalOptions, ledgerMode: boolean) {
   requireFact(new Set(parsedProofs.map(p => p.proofSha256)).size === parsedProofs.length);
   type LedgerItem = { removal: RemovalRow; timestamp: number };
   const prefixDigest = (sourceEpoch: string, rows: LedgerItem[]) => hashJson("pi-independent-native-queue-removal-prefix-v1\0", [initial.scope, initial.ownerId, sourceEpoch, rows]);
+  const rollingDigest = (sourceEpoch: string, rows: LedgerItem[]) => rows.reduce((previous, item) =>
+    sha("pi-independent-native-queue-removal-rolling-step-v1\0", previous, JSON.stringify(item)),
+  hashJson("pi-independent-native-queue-removal-rolling-seed-v1\0", [initial.scope, initial.ownerId, sourceEpoch]));
   let recoveryUsed = false, retainedReviewId: string | null = null;
 
   let phase: "fresh" | "recall_claimed" | "mapped" | "uncertain" = "fresh";
@@ -354,13 +364,13 @@ function createRemovalAdapter(options: RemovalOptions, ledgerMode: boolean) {
         requireFact(o.status === "observed" && o.coverageComplete === true && o.opaqueRemovedCount === 0);
         const sourceEpoch = id(o.epoch, "fixture-queue-epoch-"), observedRevision = integer(o.revision);
         const prefixCount = prior?.count ?? 0;
-        const mapped = array(o.receipts).map((x, i) => parseRemoval(x, sourceEpoch, observedRevision, i < prefixCount ? history : family));
+        const mapped = array(o.receipts, ledgerMode === "rolling" ? MAX_ROWS : MAX_CHUNK).map((x, i) => parseRemoval(x, sourceEpoch, observedRevision, i < prefixCount ? history : family));
         const rows: LedgerItem[] = mapped.map(x => ({ removal: x.row, timestamp: x.native.timestamp }));
         if (prior) requireFact(sourceEpoch === prior.sourceEpoch && initial.ownerId === prior.ownerId
           && observedRevision > prior.observedRevision && mapped.length > prior.count
-          && prefixDigest(sourceEpoch, rows.slice(0, prior.count)) === prior.prefixSha256
+          && (prior.algorithm === "rolling_sha256_v1" ? rollingDigest : prefixDigest)(sourceEpoch, rows.slice(0, prior.count)) === prior.prefixSha256
           && mapped.slice(prior.count).every(x => x.row.sourceRevision > prior.observedRevision), "stale");
-        requireFact(mapped.length && new Set(mapped.map(x => x.row.receiptId)).size === mapped.length
+        requireFact(mapped.length && mapped.length - prefixCount <= MAX_CHUNK && new Set(mapped.map(x => x.row.receiptId)).size === mapped.length
           && new Set(mapped.map(x => x.row.row.queueRowId)).size === mapped.length && new Set(mapped.map(x => x.row.row.proofSha256)).size === mapped.length);
         for (let i = 1; i < mapped.length; i++) {
           const a = mapped[i - 1].row, b = mapped[i].row;
@@ -385,7 +395,13 @@ function createRemovalAdapter(options: RemovalOptions, ledgerMode: boolean) {
         } else requireFact(!recalled && !recalls.length);
         const receipt = { schemaVersion: 1 as const, scope: initial.scope, ownerId: initial.ownerId, generation: initial.generation, sourceEpoch, observedRevision, rows: mapped.map(x => x.row) };
         phase = "mapped";
-        if (ledgerMode) return freeze({ kind: "observe_native_removal_ledger" as const, ledger: {
+        if (ledgerMode === "rolling") return freeze({ kind: "observe_native_removal_ledger_chunk" as const, chunk: {
+          schemaVersion: 1 as const, scope: initial.scope, ownerId: initial.ownerId, generation: initial.generation,
+          sourceEpoch, observedRevision, previousCursor: prior ?? null,
+          legacyPrefix: prior && !prior.algorithm ? rows.slice(0, prefixCount) : null,
+          rows: rows.slice(prefixCount), recallProof,
+        } });
+        if (ledgerMode === "full") return freeze({ kind: "observe_native_removal_ledger" as const, ledger: {
           schemaVersion: 1 as const, scope: initial.scope, ownerId: initial.ownerId, generation: initial.generation,
           sourceEpoch, observedRevision, previousCursor: prior ?? null, rows, recallProof,
         } });
@@ -414,7 +430,7 @@ function createRemovalAdapter(options: RemovalOptions, ledgerMode: boolean) {
      * A committed/journal-changed outcome must be read, not resubmitted. */
     recoverRecall(source: object, rawProjection: unknown, observed: unknown, recalled: { sourceToken: unknown; result: unknown }, reviewId: string) {
       current(source, rawProjection); id(reviewId, "fixture-review-");
-      requireFact(ledgerMode && !recoveryUsed && capture && token === recalled.sourceToken && (phase === "uncertain" || phase === "mapped"), "phase");
+      requireFact(ledgerMode !== "legacy" && !recoveryUsed && capture && token === recalled.sourceToken && (phase === "uncertain" || phase === "mapped"), "phase");
       recoveryUsed = true; retainedReviewId = reviewId; phase = "recall_claimed";
       return mapObservation(source, rawProjection, observed, recalled);
     },

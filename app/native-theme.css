@@ -19659,3 +19659,6 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 .agent-team-strip-attention--high { border-color: var(--danger); color: var(--danger); }
 .agent-team-strip:disabled { cursor: default; }
 .agent-teams-needs-you:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
+
+.agent-team-inline-last-known { color: var(--warning); overflow-wrap: anywhere; min-width: 0; }

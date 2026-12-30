@@ -9,8 +9,9 @@
  * - 熔断器（Orca）：连续失败 >= 阈值（默认 3）触发 circuitBroken，拒绝自动复活，
  *   需人类显式 resetCircuit 后才可再次复活。
  */
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { getTeamDir } from "./teamHelpers";
 import { assertTeamExecutionAllowed } from "./teamExecutionGate";
@@ -137,6 +138,43 @@ async function writeAtomic(path: string, content: string, beforeRename?: () => P
   }
 }
 
+// A lifecycle instance owns the *observed* directory and complete durable
+// snapshot, not a reusable team name. Every write replaces all member rows.
+const MAX_LIFECYCLE_BYTES = 16 * 1024 * 1024;
+const fingerprint = (s: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) =>
+  [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
+async function directoryIdentity(directory: string): Promise<string | null> {
+  let stat;
+  try { stat = await lstat(directory, { bigint: true }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("团队生命周期目录不可用。");
+  return `${stat.dev}:${stat.ino}`;
+}
+async function readLifecycleBytes(path: string): Promise<Buffer | null> {
+  let before;
+  try { before = await lstat(path, { bigint: true }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== BigInt(1) ||
+      before.size > BigInt(MAX_LIFECYCLE_BYTES)) throw new Error("团队生命周期快照不可用。");
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.nlink !== BigInt(1) || fingerprint(opened) !== fingerprint(before)) throw new Error("团队生命周期快照已变化。");
+    const bytes = Buffer.alloc(Number(opened.size));
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error("团队生命周期快照已变化。");
+      offset += bytesRead;
+    }
+    if (fingerprint(await handle.stat({ bigint: true })) !== fingerprint(opened) ||
+        fingerprint(await lstat(path, { bigint: true })) !== fingerprint(before)) throw new Error("团队生命周期快照已变化。");
+    return bytes;
+  } finally { await handle.close(); }
+}
+function snapshotDigest(bytes: Buffer | string): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
 interface ReviveInFlight {
   promise: Promise<MemberLifecycleEntry>;
 }
@@ -152,6 +190,8 @@ export class TeamLifecycle {
   #disposed = false;
   #loading?: Promise<void>;
   #loadFailed = false;
+  #directoryIdentity: string | null = null;
+  #snapshotDigest: string | null = null;
   #mutations: Promise<unknown> = Promise.resolve();
 
   constructor(teamName: string, host: TeamHost) {
@@ -166,8 +206,14 @@ export class TeamLifecycle {
   async #load(): Promise<void> {
     if (!isLifecyclePersisted()) return;
     try {
-      const raw = await readFile(lifecyclePath(this.#teamName), "utf-8");
-      const parsed = JSON.parse(raw) as Partial<LifecycleFile>;
+      const directory = getTeamDir(this.#teamName);
+      const identity = await directoryIdentity(directory);
+      const raw = identity === null ? null : await readLifecycleBytes(lifecyclePath(this.#teamName));
+      if (await directoryIdentity(directory) !== identity) throw new Error("团队生命周期目录已变化。");
+      this.#directoryIdentity = identity;
+      this.#snapshotDigest = raw === null ? null : snapshotDigest(raw);
+      if (raw === null) return;
+      const parsed = JSON.parse(raw.toString("utf8")) as Partial<LifecycleFile>;
       if (!parsed || (parsed.version !== undefined && parsed.version !== 1) || !parsed.members || typeof parsed.members !== "object" || Array.isArray(parsed.members)) {
         throw new Error("Invalid lifecycle file");
       }
@@ -205,12 +251,12 @@ export class TeamLifecycle {
           ...(intentInvalid ? { scopedReviveIntentInvalid: true as const } : {}),
         });
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        this.#members.clear();
-        this.#loadFailed = true;
-        if (process.env.PI_TEAM_DEBUG) console.error("[team-engine:lifecycle] 读取失败");
-      }
+    } catch {
+      // ENOENT while reading an observed snapshot is a changed observation,
+      // not permission to initialize over missing/corrupt evidence.
+      this.#members.clear();
+      this.#loadFailed = true;
+      if (process.env.PI_TEAM_DEBUG) console.error("[team-engine:lifecycle] 读取失败");
     }
   }
 
@@ -219,13 +265,49 @@ export class TeamLifecycle {
     return this.#loadFailed;
   }
 
+  async #assertDurableCurrent(): Promise<void> {
+    if (!isLifecyclePersisted()) return;
+    try {
+      if (this.#loadFailed || this.#disposed) throw new Error("团队生命周期状态不可用。");
+      const directory = getTeamDir(this.#teamName);
+      const identity = await directoryIdentity(directory);
+      if (identity !== this.#directoryIdentity)
+        throw new Error("团队生命周期目录已变化，请重新核对。");
+      const raw = identity === null ? null : await readLifecycleBytes(lifecyclePath(this.#teamName));
+      if ((raw === null ? null : snapshotDigest(raw)) !== this.#snapshotDigest ||
+          await directoryIdentity(directory) !== identity || this.#disposed)
+        throw new Error("团队生命周期快照已变化，请重新核对。");
+    } catch (error) {
+      // Do not revive this registry just because an external writer later
+      // restores matching bytes. Explicitly reopen the current evidence.
+      this.#loadFailed = true;
+      throw error;
+    }
+  }
+
   async #persist(name: string, next: MemberLifecycleEntry, beforeRename?: () => Promise<void>): Promise<void> {
     if (!isLifecyclePersisted()) return;
     const file: LifecycleFile = { version: 1, members: { ...Object.fromEntries(this.#members), [name]: next } };
-    // Scoped callers require the already-existing directory. Never recreate
-    // a team that disappeared while we were preparing its snapshot.
-    if (!beforeRename) await mkdir(getTeamDir(this.#teamName), { recursive: true });
-    await writeAtomic(lifecyclePath(this.#teamName), JSON.stringify(file, null, 2), beforeRename);
+    const content = JSON.stringify(file, null, 2);
+    if (Buffer.byteLength(content) > MAX_LIFECYCLE_BYTES) throw new Error("团队生命周期快照过大。");
+    const directory = getTeamDir(this.#teamName);
+    await this.#assertDurableCurrent();
+    if (this.#directoryIdentity === null) {
+      // Only a never-bound, unscoped initial writer may create a directory.
+      // The exclusive leaf mkdir refuses a concurrent same-name creation.
+      if (beforeRename) throw new Error("团队生命周期目录不可用。");
+      await mkdir(dirname(directory), { recursive: true });
+      await mkdir(directory);
+      this.#directoryIdentity = await directoryIdentity(directory);
+      if (this.#directoryIdentity === null) throw new Error("团队生命周期目录不可用。");
+    }
+    await writeAtomic(lifecyclePath(this.#teamName), content, async () => {
+      await this.#assertDurableCurrent();
+      // Keep caller-specific execution/scope checks closest to the rename,
+      // especially the existing synchronous release guard.
+      if (beforeRename) await beforeRename();
+    });
+    this.#snapshotDigest = snapshotDigest(content);
   }
 
   async get(name: string): Promise<MemberLifecycleEntry | undefined> {
@@ -351,7 +433,9 @@ export class TeamLifecycle {
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         if (!BENIGN_STOP_ERROR_RE.test(msg)) {
-          await this.#apply(name, undefined, (current) => ({ ...current, lastError: msg }));
+          // A late stop error belongs to the parked entry, never a replacement.
+          await this.#apply(name, entry.generation, (current) => ({ ...current, lastError: msg }),
+            current => current === entry);
         }
       }
     }
@@ -381,6 +465,8 @@ export class TeamLifecycle {
       options.expected.generation !== generation || options.expected.sessionId !== current?.sessionId ||
       (options.expected.executionId !== undefined && options.expected.executionId !== current?.executionId)
     ))) throw new MemberReleaseScopeChanged();
+    try { await this.#assertDurableCurrent(); } catch { throw new MemberReleaseScopeChanged(); }
+    if (!stillCurrent()) throw new MemberReleaseScopeChanged();
     this.#clearTimer(name);
     let stopError: string | undefined;
     if (current?.sessionId) {

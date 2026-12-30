@@ -281,3 +281,31 @@ test("switching sessions masks stale snapshot and error synchronously before eff
   assert.equal(h.current.snapshot, null);
   assert.equal(h.current.error, null);
 });
+
+test("covered conversation aborts its exact in-flight read, retains last-known snapshot and revalidates once on return",async t=>{
+ const env=installDeferredEnv();t.after(restoreEnv);
+ const h=mountHook("s1",0,0,true);
+ const cleanups=h.flush();await flush();
+ const first=snapshot({members:[member("lead","running")]});
+ env.pending[0].resolve({ok:true,json:async()=>first});await flush();
+ assert.equal(h.current.snapshot,first);assert.equal(h.current.verifying,false);
+ env.timers.at(-1).fn();await flush();
+ assert.equal(env.pending.length,2);
+ const cover=h.setArgs("s1",0,0,false);
+ assert.equal(cover.snapshot,first);assert.equal(cover.verifying,true);
+ cleanups.forEach(cleanup=>cleanup());h.flush();await flush();
+ assert.equal(env.pending[1].init.signal.aborted,true,"the actual outstanding fetch is aborted");
+ // A broken/mock adapter may still return data after abort; a prior generation
+ // is never accepted as fresh current evidence.
+ const late=snapshot({members:[member("other","running")]});
+ env.pending[1].resolve({ok:true,json:async()=>late});await flush();
+ assert.equal(h.current.snapshot,first);assert.equal(h.current.error,null);
+ assert.equal(env.pending.length,2,"no covered reader");
+ const resumed=h.setArgs("s1",0,0,true);
+ assert.equal(resumed.snapshot,first);assert.equal(resumed.verifying,true);
+ const resumeCleanup=h.flush();await flush();
+ assert.equal(env.pending.length,3,"one immediate return verification");
+ env.pending[2].resolve({ok:true,json:async()=>late});await flush();
+ assert.equal(h.current.snapshot,late);assert.equal(h.current.verifying,false);
+ resumeCleanup.forEach(cleanup=>cleanup());
+});

@@ -108,11 +108,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/background-jobs/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/builtin-extensions.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"

@@ -14,9 +14,10 @@
  * 原子替换要整份重写。记录文件很小，仍走原子写。
  */
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { defaultAgentDir } from "../agent-dir";
+import { readRegularFileText } from "../regular-file";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   BACKGROUND_JOB_MAX_KEPT,
@@ -28,15 +29,17 @@ import {
   type BackgroundJobStatus,
 } from "./types";
 
-export function jobsDir(agentDir = getAgentDir()): string {
+export function jobsDir(agentDir = defaultAgentDir()): string {
   return join(agentDir, "pi-web", "jobs");
 }
 
-export function jobRecordPath(id: string, agentDir = getAgentDir()): string {
+export function jobRecordPath(id: string, agentDir = defaultAgentDir()): string {
+  if (!isJobId(id)) throw new Error("Invalid background job ID");
   return join(jobsDir(agentDir), `${id}.json`);
 }
 
-export function jobOutputPath(id: string, agentDir = getAgentDir()): string {
+export function jobOutputPath(id: string, agentDir = defaultAgentDir()): string {
+  if (!isJobId(id)) throw new Error("Invalid background job ID");
   return join(jobsDir(agentDir), `${id}.log`);
 }
 
@@ -114,29 +117,37 @@ export function asBackgroundJob(value: unknown, source = "job"): BackgroundJob {
   };
 }
 
-export function readJob(id: string, agentDir = getAgentDir()): BackgroundJob | null {
+export function readJob(id: string, agentDir = defaultAgentDir()): BackgroundJob | null {
   if (!isJobId(id)) return null;
   const filePath = jobRecordPath(id, agentDir);
-  if (!existsSync(filePath)) return null;
   // 损坏记录（截断 JSON、形状不符）应返回 null → 路由 404，而不是把 V8 的
   // "Unexpected token ..." 原文以 500 抛给客户端（数据/测试审计 A-5）。
   // 与 listJobs() 的逐条 warn 口径一致。
   try {
-    return asBackgroundJob(JSON.parse(readFileSync(filePath, "utf8")), filePath);
+    // A job record is named by its own identifier. A corrupt or misfiled
+    // record must not become another job's status, prune target or result.
+    if (!lstatSync(filePath).isFile()) throw new Error("Background job record is not a regular file");
+    const text = readRegularFileText(filePath);
+    if (text === undefined) return null;
+    const job = asBackgroundJob(JSON.parse(text), filePath);
+    if (job.id !== id) throw new Error("Background job record identity mismatch");
+    return job;
   } catch (error) {
-    console.warn(`[pi-web] 跳过损坏的后台 job 记录 ${filePath}:`, error instanceof Error ? error.message : error);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    // Do not echo a parser's raw record fragment into diagnostics.
+    console.warn(`[pi-web] 跳过损坏的后台 job 记录 ${id}`);
     return null;
   }
 }
 
-export function writeJob(job: BackgroundJob, agentDir = getAgentDir()): void {
+export function writeJob(job: BackgroundJob, agentDir = defaultAgentDir()): void {
   const dir = jobsDir(agentDir);
   mkdirSync(dir, { recursive: true });
   writePrivateFileAtomicSync(jobRecordPath(job.id, agentDir), JSON.stringify(job, null, 2));
 }
 
 /** 列出全部 job（按 startedAt 倒序）。坏记录跳过并告警，不阻断列表。 */
-export function listJobs(agentDir = getAgentDir()): BackgroundJob[] {
+export function listJobs(agentDir = defaultAgentDir()): BackgroundJob[] {
   const dir = jobsDir(agentDir);
   if (!existsSync(dir)) return [];
   const jobs: BackgroundJob[] = [];
@@ -155,7 +166,7 @@ export function listJobs(agentDir = getAgentDir()): BackgroundJob[] {
 }
 
 /** 删除超出保留上限的终态 job（记录 + 输出文件）。 */
-export function pruneJobs(agentDir = getAgentDir(), maxKept = BACKGROUND_JOB_MAX_KEPT): string[] {
+export function pruneJobs(agentDir = defaultAgentDir(), maxKept = BACKGROUND_JOB_MAX_KEPT): string[] {
   const jobs = listJobs(agentDir);
   const pruned = selectJobsToPrune(jobs, maxKept);
   for (const id of pruned) {
@@ -167,113 +178,147 @@ export function pruneJobs(agentDir = getAgentDir(), maxKept = BACKGROUND_JOB_MAX
 
 // ───────────────────── 输出文件 ─────────────────────
 
-/**
- * 输出文件的上限追踪：同进程内按 id 记住已写字节数，避免每次 data 事件都 stat。
- *
- * 挂 globalThis 而不是模块级 Map：Next.js 热重载会重建模块作用域，模块级 Map 会丢，
- * 计数归零后同一个 job 还能再写满 8 MB，越过上限（且 tail/outputTruncated 已定格，
- * 与实际文件不一致）。与 runtime.ts 的 `__piBackgroundJobs` 同法。
+/** Process-local terminal markers, retained over hot reload. Old map
+ * entries below the cap are just hints; the descriptor's actual size, not a
+ * cached count, now determines the remaining output budget.
  */
 declare global {
   var __piBackgroundJobOutputBytes: Map<string, number> | undefined;
 }
 
 function outputBytes(): Map<string, number> {
-  if (!globalThis.__piBackgroundJobOutputBytes) globalThis.__piBackgroundJobOutputBytes = new Map();
-  return globalThis.__piBackgroundJobOutputBytes;
+  return (globalThis.__piBackgroundJobOutputBytes ??= new Map());
 }
 
-function outputBytesFor(id: string, agentDir: string): number {
-  return outputBytes().get(outputStorageKey(id, agentDir)) ?? 0;
-}
-
-function setOutputBytes(id: string, agentDir: string, value: number): void {
-  outputBytes().set(outputStorageKey(id, agentDir), value);
-}
-
-/**
- * 计数按「输出文件」而不是「job id」记：同 id 在不同 agent dir 下是两个不同的文件
- * （测试与 dev/桌面端共用同一进程时都能出现），只按 id 记会让两边的上限互相污染。
- */
 function outputStorageKey(id: string, agentDir: string): string {
-  return `${agentDir}\u0000${id}`;
+  return `${resolve(agentDir)}\u0000${id}`;
 }
-
-/** 建一个空输出文件（O_EXCL，0600），返回实际写入的路径。 */
-export function createOutputFile(id: string, agentDir = getAgentDir()): string {
-  mkdirSync(jobsDir(agentDir), { recursive: true });
-  const path = jobOutputPath(id, agentDir);
-  closeSync(openSync(path, "wx", 0o600));
-  setOutputBytes(id, agentDir, 0);
-  return path;
+function outputIdentityKey(id: string, stat: { dev: bigint; ino: bigint }, agentDir: string): string {
+  // On filesystems with an inode, directory aliases share the same terminal
+  // marker. Never conflate unrelated profiles on a platform reporting zero.
+  return stat.ino !== BigInt(0) ? `inode:${stat.dev}:${stat.ino}\u0000${id}` : outputStorageKey(id, realpathSync(agentDir));
 }
-
-/**
- * 追加一段输出。超过上限后**停止写入**并返回 true（调用方据此记 `outputTruncated`）。
- * 已经截断过的 job 直接返回 true，不再写盘。
- */
-export function appendOutput(id: string, chunk: string, agentDir = getAgentDir()): boolean {
-  if (!chunk) return false;
-  // 热重载或另一个进程已写过这个文件时，内存计数可能是 0 而文件其实很大。
-  // 首次见到这个文件（计数缺失）就以磁盘实际大小为准，之后走内存计数。
-  if (!outputBytes().has(outputStorageKey(id, agentDir))) {
-    try {
-      setOutputBytes(id, agentDir, statSync(jobOutputPath(id, agentDir)).size);
-    } catch {
-      setOutputBytes(id, agentDir, 0);
-    }
-  }
-  const already = outputBytesFor(id, agentDir);
-  if (already >= BACKGROUND_JOB_MAX_OUTPUT_BYTES) return true;
-  const bytes = Buffer.byteLength(chunk, "utf8");
-  const remaining = BACKGROUND_JOB_MAX_OUTPUT_BYTES - already;
-  // 写盘失败绝不能把异常抛出去：这个函数由子进程 stdout/stderr 的 'data' 监听器调用，
-  // 监听器里抛异常 = uncaughtException，会带走整个服务进程。日志被外部删除、
-  // 目录被清理（测试/用户手动清理）、磁盘满都属于这一类。按「截断」处理并记一次日志。
-  if (bytes <= remaining) {
-    if (!tryAppend(id, agentDir, chunk)) return true;
-    setOutputBytes(id, agentDir, already + bytes);
-    return false;
-  }
-  // 只写能放下的部分，宁可截在字符中间也不能越过上限。
-  const head = Buffer.from(chunk, "utf8").subarray(0, remaining).toString("utf8");
-  tryAppend(id, agentDir, head);
-  setOutputBytes(id, agentDir, BACKGROUND_JOB_MAX_OUTPUT_BYTES);
+function truncated(key: string): boolean {
+  return (outputBytes().get(key) ?? 0) >= BACKGROUND_JOB_MAX_OUTPUT_BYTES;
+}
+function markTruncated(...keys: string[]): true {
+  for (const key of keys) outputBytes().set(key, BACKGROUND_JOB_MAX_OUTPUT_BYTES);
   return true;
 }
 
-/** 追加写；失败只记日志并返回 false（调用方视为截断）。 */
-function tryAppend(id: string, agentDir: string, text: string): boolean {
+const NONBLOCK = constants.O_NONBLOCK || 0;
+const NOFOLLOW = constants.O_NOFOLLOW || 0;
+
+/** A job's own log is a regular file created with O_EXCL, never a final
+ * symlink. Profile directory aliases remain usable. The nonblocking open
+ * and descriptor check avoid a FIFO/device stall or following a final link.
+ */
+function openOutput(path: string, flags: number): number {
+  if (!lstatSync(path).isFile()) throw new Error("Background job output is not a regular file");
+  return openSync(path, flags | NONBLOCK | NOFOLLOW);
+}
+
+/** 建一个空输出文件（O_EXCL，0600），返回实际写入的路径。 */
+export function createOutputFile(id: string, agentDir = defaultAgentDir()): string {
+  const path = jobOutputPath(id, agentDir);
+  mkdirSync(jobsDir(agentDir), { recursive: true });
+  const fd = openSync(path, "wx", 0o600);
   try {
-    appendFileSync(jobOutputPath(id, agentDir), text, { encoding: "utf8", mode: 0o600 });
-    return true;
-  } catch (error) {
-    console.error(
-      `[pi-web] 后台 job ${id} 的输出写入失败（按截断处理）:`,
-      error instanceof Error ? error.message : error,
-    );
-    return false;
+    const stat = fstatSync(fd, { bigint: true });
+    outputBytes().delete(outputStorageKey(id, agentDir));
+    outputBytes().delete(outputIdentityKey(id, stat, agentDir));
+  } finally {
+    closeSync(fd);
+  }
+  return path;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/** Append to the existing descriptor, capped by its actual size. A missing,
+ * nonregular or failed log is truncated rather than recreated.
+ * The data listener never throws; once truncated, subsequent callbacks stop.
+ * This fences one application's sequential writes, not hostile external
+ * writers racing an O_APPEND between fstat and the write.
+ */
+export function appendOutput(id: string, chunk: string, agentDir = defaultAgentDir()): boolean {
+  if (!chunk) return false;
+  if (!isJobId(id)) return true;
+  const key = outputStorageKey(id, agentDir);
+  if (truncated(key)) return true;
+  let identityKey = key;
+  try {
+    const fd = openOutput(jobOutputPath(id, agentDir), constants.O_WRONLY | constants.O_APPEND);
+    try {
+      const stat = fstatSync(fd, { bigint: true });
+      if (!stat.isFile()) return markTruncated(key);
+      identityKey = outputIdentityKey(id, stat, agentDir);
+      if (truncated(identityKey) || stat.size >= BigInt(BACKGROUND_JOB_MAX_OUTPUT_BYTES)) {
+        return markTruncated(key, identityKey);
+      }
+      const remaining = BACKGROUND_JOB_MAX_OUTPUT_BYTES - Number(stat.size);
+      const byteLength = Buffer.byteLength(chunk, "utf8");
+      if (byteLength <= remaining) {
+        appendFileSync(fd, chunk, "utf8");
+        return false;
+      }
+      // encodeInto never writes a partial UTF-8 scalar. It only allocates
+      // the remaining budget, even if the input string is enormous.
+      const buffer = Buffer.allocUnsafe(remaining);
+      const { written } = utf8Encoder.encodeInto(chunk, buffer);
+      if (written) appendFileSync(fd, buffer.subarray(0, written));
+      return markTruncated(key, identityKey);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    console.error(`[pi-web] 后台 job ${id} 的输出写入失败（按截断处理）`);
+    return markTruncated(key, identityKey);
   }
 }
 
-/** 读输出文件；可选只读尾部（注入摘要用，避免把 8 MB 读进内存）。 */
-export function readOutput(id: string, agentDir = getAgentDir(), tailBytes?: number): string {
+/** Read only a bounded window of the existing regular log. Normal logs
+ * have at most 8 MiB; oversized legacy/external logs yield their latest
+ * window rather than being loaded in full. A tail beginning mid-scalar
+ * skips its partial leading UTF-8 character.
+ */
+export function readOutput(id: string, agentDir = defaultAgentDir(), tailBytes?: number): string {
   const path = jobOutputPath(id, agentDir);
-  if (!existsSync(path)) return "";
-  if (tailBytes === undefined) return readFileSync(path, "utf8");
-  const size = statSync(path).size;
-  if (size <= tailBytes) return readFileSync(path, "utf8");
-  const fd = openSync(path, "r");
+  if (tailBytes !== undefined && (!Number.isSafeInteger(tailBytes) || tailBytes < 0)) {
+    throw new Error("Invalid background job output window");
+  }
+  let fd: number;
   try {
-    const buffer = Buffer.alloc(tailBytes);
-    const bytesRead = readSync(fd, buffer, 0, tailBytes, size - tailBytes);
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    fd = openOutput(path, constants.O_RDONLY);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile()) throw new Error("Background job output is not a regular file");
+    if (stat.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Background job output is too large");
+    const size = Number(stat.size);
+    const count = Math.min(size, tailBytes ?? BACKGROUND_JOB_MAX_OUTPUT_BYTES, BACKGROUND_JOB_MAX_OUTPUT_BYTES);
+    const start = size - count;
+    const buffer = Buffer.allocUnsafe(count);
+    let length = 0;
+    while (length < count) {
+      const bytesRead = readSync(fd, buffer, length, count - length, start + length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    let offset = 0;
+    if (start > 0) {
+      while (offset < Math.min(3, length) && (buffer[offset] & 0xc0) === 0x80) offset++;
+    }
+    return buffer.subarray(offset, length).toString("utf8");
   } finally {
     closeSync(fd);
   }
 }
 
-/** 进程退出/重启时清掉内存里的字节计数（同 id 在所有 agent dir 下的都要清）。 */
+/** Forget terminal markers for this id across all profile spellings. */
 export function forgetOutputBytes(id: string): void {
   const suffix = `\u0000${id}`;
   for (const key of [...outputBytes().keys()]) {
@@ -307,7 +352,7 @@ function isProcessAlive(pid: number): boolean {
  * 存活（dev 与桌面端两个服务进程共用同一 agent dir 时也会发生）。把活着的进程标成
  * interrupted 之后，新进程的 activeJobs 是空的，stop 只能拿 409 —— 进程永久孤儿。
  */
-export function settleOrphanedJobs(agentDir = getAgentDir()): BackgroundJob[] {
+export function settleOrphanedJobs(agentDir = defaultAgentDir()): BackgroundJob[] {
   const settled: BackgroundJob[] = [];
   const now = new Date().toISOString();
   for (const job of listJobs(agentDir)) {

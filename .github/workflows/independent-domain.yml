@@ -186,8 +186,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/queue-transport-sdk.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs | tee "$report"
-          grep -Fx '# tests 20' "$report"
-          grep -Fx '# pass 20' "$report"
+          grep -Fx '# tests 21' "$report"
+          grep -Fx '# pass 21' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -201,8 +201,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs | tee "$report"
-          grep -Fx '# tests 30' "$report"
-          grep -Fx '# pass 30' "$report"
+          grep -Fx '# tests 31' "$report"
+          grep -Fx '# pass 31' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -514,3 +514,4 @@ jobs:
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
           grep -F '"status":"verified-isolated-installed-sdk-fixture"' "$report"
+          grep -F '"nodeVersion":"22.19.0"' "$report"

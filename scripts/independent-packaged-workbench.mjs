@@ -10,6 +10,7 @@ import {isDeepStrictEqual as equal} from "node:util";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
+import {rehearsePrivateDeb} from "./pixh-private-deb.mjs";
 import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
 import {seedCombinedSession,combinedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
 const guard=fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url));
@@ -210,6 +211,11 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,s
     expected.set(guardRel,{bytes:guardBytes.length,sha256:digest(guardBytes),mode:0o600});
     const manifest=launcherManifest(expected),manifestSha256=digest(manifest);
     await writeFile(join(sourcePkg,"manifest.json"),manifest,{flag:"wx",mode:0o600});
+    // The one materializer run now consumes exact bytes extracted from a
+    // real isolated Debian archive, rather than the pre-archive directory.
+    const privateDeb=await rehearsePrivateDeb({sourceParent,expected,manifest,verifyFiles});
+    await verifySource();
+    console.log("PIXH actual private Debian archive built and extracted; exact bytes supplied to private native materializer (no system install)");
     const manifestRow=await fileProof(join(sourcePkg,"manifest.json"));
     const installedFiles=expected.size+1,installedBytes=[...expected.values()].reduce((n,r)=>n+r.bytes,manifestRow.bytes);
     const verifyMaterializerSource=async()=>{await verifyFiles(sourcePkg,expected,manifest);await verifySource();};
@@ -296,7 +302,7 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,s
       runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
     return {schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:independentIdentifier,port:independentPort,overlayLayoutSha256:overlaySha256,
       launcherManifestSha256:proof.manifestSha256,launcherBinarySha256:proof.binary.sha256,nodeSha256:expected.get("resources/node/node").sha256,packageManifestSha256:manifestSha256,
-      ...launchProof,resourceSource:stagedResourceSource.binding,installedNpmProbe,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
+      ...launchProof,resourceSource:stagedResourceSource.binding,installedNpmProbe,privateDeb,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
   }finally{
     // These are the two newly created CI-only scratch roots, not a product
     // uninstall, even when the strict native removal refused runtime outputs.

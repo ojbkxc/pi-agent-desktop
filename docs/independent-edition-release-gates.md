@@ -1231,3 +1231,44 @@ dependencies and is not admitted by this distribution proof. Public
 PIXH version, dedicated signing/feed/repository, final native and
 other-platform artifacts and signed coexistence/update verification
 remain separate release gates.
+
+### Actual private Debian archive extraction and native materialization
+
+The same-run Linux candidate now uses the real distribution-provided
+`dpkg-deb` backend to build an actual private amd64 Debian-format archive
+from the already admitted native development binary, Node/npm, Next/SDK,
+network guard, and original attribution resource bytes. This is not
+Tauri's public bundled product nor a system package installation. The
+archive metadata has distinct package name `pixh-development-rehearsal`,
+private reserved version `0.0.0~private.rehearsal`, and exact data-member
+root `/opt/pixh-development-rehearsal/development-package`. No system
+path is created. No maintainer scripts, service, update feed, public app
+identity or public version are activated.
+
+The verified materializer source directory is moved into a newly owned
+private archive-build root, not copied again. The bounded actual archive
+member list must exactly match its admitted file/ancestor set, byte
+lengths, root/root ownership and modes before any extraction. Special
+files, links, aliases, unexpected paths or modes fail closed. The actual
+control archive must extract to exactly the committed-in-code control
+bytes with no script hooks. Data extraction uses only
+`dpkg-deb --extract` in a private temporary directory, not
+`dpkg -i`. The entire extracted payload and manifest are rehashed and
+must match independently verified source bytes and exact permissions.
+The extracted source is promoted into the existing isolated Rust
+materializer's fixed source directory; a refused extraction or promotion
+restores the exact original source inode before cleanup.
+
+The one existing real Rust private install, occupancy refusal, exact
+remove, profile retention, reinstall, installed npm version proof and
+native/Next WebView launch therefore consume the exact extracted archive
+bytes. The private archive itself has a real SHA-256/length; the candidate
+receipt binds its member and control inventory to the actual materializer
+manifest, installed bytes and existing launch/cleanup evidence. The
+temporary archive is removed, not published or uploaded as a product
+installer. This development-only result still requires actual matching CI
+execution; it does not establish system package registration, a
+release-grade Tauri executable, public signature, updater, or
+cross-platform installation/coexistence. The independently approved public
+brand/version/signing/repository/feed and final legal/native/platform
+release gates remain blocked.

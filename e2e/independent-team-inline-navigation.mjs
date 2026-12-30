@@ -25,13 +25,13 @@ const records=[make("old-name","Old team",old,old+1000),make("old-same","Current
 function Fixture(){
  const {setLocale}=useI18n();window.setFixtureLocale=setLocale;
  const [session,setSession]=useState("one"),[refresh,setRefresh]=useState(0),[opened,setOpened]=useState(null),[pendingComplete,setPendingComplete]=useState(false);
- const context=useActiveTeamStrip(session,refresh);
+ const context=useActiveTeamStrip(session,refresh,0,opened===null);
  const {rememberTeamOpener,requestTeamReturnFocus}=useTeamWorkbenchReturnFocus(session,opened!==null);
  window.refreshTeam=()=>setRefresh(n=>n+1);window.switchSession=s=>{setOpened(null);setSession(s)};
  window.completeCreation=()=>setPendingComplete(true);
  const requestRefresh=useCallback((id,key)=>{window.refreshEvents.push([id,key]);setRefresh(n=>n+1)},[]);
- const navigation={sessionId:session,snapshot:context.snapshot,error:context.error,requestRefresh,
-  openTeam:(identity,trigger)=>{if(context.snapshot&&matchesTeamOpeningIdentity(context.snapshot,identity)){rememberTeamOpener(trigger);window.opened.push(identity);setOpened(identity)}}};
+ const navigation={sessionId:session,snapshot:context.snapshot,error:context.error,verifying:context.verifying,requestRefresh,
+  openTeam:(identity,trigger)=>{if(context.snapshot&&!context.verifying&&!context.error&&matchesTeamOpeningIdentity(context.snapshot,identity)){rememberTeamOpener(trigger);window.opened.push(identity);setOpened(identity)}}};
  return <main style={{height:"100dvh",display:"flex",flexDirection:"column",overflow:"hidden"}}>
    <section inert={opened!==null} style={{minHeight:0,flex:1,display:"flex",flexDirection:"column"}}>
     <TeamConversationContext.Provider value={navigation}>
@@ -78,13 +78,13 @@ try{
  for(const width of widths.filter(w=>!wf||w===Number(wf)))for(const theme of themes.filter(t=>!tf||t===tf)){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme:theme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
-  let current=snapshot(),failure=false,reads=0,replacedOverlay=false;
+  let current=snapshot(),failure=false,reads=0,replacedOverlay=false,resumeRead=null;
   const writes=[],external=[],errors=[];page.on("pageerror",e=>errors.push(e.message));
-  await page.route("**/*",route=>{
+  await page.route("**/*",async route=>{
     const req=route.request(),url=new URL(req.url());
     if(url.origin!==base){external.push(url.origin);return route.abort()}
     if(req.method()!=="GET"){writes.push(req.method()+" "+url.pathname);return route.abort()}
-    if(url.pathname==="/api/teams/session/one/workbench"){reads++;return route.fulfill(failure?{status:503,json:{}}:{json:current});}
+    if(url.pathname==="/api/teams/session/one/workbench"){reads++;if(resumeRead){const gate=resumeRead;resumeRead=null;gate.entered.resolve();await gate.release.promise;}return route.fulfill(failure?{status:503,json:{}}:{json:current});}
     if(url.pathname==="/api/teams/session/two/workbench")return route.fulfill({json:{team:null}});
     if(url.pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"current-team",displayName:"Current team",createdAt:"2024-01-01",memberCount:2}]}});
     if(url.pathname==="/api/teams/current-team/workbench")return route.fulfill({json:replacedOverlay?snapshot(1000020000,"replacement"):current});
@@ -118,16 +118,25 @@ try{
     await team.getByTestId("agent-teams-overview").getByRole("heading",{name:"Current team",exact:true}).waitFor();
     assert.equal(await team.getAttribute("data-source-session-id"),"one");
     assert.equal(await page.evaluate(()=>window.mountMarker),initialMarker);assert.equal(new URL(page.url()).search,"");
+    const resumed={entered:Promise.withResolvers(),release:Promise.withResolvers()};resumeRead=resumed;
+    const resumedRequest=page.waitForRequest(request=>new URL(request.url()).pathname==="/api/teams/session/one/workbench");
     await back.focus();await back.press("Enter");await team.waitFor({state:"detached"});
+    await resumedRequest;await resumed.entered.promise;
+    try {
     await page.waitForFunction(()=>document.activeElement?.hasAttribute("data-agent-team-inline-open"));
     assert.equal(await button(2).evaluate(el=>el===document.activeElement),true);
+    assert.equal(await button(2).getAttribute("aria-disabled"),"true","the exact opener stays focusable but cannot open until verified");
+    await card(2).getByText(/Last known status.*Checking current team/).waitFor();
+    await button(2).press("Enter");assert.equal(await team.count(),0);
     assert.equal(await editor.inputValue(),"unsent draft in running conversation");assert.equal(await stop.getAttribute("data-action"),"stop");
+    } finally { resumed.release.resolve(); }
+    await page.waitForFunction(()=>document.querySelector('[data-fixture-card="2"] [data-agent-team-inline-open]')?.getAttribute("aria-disabled")!=="true");
     // Exact card identity protects the live workbench even if the directory is
     // replaced after click but before its independently fetched snapshot.
     replacedOverlay=true;await button(2).click();
     await team.getByTestId("team-opening-scope-changed").waitFor();
     assert.equal(await team.getByTestId("agent-teams-overview").count(),0);
-    await back.click();await team.waitFor({state:"detached"});replacedOverlay=false;
+    await back.click();await team.waitFor({state:"detached"});await page.waitForFunction(()=>document.querySelector('[data-fixture-card="2"] [data-agent-team-inline-open]')?.getAttribute("aria-disabled")!=="true");replacedOverlay=false;
     // Error and later replacement in the shared session strip are not a
     // current match for this historical tool result.
     failure=true;await page.evaluate(()=>window.refreshTeam());

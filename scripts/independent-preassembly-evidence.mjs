@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { packagedCapabilities } from "./independent-packaged-native.mjs";
 import { privateMaterializerSentinel,launcherManifest } from "./independent-packaged-workbench.mjs";
+import { privateDebIdentity,privateDebVersion,privateDebDataPath,privateDebControl,privateDebInventory } from "./pixh-private-deb.mjs";
 import { verifyPixhStageReceipt } from "./pixh-resource-stage.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
@@ -242,6 +243,16 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       noticeBytes:stage.attributionTextBytes+stage.attributionManifestBytes,attributionManifestSha256:stage.attributionManifestSha256,stagedMode:0o600,
       noticesInstalled:true,publicIdentityActivated:false})||digest(stagedManifest)!==launcher.packageManifestSha256||
       stagedManifest.length!==materializer.manifestBytes)return invalid("actual-pixh-stage-consumption-proof-missing");
+    const deb=launcher.privateDeb,debRows=privateDebInventory(stagedRows,stagedManifest);
+    if(deb?.schemaVersion!==1||deb.status!=="verified-actual-private-linux-deb-extraction"||deb.scope!=="private-deb-format-not-system-installer"||
+      deb.package!==privateDebIdentity||deb.version!==privateDebVersion||deb.architecture!=="amd64"||deb.dataPath!==privateDebDataPath||
+      typeof deb.toolVersion!=="string"||!/^\d+(?:\.\d+)+$/.test(deb.toolVersion)||
+      !sha.test(deb.archive?.sha256)||!Number.isSafeInteger(deb.archive?.bytes)||deb.archive.bytes<1||deb.archive.bytes>1664*1024*1024||
+      deb.packageManifestSha256!==launcher.packageManifestSha256||deb.files!==materializer.installedFiles||deb.bytes!==materializer.installedBytes||
+      deb.directories!==debRows.filter(r=>r.type==="directory").length||deb.dataInventorySha256!==digest(JSON.stringify(debRows))||
+      deb.controlSha256!==digest(privateDebControl(deb.bytes))||
+      !["actualArchiveBuilt","rootOwnedArchiveEntriesVerified","noMaintainerScripts","exactExtractedBytesVerified","extractionConsumedByMaterializer","originalSourceMovedWithoutCopy","privateArchiveRemoved"].every(k=>deb[k]===true)||
+      !["systemInstallationPerformed","publicIdentityActivated","signedVerified"].every(k=>deb[k]===false)||deb.releaseStatus!=="blocked")return invalid("actual-private-deb-extraction-proof-missing");
     const installedNpmProbe={schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:launcher.packageManifestSha256,
       npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,npmVersion:verifiedNpmRuntime.npmVersion,
       files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,

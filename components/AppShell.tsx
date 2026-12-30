@@ -2186,7 +2186,7 @@ export function AppShell() {
   // refreshKey 取会话消息数——发消息后重拉一次，新团队及时出现、已完成的旧团队被替换。
   const [inlineCreationRefresh,setInlineCreationRefresh]=useState(0);
   const inlineCreationSeen=useRef<{sessionId:string;keys:Set<string>}|null>(null);
-  const activeTeamStrip = useActiveTeamStrip(selectedSession?.id ?? null, selectedSession?.messageCount ?? 0, inlineCreationRefresh);
+  const activeTeamStrip = useActiveTeamStrip(selectedSession?.id ?? null, selectedSession?.messageCount ?? 0, inlineCreationRefresh, !pageOpen);
   const requestInlineTeamRefresh=useCallback((sessionId:string,key:string)=>{
     if(selectedSession?.id!==sessionId)return;
     if(inlineCreationSeen.current?.sessionId!==sessionId)inlineCreationSeen.current={sessionId,keys:new Set()};
@@ -2197,15 +2197,15 @@ export function AppShell() {
     setInlineCreationRefresh(value=>value+1);
   },[selectedSession?.id]);
   const teamConversationNavigation=useMemo<TeamConversationNavigation>(()=>({
-    sessionId:selectedSession?.id??null,snapshot:activeTeamStrip.snapshot,error:activeTeamStrip.error,
+    sessionId:selectedSession?.id??null,snapshot:activeTeamStrip.snapshot,error:activeTeamStrip.error,verifying:activeTeamStrip.verifying,
     openTeam:(identity,trigger)=>{
-      if(selectedSession?.id===identity.leadSessionId&&activeTeamStrip.snapshot&&!activeTeamStrip.error&&
+      if(selectedSession?.id===identity.leadSessionId&&activeTeamStrip.snapshot&&!activeTeamStrip.error&&!activeTeamStrip.verifying&&
         matchesTeamOpeningIdentity(activeTeamStrip.snapshot,identity)){
         handleOpenTeamWorkbench(identity.teamId,trigger,identity);
       }
     },
     requestRefresh:requestInlineTeamRefresh,
-  }),[selectedSession?.id,activeTeamStrip.snapshot,activeTeamStrip.error,handleOpenTeamWorkbench,requestInlineTeamRefresh]);
+  }),[selectedSession?.id,activeTeamStrip.snapshot,activeTeamStrip.error,activeTeamStrip.verifying,handleOpenTeamWorkbench,requestInlineTeamRefresh]);
   // 离开团队工作台（含「← 返回对话」与选择会话）后清掉初始选中，下次从侧栏打开自选。
   useEffect(() => {
     if (!teamsOpen) {setOpenedTeamName(null);setOpenedTeamIdentity(null);setOpenedTeamAttention(false);}
@@ -3259,9 +3259,10 @@ export function AppShell() {
                   onOpen={(trigger,identity,focusAttention)=>{
                     const snapshot=activeTeamStrip.snapshot;
                     if(snapshot&&teamOpeningIdentityForSession(snapshot,selectedSession?.id??null)&&matchesTeamOpeningIdentity(snapshot,identity))
-                      handleOpenTeamWorkbench(identity.teamId,trigger,identity,focusAttention&&!activeTeamStrip.error);
+                      handleOpenTeamWorkbench(identity.teamId,trigger,identity,focusAttention&&!activeTeamStrip.error&&!activeTeamStrip.verifying);
                   }}
                   error={activeTeamStrip.error}
+                  verifying={activeTeamStrip.verifying}
                   compact={isMobile}
                 />
               ) : null}

@@ -849,3 +849,32 @@ authenticity across processes is implied: a live source or lost whole
 process/receipt cannot be recovered from absence. The fixture still bounds
 the full ledger to eight rows, with no implicit truncation/compaction.
 There is no real account/provider or live user storage admission.
+
+### Bounded rolling removal prefix (synthetic v1)
+
+The rolling ledger extends, rather than replaces, the previous complete
+ledger command. A rolling cursor adds `algorithm: rolling_sha256_v1` to
+its existing owner/source epoch/count/observed-revision/prefix format. The
+seed is domain-separated SHA256 over the canonical scope, owner and source
+epoch; each step hashes the previous digest and exact canonical receipt
+row (including the original timestamp). The app mapper independently
+recomputes the complete actual source prefix and validates historical proof
+bytes locally. Only the new suffix (one to eight rows, without splitting
+an actual same-revision native removal group) is submitted to the Rust
+writer, with the exact previous committed cursor. A legacy complete-ledger
+cursor (algorithm absent) can transition once, only with the full original
+legacy prefix witness whose SHA256 exactly matches the previously committed
+cursor. The new rolling digest is reconstructed from that witness before
+appending new rows. A missing, altered or extra migration witness is denied.
+Old full-ledger events reproduce the same bytes and cannot bypass a rolling
+cursor. Historical duplicate request receipts never repeat native removal.
+
+This is a bounded scale slice, not unbounded history or compaction: up to
+32 complete synthetic source receipt rows (8 new per observation); more
+than 8 newly observed rows in a single observation must be held for a
+future explicit larger-batch protocol, never truncated. The fixed queue
+fixture accepts only its generated messages 1..32 and exact text/PNG
+bytes. Its queue-only subprocess has 192 total request frames, 8 KiB
+per request and 64 KiB maximum reply to fit retained projections. The
+ordinary run transport keeps its original 64-frame/16-KiB-reply limits.
+No production endpoint, storage or user/provider data is enabled.

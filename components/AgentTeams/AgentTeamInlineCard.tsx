@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, type CSSProperties } from "react";
+import { useContext, useEffect, useId, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { deriveTeamStripPhase, deriveTeamStripProgress } from "@/hooks/useActiveTeamStrip";
 import { TeamConversationContext, teamForRecordedCreation, teamOpeningIdentity } from "./TeamConversationContext";
@@ -77,6 +77,7 @@ const CARD_SHELL_STYLE: CSSProperties = {
 export function AgentTeamInlineCard(props:AgentTeamInlineCardProps) {
   const {t}=useI18n();
   const navigation=useContext(TeamConversationContext);
+  const verificationNoteId=useId();
   const {sessionId,requestedTeamName,callTimestamp,resultTimestamp,toolCallId,isError,hasResult,pendingRun}=props;
   const requestRefresh=navigation?.requestRefresh;
   const navigationSession=navigation?.sessionId;
@@ -88,7 +89,8 @@ export function AgentTeamInlineCard(props:AgentTeamInlineCardProps) {
   const identity=snapshot?teamOpeningIdentity(snapshot):null;
   const derivedPhase=snapshot?deriveTeamStripPhase(snapshot):null;
   const phase=derivedPhase==="none"?(snapshot?.team.status??null):derivedPhase;
-  const canOpen=!!identity&&phase!=="ended"&&!!navigation;
+  const awaitingVerification=!!identity&&phase!=="ended"&&!!navigation?.verifying;
+  const canOpen=!!identity&&phase!=="ended"&&!!navigation&&!awaitingVerification;
   const phaseLabelText=phase?resolvePhaseLabel(phase,t):"";
   const phaseColor=phase==="failed"?"var(--danger)":phase==="interrupted"?"var(--warning)":"var(--accent)";
   const progress=deriveTeamStripProgress(snapshot);
@@ -147,13 +149,15 @@ export function AgentTeamInlineCard(props:AgentTeamInlineCardProps) {
         </span>
       )}
 
+      {awaitingVerification&&<span id={verificationNoteId} className="agent-team-inline-last-known" role="status">{t("teams.strip.lastKnown")} · {t("teams.strip.checkingCurrent")}</span>}
       <button
         type="button"
         data-agent-team-inline-open
         className="agent-team-inline-open"
         onClick={canOpen&&identity&&navigation ? event=>navigation.openTeam(identity,event.currentTarget) : undefined}
         aria-label={t("teams.inline.openSpecific", {name:requestedTeamName??""})}
-        disabled={!canOpen}
+        aria-describedby={awaitingVerification?verificationNoteId:undefined}
+        disabled={!canOpen&&!awaitingVerification}
         aria-disabled={!canOpen || undefined}
         style={{
           marginLeft: "auto",
