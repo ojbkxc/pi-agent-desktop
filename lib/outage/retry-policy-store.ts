@@ -4,7 +4,7 @@
 // 这个文件只负责落盘与归一化，读侧口径与 `readOutageSettings` 一致：
 // **文件坏了一律退回默认**——错在「按默认跑」代价小，错在「策略丢了」看起来像功能坏了。
 
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { getPiWebSettingsPath, readStored, updatePiWebSettings } from "../artifact-settings";
 import {
   DEFAULT_ALL_POLICY_MAX_WAIT_HOURS,
@@ -102,7 +102,7 @@ export function effectiveModelRetryPolicy(
 /** 会话侧调用：避开注入 agentDir 的测试与多 agent 目录。 */
 export function effectiveModelRetryPolicyForAgentDir(
   providerId: string | null | undefined,
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): ModelRetryPolicy {
   return effectiveModelRetryPolicy(providerId, readModelRetryPolicySettings(getPiWebSettingsPath(agentDir)));
 }

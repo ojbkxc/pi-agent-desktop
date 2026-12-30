@@ -282,7 +282,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                     DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate)
                 );
             }
-            4..=7 => {
+            4..=10 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Ordinary)
@@ -302,15 +302,15 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.pending_count(), 0);
             }
-            8 => {
+            11 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Shutdown)
                 ));
-                let frame = fixture.frame(7);
+                let frame = fixture.frame(10);
                 let response = parse(&frame).unwrap();
                 assert!(
-                    matches!(&response,Message::Response{id:Id::Number(6),outcome:Outcome::Success(value)}if value.get()=="null")
+                    matches!(&response,Message::Response{id:Id::Number(9),outcome:Outcome::Success(value)}if value.get()=="null")
                 );
                 assert!(matches!(
                     tracker.observe(S, &response, None).unwrap(),
@@ -321,7 +321,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.phase(), Phase::AwaitExit);
             }
-            9 => assert!(
+            12 => assert!(
                 matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
             ),
             _ => panic!("unreachable fixture step"),
@@ -418,7 +418,7 @@ fn actual_fixed_stdio_through_owned_connection() {
     let mut connection = Connection::new(epoch());
     for (step, body) in CLIENT.into_iter().enumerate() {
         connection.advance(epoch(), step as u64).unwrap();
-        let deadline = matches!(step, 0 | 4 | 5 | 6 | 7 | 8).then_some(100);
+        let deadline = matches!(step, 0 | 4..=11).then_some(100);
         let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
         match step {
             0 => {
@@ -667,10 +667,122 @@ fn actual_fixed_stdio_through_owned_connection() {
             }
             8 => {
                 assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(6),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::Declarations(locations)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::Declaration);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(
+                            context.position(),
+                            Some(Position {
+                                line: 0,
+                                character: 1
+                            })
+                        );
+                        assert_eq!(context.include_declaration(), None);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(locations.len(), 1);
+                        assert!(locations[0].uri == URI);
+                        assert!(locations[0].source_range_verified);
+                        assert_eq!(
+                            locations[0].range.start,
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert_eq!(
+                            locations[0].range.end,
+                            Position {
+                                line: 0,
+                                character: 2
+                            }
+                        );
+                    }
+                    _ => panic!("missing exact typed declaration result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            9 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(7),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::TypeDefinitions(locations)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::TypeDefinition);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(locations.len(), 2);
+                        assert!(locations[0].uri == URI);
+                        assert!(locations[0].source_range_verified);
+                        assert_eq!(
+                            locations[0].range.start,
+                            Position {
+                                line: 0,
+                                character: 0
+                            }
+                        );
+                        assert_eq!(
+                            locations[0].range.end,
+                            Position {
+                                line: 0,
+                                character: 2
+                            }
+                        );
+                        assert!(locations[1].uri == "fixture:///types.rs");
+                        assert!(!locations[1].source_range_verified);
+                    }
+                    _ => panic!("missing exact typed typeDefinition result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            10 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(8),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::Implementations(locations)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::Implementation);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(locations.len(), 1);
+                        assert!(locations[0].uri == "fixture:///impl.rs");
+                        assert!(!locations[0].source_range_verified);
+                    }
+                    _ => panic!("missing exact typed implementation result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            11 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
                 assert!(matches!(
                     receive_connection(&fixture, &mut connection),
                     Inbound::Response {
-                        id: Id::Number(6),
+                        id: Id::Number(9),
                         observation: Observation::Matched {
                             kind: RequestKind::Shutdown,
                             reply: Reply::Success
@@ -679,7 +791,7 @@ fn actual_fixed_stdio_through_owned_connection() {
                 ));
                 assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
             }
-            9 => {
+            12 => {
                 assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
                 assert_eq!(connection.admitted_phase(), Phase::Exited);
                 assert_eq!(connection.pending_request_count(), 0);

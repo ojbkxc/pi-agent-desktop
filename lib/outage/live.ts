@@ -10,9 +10,8 @@
  * 懒加载原则与 autofix 一致：`rpc-manager` / `pi-ai` / `pi-coding-agent` 都靠
  * `await import()` 才进内存，instrumentation 的启动路径保持轻。
  */
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { readLastUserMessageEntryId, scanSessionTail } from "./session-probe";
-import { buildOutageProbe } from "./probe";
 import {
   startOutageSchedulerLoop,
   type OutageSchedulerDeps,
@@ -100,13 +99,14 @@ export function createLiveOutageDeps(overrides: Partial<OutageSchedulerDeps> = {
       if(liveRegistry()?.get(record.sessionId)!==session)throw new ScheduledExecutionBlocked();
       return scopedSession(record.sessionId,session as unknown as OutageSessionLike,Promise.resolve(scope),guard);
     },
-    probe(record) {
+    async probe(record) {
+      const { buildOutageProbe } = await import("./probe");
       return buildOutageProbe(record);
     },
     async lastUserMessageId(sessionId) {
       return readLastUserMessageEntryId(sessionId);
     },
-    agentDir: getAgentDir(),
+    agentDir: defaultAgentDir(),
     ...overrides,
   };
 }

@@ -19,6 +19,7 @@ const MAX_SYMBOL_DETAIL_BYTES: usize = 4096;
 pub enum QueryKind {
     Hover,
     Definition,
+    Declaration,
     TypeDefinition,
     Implementation,
     References,
@@ -43,6 +44,7 @@ pub enum QueryError {
 pub(crate) struct QueryCapabilities {
     hover: bool,
     definition: bool,
+    declaration: bool,
     type_definition: bool,
     implementation: bool,
     references: bool,
@@ -56,6 +58,7 @@ impl QueryCapabilities {
         Ok(Self {
             hover: provider(caps.field("hoverProvider"))?,
             definition: provider(caps.field("definitionProvider"))?,
+            declaration: provider(caps.field("declarationProvider"))?,
             type_definition: provider(caps.field("typeDefinitionProvider"))?,
             implementation: provider(caps.field("implementationProvider"))?,
             references: provider(caps.field("referencesProvider"))?,
@@ -66,6 +69,7 @@ impl QueryCapabilities {
         match kind {
             QueryKind::Hover => self.hover,
             QueryKind::Definition => self.definition,
+            QueryKind::Declaration => self.declaration,
             QueryKind::TypeDefinition => self.type_definition,
             QueryKind::Implementation => self.implementation,
             QueryKind::References => self.references,
@@ -168,6 +172,7 @@ pub(crate) fn admit(
             .map_err(QueryError::Schema)?,
         QueryKind::Hover
         | QueryKind::Definition
+        | QueryKind::Declaration
         | QueryKind::TypeDefinition
         | QueryKind::Implementation => params
             .only(&["textDocument", "position"])
@@ -254,6 +259,7 @@ pub enum QueryResult {
     NoResult,
     Hover(HoverText),
     Definitions(Vec<OpaqueLocation>),
+    Declarations(Vec<OpaqueLocation>),
     TypeDefinitions(Vec<OpaqueLocation>),
     Implementations(Vec<OpaqueLocation>),
     References(Vec<OpaqueLocation>),
@@ -593,6 +599,9 @@ pub(crate) fn validate_result(
         }
         QueryKind::Definition => {
             location_or_list(raw, context, documents).map(QueryResult::Definitions)
+        }
+        QueryKind::Declaration => {
+            location_or_list(raw, context, documents).map(QueryResult::Declarations)
         }
         QueryKind::TypeDefinition => {
             location_or_list(raw, context, documents).map(QueryResult::TypeDefinitions)

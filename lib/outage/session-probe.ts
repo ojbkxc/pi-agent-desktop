@@ -8,7 +8,6 @@
  * 大文件不整读；torn 尾行自动跳过。
  */
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { resolveSessionPath } from "../session-reader";
 
 /** 尾部探测窗口：64 KiB 足够覆盖若干条消息。 */
 const TAIL_BYTES = 64 * 1024;
@@ -115,6 +114,7 @@ export async function readLastUserMessageEntryId(sessionId: string): Promise<str
 /** 按会话 id 读尾部事实；会话不存在/读不到返回 null。 */
 export async function readSessionTailFacts(sessionId: string): Promise<SessionTailFacts | null> {
   try {
+    const { resolveSessionPath } = await import("../session-reader");
     const filePath = await resolveSessionPath(sessionId);
     return filePath ? scanSessionTail(filePath) : null;
   } catch {

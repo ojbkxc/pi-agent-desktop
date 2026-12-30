@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import {
   KEEPALIVE_AUTOFIX_STALE_MS,
   type AutofixSummary,
@@ -36,7 +36,7 @@ const ACTIVE_STATUSES = new Set(["queued", "running", "verifying", "waiting-prov
 const SUCCEEDED_STATUSES = new Set(["succeeded"]);
 const FAILED_STATUSES = new Set(["failed", "exhausted", "stopped"]);
 
-export function autofixTasksDir(agentDir: string = getAgentDir()): string {
+export function autofixTasksDir(agentDir: string = defaultAgentDir()): string {
   return join(agentDir, "autofix", "tasks");
 }
 
@@ -122,7 +122,7 @@ export function scanAutofixTasks(
     alive?: (pid: number) => boolean;
   } = {},
 ): ScannedAutofixTasks {
-  const dir = autofixTasksDir(options.agentDir ?? getAgentDir());
+  const dir = autofixTasksDir(options.agentDir ?? defaultAgentDir());
   let entries: string[];
   try {
     entries = readdirSync(dir).filter((name) => name.endsWith(".json"));

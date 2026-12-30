@@ -19,7 +19,7 @@ pub const MAX_FIXTURE_FRAME: usize = 4096;
 pub const URI: &str = "fixture:///note.rs";
 pub const OPEN_TEXT: &str = "a😀b\r\nc";
 pub const CHANGED_TEXT: &str = "a界X\r\nc";
-pub const CLIENT: [&str; 10] = [
+pub const CLIENT: [&str; 13] = [
     r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#,
     r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"fixture:///note.rs","languageId":"fixture","version":1,"text":"a😀b\r\nc"}}}"#,
@@ -28,18 +28,24 @@ pub const CLIENT: [&str; 10] = [
     r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
     r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"fixture:///note.rs"}}}"#,
     r#"{"jsonrpc":"2.0","id":5,"method":"textDocument/references","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1},"context":{"includeDeclaration":true}}}"#,
-    r#"{"jsonrpc":"2.0","id":6,"method":"shutdown"}"#,
+    r#"{"jsonrpc":"2.0","id":6,"method":"textDocument/declaration","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":8,"method":"textDocument/implementation","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":9,"method":"shutdown"}"#,
     r#"{"jsonrpc":"2.0","method":"exit"}"#,
 ];
-pub const SERVER: [&str; 8] = [
-    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentSymbolProvider":true}}}"#,
+pub const SERVER: [&str; 11] = [
+    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"declarationProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,"documentSymbolProvider":true}}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"message":"fixture initial"}]}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":2,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"fixture changed"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"message":"fixture cross CRLF"}]}}"#,
     r#"{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"plaintext","value":"fixture hover"}}}"#,
     r#"{"jsonrpc":"2.0","id":3,"result":{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}}"#,
     r#"{"jsonrpc":"2.0","id":4,"result":[{"name":"fixture parent","kind":5,"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"children":[{"name":"fixture child","kind":6,"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}]}]}"#,
     r#"{"jsonrpc":"2.0","id":5,"result":[{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}},{"uri":"fixture:///other.rs","range":{"start":{"line":4,"character":0},"end":{"line":4,"character":3}}}]}"#,
-    r#"{"jsonrpc":"2.0","id":6,"result":null}"#,
+    r#"{"jsonrpc":"2.0","id":6,"result":{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"result":[{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}}},{"uri":"fixture:///types.rs","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":5}}}]}"#,
+    r#"{"jsonrpc":"2.0","id":8,"result":[{"uri":"fixture:///impl.rs","range":{"start":{"line":7,"character":2},"end":{"line":7,"character":10}}}]}"#,
+    r#"{"jsonrpc":"2.0","id":9,"result":null}"#,
 ];
 /// One exact finite alternative for an invalid current diagnostic.
 pub const BAD_DIAGNOSTIC_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"clientInfo":{"name":"fixture-invalid-diagnostic"},"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#;
@@ -200,7 +206,7 @@ impl Fixture {
                 }
                 self.send(expected.3, None, out)?;
             }
-            4..=7 => {
+            4..=10 => {
                 if !matches!(observed, Observation::Admitted(RequestKind::Ordinary)) {
                     return Err(FixtureError::State);
                 }
@@ -228,16 +234,16 @@ impl Fixture {
                 // Fixed result for the exact synthetic request only; no dynamic method handler.
                 self.send(self.step - 1, Some(RequestKind::Ordinary), out)?;
             }
-            8 => {
+            11 => {
                 if !matches!(observed, Observation::Admitted(RequestKind::Shutdown)) {
                     return Err(FixtureError::State);
                 }
-                self.send(7, Some(RequestKind::Shutdown), out)?;
+                self.send(10, Some(RequestKind::Shutdown), out)?;
                 if self.tracker.phase() != Phase::AwaitExit {
                     return Err(FixtureError::State);
                 }
             }
-            9 => {
+            12 => {
                 if !matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
                 {
                     return Err(FixtureError::State);
@@ -249,7 +255,7 @@ impl Fixture {
         Ok(())
     }
 }
-/// Ten fixed positive input frames, actual EOF after clean exit; one exact
+/// Thirteen fixed positive input frames, actual EOF after clean exit; one exact
 /// three-frame adversarial alternative emits the invalid diagnostic and terminates nonzero.
 /// Intermediate frames are consumed by the original production-independent decoder.
 pub fn run(mut input: impl Read, mut output: impl Write) -> Result<(), FixtureError> {

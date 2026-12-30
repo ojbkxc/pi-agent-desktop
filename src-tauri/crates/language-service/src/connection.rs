@@ -254,6 +254,7 @@ impl Connection {
                     }
                     "textDocument/hover"
                     | "textDocument/definition"
+                    | "textDocument/declaration"
                     | "textDocument/typeDefinition"
                     | "textDocument/implementation"
                     | "textDocument/references"
@@ -264,6 +265,7 @@ impl Connection {
                         let kind = match method.as_str() {
                             "textDocument/hover" => QueryKind::Hover,
                             "textDocument/definition" => QueryKind::Definition,
+                            "textDocument/declaration" => QueryKind::Declaration,
                             "textDocument/typeDefinition" => QueryKind::TypeDefinition,
                             "textDocument/implementation" => QueryKind::Implementation,
                             "textDocument/references" => QueryKind::References,
@@ -1816,6 +1818,7 @@ mod tests {
     #[test]
     fn type_definition_and_implementation_require_explicit_capabilities_and_strict_params() {
         for (method, cap_key) in [
+            ("textDocument/declaration", "declarationProvider"),
             ("textDocument/typeDefinition", "typeDefinitionProvider"),
             ("textDocument/implementation", "implementationProvider"),
         ] {
@@ -1868,6 +1871,11 @@ mod tests {
         use crate::query::{QueryResult, MAX_LOCATIONS};
         for (method, cap_key, expected_kind) in [
             (
+                "textDocument/declaration",
+                "declarationProvider",
+                QueryKind::Declaration,
+            ),
+            (
                 "textDocument/typeDefinition",
                 "typeDefinitionProvider",
                 QueryKind::TypeDefinition,
@@ -1895,6 +1903,7 @@ mod tests {
                     assert_eq!(context.kind(), expected_kind);
                     assert_eq!(context.include_declaration(), None);
                     let locs = match (expected_kind, result) {
+                        (QueryKind::Declaration, QueryResult::Declarations(locs)) => locs,
                         (QueryKind::TypeDefinition, QueryResult::TypeDefinitions(locs)) => locs,
                         (QueryKind::Implementation, QueryResult::Implementations(locs)) => locs,
                         _ => panic!("unexpected QueryResult variant"),
@@ -1919,6 +1928,7 @@ mod tests {
                 }] => {
                     assert_eq!(context.kind(), expected_kind);
                     let locs = match (expected_kind, result) {
+                        (QueryKind::Declaration, QueryResult::Declarations(locs)) => locs,
                         (QueryKind::TypeDefinition, QueryResult::TypeDefinitions(locs)) => locs,
                         (QueryKind::Implementation, QueryResult::Implementations(locs)) => locs,
                         _ => panic!("unexpected QueryResult variant"),

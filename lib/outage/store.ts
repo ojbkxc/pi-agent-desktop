@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   getPiWebSettingsPath,
@@ -49,7 +49,7 @@ function safeFileStem(sessionId: string): string {
   return cleaned;
 }
 
-export function outagesDir(agentDir: string = getAgentDir()): string {
+export function outagesDir(agentDir: string = defaultAgentDir()): string {
   return join(agentDir, "pi-web", "outages");
 }
 
@@ -58,7 +58,7 @@ export function outageSettingsPath(agentDir?: string): string {
   return agentDir ? join(agentDir, "pi-web", "settings.json") : getPiWebSettingsPath();
 }
 
-export function outageRecordPath(sessionId: string, agentDir: string = getAgentDir()): string {
+export function outageRecordPath(sessionId: string, agentDir: string = defaultAgentDir()): string {
   return join(outagesDir(agentDir), `${safeFileStem(sessionId)}.json`);
 }
 
@@ -85,7 +85,7 @@ export function isStoredOutageRecord(value: unknown): value is OutageRecord {
 }
 
 /** 读一个会话的挂起记录；缺文件 / 坏 JSON / 守卫不过一律 undefined。 */
-export function getOutageRecord(sessionId: string, agentDir: string = getAgentDir()): OutageRecord | undefined {
+export function getOutageRecord(sessionId: string, agentDir: string = defaultAgentDir()): OutageRecord | undefined {
   let raw: string;
   try {
     raw = readFileSync(outageRecordPath(sessionId, agentDir), "utf8");
@@ -101,7 +101,7 @@ export function getOutageRecord(sessionId: string, agentDir: string = getAgentDi
 }
 
 /** 会话是否处于挂起等待（任何读路径的快捷判据；坏文件视为未挂起）。 */
-export function isSessionSuspended(sessionId: string, agentDir: string = getAgentDir()): boolean {
+export function isSessionSuspended(sessionId: string, agentDir: string = defaultAgentDir()): boolean {
   return getOutageRecord(sessionId, agentDir)?.status === "waiting";
 }
 
@@ -109,7 +109,7 @@ export function isSessionSuspended(sessionId: string, agentDir: string = getAgen
 export function listOutageRecords(
   options: { agentDir?: string; waitingOnly?: boolean } = {},
 ): OutageRecord[] {
-  const dir = outagesDir(options.agentDir ?? getAgentDir());
+  const dir = outagesDir(options.agentDir ?? defaultAgentDir());
   let files: string[];
   try {
     files = readdirSync(dir);
@@ -159,7 +159,7 @@ export interface CreateOutageRecordInput {
  * 建/替换挂起记录（同 sessionId 只有一条：整体替换 = supersede 旧记录）。
  * 返回写入后的记录。
  */
-export function createOutageRecord(input: CreateOutageRecordInput, agentDir: string = getAgentDir()): OutageRecord {
+export function createOutageRecord(input: CreateOutageRecordInput, agentDir: string = defaultAgentDir()): OutageRecord {
   const record: OutageRecord = {
     version: OUTAGE_RECORD_VERSION,
     recordId: randomUUID(),
@@ -196,7 +196,7 @@ export function createOutageRecord(input: CreateOutageRecordInput, agentDir: str
 export function updateOutageRecord(
   sessionId: string,
   patch: (record: OutageRecord) => OutageRecord,
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): OutageRecord | undefined {
   const current = getOutageRecord(sessionId, agentDir);
   if (!current) return undefined;
@@ -213,7 +213,7 @@ export function sameOutageRecord(current: OutageRecord | undefined, expected: Ou
 }
 
 export function compareAndUpdateOutageRecord(expected: OutageRecord, patch: (record: OutageRecord) => OutageRecord,
-  agentDir: string = getAgentDir()): OutageRecord | undefined {
+  agentDir: string = defaultAgentDir()): OutageRecord | undefined {
   const current = getOutageRecord(expected.sessionId, agentDir);
   if (!sameOutageRecord(current, expected) || !current) return undefined;
   const next = patch(current);
@@ -228,7 +228,7 @@ export function finishOutageRecord(
   status: Extract<OutageRecord["status"], "resumed" | "expired" | "cancelled" | "superseded" | "failed">,
   now: number,
   extra: { lastError?: string | null } = {},
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): OutageRecord | undefined {
   return updateOutageRecord(sessionId, (record) => ({
     ...record,
@@ -240,7 +240,7 @@ export function finishOutageRecord(
 }
 
 /** 用户取消等待：删记录（设计 §3「取消」）。返回是否真的存在过。 */
-export function cancelOutageRecord(sessionId: string, agentDir: string = getAgentDir()): boolean {
+export function cancelOutageRecord(sessionId: string, agentDir: string = defaultAgentDir()): boolean {
   const path = outageRecordPath(sessionId, agentDir);
   if (!existsSync(path)) return false;
   try {
