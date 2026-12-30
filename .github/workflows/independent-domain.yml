@@ -66,6 +66,7 @@ jobs:
           grep -Fx 'independent-packaged-launcher-v1: actual pinned Node fixture, isolated environment, fixed port, exact identity, symlink/digest/occupancy/early-exit refusal, owned child cleanup verified' "$report"
           grep -Fx 'independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified' "$report"
           grep -Fx 'independent-exclusive-launch-custody-v1: second admission refused before spawn; actual Node retains lease after parent descriptor drop; direct exit permits exact reopen' "$report"
+          grep -Fx 'independent-private-upgrade-v1: atomic exact old-new exchange, live lease and stale/foreign refusal, retained profile, digest-selected rollback verified' "$report"
           grep -F 'test result: ok. 5 passed; 0 failed' "$report"
 
   session-runtime:
@@ -202,8 +203,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs | tee "$report"
-          grep -Fx '# tests 34' "$report"
-          grep -Fx '# pass 34' "$report"
+          grep -Fx '# tests 37' "$report"
+          grep -Fx '# pass 37' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -556,6 +557,8 @@ jobs:
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
           grep -F '"status":"verified-isolated-installed-sdk-fixture"' "$report"
+          grep -F '"status":"verified-private-owned-sdk-tool-loop"' "$report"
+          grep -F '"status":"verified-private-owned-sdk-cancel-control"' "$report"
           grep -F '"nodeVersion":"22.19.0"' "$report"
           grep -F '"treeSha256"' "$report"
           grep -F '"closureSha256"' "$report"

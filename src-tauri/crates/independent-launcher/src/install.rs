@@ -301,6 +301,65 @@ pub(super) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+fn rename_exchange(from: &Path, to: &Path) -> io::Result<()> {
+    let from = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| reject("independent-upgrade-path"))?;
+    let to =
+        CString::new(to.as_os_str().as_bytes()).map_err(|_| reject("independent-upgrade-path"))?;
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+fn directory_identity(path: &Path) -> io::Result<(u64, u64)> {
+    let metadata = owner_metadata(path, true)?;
+    if metadata.mode() & 0o777 != 0o700 {
+        return Err(reject("independent-upgrade-directory"));
+    }
+    Ok((metadata.dev(), metadata.ino()))
+}
+fn sync_directory(path: &Path) -> io::Result<()> {
+    let identity = directory_identity(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if (metadata.dev(), metadata.ino()) != identity {
+        return Err(reject("independent-upgrade-directory"));
+    }
+    file.sync_all()?;
+    if directory_identity(path)? != identity {
+        return Err(reject("independent-upgrade-directory"));
+    }
+    Ok(())
+}
+fn sync_candidate_directories(root: &Path) -> io::Result<()> {
+    let mut files = BTreeSet::new();
+    walk(root, "", &mut files)?;
+    let mut directories = BTreeSet::new();
+    for path in files {
+        let file = root.join(path);
+        for dir in file.ancestors().skip(1).take_while(|p| *p != root) {
+            directories.insert(dir.to_path_buf());
+        }
+    }
+    let mut directories: Vec<_> = directories.into_iter().collect();
+    directories.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    for path in directories {
+        sync_directory(&path)?;
+    }
+    sync_directory(root)
+}
 fn private_stage(parent: &Path, label: &str) -> io::Result<PathBuf> {
     static NONCE: AtomicU64 = AtomicU64::new(0);
     let value = NONCE.fetch_add(1, Ordering::Relaxed);
@@ -344,30 +403,16 @@ pub struct InstalledDevelopmentPackage {
     pub bytes: u64,
 }
 
-/// Copy exact same-run verified development bytes to one already-owned
-/// synthetic target root. Neither arbitrary install paths nor an existing
-/// target may be used. The digest originates from the verified candidate job.
-pub fn materialize_development_package(
-    source_parent: &Path,
+fn stage_verified_candidate(
+    source: &Path,
     target_parent: &Path,
     manifest_hash: &str,
-) -> io::Result<InstalledDevelopmentPackage> {
-    owned_root(source_parent, SOURCE_PREFIX)?;
-    owned_root(target_parent, TARGET_PREFIX)?;
-    if !hex(manifest_hash) {
-        return Err(reject("independent-install-manifest-digest"));
-    }
-    let _lease = LaunchLease::exclusive(target_parent)?;
-    validate_profile(target_parent)?;
-    check_native_instance(target_parent)?;
-    let source = source_parent.join(PACKAGE);
-    let target = target_parent.join(PACKAGE);
-    absent(&target)?;
-    verify_manifest(&source, manifest_hash)?;
+) -> io::Result<(Stage, InstalledDevelopmentPackage)> {
+    verify_manifest(source, manifest_hash)?;
     let mut paths = BTreeSet::new();
-    walk(&source, "", &mut paths)?;
+    walk(source, "", &mut paths)?;
     verify_portable_names(&paths)?;
-    let mut stage = Stage::create(target_parent, "development-package-stage")?;
+    let stage = Stage::create(target_parent, "development-package-stage")?;
     let mut bytes = 0_u64;
     for path in &paths {
         let dest = stage.path.join(path);
@@ -389,7 +434,36 @@ pub fn materialize_development_package(
         }
     }
     verify_manifest(&stage.path, manifest_hash)?;
-    verify_manifest(&source, manifest_hash)?;
+    verify_manifest(source, manifest_hash)?;
+    Ok((
+        stage,
+        InstalledDevelopmentPackage {
+            files: paths.len(),
+            bytes,
+        },
+    ))
+}
+
+/// Copy exact same-run verified development bytes to one already-owned
+/// synthetic target root. Neither arbitrary install paths nor an existing
+/// target may be used. The digest originates from the verified candidate job.
+pub fn materialize_development_package(
+    source_parent: &Path,
+    target_parent: &Path,
+    manifest_hash: &str,
+) -> io::Result<InstalledDevelopmentPackage> {
+    owned_root(source_parent, SOURCE_PREFIX)?;
+    owned_root(target_parent, TARGET_PREFIX)?;
+    if !hex(manifest_hash) {
+        return Err(reject("independent-install-manifest-digest"));
+    }
+    let _lease = LaunchLease::exclusive(target_parent)?;
+    validate_profile(target_parent)?;
+    check_native_instance(target_parent)?;
+    let source = source_parent.join(PACKAGE);
+    let target = target_parent.join(PACKAGE);
+    absent(&target)?;
+    let (mut stage, installed) = stage_verified_candidate(&source, target_parent, manifest_hash)?;
     // Profile directories may be initialized but any existing state is
     // never overwritten. Do not initialize until the package bytes pass.
     let profile = target_parent.join(PROFILE);
@@ -401,10 +475,96 @@ pub fn materialize_development_package(
     stage.owned = false;
     // Post-promotion proof; no repair/overwrite if anyone has changed bytes.
     verify_manifest(&target, manifest_hash)?;
-    Ok(InstalledDevelopmentPackage {
-        files: paths.len(),
-        bytes,
-    })
+    Ok(installed)
+}
+
+/// Private byte-replacement rehearsal under the same launcher lock.
+/// Not an updater, not reachable by the native CLI or a public release.
+/// A successful exchange atomically changes the admitted package directory;
+/// the isolated profile is never modified. The caller supplies the exact
+/// currently installed digest and exact new source digest. Reversing those
+/// digests with the retained original source rehearses an exact rollback.
+pub fn replace_development_package(
+    source_parent: &Path,
+    target_parent: &Path,
+    old_manifest: &str,
+    new_manifest: &str,
+) -> io::Result<InstalledDevelopmentPackage> {
+    owned_root(source_parent, SOURCE_PREFIX)?;
+    owned_root(target_parent, TARGET_PREFIX)?;
+    if !hex(old_manifest) || !hex(new_manifest) || old_manifest == new_manifest {
+        return Err(reject("independent-upgrade-manifest-digest"));
+    }
+    let _lease = LaunchLease::exclusive(target_parent)?;
+    validate_profile(target_parent)?;
+    check_native_instance(target_parent)?;
+    let source = source_parent.join(PACKAGE);
+    let target = target_parent.join(PACKAGE);
+    verify_manifest(&target, old_manifest)?;
+    let old_identity = directory_identity(&target)?;
+    let (mut stage, installed) = stage_verified_candidate(&source, target_parent, new_manifest)?;
+    let new_identity = directory_identity(&stage.path)?;
+    sync_candidate_directories(&stage.path)?;
+    verify_manifest(&source, new_manifest)?;
+    verify_manifest(&target, old_manifest)?;
+    verify_manifest(&stage.path, new_manifest)?;
+    validate_profile(target_parent)?;
+    check_native_instance(target_parent)?;
+    if directory_identity(&target)? != old_identity
+        || directory_identity(&stage.path)? != new_identity
+    {
+        return Err(reject("independent-upgrade-directory"));
+    }
+    // Both names are on the same admitted private filesystem. An unsupported
+    // exchange refuses before replacing anything; there is never an absent
+    // target or fallback to a remove-then-install sequence.
+    rename_exchange(&stage.path, &target)?;
+    // The stage name now holds the pre-existing old package. Never let its
+    // ordinary Stage Drop delete it, even if subsequent verification fails.
+    stage.owned = false;
+    let pair_intact = || {
+        directory_identity(&target).is_ok_and(|id| id == new_identity)
+            && directory_identity(&stage.path).is_ok_and(|id| id == old_identity)
+    };
+    let verified = (|| -> io::Result<()> {
+        if !pair_intact() {
+            return Err(reject("independent-upgrade-directory"));
+        }
+        verify_manifest(&target, new_manifest)?;
+        verify_manifest(&stage.path, old_manifest)?;
+        verify_manifest(&source, new_manifest)?;
+        sync_directory(target_parent)?;
+        Ok(())
+    })();
+    if let Err(error) = verified {
+        // Exchange back only the pinned two directory identities. If custody
+        // or restore is uncertain, leave both names intact for explicit
+        // recovery; never remove an unknown package or profile.
+        if !pair_intact() || rename_exchange(&stage.path, &target).is_err() {
+            return Err(reject("independent-upgrade-recovery-required"));
+        }
+        if directory_identity(&target)? != old_identity
+            || directory_identity(&stage.path)? != new_identity
+            || verify_manifest(&target, old_manifest).is_err()
+            || sync_directory(target_parent).is_err()
+        {
+            return Err(reject("independent-upgrade-recovery-required"));
+        }
+        if verify_manifest(&stage.path, new_manifest).is_ok() {
+            stage.owned = true;
+        }
+        return Err(error);
+    }
+    // Old bytes are retired only after a complete admitted readback. A
+    // cleanup failure is distinguishable from rollback; the verified new
+    // package remains selected, no claim of a successful clean upgrade.
+    if !pair_intact() || verify_manifest(&stage.path, old_manifest).is_err() {
+        return Err(reject("independent-upgrade-recovery-required"));
+    }
+    fs::remove_dir_all(&stage.path).map_err(|_| reject("independent-upgrade-retired-cleanup"))?;
+    sync_directory(target_parent).map_err(|_| reject("independent-upgrade-retired-cleanup"))?;
+    verify_manifest(&target, new_manifest)?;
+    Ok(installed)
 }
 
 /// Remove only a byte-exact private development package with no active

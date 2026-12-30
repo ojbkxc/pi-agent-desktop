@@ -1047,6 +1047,36 @@ evidence are still required; the standalone Rust tests exercise the private
 filesystem materializer, fixed CLI request admission and actual pinned Node
 process, not the complete Tauri invocation.
 
+#### Exact private Linux replacement and rollback rehearsal
+
+The existing private materializer has an additional Rust-only byte-replacement
+operation, unavailable through its native CLI, updater or normal application.
+It requires the same owned synthetic source/target roots and exclusive launch
+lease, no native instance lock, an exact installed manifest digest and a
+different exact admitted source digest. It copies and verifies the new package
+into an owned sibling stage, synchronizes the copied files/directories, and
+uses Linux `renameat2(RENAME_EXCHANGE)` to exchange two complete directory
+names atomically. The installed name is never absent; an unsupported exchange
+refuses instead of falling back to remove-then-install.
+
+After exchange, both directory identities and manifests plus the original
+source are independently verified before the old tree is retired. On a
+post-exchange verification failure, the two pinned directory identities are
+exchanged back if still intact; otherwise both names are retained for explicit
+recovery. A failure to retire the exact old tree is reported separately, never
+reported as a clean upgrade. No unknown runtime output is removed. The
+separate synthetic profile is not rewritten.
+
+The mandatory existing Rust launcher fixture now uses two different real
+package trees containing the same actual pinned Node runtime and differing
+synthetic server bytes. It exercises old-to-new replacement, exact original
+source rollback, stale/foreign digest and file refusals, both live parent and
+child-held lease refusals, admission by the current digest only, and unchanged
+profile identity/content. This proves private Linux directory replacement, not
+production crash recovery, signed version ordering, an operating-system
+installer or updater. Windows/macOS upgrades, signed release identity,
+coexistence and updater acceptance remain unverified.
+
 #### Materializer preservation versus expected selected-session runtime metadata
 
 R33's actual same-run native materializer successfully installed, refused

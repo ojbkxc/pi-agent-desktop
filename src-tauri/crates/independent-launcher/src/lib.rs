@@ -1236,6 +1236,15 @@ mod tests {
         let node = fs::canonicalize(node).unwrap();
         assert!(hex(&hash));
         let source = fixture(&node, &hash);
+        let mut next_source = fixture(&node, &hash);
+        let mut next_script = fs::read(next_source.package.join(SERVER)).unwrap();
+        next_script.extend_from_slice(b"\n// synthetic private replacement revision\n");
+        put(&next_source.package, SERVER, &next_script, 0o600);
+        refresh_manifest(&mut next_source);
+        let next_manifest = next_source.env[OsStr::new("PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256")]
+            .to_str()
+            .unwrap()
+            .to_owned();
         let suffix = source
             .parent
             .file_name()
@@ -1471,6 +1480,17 @@ mod tests {
                 .to_string(),
             "independent-install-busy"
         );
+        assert_eq!(
+            install::replace_development_package(
+                &next_source.parent,
+                &f.parent,
+                &manifest,
+                &next_manifest
+            )
+            .unwrap_err()
+            .to_string(),
+            "independent-install-busy"
+        );
         // Exercise the actual child-held kernel lease, not merely a
         // parent-side flag. Even loss of the parent's descriptor must leave
         // both second admission and removal blocked while Node is live.
@@ -1490,6 +1510,17 @@ mod tests {
             install::remove_development_package(&f.parent, &manifest)
                 .unwrap_err()
                 .to_string(),
+            "independent-install-busy"
+        );
+        assert_eq!(
+            install::replace_development_package(
+                &next_source.parent,
+                &f.parent,
+                &manifest,
+                &next_manifest
+            )
+            .unwrap_err()
+            .to_string(),
             "independent-install-busy"
         );
         child.stop().unwrap();
@@ -1542,6 +1573,96 @@ mod tests {
         );
         verify_manifest(&source.package, &manifest).unwrap();
         println!("independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified");
+        // Two distinct *real* independently admitted package trees (same
+        // pinned Node, different server bytes). Fail-closed upgrade compares
+        // exact old/new digests, never edits live state or guesses a version.
+        let profile_identity = fs::metadata(&f.profile).unwrap().ino();
+        let old_package_identity = fs::metadata(&f.package).unwrap().ino();
+        let old_script = fs::read(source.package.join(SERVER)).unwrap();
+        assert_ne!(manifest, next_manifest);
+        assert_ne!(old_script, next_script);
+        assert!(install::replace_development_package(
+            &next_source.parent,
+            &f.parent,
+            &next_manifest,
+            &manifest
+        )
+        .is_err());
+        let foreign = next_source.package.join("resources/server/foreign.txt");
+        fs::write(&foreign, b"unadmitted replacement").unwrap();
+        assert!(install::replace_development_package(
+            &next_source.parent,
+            &f.parent,
+            &manifest,
+            &next_manifest
+        )
+        .is_err());
+        assert_eq!(
+            fs::metadata(&f.package).unwrap().ino(),
+            old_package_identity
+        );
+        fs::remove_file(&foreign).unwrap();
+        let foreign = f.package.join("resources/server/foreign.txt");
+        fs::write(&foreign, b"unadmitted installed output").unwrap();
+        assert!(install::replace_development_package(
+            &next_source.parent,
+            &f.parent,
+            &manifest,
+            &next_manifest
+        )
+        .is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"unadmitted installed output");
+        fs::remove_file(&foreign).unwrap();
+        verify_manifest(&f.package, &manifest).unwrap();
+        let upgraded = install::replace_development_package(
+            &next_source.parent,
+            &f.parent,
+            &manifest,
+            &next_manifest,
+        )
+        .unwrap();
+        assert_eq!(upgraded.files, installed.files);
+        assert_ne!(
+            fs::metadata(&f.package).unwrap().ino(),
+            old_package_identity
+        );
+        verify_manifest(&f.package, &next_manifest).unwrap();
+        assert_eq!(fs::read(f.package.join(SERVER)).unwrap(), next_script);
+        assert_eq!(fs::metadata(&f.profile).unwrap().ino(), profile_identity);
+        assert_eq!(
+            fs::read(f.profile.join("home/receipt.json")).unwrap(),
+            retained
+        );
+        assert!(Admission::admit(&executable, &f.env).is_err()); // old manifest must not launch new bytes
+        let mut upgraded_env = f.env.clone();
+        upgraded_env.insert(
+            "PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256".into(),
+            next_manifest.clone().into(),
+        );
+        drop(Admission::admit(&executable, &upgraded_env).unwrap());
+        assert_eq!(
+            install::replace_development_package(
+                &source.parent,
+                &f.parent,
+                &next_manifest,
+                &manifest
+            )
+            .unwrap(),
+            installed
+        );
+        verify_manifest(&f.package, &manifest).unwrap();
+        assert_eq!(fs::read(f.package.join(SERVER)).unwrap(), old_script);
+        assert_eq!(fs::metadata(&f.profile).unwrap().ino(), profile_identity);
+        assert_eq!(
+            fs::read(f.profile.join("home/receipt.json")).unwrap(),
+            retained
+        );
+        assert!(Admission::admit(&executable, &upgraded_env).is_err());
+        drop(Admission::admit(&executable, &f.env).unwrap());
+        verify_manifest(&source.package, &manifest).unwrap();
+        verify_manifest(&next_source.package, &next_manifest).unwrap();
+        println!("independent-private-upgrade-v1: atomic exact old-new exchange, live lease and stale/foreign refusal, retained profile, digest-selected rollback verified");
+
         // Correct files but wrong HTTP server identity can never satisfy startup.
         put(&f.package,SERVER,b"require('node:http').createServer((q,s)=>{s.writeHead(204,{'x-pi-desktop-instance':'wrong'});s.end()}).listen(30142,'127.0.0.1');",0o600);
         refresh_manifest(&mut f);

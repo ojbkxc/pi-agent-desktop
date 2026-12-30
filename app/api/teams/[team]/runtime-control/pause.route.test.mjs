@@ -98,9 +98,26 @@ test("actual HTTP scoped resume never repeats an ambiguous foreign worker receip
   const response=await post({});const body=await response.json();
   assert.equal(response.status,200,JSON.stringify(body));assert.equal(body.status,"partial");assert.equal(body.partialOperation,"resume");
   assert.equal(calls.length,1);
-  const disk=JSON.parse(await readFile(join(dir,"lifecycle.json"),"utf8"));
+  const lifePath=join(dir,"lifecycle.json"),runtimePath=join(dir,"runtime-control.json");
+  const beforeLife=await readFile(lifePath,"utf8"),beforeRuntime=await readFile(runtimePath,"utf8");
+  const disk=JSON.parse(beforeLife);
   assert.ok(disk.members.worker.scopedReviveIntent);
-  const retry=await post({requestId:"two",expectedRevision:3});const next=await retry.json();
-  assert.equal(retry.status,200,JSON.stringify(next));assert.equal(next.status,"partial");
+  assert.equal(body.resumeBlocked,true);
+  // A new request against the current revision is not a fresh permission
+  // to revive. The unknown durable admission keeps the original partial
+  // result blocked; neither evidence file may be advanced or overwritten.
+  const retry=await post({requestId:"two",expectedRevision:body.revision});const next=await retry.json();
+  assert.equal(retry.status,409,JSON.stringify(next));
+  assert.match(next.error,/启动或复活结果尚未确认/);
+  assert.equal(await readFile(lifePath,"utf8"),beforeLife);
+  assert.equal(await readFile(runtimePath,"utf8"),beforeRuntime);
+  const resolved=await route.GET(new Request("http://localhost/api/teams/resume-team/runtime-control"),{params:Promise.resolve({team:"resume-team"})});
+  assert.equal(resolved.status,200);
+  const current=await resolved.json();
+  assert.equal(current.status,"partial");
+  assert.equal(current.partialOperation,"resume");
+  assert.equal(current.resumeBlocked,true);
+  assert.equal(current.revision,body.revision);
+  assert.equal(current.resumeRequestId,body.resumeRequestId);
   assert.equal(calls.length,1);
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { projectRootIndex, resolveProjectSelection } from "../lib/project-group.ts";
 
 // The fork moved custom-path validation into components/ProjectPicker.tsx
 // (the extraction boundary guarded by fork-extractions.test.mjs). The
@@ -26,7 +27,18 @@ test("default cwd is selected through the same validation as a custom path", asy
 // subfolder's project, or clicking the parent's group can never switch back.
 test("worktree-list project lookup only applies to a top-level checkout", async () => {
   const sidebar = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-  const lookups = sidebar.match(/worktreeState\??\.[^\n]*worktrees\.some\(\(w\) => w\.path === cwd\)/g) ?? [];
+  // Both the sidebar's active row and the parent navigation now share this
+  // resolver. Exercise the actual branch instead of requiring duplicate code.
+  const lookups = sidebar.match(/resolveProjectSelection\(cwd, projectIdentity, worktreeState\)/g) ?? [];
   assert.equal(lookups.length, 2);
-  for (const line of lookups) assert.match(line, /isTopLevel/);
+  const identity = projectRootIndex([]);
+  const response = {
+    forCwd: "/repo/nested", projectRoot: "/repo/nested", projectKey: "nested",
+    isTopLevel: false, worktrees: [{ path: "/repo" }, { path: "/repo-linked" }],
+  };
+  assert.deepEqual(resolveProjectSelection("/repo", identity, response), { root: "/repo", key: "/repo" });
+  assert.deepEqual(resolveProjectSelection("/repo-linked", identity, response), { root: "/repo-linked", key: "/repo-linked" });
+  assert.deepEqual(resolveProjectSelection("/repo/nested", identity, response), { root: "/repo/nested", key: "nested" });
+  const topLevel = { ...response, forCwd: "/repo", projectRoot: "/repo", projectKey: "repo", isTopLevel: true };
+  assert.deepEqual(resolveProjectSelection("/repo-linked", identity, topLevel), { root: "/repo", key: "repo" });
 });

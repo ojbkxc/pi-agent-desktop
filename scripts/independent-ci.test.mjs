@@ -328,6 +328,7 @@ test("dedicated independent launcher performs actual pinned Node custody tests a
   assert.ok(fixture.includes("owned child cleanup verified"));
   assert.ok(fixture.includes("5 passed; 0 failed"));
   assert.ok(fixture.includes("independent-exclusive-launch-custody-v1: second admission refused before spawn; actual Node retains lease after parent descriptor drop; direct exit permits exact reopen"));
+  assert.ok(fixture.includes("independent-private-upgrade-v1: atomic exact old-new exchange, live lease and stale/foreign refusal, retained profile, digest-selected rollback verified"));
   assert.ok(fixture.includes("independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified"));
   const native=workflow("independent-checks").config.jobs["packaged-launcher-native"];
   const build=commandList(native).join("\n");
@@ -389,7 +390,7 @@ test("pinned SDK before/after actual queue overlay fixture must pass with no ski
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 34","# pass 34","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 37","# pass 37","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });
 
 test("isolated SDK dependency proof is mandatory and never uses workspace npm install",()=>{
@@ -400,7 +401,7 @@ test("isolated SDK dependency proof is mandatory and never uses workspace npm in
   assert.equal(job["continue-on-error"],undefined);
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step.env.PI_OWNED_SDK_ISOLATED_TEST,"1");
-  for(const marker of ["test ! -e node_modules","node --test --test-reporter=tap scripts/fixtures/private-owned-sdk-isolated-run.mjs","# tests 1","# pass 1","# fail 0","# skipped 0","verified-isolated-installed-sdk-fixture","nodeVersion","treeSha256","closureSha256","applicationSessionFactory","foreignServicesRejected"])assert.ok(step.run.includes(marker));
+  for(const marker of ["test ! -e node_modules","node --test --test-reporter=tap scripts/fixtures/private-owned-sdk-isolated-run.mjs","# tests 1","# pass 1","# fail 0","# skipped 0","verified-isolated-installed-sdk-fixture","verified-private-owned-sdk-tool-loop","verified-private-owned-sdk-cancel-control","nodeVersion","treeSha256","closureSha256","applicationSessionFactory","foreignServicesRejected"])assert.ok(step.run.includes(marker));
   assert.ok(!job.steps.some(s=>s.run?.includes("npm ci")));
   const installer=readFileSync(new URL("./fixtures/private-owned-sdk-artifact.mjs",import.meta.url),"utf8");
   for(const marker of ["node,[npmCli,'ci','--ignore-scripts','--omit=dev'","private SDK workspace dependency tree must be absent","private SDK dependency token mismatch","private SDK isolated dependency resolution escape","private SDK isolated dependency scope already used","private SDK isolated dependency scope inactive","private-user.npmrc","private-global.npmrc"])assert.ok(installer.includes(marker));

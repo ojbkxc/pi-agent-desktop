@@ -64,7 +64,9 @@ test("the right-panel file tree refreshes when a run ends", async () => {
 test("the sidebar scrollbar hides again and a failed list load is reported", async () => {
   const sidebar = await read("./SessionSidebar.tsx");
   // Without the ref the hide timer finds no element and `is-scrolling` sticks.
-  assert.match(sidebar, /<div\s+ref=\{listScrollRef\}\s+className="sidebar-project-tree"\s+role="tree"\s+aria-label=\{`\$\{t\("sidebar\.chats"\)\} \/ \$\{t\("sidebar\.projects"\)\}`\}\s+onScroll=\{handleListScroll\}\s*>/);
+  assert.match(sidebar, /<div\s+ref=\{listScrollRef\}\s+className="sidebar-project-tree"\s+role="tree"\s+aria-busy=\{!hasLoadedSessionList \|\| loading \|\| selectedCwd === null\}\s+aria-label=\{`\$\{t\("sidebar\.chats"\)\} \/ \$\{t\("sidebar\.projects"\)\}`\}\s+onScroll=\{handleListScroll\}\s*>/);
+  assert.match(sidebar, /const handleListScroll = useCallback\(\(e: React.UIEvent<HTMLDivElement>\) => \{[\s\S]*?e.currentTarget.classList.add\("is-scrolling"\);[\s\S]*?clearTimeout\(listScrollHideTimerRef.current\);[\s\S]*?listScrollRef.current\?\.classList.remove\("is-scrolling"\);[\s\S]*?\}, 800\);/);
+  assert.match(sidebar, /useEffect\(\(\) => \(\) => \{\s*if \(listScrollHideTimerRef.current\) clearTimeout\(listScrollHideTimerRef.current\);\s*\}, \[\]\);/);
   // A list failure belongs to the shared navigation surface even when the
   // project tree is folded or holds cached rows. Its two states are distinct.
   assert.match(sidebar, /role="status" data-list-state=\{loading \? "loading" : hasLoadedSessionList \? "stale" : "failed"\}/);

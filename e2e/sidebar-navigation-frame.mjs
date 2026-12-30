@@ -99,9 +99,11 @@ try{
       await page.goto(base);
       await page.evaluate(theme=>document.documentElement.classList.toggle("dark",theme==="dark"),theme);
       const listStatus=page.locator("[data-sidebar-list-status]");
+      const projectTree=page.getByRole("tree", {name:"Chats / Projects",exact:true});
       const retry=page.locator("[data-sidebar-list-retry]");
       await listStatus.locator('[data-list-state="failed"]').waitFor({timeout:5000});
       assert.match(await listStatus.innerText(),/Could not load conversations/);
+      assert.equal(await projectTree.getAttribute("aria-busy"),"true","failed initial list cannot be reported ready");
       assert.equal(await page.locator(".sidebar-chats-empty").count(),0);
       assert.equal(await page.locator(".sidebar-empty-action").count(),0);
       assert.ok((await retry.boundingBox()).height>=44);
@@ -125,6 +127,30 @@ try{
       await page.locator(".sidebar-resident-list .session-item").waitFor();
       await page.locator(".sidebar-chats-list .session-item").first().waitFor();
       await page.locator(".sidebar-project-tree-group .session-item").first().waitFor();
+      await page.waitForFunction(()=>document.querySelector(".sidebar-project-tree")?.getAttribute("aria-busy")==="false");
+      // Use the actual loaded sidebar at a short viewport, not a synthetic
+      // scroll event: demonstrate the DOM scrollport really overflows and
+      // the real 800ms scrollbar timer hides its thumb without hiding rows.
+      await page.setViewportSize({width,height:400});
+      await page.waitForFunction(()=>{
+        const el=document.querySelector(".sidebar-project-tree");
+        return el && el.scrollHeight>el.clientHeight && !el.classList.contains("is-scrolling");
+      },undefined,{timeout:5000});
+      const hiddenColor=await projectTree.evaluate(el=>getComputedStyle(el).scrollbarColor);
+      assert.match(hiddenColor,/rgba\(0, 0, 0, 0\) rgba\(0, 0, 0, 0\)/);
+      await projectTree.evaluate(el=>el.scrollTo({top:Math.min(120,el.scrollHeight-el.clientHeight),behavior:"instant"}));
+      await page.waitForFunction(()=>{
+        const el=document.querySelector(".sidebar-project-tree");
+        return el?.scrollTop>0 && el.classList.contains("is-scrolling");
+      });
+      const visibleColor=await projectTree.evaluate(el=>getComputedStyle(el).scrollbarColor);
+      assert.notEqual(visibleColor,hiddenColor,"active scrolling must reveal the actual scrollbar thumb");
+      await page.waitForFunction(()=>!document.querySelector(".sidebar-project-tree")?.classList.contains("is-scrolling"),undefined,{timeout:3000});
+      assert.equal(await projectTree.evaluate(el=>getComputedStyle(el).scrollbarColor),hiddenColor,"scrollbar thumb returns to transparent after real inactivity");
+      assert.ok(await projectTree.evaluate(el=>el.scrollTop>0),"hide does not reset the user's scroll");
+      assert.equal(await field.evaluate(el=>document.activeElement===el),true,"scrolling and timer keep keyboard focus");
+      await projectTree.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
+      await page.setViewportSize({width,height:800});
       await page.screenshot({path:`test-results/sidebar-navigation-frame/${width}-${theme}.png`});
       assert.ok(await page.locator(".sidebar-project-tree-group").count()>=1);
       await page.locator(".sidebar-start-project").click();

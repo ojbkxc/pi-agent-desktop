@@ -5,6 +5,7 @@ import { DirectoryPicker } from "./DirectoryPicker";
 import { AnimatedDropdown, PathLabel, displayCwd } from "./path-ui";
 import { isTauriDesktop } from "@/lib/desktop-updater";
 import { selectDirectoryNative } from "@/lib/desktop-window";
+import { getProjectDisplayName } from "@/lib/project-display";
 import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
 
@@ -270,7 +271,7 @@ export function ProjectPicker({ recentProjects, selectedCwd, selectedProject, ho
               }}
             >
               {selectedCwd
-                ? ((selectedProject ?? selectedCwd).split("/").filter(Boolean).pop() ?? displayCwd(selectedProject ?? selectedCwd, homeDir))
+                ? getProjectDisplayName(selectedProject ?? selectedCwd, recentProjects)
                 : t("sidebar.selectProject")}
             </span>
             <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
