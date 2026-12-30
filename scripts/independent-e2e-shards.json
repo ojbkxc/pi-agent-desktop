@@ -38,6 +38,7 @@
         "e2e/independent-composer-file-preview.mjs",
         "e2e/independent-composer-suggestion-activation.mjs",
         "e2e/independent-tool-card-disclosure.mjs",
+        "e2e/independent-extension-message-disclosure.mjs",
         "e2e/composer-support-shelf.mjs",
         "e2e/independent-runtime-notice-focus.mjs",
         "e2e/independent-composer-disclosure.mjs",

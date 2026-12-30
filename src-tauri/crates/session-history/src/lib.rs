@@ -1,6 +1,7 @@
 //! Application-owned conversation history branch selection. No Pi SDK,
 //! filesystem, model, execution authority, or provider context reconstruction.
 //! Raw entries are internal evidence, not renderer-safe output.
+pub mod display_budget;
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer, Serialize,
@@ -296,15 +297,16 @@ fn index(values: &[Value]) -> Result<(Vec<Entry<'_>>, HashMap<&str, usize>), His
     }
     Ok((entries, ids))
 }
-fn snapshot(req: &Request) -> Result<String, HistoryError> {
-    // Hash canonical recursive sorted-map JSON values and session identity.
-    // This is a snapshot pin, not trusted custody or anti-rollback authority.
+fn snapshot_entries(session_id: &str, entries: &[Value]) -> Result<String, HistoryError> {
     let mut hash = Sha256::new();
     hash.update(b"pi-independent-history-v1\0");
-    let source = serde_json::to_vec(&(&req.session_id, &req.entries))
-        .map_err(|_| HistoryError::InvalidWire)?;
+    let source =
+        serde_json::to_vec(&(session_id, entries)).map_err(|_| HistoryError::InvalidWire)?;
     hash.update(source);
     Ok(format!("{:x}", hash.finalize()))
+}
+fn snapshot(req: &Request) -> Result<String, HistoryError> {
+    snapshot_entries(&req.session_id, &req.entries)
 }
 
 fn project(req: &Request) -> Result<Page<'_>, HistoryError> {

@@ -2293,6 +2293,15 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
   const isHiddenDisplay = message.display === false;
   const [contentExpanded, setContentExpanded] = useState(!isHiddenDisplay);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const disclosureRef = useRef<HTMLButtonElement>(null);
+  const keyboardPreviewOpening = useRef(false);
+  useLayoutEffect(() => {
+    if (!contentExpanded || !keyboardPreviewOpening.current) return;
+    keyboardPreviewOpening.current = false;
+    // The preview is removed on explicit opening. Return a lost keyboard
+    // focus to this same message's persistent disclosure, not the page body.
+    if (document.activeElement === document.body) disclosureRef.current?.focus({ preventScroll: true });
+  }, [contentExpanded]);
   const { copied, failed, copy } = useCopyFeedback();
   const text = getMessageText(message.content);
   const images = getMessageImages(message.content);
@@ -2359,7 +2368,13 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
           </div>
         ) : (
           <button
-            onClick={() => setContentExpanded(true)}
+            type="button"
+            className="message-extension-preview"
+            aria-expanded={false}
+            onClick={event => {
+              keyboardPreviewOpening.current = event.detail === 0 && document.activeElement === event.currentTarget;
+              setContentExpanded(true);
+            }}
             style={{
               display: "block",
               width: "100%",
@@ -2388,6 +2403,9 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
         >
           {text || detailsText ? (
             <button
+              type="button"
+              className="message-extension-action message-extension-copy"
+              aria-live="polite"
               onClick={copyContent}
               style={{
                 padding: "3px 7px",
@@ -2403,6 +2421,10 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
           ) : null}
           {(hasDetails || isHiddenDisplay) && (
             <button
+              type="button"
+              ref={disclosureRef}
+              className="message-extension-action message-extension-disclosure"
+              aria-expanded={isHiddenDisplay ? contentExpanded : detailsExpanded}
               onClick={() => {
                 if (isHiddenDisplay) setContentExpanded((v) => !v);
                 else setDetailsExpanded((v) => !v);
@@ -2426,6 +2448,10 @@ function CustomMessageView({ message, cwd, onOpenFile }: { message: CustomMessag
 
         {hasDetails && ((isHiddenDisplay && contentExpanded) || (!isHiddenDisplay && detailsExpanded)) && (
           <pre
+            className="message-extension-details"
+            role="region"
+            aria-label={`${t("i18n.extensionMessageDetails")}: ${title}`}
+            tabIndex={0}
             style={{
               margin: 0,
               padding: "9px 10px",

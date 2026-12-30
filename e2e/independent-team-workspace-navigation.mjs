@@ -81,6 +81,24 @@ try{
    const card=page.locator('[data-ticket-id="task-0"][role="button"]');
    await card.waitFor({state:"attached"});
    await card.evaluate(el=>el.dataset.fixtureRetained="yes");
+   // Inspect Chrome's real accessibility tree, not just HTML attributes:
+   // the explicit card button name must also convey visible workload/progress
+   // to a reader that cannot see the nested badge and segmented bar.
+   const cdp=await page.context().newCDPSession(page);
+   const ax=async selector=>{
+     const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     return nodes[0];
+   };
+   try {
+     const member=await ax('[data-member-id="worker-0"] button.agent-teams-formation-hit');
+     assert.equal(member.role.value,"button");assert.equal(member.name.value,"Worker 1 · Working");
+     assert.match(member.description?.value??"",/0\/1 tasks done/,"member's visible completed/total ratio is announced");
+     assert.match(member.description?.value??"",/1 running/,"member's visible workload badge is announced");
+     const idle=await ax('[data-member-id="worker-1"] button.agent-teams-formation-hit');
+     assert.match(idle.description?.value??"",/Idle · no backlog/);
+   } finally {await cdp.detach();}
    const jump=async id=>{
     const target=link(id);
     await target.scrollIntoViewIfNeeded();await target.focus();await page.keyboard.press("Enter");

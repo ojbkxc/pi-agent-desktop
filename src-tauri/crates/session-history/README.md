@@ -188,3 +188,7 @@ external traffic, and checks explicit first read, exact older pin,
 cached navigation, stale refusal/reload, delayed old-scope discard, foreign
 response rejection, legacy and disabled errors, and source bytes unchanged
 apart from an explicit test append.
+
+### Development-only display budget
+
+The original pure Rust display_budget planner suggests presentation-only folds of older, explicitly completed known plain-text assistant units. It pins the entire source snapshot (including other branches), exact selected ancestry and policy, retains one canonical reference for every selected entry, keeps the user anchor, recent turns, and mixed/unknown/tool/approval records protected, and reports an unmet canonical-source-byte budget honestly. It neither summarizes nor changes source, hides content, reconstructs a provider context, or authorizes anything. No CLI, API, storage, model or production hook is added; any future renderer must check pending decisions independently and require explicit user fold choice.

@@ -1999,6 +1999,7 @@ export const enLocale: LocalePlugin = {
     "sidebar.gitRepoRootOnly": "Git repo root only",
     "sidebar.gitRepoRootOnlyTitle": "Worktrees are available in Git repository roots.",
     "i18n.hiddenExtensionMessage": "hidden extension message",
+    "i18n.extensionMessageDetails": "Extension message details",
     "i18n.showExtensionMessage": "Show extension message",
     // Kept by the fork: upstream dropped these keys, fork components still use them.
     "mcp.stateDetail.not-trusted": "This project is not trusted, so this server does not connect.",

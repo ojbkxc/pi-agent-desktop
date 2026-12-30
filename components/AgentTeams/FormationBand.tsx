@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useId, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { TeamWorkbenchSnapshot, WorkbenchMessage } from "@/lib/agent-teams-swimlane";
 import {
@@ -237,7 +237,16 @@ const MemberCard = memo(function MemberCard({
 }) {
   const { t } = useI18n();
   const { member, isLead } = node;
+  const descriptionId = useId();
   const stateLabel = t(workStateKey(node.workState));
+  // The explicit button name intentionally stays concise. Describe the
+  // visible progress/workload/urgency alongside it instead of relying on
+  // nested badge text, which the accessible button name overrides.
+  const description = !isLead ? [
+    node.total > 0 ? t("teams.progress",{done:node.completed,total:node.total}) : "",
+    workload ? workloadBadge(workload,t).label : "",
+    node.urgency ? t(urgencyLabelKey(node.urgency)) : "",
+  ].filter(Boolean).join(" · ") : "";
   const concurrent = runningTicketIds.length;
   const ticketTitle = concurrent > 0 ? runningTicketIds.map((id) => `#${id}`).join(", ") : undefined;
   const taskLine = node.currentTicketId
@@ -263,6 +272,7 @@ const MemberCard = memo(function MemberCard({
         className="agent-teams-formation-hit"
         onClick={() => onSelect(node)}
         aria-label={`${member.name} · ${stateLabel}${concurrent > 1 ? ` · ×${concurrent}` : ""}`}
+        aria-describedby={description ? descriptionId : undefined}
       >
         <span className="agent-teams-formation-avatar" aria-hidden="true">{member.name.slice(0, 1)}</span>
         <span className="agent-teams-formation-identity" style={{ minWidth: 0 }}>
@@ -316,6 +326,7 @@ const MemberCard = memo(function MemberCard({
           </span>
         )}
       </button>
+      {description && <span id={descriptionId} hidden>{description}</span>}
     </article>
   );
 });

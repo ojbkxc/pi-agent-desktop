@@ -76,6 +76,17 @@ export function handleSidebarTreeKeyDown(
   if (event.defaultPrevented || event.target !== event.currentTarget || isImeComposing(event)) return;
   const current = event.currentTarget;
   switch (event.key) {
+    case "Escape": {
+      // A tree row reached through local title/project search is still part
+      // of that search. Return to its query before the global stop shortcut
+      // or mobile drawer can interpret Escape as something else.
+      const search = current.closest(".session-sidebar")?.querySelector<HTMLInputElement>(".sidebar-search-input");
+      if (!search?.value.trim()) break;
+      event.preventDefault();
+      event.stopPropagation();
+      search.focus({ preventScroll: true });
+      break;
+    }
     case "ArrowDown":
       event.preventDefault();
       focusSidebarTreeRow(current, 1);

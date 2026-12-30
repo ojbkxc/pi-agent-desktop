@@ -8,11 +8,19 @@ import { chromium } from "playwright";
 import { pinLocale } from "./helpers/locale.mjs";
 
 const source=`
-import React,{useState} from "react";
+import React,{useEffect,useState} from "react";
 import {createRoot} from "react-dom/client";
 import {I18nProvider,useI18n} from "./hooks/useI18n";
 import {SessionSidebar} from "./components/SessionSidebar";
+import {registerAbortHandler,useGlobalKeyboardShortcuts} from "./hooks/useKeyboardShortcuts";
 function Fixture(){
+  // Actual global Esc routing with a synthetic counter, never a running model.
+  useGlobalKeyboardShortcuts({});
+  useEffect(()=>{
+    window.__abortCount=0;
+    registerAbortHandler(()=>{window.__abortCount++;});
+    return ()=>registerAbortHandler(null);
+  },[]);
   const [selected,setSelected]=useState("fixture-project");
   const [refresh,setRefresh]=useState(0);
   const [sidebarMount,setSidebarMount]=useState(0);
@@ -219,6 +227,10 @@ try{
       await mainRow.locator(".session-item-team-dot").waitFor();
       assert.match(await mainProject.locator(".sidebar-project-tree-name").innerText(),/fixture\/project/);
       assert.equal(await page.locator(".session-item-title",{hasText:"Archived conversation fixture"}).count(),0);
+      await mainRow.focus();
+      await page.keyboard.press("Escape");
+      assert.equal(await page.evaluate(()=>window.__abortCount),1,"ordinary unhandled Escape retains existing global shortcut");
+      await page.evaluate(()=>{window.__abortCount=0;});
       await field.fill("Fixture project task");
       assert.equal(await mainRow.locator(".session-item-team-dot").count(),1,"title filtering must preserve the running team member aggregate");
       assert.match(await mainProject.locator(".sidebar-project-tree-name").innerText(),/fixture\/project/,"project identity must remain disambiguated while searching");
@@ -232,6 +244,18 @@ try{
       await otherRow.waitFor();
       assert.equal(await page.locator(".sidebar-project-tree-group").count(),1);
       assert.equal(await page.locator(".sidebar-project-tree-name").innerText(),"other/project");
+      await field.press("ArrowDown");
+      assert.equal(await otherRow.evaluate(el=>el===document.activeElement),true);
+      // Esc from a local search result is a local return to the query. It
+      // must not reach the same global stop handler as an ordinary Esc.
+      await page.keyboard.press("Escape");
+      assert.equal(await page.evaluate(()=>window.__abortCount),0,"Esc from local search must not activate global agent stop");
+      assert.equal(await field.evaluate(el=>document.activeElement===el),true);
+      assert.equal(await field.inputValue(),"/other/project release invoices");
+      await field.press("Escape");
+      assert.equal(await field.inputValue(),"");
+      assert.equal(await page.evaluate(()=>window.__abortCount),0);
+      await field.fill("/other/project release invoices");
       await field.press("ArrowDown");
       assert.equal(await otherRow.evaluate(el=>el===document.activeElement),true);
       await page.keyboard.press("Enter");
@@ -281,6 +305,8 @@ try{
       assert.deepEqual(await page.evaluate(()=>window.__selected),{id:chat.id,entry:"fixture-entry",block:2});
       await page.screenshot({path:`test-results/sidebar-navigation-frame/${width}-${theme}-messages.png`});
       await page.keyboard.press("Escape");
+      assert.equal(await page.evaluate(()=>window.__abortCount),0,"content search keeps its existing local escape");
+      assert.equal(await field.evaluate(el=>document.activeElement===el),true);
       await field.press("Escape");
       await page.getByRole("button",{name:"Clear search",exact:true}).click();
       await page.locator(".sidebar-workspace-toggle").click();

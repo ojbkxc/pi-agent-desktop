@@ -1999,6 +1999,7 @@ export const zhCNLocale: LocalePlugin = {
     "sidebar.gitRepoRootOnly": "仅 Git 仓库根目录",
     "sidebar.gitRepoRootOnlyTitle": "只能在 Git 仓库根目录使用 worktree。",
     "i18n.hiddenExtensionMessage": "隐藏的扩展消息",
+    "i18n.extensionMessageDetails": "扩展消息详情",
     "i18n.showExtensionMessage": "显示扩展消息",
     // Kept by the fork: upstream dropped these keys, fork components still use them.
     "mcp.stateDetail.not-trusted": "此项目未受信任，此服务器不会连接。",

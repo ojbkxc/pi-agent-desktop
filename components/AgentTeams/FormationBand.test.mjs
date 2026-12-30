@@ -153,6 +153,30 @@ test("忙闲 pill：无票成员渲染 idle「无积压」，running/pending 计
   assert.doesNotMatch(leadOnly, /data-workload=/);
 });
 
+test("member card names remain concise while progress and workload descriptions follow all three locales",()=>{
+  const data=snapshot([LEAD,member("w1",{status:"running"}),member("w2")],[
+    ticket("done",{status:"ended",assignments:[assignment("completed")]}),
+    ticket("running",{assignments:[liveAssignment("running")]}),
+  ]);
+  for(const [locale,progress,running,idle] of [
+    ["en","1/2 tasks done","1 running","Idle · no backlog"],
+    ["zh-CN","1/2 个任务已完成","1 项进行中","空闲 · 无积压"],
+    ["zh-TW","1/2 個任務已完成","1 項進行中","空閒 · 無積壓"],
+  ]){
+    const html=renderToStaticMarkup(React.createElement(I18nProvider,{initialLocale:locale},
+      React.createElement(FormationBand,{snapshot:data,width:1280})));
+    const card=id=>html.match(new RegExp(`<article[^>]*data-member-id="${id}"[^>]*>[\\s\\S]*?</article>`))?.[0];
+    const desc=id=>{
+      const markup=card(id),ref=markup?.match(/aria-describedby="([^"]+)"/)?.[1];
+      assert.ok(ref,id);return markup.slice(markup.indexOf(`<span id="${ref}" hidden=""`));
+    };
+    assert.ok(desc("w1").includes(progress),locale);
+    assert.ok(desc("w1").includes(running),locale);
+    assert.ok(desc("w2").includes(idle),locale);
+    assert.doesNotMatch(card("lead"),/aria-describedby=/,"lead without displayed workload has no fabricated description");
+  }
+});
+
 test("成员超过 1 个时给出「按紧急度重排」按钮，单个成员时不出现", () => {
   const many = render(snapshot([LEAD, member("w1"), member("w2")]));
   assert.match(many, /agent-teams-formation-sort/);
