@@ -75,7 +75,8 @@ try{
   });
   try{
    await page.goto(base);await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.documentElement.classList.toggle("dark",theme==="dark");},colorScheme);
-   const rail=page.getByTestId("agent-teams-communication-rail"),pane=page.getByTestId("agent-teams-communication-pane");
+   const communicationTrigger=width<=640?"agent-teams-workspace-communication":"agent-teams-communication-rail";
+   const rail=page.getByTestId(communicationTrigger),pane=page.getByTestId("agent-teams-communication-pane");
    const feed=pane.getByTestId("agent-teams-communication"),old=feed.getByTestId("agent-teams-message-old");
    const search=feed.getByTestId("agent-teams-communication-search"),clear=feed.getByTestId("agent-teams-communication-clear-search");
    const result=feed.getByTestId("agent-teams-communication-search-results"),report=feed.getByTestId("agent-teams-filter-report"),assignment=feed.getByTestId("agent-teams-filter-assignment");
@@ -158,7 +159,7 @@ try{
    await search.focus();await page.keyboard.press("Escape");
    await page.waitForFunction(()=>document.querySelector('[data-testid="agent-teams-communication-search"]')?.value==="");
    await page.keyboard.press("Escape");await pane.waitFor({state:"detached"});
-   await page.waitForFunction(()=>document.activeElement===document.querySelector('[data-testid="agent-teams-communication-rail"]'));
+   await page.waitForFunction(id=>document.activeElement===document.querySelector(`[data-testid="${id}"]`),communicationTrigger);
    assert.equal(await page.evaluate(()=>window.__escaped),0);
    assert.deepEqual(writes,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
    console.log(`${width}/${colorScheme}: retained unmounted search, combined selectors, exact drill-down, IME/Escape, three locales, new incarnation, zero writes`);

@@ -55,7 +55,7 @@ test("workspace restoration remains inside the cross-project branch", () => {
   );
 });
 
-test("New restores the draft after session navigation and workspace auto-restore", async (t) => {
+test("New restores drafts after session navigation, workspace auto-restore and direct cross-cwd actions", async (t) => {
   const callbacks = [
     callbackBody("restoreWorkspaceContext", "handleCwdChange"),
     callbackBody("handleCwdChange", "handleSelectSession"),
@@ -179,7 +179,42 @@ test("New restores the draft after session navigation and workspace auto-restore
       context.navigate.handleNewSession("after-auto-restore", cwd);
       await commit();
       assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), draft);
+      // Real New project / New chat actions switch cwd without going through
+      // handleCwdChange first. Preserve the outgoing unsent composer draft,
+      // while a second explicit New in the very same cwd still means reset.
+      const otherCwd = "/draft-other-project";
+      const chatCwd = "/draft-chat";
+      const projectDraft = { ...draft, files: [{ id: "file-1", name: "fixture.txt", size: 7, text: "fixture" }] };
+      const otherDraft = { value: "", images: [], files: [{ id: "file-2", name: "second.txt", size: 6, text: "second" }] };
+      const chatDraft = { value: "ordinary chat draft", images: [] };
+      draftStore.setDraft(context.activeNewSessionDraftKeyRef.current, projectDraft);
+      context.navigate.handleNewSession("new-other", otherCwd, "project");
+      await commit();
+      context.navigate.handleCwdChange(otherCwd, otherCwd, otherCwd, "project");
+      await commit();
+      assert.equal(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), null, "other project never inherits outgoing draft");
+      assert.deepEqual(draftStore.getDraft(draftStore.parkedNewSessionDraftKey(cwd)), projectDraft);
+      draftStore.setDraft(context.activeNewSessionDraftKeyRef.current, otherDraft);
+      context.navigate.handleNewSession("new-chat", chatCwd, "chat");
+      await commit();
+      context.navigate.handleCwdChange(chatCwd, chatCwd, chatCwd, "chat");
+      await commit();
+      assert.equal(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), null, "ordinary chat never inherits outgoing project draft");
+      assert.deepEqual(draftStore.getDraft(draftStore.parkedNewSessionDraftKey(otherCwd)), otherDraft);
+      draftStore.setDraft(context.activeNewSessionDraftKeyRef.current, chatDraft);
+      context.navigate.handleNewSession("return-project", cwd, "project");
+      await commit();
+      context.navigate.handleCwdChange(cwd, cwd, cwd, "project");
+      await commit();
+      assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), projectDraft);
+      assert.deepEqual(draftStore.getDraft(draftStore.parkedNewSessionDraftKey(chatCwd)), chatDraft);
+      context.navigate.handleNewSession("same-project-reset", cwd, "project");
+      await commit();
+      assert.equal(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), null, "same-scope explicit New remains a clean reset");
       draftStore.clearDraft(context.activeNewSessionDraftKeyRef.current);
+      draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
+      draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(otherCwd));
+      draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(chatCwd));
     });
   }
 });

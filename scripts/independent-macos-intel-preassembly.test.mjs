@@ -6,7 +6,7 @@ import {lstat,mkdir,mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
 import {dirname,join} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
-import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar} from "./independent-macos-intel-preassembly.mjs";
+import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar,macNativePythonInvocation,plist} from "./independent-macos-intel-preassembly.mjs";
 function macho(){
   const b=Buffer.alloc(72);b.writeUInt32LE(0xfeedfacf,0);b.writeUInt32LE(0x01000007,4);b.writeUInt32LE(2,12);
   b.writeUInt32LE(2,16);b.writeUInt32LE(40,20);b.writeUInt32LE(0x32,32);b.writeUInt32LE(24,36);b.writeUInt32LE(1,40);
@@ -71,4 +71,24 @@ test("SDK queries use actual native macOS runner architecture, not x64 Rosetta t
   assert.deepEqual(macNativeSdkArgs("X64","--show-sdk-path"),["-x86_64","/usr/bin/xcrun","--sdk","macosx","--show-sdk-path"]);
   assert.throws(()=>macNativeSdkArgs("X86","--show-sdk-version"),/scope/);
   assert.throws(()=>macNativeSdkArgs("ARM64","--find"),/scope/);
+});
+
+
+test("plist and tar use fixed native Python architecture; exact committed plist parses and round-trips",{skip:process.platform==="win32"},t=>{
+  const args=["-I","-S","-c","fixed-parser"];
+  assert.deepEqual(macNativePythonInvocation("darwin","ARM64",args),{exe:"/usr/bin/arch",args:["-arm64","/usr/bin/python3",...args]});
+  assert.deepEqual(macNativePythonInvocation("darwin","X64",args),{exe:"/usr/bin/arch",args:["-x86_64","/usr/bin/python3",...args]});
+  assert.throws(()=>macNativePythonInvocation("darwin","UNKNOWN",args),/runner-python-tool-scope/);
+  const source=readFileSync(new URL("../desktop/server-helper-Info.plist",import.meta.url));
+  assert.equal(plist("template",source).toString(),"TEMPLATE_ADMITTED");
+  for(const spec of [privateMacParentPlist,privateMacHelperPlist]){
+    const xml=plist("project",JSON.stringify(spec));
+    assert.equal(xml.subarray(0,5).toString(),"<?xml");
+    assert.deepEqual(JSON.parse(plist("read",xml).toString()),spec);
+  }
+  const diagnostic=t.mock.method(console,"error",()=>{});
+  assert.throws(()=>plist("template",source.toString().replaceAll("com.abcwyc.pi-agent","com.unsafe.other")),/plist-template/);
+  assert.equal(diagnostic.mock.callCount(),1);
+  assert.deepEqual(JSON.parse(diagnostic.mock.calls[0].arguments[0]),{phase:"macos-intel-plist-template",exitCode:3,signal:null,errorCode:null});
+  assert.throws(()=>plist("unknown",source),/plist-operation/);
 });

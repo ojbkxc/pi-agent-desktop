@@ -169,6 +169,7 @@ export function AgentTeamsView({
   const rightDockRef = useRef<HTMLDivElement>(null);
   const commPanelRef = useRef<HTMLElement>(null);
   const commRailRef = useRef<HTMLButtonElement>(null);
+  const commRailFocusIntent = useRef(false);
   const communicationReturnRef = useRef<{ scope: string | null; opener: HTMLButtonElement } | null>(null);
   // 飞线队列：head 带 deadline，追加新消息只进 pending，不重置当前这条的计时器。
   const [flightHead, setFlightHead] = useState<{ id: string; expiresAt: number } | null>(null);
@@ -176,6 +177,12 @@ export function AgentTeamsView({
   const flightSeenRef = useRef<{ teamId: string; ids: Set<string> } | null>(null);
   // 窄屏（≤640px）右栏改为覆盖式抽屉；具体几何由样式层（lead）负责。
   const isMobile = useIsMobile();
+  useLayoutEffect(() => {
+    if (!isMobile || !commRailFocusIntent.current) return;
+    commRailFocusIntent.current = false;
+    if (document.activeElement !== document.body) return;
+    rootRef.current?.querySelector<HTMLButtonElement>('[data-testid="agent-teams-workspace-communication"]:not(:disabled)')?.focus({ preventScroll: true });
+  }, [isMobile]);
 
   // 角色名走 i18n；没有对应词条时回退到 role 原文，绝不把 key 名渲染到界面。
   const roleLabel = useCallback((role: string): string => {
@@ -533,7 +540,12 @@ export function AgentTeamsView({
       // button only for this workspace identity, not a newly selected team.
       if (active && active !== doc?.body && active !== rightDockRef.current && active !== origin) return;
       if (scope === teamIdentity && origin?.isConnected) origin.focus({ preventScroll: true });
-      else if (scope === teamIdentity && rail) commRailRef.current?.focus({ preventScroll: true });
+      else if (scope === teamIdentity && rail) {
+        // A desktop rail opener may have become a narrow drawer while open.
+        const returnTarget = commRailRef.current
+          ?? rootRef.current?.querySelector<HTMLButtonElement>('[data-testid="agent-teams-workspace-communication"]:not(:disabled)');
+        (returnTarget ?? rootRef.current)?.focus({ preventScroll: true });
+      }
       else if (scope === teamIdentity && origin?.matches("[data-task-locator-result]")) {
         (rootRef.current?.querySelector<HTMLInputElement>("[data-team-task-locator-input]:not(:disabled)") ?? rootRef.current)?.focus({ preventScroll: true });
       } else if (doc?.activeElement === doc?.body) rootRef.current?.focus({ preventScroll: true });
@@ -1086,7 +1098,7 @@ export function AgentTeamsView({
           ref={rightDockRef}
           tabIndex={-1}
           className={`agent-teams-right-dock${isMobile && dockOpen ? " agent-teams-right-dock--overlay" : ""}`}
-          data-layout={isMobile ? (dockOpen ? "drawer" : "rail") : "side"}
+          data-layout={isMobile ? (dockOpen ? "drawer" : "closed") : "side"}
           data-narrow={isMobile ? "true" : undefined}
         >
           {selectedMember ? (
@@ -1154,13 +1166,15 @@ export function AgentTeamsView({
               </div>
             </aside>
           )}
-          {!selectedMember && !commOpen && (
+          {!isMobile && !selectedMember && !commOpen && (
             <button
               type="button"
               ref={commRailRef}
               className="agent-teams-comm-rail"
               data-testid="agent-teams-communication-rail"
               aria-label={t("teams.communication.open")}
+              onFocus={() => { commRailFocusIntent.current = true; }}
+              onBlur={event => { if (event.relatedTarget) commRailFocusIntent.current = false; }}
               onClick={event => {
                 evidenceOpener.current = { scope: teamIdentity, element: event.currentTarget, rail: true };
                 setCommOpen(true);

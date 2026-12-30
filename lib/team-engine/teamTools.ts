@@ -323,11 +323,16 @@ export function createTeamRuntime(
       for (const who of notify) {
         if (who && who !== from) bus.recordReply(from, who);
       }
-      const body = handle.result
-        ? `成员 ${from} 已完成。\n\n${handle.result}`
+      // A failed/aborted run may retain partial output. A nonempty
+      // result is not itself evidence of successful completion.
+      const terminalSummary = handle.status === "completed"
+        ? `成员 ${from} 已完成。`
         : handle.status === "failed"
           ? `成员 ${from} 失败：${handle.error ?? "未知错误"}`
           : `成员 ${from} 已结束（${handle.status}）。`;
+      const body = handle.result
+        ? `${terminalSummary}\n\n${handle.status === "completed" ? "" : "部分产出（不代表成功）：\n"}${handle.result}`
+        : terminalSummary;
       // The lifecycle receipt is already committed. Publish completion
       // evidence before resolving a waiting tool: a caller must not observe
       // its result ahead of the corresponding bus completion event now that

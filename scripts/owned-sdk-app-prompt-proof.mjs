@@ -67,17 +67,21 @@ export function createFixturePromptEvents(id){
 export function verifyTrapCounts(trap){
  const c=trap.counts();if(c.connections!==1||c.requests!==1||c.accepted!==1||c.invalid!==0||c.finished!==1)throw fail("provider-counts");
 }
-export async function verifyActualOwnedPrompt(port,token,fixture,trap){
+export async function verifyActualOwnedPrompt(port,token,fixture,trap,checkpoint=()=>{}){
  const base=`http://127.0.0.1:${port}`,headers={"x-pi-desktop-token":token,"content-type":"application/json"};
+ checkpoint("prompt-create");
  const created=await json(await fetch(base+"/api/agent/new",{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(30000),body:JSON.stringify({cwd:fixture.cwd,type:"ensure_session",provider:"synthetic",modelId:"plain",thinkingLevel:"off",toolNames:[]})}));
  if(created.success!==true||created.data!==null||typeof created.sessionId!=="string"||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(created.sessionId)||created.model?.provider!=="synthetic"||created.model?.modelId!=="plain"||created.thinkingLevel!=="off")throw fail("startup");
  const id=created.sessionId,endpoint=base+"/api/agent/"+encodeURIComponent(id);
  const readState=async()=>json(await fetch(endpoint+"?systemPrompt=0",{headers,redirect:"error",signal:AbortSignal.timeout(10000)}));
+ checkpoint("prompt-initial-state");
  if(!idleOwned(await readState(),id)||await countFixtureTranscripts(fixture.sessions)!==0||trap.counts().connections!==0||trap.counts().requests!==0)throw fail("initial-state");
+ checkpoint("prompt-tools");
  const tools=await json(await fetch(endpoint,{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({type:"get_tools"})}));
  if(tools.success!==true||!Array.isArray(tools.data)||tools.data.some(t=>t?.active!==false))throw fail("tools");
  const controller=new AbortController(),events=createFixturePromptEvents(id);let reader;
  try{
+  checkpoint("prompt-events-handshake");
   const stream=await fetch(endpoint+"/events",{headers,redirect:"error",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(45000)])});
   if(stream.status!==200||!String(stream.headers.get("content-type")).startsWith("text/event-stream")||!stream.body)throw fail("stream");
   reader=stream.body.getReader();const decoder=new TextDecoder("utf-8",{fatal:true});let tail="",total=0,frames=0;
@@ -91,17 +95,21 @@ export async function verifyActualOwnedPrompt(port,token,fixture,trap){
     const result=events.accept(event);
     if(result==="connected"){
      if(started)throw fail("duplicate-admission");started=true;trap.arm();
+     checkpoint("prompt-admission");
      const ack=await json(await fetch(endpoint,{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(30000),body:JSON.stringify({type:"prompt",message:fixturePrompt})}));
      if(ack.success!==true||ack.data!==null)throw fail("admission");
+     checkpoint("prompt-terminal-stream");
     }
     if(result==="done"){completed=true;break;}
    }
   }
  }finally{controller.abort();if(reader)await reader.cancel().catch(()=>{});}
+ checkpoint("prompt-settled-state");
  const proof=events.proof();let after;
  for(let i=0;i<20;i++){after=await readState();if(idleOwned(after,id))break;await delay(50);}
  if(!idleOwned(after,id))throw fail("idle");
  verifyTrapCounts(trap);
+ checkpoint("prompt-transcript");
  const transcript=await verifyOwnedPromptTranscript(fixture,{id,sessionFile:after.state.sessionFile});
  fixture.promptCustody={id,sessionFile:after.state.sessionFile,transcriptSha256:transcript};
  return {schemaVersion:1,status:"verified-real-owned-app-loopback-prompt",factory:"owned-pinned-unbundled-sdk",fixedPromptSha256:sha(fixturePrompt),fixedReplySha256:sha(fixtureReply),providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:proof.streamedTextDeltas,assistantStopReason:"stop",usage:{input:11,output:3,totalTokens:14},agentSettled:true,promptDone:true,idleStateVerified:true,persistedTranscripts:1,transcriptSha256:transcript,productionExecutionAuthorized:false,externalProviderCalls:0};

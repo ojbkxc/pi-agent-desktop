@@ -147,7 +147,7 @@ try {
       await page.keyboard.press("Escape");
       await inspector.waitFor({state:"detached"});
       await page.waitForFunction(()=>document.activeElement?.textContent==="Inspect member");
-      await page.getByTestId("agent-teams-communication-rail").waitFor();
+      await page.getByTestId(width<=640?"agent-teams-workspace-communication":"agent-teams-communication-rail").waitFor();
       await inspectTask.focus();
       await page.keyboard.press("Enter");
       const detail = page.getByTestId("agent-teams-task-detail");
@@ -157,7 +157,7 @@ try {
       await detail.waitFor({state:"detached"});
       await page.waitForFunction(()=>document.activeElement?.textContent==="Inspect task");
       await evidence.locator("summary").first().click();
-            await page.getByTestId("agent-teams-communication-rail").click();
+            await page.getByTestId(width<=640?"agent-teams-workspace-communication":"agent-teams-communication-rail").click();
       await page.getByTestId("agent-teams-communication-pane").waitFor();
       const feed = page.getByTestId("agent-teams-communication");
       const valid = feed.getByTestId("agent-teams-message-m-valid");

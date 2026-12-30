@@ -90,6 +90,15 @@ try{
     assert.ok(box.y+box.height>=navBox.y+navBox.height-2,JSON.stringify({id,box,navBox}));
    };
    const geometry=await scroller.evaluate(el=>({scroll:el.scrollWidth,client:el.clientWidth}));
+   const dockRail=page.getByTestId("agent-teams-communication-rail");
+   const shellWidth=await page.locator(".agent-teams-shell").evaluate(el=>el.getBoundingClientRect().width);
+   if(width<=640){
+     assert.equal(await dockRail.count(),0,"mobile sticky communication must reclaim the duplicate 44px rail");
+     assert.ok(shellWidth>=width-2,"closed drawer must leave the mobile workbench full width: "+shellWidth);
+   }else{
+     assert.ok(await dockRail.isVisible(),"desktop communication dock retains its real rail");
+     assert.ok(shellWidth<width-40);
+   }
    if(width<=390){
     assert.ok(geometry.scroll>geometry.client,"mobile nav is horizontally scrollable");
     assert.ok(await inside(communication,nav),"Communication is always reachable without swiping past all team sections");

@@ -70,7 +70,8 @@ try{
   });
   try{
    await page.goto(base);await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.documentElement.classList.toggle("dark",theme==="dark");},colorScheme);
-   const rail=page.getByTestId("agent-teams-communication-rail"),pane=page.getByTestId("agent-teams-communication-pane");
+   const communicationTrigger=width<=640?"agent-teams-workspace-communication":"agent-teams-communication-rail";
+   const rail=page.getByTestId(communicationTrigger),pane=page.getByTestId("agent-teams-communication-pane");
    const card=page.locator('[data-ticket-id="task"][role="button"]'),detail=page.getByTestId("agent-teams-task-detail");
    const owner=detail.locator('[data-task-owner-id="qa"]'),body=detail.locator("[data-task-detail-body]");
    const inspector=page.getByTestId("agent-teams-member-inspector");

@@ -72,7 +72,8 @@ try{
   try{
    await page.goto(base);
    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.documentElement.classList.toggle("dark",theme==="dark");},colorScheme);
-   const rail=page.getByTestId("agent-teams-communication-rail"),pane=page.getByTestId("agent-teams-communication-pane");
+   const communicationTrigger=width<=640?"agent-teams-workspace-communication":"agent-teams-communication-rail";
+   const rail=page.getByTestId(communicationTrigger),pane=page.getByTestId("agent-teams-communication-pane");
    const feed=pane.getByTestId("agent-teams-communication"),inspector=page.getByTestId("agent-teams-member-inspector");
    const participant=feed.getByTestId("agent-teams-message-linked-from");
    const category=feed.getByTestId("agent-teams-filter-report"),body=feed.getByTestId("agent-teams-message-linked-body");
@@ -85,7 +86,7 @@ try{
    await page.keyboard.press("Escape");await pane.waitFor({state:"detached"});
    await rail.waitFor();
    // Exact renewed rail, not workbench root or body.
-   await page.waitForFunction(()=>document.activeElement===document.querySelector('[data-testid="agent-teams-communication-rail"]'));
+   await page.waitForFunction(id=>document.activeElement===document.querySelector(`[data-testid="${id}"]`),communicationTrigger);
    assert.ok(await focused(rail),"closing communication must focus its renewed rail");
    await activate(rail);await pane.waitFor();
    const filter=feed.getByRole("combobox",{name:labels.en.filter});
@@ -138,8 +139,25 @@ try{
    assert.match(await body.textContent(),/Report for second/);
    await pane.getByRole("button",{name:labels.en.close}).click();
    await pane.waitFor({state:"detached"});await rail.waitFor();
-   await page.waitForFunction(()=>document.activeElement===document.querySelector('[data-testid="agent-teams-communication-rail"]'));
-   assert.ok(await focused(rail),"pointer close also returns to renewed rail");
+   await page.waitForFunction(id=>document.activeElement===document.querySelector(`[data-testid="${id}"]`),communicationTrigger);
+   assert.ok(await focused(rail),"pointer close returns to the genuine viewport communication trigger");
+   if(width===1280){
+    const mobileEntry=page.getByTestId("agent-teams-workspace-communication");
+    // Focused closed desktop rail disappears during resize; the always
+    // reachable mobile navigation must receive focus, not the document.
+    await page.setViewportSize({width:320,height:800});
+    await rail.waitFor({state:"detached"});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("data-testid")==="agent-teams-workspace-communication");
+    assert.ok(await focused(mobileEntry));
+    await page.setViewportSize({width:1280,height:800});await rail.waitFor();
+    await activate(rail);await pane.waitFor();
+    await page.setViewportSize({width:320,height:800});
+    await page.waitForFunction(()=>document.querySelector(".agent-teams-right-dock")?.getAttribute("data-layout")==="drawer");
+    await pane.getByRole("button",{name:labels.en.close}).focus();
+    await page.keyboard.press("Escape");await pane.waitFor({state:"detached"});
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("data-testid")==="agent-teams-workspace-communication");
+    assert.ok(await focused(mobileEntry),"closing a desktop-origin drawer after resize returns to the mobile navigation");
+   }
    assert.equal(await page.evaluate(()=>window.__escaped),0);
    assert.deepEqual(writes,[]);assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
    console.log(`${width}/${colorScheme}: exact rail/member return, retained filter/expansion, inert hidden feed, incarnation reset, three locales, zero writes`);

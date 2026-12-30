@@ -1387,6 +1387,15 @@ export function AppShell() {
     setWorkspaceView(null);
     invalidateWorkspaceRestore();
     setNewSessionWorkspaceKind(resolvedWorkspaceKind);
+    // A project choice or New chat can go straight through this action, before
+    // the sidebar reports its changed cwd. Park only the outgoing fresh
+    // composer's draft in its own scope, before its unmount cleans up the key.
+    // Choosing New again at the same cwd is still the explicit blank reset.
+    const outgoingDraftKey = activeNewSessionDraftKeyRef.current;
+    const outgoingCwd = selectedSession === null ? newSessionCwd ?? activeCwd : null;
+    if (outgoingDraftKey && outgoingCwd && outgoingCwd !== cwd) {
+      rekeyDraft(outgoingDraftKey, parkedNewSessionDraftKey(outgoingCwd));
+    }
     // "New task" is an explicit reset. A cwd-based blank-task draft would
     // otherwise be reloaded immediately when the composer remounts (legacy
     // key scheme kept for drafts written by older builds).
@@ -1420,7 +1429,7 @@ export function AppShell() {
     }
     if (isMobile) setSidebarOpen(false);
     router.replace(`?cwd=${encodeURIComponent(cwd)}`, { scroll: false });
-  }, [chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionWorkspaceKind]);
+  }, [activeCwd, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, newSessionWorkspaceKind, selectedSession]);
 
   const handleProjectsChange = useCallback((projectRoots: string[]) => {
     setAvailableProjectRoots((previous) => (

@@ -235,7 +235,7 @@ test("T8 窄屏：右栏以 data-layout 标出抽屉形态（几何交样式层�
   assert.match(source, /import \{ useIsMobile \} from "@\/hooks\/useIsMobile"/);
   assert.match(source, /const isMobile = useIsMobile\(\);/);
   assert.match(source, /agent-teams-right-dock--overlay/);
-  assert.match(source, /data-layout=\{isMobile \? \(dockOpen \? "drawer" : "rail"\) : "side"\}/);
+  assert.match(source, /data-layout=\{isMobile \? \(dockOpen \? "drawer" : "closed"\) : "side"\}/);
   assert.match(source, /className="agent-teams-comm-panel"/);
   const css=await read("../../app/native-theme.css");
   assert.match(css,/\.agent-teams-view \.agent-teams-comm-panel\s*\{[^}]*width:\s*min\(380px, 40vw\)/s);

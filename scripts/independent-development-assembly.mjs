@@ -13,7 +13,7 @@ import { deniedProbeCommands,nonprobeCapabilities,rehearseRelocatedNonprobe } fr
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
-import { runtimeProbe } from "./independent-standalone-probe.mjs";
+import { runtimeProbe,classifyRuntimeProbeFailure } from "./independent-standalone-probe.mjs";
 import { patchOwnedQueueSdk } from "./fixtures/pinned-owned-queue-sdk-overlay.mjs";
 import { patchOwnedNativeQueueSdk,OVERLAY_NATIVE_AGENT_SESSION_SHA256 } from "./fixtures/pinned-owned-native-queue-sdk-overlay.mjs";
 import { patchOwnedNativeQueueCore,OVERLAY_CORE_SHA256 } from "./fixtures/pinned-owned-native-queue-core-overlay.mjs";
@@ -312,6 +312,8 @@ export function buildOwnedSdkExecutionTransform(originalSession,originalCore,ori
   return [Buffer.from(originalManifest),session,core];
 }
 export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory,before,sdkDirectory,ownedSources,isolated}){
+  let phase="scope";
+  try{
   const issued=issuedOverlays.get(overlay),root=resolve(directory),artifact=resolve(sdkDirectory);
   const runtime=join(root,developmentLayout.server),prefix=developmentLayout.server+"/",parent=dirname(root),tmp=await realpath(tmpdir());
   if(!issued||issued.directory!==root||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256||basename(root)!=="disposable-runtime"||dirname(parent)!==tmp||!basename(parent).startsWith("independent-standalone-byte-readback-")||
@@ -319,6 +321,7 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   await verifyExactRows(root,issued.expected);
   const coding="node_modules/@earendil-works/pi-coding-agent/",core="node_modules/@earendil-works/pi-agent-core/",ai="node_modules/@earendil-works/pi-ai/";
   const paths=[coding+"package.json",coding+"dist/core/agent-session.js",core+"dist/agent.js"];
+  phase="transform-plan";
   const originalManifest=join(artifact,"sdk-original-package.json"),manifestProof=await fileProof(originalManifest);
   const manifestPin=ownedSources.directPins.find(x=>x.path==="@earendil-works/pi-coding-agent/package.json");
   if(!same(manifestProof,manifestPin)||manifestProof.bytes>512*1024||manifestProof.sha256!=="ab92bd8e2927d7e19cae49ab1193430cf8482f924b08aa6f2b670f9d79bfdd7f")throw Error("development-assembly-owned-sdk-manifest");
@@ -333,13 +336,16 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
     if(await realpath(dirname(dst))!==dirname(dst)||!isDeepStrictEqual(await fileProof(dst),previous))throw Error("development-assembly-owned-sdk-redirect");
     await writeFile(temp,bytes,{flag:"wx",mode:changed[i].before.mode});await chmod(temp,changed[i].before.mode);await rename(temp,dst);
   }
+  phase="transform-write";
   for(let i=0;i<paths.length;i++)await replace(i,replacement[i],changed[i].before);
   await verifyExactRows(root,expected);
   const ownedLayoutSha256=inventory(expected);
   // Do not restore or reuse an unproven process scope on failure. The caller
   // owns this disposable scratch and the immutable source is separate.
+  phase="zero-call-startup";
   const probe=await runtimeProbe(runtime,isolated,{executable:join(root,developmentLayout.node),verifySessionStartup:true,ownedClosure:true});
   // runtimeProbe resolves only after exact child/group exit checks.
+  phase="zero-call-audit";
   const generated=await auditOwnedExecutionFiles({target:root,expected,layoutSha256:ownedLayoutSha256});
   const closure=probe.ownedClosure,required=[coding+"dist/index.js",coding+"dist/core/sdk.js",coding+"dist/core/agent-session.js",coding+"dist/core/agent-session-services.js",core+"dist/index.js",core+"dist/agent.js",ai+"dist/index.js"];
   if(probe.identity!=="verified-own-child"||probe.appSessionStartup?.status!=="verified-real-owned-app-session-startup"||probe.appSessionStartup.ownedSdkFactoryVerified!==true||!closure||closure.rejected!==0||!Array.isArray(closure.loaded)||!Array.isArray(closure.resolved)||required.some(path=>!closure.loaded.includes(path))||[...closure.loaded,...closure.resolved].some(path=>!expected.has(prefix+path)||path.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-sdk-observed-closure");
@@ -356,7 +362,9 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   await removeGenerated(generated);
   // A separate fresh private profile/process, following the original zero-call
   // proof. One fixed loopback synthetic response only, not a public model.
+  phase="prompt-and-restart";
   const runProbe=await runtimeProbe(runtime,join(parent,"owned-sdk-prompt-isolated"),{executable:join(root,developmentLayout.node),verifySessionStartup:true,ownedClosure:true,ownedPromptFixture:true});
+  phase="prompt-and-restart-audit";
   const runGenerated=await auditOwnedExecutionFiles({target:root,expected,layoutSha256:ownedLayoutSha256});
   const runClosure=runProbe.ownedClosure,runRequired=[...required,ai+"dist/api/openai-completions.js","node_modules/openai/index.mjs"];
   if(runProbe.identity!=="verified-own-child"||runProbe.appSessionStartup?.ownedSdkFactoryVerified!==true||runProbe.ownedPrompt?.status!=="verified-real-owned-app-loopback-prompt"||runClosure?.rejected!==0||!Array.isArray(runClosure.loaded)||!Array.isArray(runClosure.resolved)||runRequired.some(p=>!runClosure.loaded.includes(p))||[...runClosure.loaded,...runClosure.resolved].some(p=>!expected.has(prefix+p)||p.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-prompt-closure");
@@ -367,6 +375,7 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
     restartClosure?.rejected!==0||!Array.isArray(restartClosure.loaded)||!restartClosure.loaded.length||!Array.isArray(restartClosure.resolved)||!restartClosure.resolved.length||
     [...restartClosure.loaded,...restartClosure.resolved].some(p=>!expected.has(prefix+p)||p.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-restart-closure");
   const restartRows=[...new Set([...restartClosure.loaded,...restartClosure.resolved])].sort(compare).map(path=>({path,...expected.get(prefix+path)}));
+  phase="restore";
   await removeGenerated(runGenerated);
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
@@ -379,6 +388,10 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
       observedClosure:{resolvedFiles:runClosure.resolved.length,loadedFiles:runClosure.loaded.length,requiredLoaded:runRequired,inventorySha256:digest(Buffer.from(JSON.stringify(runRows))),rejected:0,completeFutureDynamicClosure:false},
       generatedOutputs:{files:runGenerated.generatedFiles,bytes:runGenerated.generatedBytes,inventorySha256:runGenerated.outputInventorySha256,removedAfterReap:true},separateFreshProfile:true,productionExecutionAuthorized:false},
     ownedCloneRestored:true,immutableSourceUnchanged:true,productionExecutionAuthorized:false};
+  }catch(error){
+    console.error(JSON.stringify({phase:"owned-sdk-clone-failure",stage:phase,...classifyRuntimeProbeFailure(error)}));
+    throw error;
+  }
 }
 
 export async function stageDevelopmentPackage({assemblyInput,overlay,executionDirectory,packageDirectory,before,verifiedNonprobeNative,nonprobeDirectory}){

@@ -159,9 +159,23 @@ elif sys.argv[1]=="project": sys.stdout.buffer.write(plistlib.dumps(json.loads(r
 elif sys.argv[1]=="read": sys.stdout.write(json.dumps(plistlib.loads(raw),sort_keys=True,separators=(",",":")))
 else: sys.exit(4)
 `;
-function plist(op,input){
-  const result=spawnSync("/usr/bin/python3",["-I","-S","-c",plistProgram,op],{input,env:{PATH:"/usr/bin:/bin",LANG:"C"},encoding:"buffer",timeout:10000,maxBuffer:65536});
-  if(result.error||result.signal!==null||result.status!==0||!Buffer.isBuffer(result.stdout))throw fail("plist");
+// The fixed plist/tar parsers do not execute target code. Like xcrun,
+// run Python in the hosted runner's native architecture, not Rosetta.
+export function macNativePythonInvocation(platform,runnerArch,args){
+  const python="/usr/bin/python3";
+  if(platform==="linux")return {exe:python,args}; // local parser fixture only
+  const arch=runnerArch==="ARM64"?"-arm64":runnerArch==="X64"?"-x86_64":null;
+  if(platform!=="darwin"||!arch)throw fail("runner-python-tool-scope");
+  return {exe:"/usr/bin/arch",args:[arch,python,...args]};
+}
+export function plist(op,input){
+  if(!["template","project","read"].includes(op))throw fail("plist-operation");
+  const command=macNativePythonInvocation(process.platform,process.env.RUNNER_ARCH,["-I","-S","-c",plistProgram,op]);
+  const result=spawnSync(command.exe,command.args,{input:Buffer.isBuffer(input)?input:Buffer.from(input,"utf8"),env:{PATH:"/usr/bin:/bin",LANG:"C"},encoding:"buffer",timeout:120000,maxBuffer:65536});
+  if(result.error||result.signal!==null||result.status!==0||!Buffer.isBuffer(result.stdout)){
+    console.error(JSON.stringify({phase:"macos-intel-plist-"+op,exitCode:result.status,signal:result.signal,errorCode:typeof result.error?.code==="string"&&/^[A-Z0-9_]+$/.test(result.error.code)?result.error.code:null}));
+    throw fail("plist-"+op);
+  }
   return result.stdout;
 }
 export function macTarInventory(files){
@@ -216,7 +230,8 @@ with tarfile.open(archive,"r:gz") as tar:
 print("PIXH_MACOS_PRIVATE_TAR_EXTRACTED")
 `;
 export function extractPrivateMacTar({archive,inventoryPath,extracted,cwd}){
-  if(tool("/usr/bin/python3",["-I","-S","-c",tarProgram,archive,inventoryPath,extracted],{cwd,timeout:180000,phase:"tar-extract"})!=="PIXH_MACOS_PRIVATE_TAR_EXTRACTED")throw fail("tar-extract");
+  const command=macNativePythonInvocation(process.platform,process.env.RUNNER_ARCH,["-I","-S","-c",tarProgram,archive,inventoryPath,extracted]);
+  if(tool(command.exe,command.args,{cwd,timeout:180000,phase:"tar-extract"})!=="PIXH_MACOS_PRIVATE_TAR_EXTRACTED")throw fail("tar-extract");
 }
 const denyNetwork=`const net=require("node:net"),dns=require("node:dns"),dgram=require("node:dgram");const refuse=()=>{throw Error("offline private probe denies network")};net.Socket.prototype.connect=refuse;dns.lookup=refuse;dns.resolve=refuse;dgram.createSocket=refuse;`;
 async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){

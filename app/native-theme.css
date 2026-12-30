@@ -18498,7 +18498,11 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   .agent-teams-workspace-link { min-height: 44px; padding-inline: 11px; }
   .agent-teams-workspace-section + .agent-teams-workspace-section { padding-top: 16px; }
   .agent-teams-view .agent-teams-comm-panel { width: 100%; border-inline-start: 0; }
-  .agent-teams-view .agent-teams-comm-rail { width: 44px; }
+  /* The sticky navigation already has the real communication action.
+     Reclaim the 44px duplicate vertical rail when the mobile drawer is shut.
+     Hide the desktop rail before hydration/resize as well. */
+  .agent-teams-view .agent-teams-right-dock[data-layout="closed"],
+  .agent-teams-view .agent-teams-comm-rail { display: none; }
   .agent-teams-view .agent-teams-comm-header > button { min-height: 44px; min-width: 44px; }
 }
 

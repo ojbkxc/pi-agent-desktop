@@ -6,7 +6,8 @@ import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
 import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets,verifyStandalonePayloadReadback,corroborateStandaloneRuntimeInputs } from "./independent-standalone-payload.mjs";
 import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
-import { runtimeProbe } from "./independent-standalone-probe.mjs";
+import { runtimeProbe,classifyRuntimeProbeFailure } from "./independent-standalone-probe.mjs";
+import { createServer } from "node:http";
 const hash=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
 const linux=process.platform==="linux"&&process.arch==="x64";
@@ -73,7 +74,34 @@ test("HTTP identity and static fixture cannot satisfy actual creation/state star
   const f=await fixture(t);await f.stage();await f.readback();
   const verifiedAssets=await f.assets();
   const assetChecks=await overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets});
-  await assert.rejects(runtimeProbe(f.destination,join(f.dir,"startup-isolated"),{assetChecks,verifySessionStartup:true}),/standalone-payload-app-session-start-rejected/);
+  const reports=[],previous=console.error;console.error=(line)=>reports.push(line);
+  try{await assert.rejects(runtimeProbe(f.destination,join(f.dir,"startup-isolated"),{assetChecks,verifySessionStartup:true}),/standalone-payload-app-session-start-rejected/);}
+  finally{console.error=previous;}
+  const report=reports.map(line=>JSON.parse(line)).find(x=>x.phase==="standalone-runtime-failure");
+  assert.equal(report.mode,"compatible-startup");assert.equal(report.stage,"startup-default-create");
+  assert.equal(report.code,"standalone-payload-app-session-start-rejected");
+});
+test("actual early-exiting child is diagnosed by fixed stage/code, never raw process output",{skip:!linux},async t=>{
+  const f=await fixture(t);await mkdir(f.destination,{recursive:true});
+  await writeFile(join(f.destination,"server.js"),'console.error("SYNTHETIC-HIDDEN-DIAGNOSTIC MODULE_NOT_FOUND");process.exit(7);');
+  const reports=[],previous=console.error;console.error=line=>reports.push(line);
+  try{await assert.rejects(runtimeProbe(f.destination,join(f.dir,"exit-isolated")),/standalone-payload-runtime-child-exited/);}
+  finally{console.error=previous;}
+  const report=reports.map(line=>JSON.parse(line)).find(x=>x.phase==="standalone-runtime-failure");
+  assert.equal(report.stage,"identity");assert.equal(report.childExitCode,7);
+  assert.ok(report.childDiagnostics.includes("module-missing"));
+  assert.doesNotMatch(JSON.stringify(reports),/SYNTHETIC-HIDDEN-DIAGNOSTIC|\/tmp\//);
+});
+test("actual socket timeout has a bounded code and arbitrary message/code are never logged",async t=>{
+  const server=createServer((_req,_res)=>{});
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.closeAllConnections();return new Promise(resolve=>server.close(resolve));});
+  let failure;
+  try{await fetch("http://127.0.0.1:"+server.address().port,{signal:AbortSignal.timeout(50)});}catch(error){failure=error;}
+  assert.deepEqual(classifyRuntimeProbeFailure(failure),{kind:"timeout",code:"standalone-payload-runtime-timeout"});
+  for(const error of [new Error("standalone-payload-hidden-private-message"),{code:"constructor",message:"SYNTHETIC PRIVATE"}]){
+    assert.deepEqual(classifyRuntimeProbeFailure(error),{kind:"unexpected",code:"standalone-payload-runtime-unexpected"});
+  }
 });
 test("actual readback refuses receipt-only, missing/extra/tampered files, untrusted lock and wrong source", {skip:!linux},async t=>{
   const f=await fixture(t);await f.stage();
