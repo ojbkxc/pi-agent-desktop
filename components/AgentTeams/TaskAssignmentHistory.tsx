@@ -61,16 +61,32 @@ export function TaskAssignmentHistory({ticket,mode}:{ticket:WorkbenchTicket;mode
   const sectionRef=useRef<HTMLElement>(null);
   const moreRef=useRef<HTMLButtonElement|null>(null);
   const restoreMore=useRef(false);
+  const revealTarget=useRef<{id:string;from:number;opener:HTMLButtonElement}|null>(null);
   const more=useCallback((node:HTMLButtonElement|null)=>{
     if(!node&&moreRef.current&&document.activeElement===moreRef.current)restoreMore.current=true;
     moreRef.current=node;
   },[]);
   const hasMore=visible<rows.length;
   useLayoutEffect(()=>{
-    if(!restoreMore.current)return;
+    const requested=revealTarget.current;
+    revealTarget.current=null;
+    const removedFocusedMore=restoreMore.current;
     restoreMore.current=false;
-    if(document.activeElement===document.body||!document.activeElement?.isConnected)sectionRef.current?.focus({preventScroll:true});
-  },[hasMore]);
+    const active=document.activeElement;
+    const lostFocus=active===document.body||!active?.isConnected;
+    if(requested&&(active===requested.opener||(removedFocusedMore&&lostFocus))){
+      // A user who explicitly loaded more should enter the new rows,
+      // rather than Tab past them. Keep the exact intended row; a live
+      // update that changes the page cannot select some unrelated row.
+      const index=rows.findIndex(row=>row.id===requested.id);
+      if(index>=requested.from&&index<visible){
+        const row=Array.from(sectionRef.current?.querySelectorAll<HTMLLIElement>("[data-assignment-id]")??[])
+          .find(element=>element.dataset.assignmentId===requested.id);
+        if(row){row.focus();return;}
+      }
+    }
+    if(removedFocusedMore&&lostFocus)sectionRef.current?.focus({preventScroll:true});
+  },[hasMore,visible,rows]);
   return <section ref={sectionRef} className="agent-teams-assignment-history" data-testid="task-assignment-history"
     data-observation={mode} aria-label={t("teams.task.resultHistory")} tabIndex={-1}>
     <h4>{t("teams.task.resultHistory")}</h4>
@@ -81,7 +97,12 @@ export function TaskAssignmentHistory({ticket,mode}:{ticket:WorkbenchTicket;mode
     {rows.length>0 ? <>
       <ul>{rows.slice(0,visible).map(row=><AssignmentHistoryEntry key={row.id} row={row}/>)}</ul>
       {hasMore&&<button ref={more} type="button" className="agent-teams-timeline-button"
-        onClick={()=>setVisible(n=>n+PAGE)}>{t("teams.task.resultMore",{count:rows.length-visible})}</button>}
+        onClick={event=>{
+          const first=rows[visible];
+          if(first&&document.activeElement===event.currentTarget)
+            revealTarget.current={id:first.id,from:visible,opener:event.currentTarget};
+          setVisible(n=>n+PAGE);
+        }}>{t("teams.task.resultMore",{count:rows.length-visible})}</button>}
     </> : <p>{t("teams.task.resultNoAssignments")}</p>}
   </section>;
 }

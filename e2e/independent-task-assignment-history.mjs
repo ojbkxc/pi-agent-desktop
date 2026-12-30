@@ -47,6 +47,9 @@ function snapshot(phase){
     {id:"old-attempt",assignee:"Past worker",status:"ended",outcome:"cancelled",result:"Original cancelled attempt",createdAt:when,updatedAt:when+1},
     {id:"review-attempt",assignee:"QA",status:"ended",outcome:phase===1?"failed":"completed",result,createdAt:when+2,updatedAt:when+phase+3},
    ]},
+   {id:"many",subject:"Long recorded attempt list",status:"ended",createdBy:"Lead",createdAt:when,updatedAt:when+1,
+    assignments:Array.from({length:18},(_,index)=>({id:"many-"+index,assignee:"QA",status:"ended",outcome:"completed",
+      createdAt:when+index,updatedAt:when+index,result:"Recorded attempt "+index}))},
    {id:"plan-closure",subject:"Planning fallback",status:"ended",createdBy:"Lead",createdAt:when,updatedAt:when+1,assignments:[]},
   ]
  });
@@ -55,7 +58,9 @@ let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
  const widths=process.env.R25_RESULT_WIDTH?[Number(process.env.R25_RESULT_WIDTH)]:[1280,390,320];
- for(const width of widths)for(const colorScheme of (process.env.R25_RESULT_WIDTH?["light"]:["light","dark"])){
+ const themes=process.env.R25_RESULT_THEME?[process.env.R25_RESULT_THEME]:(process.env.R25_RESULT_WIDTH?["light"]:["light","dark"]);
+ assert.ok(widths.every(width=>[1280,390,320].includes(width))&&themes.every(theme=>["light","dark"].includes(theme)));
+ for(const width of widths)for(const colorScheme of themes){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const writes=[],errors=[],external=[];let phase=1,failed=false;
@@ -78,6 +83,32 @@ try{
    const jump=async()=>{const button=detail.getByRole("button",{name:"Results",exact:true});await button.focus();await page.keyboard.press("Enter");
     await page.waitForFunction(()=>document.activeElement?.getAttribute("data-testid")==="task-assignment-history");};
    const close=async()=>{await page.keyboard.press("Escape");await detail.waitFor({state:"detached"});};
+   const many=page.locator('[data-ticket-id="many"][role="button"]');
+   await open(many);await jump();
+   const historyRows=history.getByTestId("task-assignment-history-row");
+   assert.equal(await historyRows.count(),8);
+   const more=history.getByRole("button",{name:"Show more (10 remaining)",exact:true});
+   await more.focus();await page.keyboard.press("Enter");
+   assert.equal(await historyRows.count(),16);
+   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-assignment-id")),"many-9",
+     "keyboard pagination enters the first newly displayed history row");
+   const lastMore=history.getByRole("button",{name:"Show more (2 remaining)",exact:true});
+   await lastMore.focus();await page.keyboard.press("Space");
+   assert.equal(await historyRows.count(),18);
+   assert.equal(await page.evaluate(()=>document.activeElement?.getAttribute("data-assignment-id")),"many-1",
+     "final keyboard page enters its first row, not the history heading");
+   assert.equal(await history.getByRole("button",{name:/Show more/}).count(),0);
+   assert.equal(await historyRows.first().getAttribute("data-assignment-id"),"many-17");
+   await close();assert.equal(await many.evaluate(el=>document.activeElement===el),true);
+   await open(many);await jump();
+   const resultShortcut=detail.getByRole("button",{name:"Results",exact:true});
+   await resultShortcut.focus();
+   // A pointer/programmatic activation that did not take focus must not
+   // steal the user's focus from a separate, intentionally focused control.
+   await history.getByRole("button",{name:"Show more (10 remaining)",exact:true}).evaluate(button=>button.click());
+   assert.equal(await historyRows.count(),16);
+   assert.equal(await resultShortcut.evaluate(el=>document.activeElement===el),true);
+   await close();
    await open(planning);await jump();
    await history.getByText("Planning-derived assignment",{exact:true}).waitFor();
    assert.equal(await history.locator("[data-assignment-outcome]").count(),0,"runtime-ended empty ticket is not a completed assignment result");

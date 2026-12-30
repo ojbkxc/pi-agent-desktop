@@ -19467,6 +19467,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .agent-teams-plan-evidence-state { margin-inline-start: 8px; font-size: var(--fs-caption); font-weight: 400; color: var(--text-muted); }
 .agent-teams-plan-evidence-body { padding-bottom: 12px; color: var(--text-muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .agent-teams-plan-evidence-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-teams-plan-evidence-actions .agent-teams-timeline-button[aria-disabled="true"] { cursor: default; opacity: 0.55; }
 .agent-teams-plan-evidence-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 6px 12px; margin: 12px 0; }
 .agent-teams-plan-evidence-grid dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 .agent-teams-plan-evidence-delivery { display: grid; justify-items: start; gap: 6px; border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 10px; }
@@ -20114,4 +20115,13 @@ button.message-tool-disclosure:focus-visible,
 @media (max-width: 640px), (pointer: coarse) {
   .message-extension-preview,
   .message-extension-action { min-height: 44px; min-width: 44px; }
+}
+
+/* Explicit recorded shell output reads use ordinary, separate controls. Keep
+   loading status/return focus and download reachable without a tiny tap area. */
+.message-bash-output-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.message-bash-output-error { min-width: 0; overflow-wrap: anywhere; }
+.message-bash-output-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 640px), (pointer: coarse) {
+  .message-bash-output-action { min-height: 44px; min-width: 44px; }
 }

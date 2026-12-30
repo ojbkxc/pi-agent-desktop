@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile,lstat,mkdtemp,rm} from "node:fs/promises";
+import {runInNewContext} from "node:vm";
 import {spawnSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -8,7 +9,7 @@ import {fileURLToPath} from "node:url";
 import {seedCombinedSession} from "./independent-combined-workbench.mjs";
 import {rehearsalEnvironment} from "./independent-standalone-probe.mjs";
 import {prepareIndependentStorage} from "./independent-dev.mjs";
-import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution} from "./independent-packaged-workbench.mjs";
+import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution,expectedPackagedVariant} from "./independent-packaged-workbench.mjs";
 import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
@@ -134,4 +135,19 @@ test("actual pinned SDK restores exactly one missing thinking record when select
     const after=await readFile(path),afterMode=(await lstat(path)).mode&0o777;
     assert.equal(classifySyntheticTranscriptEvolution({before,after,beforeMode,afterMode}).status,"sdk-initial-thinking-metadata-appended");
   }finally{await rm(root,{recursive:true,force:true,maxRetries:5});}
+});
+
+// Exercise the exact private observer predicates, not a mocked successful
+// native launch. The hosted candidate still has to observe the actual UI.
+test("owned observer refuses malformed, active, wrong and late fixed session evidence",async()=>{
+ const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8"),start=observer.indexOf("function fixedIdleState"),end=observer.indexOf("const visible",start);
+ const {fixedIdleState,stillSelected}=runInNewContext(observer.slice(start,end)+"\n;({fixedIdleState,stillSelected})");
+ const session="independent-combined-workbench-fixture",state={sessionId:session,ownedNativeQueueCaptureObserved:true,isRunning:false,isAgentRunActive:false,isStreaming:false,isPromptRunning:false,isCompacting:false,isBashRunning:false,pendingMessageCount:0,queuedMessages:{steering:[],followUp:[],pending:[]}},live={running:true,state};
+ assert.equal(fixedIdleState(live,session),true);assert.equal(fixedIdleState({running:true,state:{...state,ownedNativeQueueCaptureObserved:false}},session),false);
+ for(const bad of [null,{running:false,state},{running:true,state:{...state,sessionId:"other"}},{running:true,state:{...state,ownedNativeQueueCaptureObserved:"true"}},{running:true,state:{...state,isAgentRunActive:true}},{running:true,state:{...state,pendingMessageCount:1}},{running:true,state:{...state,queuedMessages:{steering:[],followUp:["other"],pending:[]}}}])assert.equal(fixedIdleState(bad,session),undefined);
+ const href="http://127.0.0.1:30142/?session="+session,row={isConnected:true,getClientRects:()=>[1],getAttribute:()=>"true"};
+ assert.equal(stillSelected(href,session,row),true);assert.equal(stillSelected(href.replace(session,"other"),session,row),false);assert.equal(stillSelected(href,session,{...row,isConnected:false}),false);
+ assert.equal(expectedPackagedVariant(1,1,["owned"],true),true);assert.equal(expectedPackagedVariant(1,1,["compatible"],false),true);
+ for(const markers of [[],["compatible"],["owned","owned"],["owned\n"],["bogus"]])assert.equal(expectedPackagedVariant(1,1,markers,true),false);
+ assert.equal(expectedPackagedVariant(0,1,["owned"],true),false);
 });

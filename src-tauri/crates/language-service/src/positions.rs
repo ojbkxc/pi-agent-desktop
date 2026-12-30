@@ -6,6 +6,7 @@
 use crate::documents::{PositionEncoding, MAX_TEXT_BYTES};
 
 pub const MAX_CONTENT_CHANGES: usize = 64;
+pub const MAX_BATCH_POSITIONS: usize = 4096;
 const MAX_UINTEGER: u32 = i32::MAX as u32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
@@ -29,6 +30,7 @@ pub struct Change {
 pub enum EditError {
     TooLarge,
     TooManyChanges,
+    TooManyPositions,
     EmptyChanges,
     InvalidPosition,
     LineOutside,
@@ -39,26 +41,33 @@ pub enum EditError {
     MissingRange,
 }
 
+fn line_end(bytes: &[u8], start: usize) -> usize {
+    start
+        + bytes[start..]
+            .iter()
+            .position(|b| matches!(*b, b'\r' | b'\n'))
+            .unwrap_or(bytes.len() - start)
+}
+fn next_line(bytes: &[u8], end: usize) -> Option<usize> {
+    if end == bytes.len() {
+        return None;
+    }
+    let mut start = end + 1;
+    if bytes[end] == b'\r' && bytes.get(start) == Some(&b'\n') {
+        start += 1;
+    }
+    Some(start)
+}
 fn line_bounds(text: &str, target: u32) -> Result<(usize, usize), EditError> {
     let bytes = text.as_bytes();
     let mut start = 0usize;
     let mut line = 0u32;
     loop {
-        let end = start
-            + bytes[start..]
-                .iter()
-                .position(|b| matches!(*b, b'\r' | b'\n'))
-                .unwrap_or(bytes.len() - start);
+        let end = line_end(bytes, start);
         if line == target {
             return Ok((start, end));
         }
-        if end == bytes.len() {
-            return Err(EditError::LineOutside);
-        }
-        start = end + 1;
-        if bytes[end] == b'\r' && bytes.get(start) == Some(&b'\n') {
-            start += 1;
-        }
+        start = next_line(bytes, end).ok_or(EditError::LineOutside)?;
         line += 1;
     }
 }
@@ -107,6 +116,77 @@ pub fn byte_offset(
     } else {
         Err(EditError::CharacterOutside)
     }
+}
+/// Validate bounded positions against one source and encoding, scanning each
+/// needed line once. O(source bytes + positions log positions).
+pub fn validate_positions(
+    text: &str,
+    positions: &[Position],
+    encoding: PositionEncoding,
+) -> Result<(), EditError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(EditError::TooLarge);
+    }
+    if positions.len() > MAX_BATCH_POSITIONS {
+        return Err(EditError::TooManyPositions);
+    }
+    if positions
+        .iter()
+        .any(|p| p.line > MAX_UINTEGER || p.character > MAX_UINTEGER)
+    {
+        return Err(EditError::InvalidPosition);
+    }
+    if positions.is_empty() {
+        return Ok(());
+    }
+    let mut sorted = positions.to_vec();
+    sorted.sort_unstable_by_key(|p| (p.line, p.character));
+    sorted.dedup();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut end = line_end(bytes, start);
+    let mut number = 0u32;
+    let mut index = 0usize;
+    while index < sorted.len() {
+        let target_line = sorted[index].line;
+        while number < target_line {
+            start = next_line(bytes, end).ok_or(EditError::LineOutside)?;
+            end = line_end(bytes, start);
+            number += 1;
+        }
+        let line = &text[start..end];
+        let group_end = index + sorted[index..].partition_point(|p| p.line == target_line);
+        if encoding == PositionEncoding::Utf8 {
+            for p in &sorted[index..group_end] {
+                let target = p.character as usize;
+                if target > line.len() {
+                    return Err(EditError::CharacterOutside);
+                }
+                if !line.is_char_boundary(target) {
+                    return Err(EditError::SplitScalar);
+                }
+            }
+        } else {
+            let mut units = 0usize;
+            let mut chars = line.chars();
+            for p in &sorted[index..group_end] {
+                let target = p.character as usize;
+                while units < target {
+                    let ch = chars.next().ok_or(EditError::CharacterOutside)?;
+                    units += if encoding == PositionEncoding::Utf16 {
+                        ch.len_utf16()
+                    } else {
+                        1
+                    };
+                    if units > target {
+                        return Err(EditError::SplitScalar);
+                    }
+                }
+            }
+        }
+        index = group_end;
+    }
+    Ok(())
 }
 fn span_units(text: &str, encoding: PositionEncoding) -> usize {
     match encoding {
@@ -345,5 +425,47 @@ mod tests {
             apply_changes("y", &edits, Utf16),
             Err(EditError::TooManyChanges)
         );
+    }
+
+    #[test]
+    fn batched_boundaries_match_single_position_without_repeated_scans() {
+        let text = "Aé😀中\r\nB\n\rC\r";
+        for encoding in [Utf8, Utf16, Utf32] {
+            let valid: Vec<_> = (0..=4)
+                .flat_map(|line| (0..=10).map(move |character| p(line, character)))
+                .filter(|position| byte_offset(text, *position, encoding).is_ok())
+                .collect();
+            let mut unsorted = valid.clone();
+            unsorted.reverse();
+            unsorted.extend(valid);
+            assert_eq!(validate_positions(text, &unsorted, encoding), Ok(()));
+            for line in 0..=5 {
+                for character in 0..=10 {
+                    let position = p(line, character);
+                    assert_eq!(
+                        validate_positions(text, &[position], encoding),
+                        byte_offset(text, position, encoding).map(|_| ())
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            validate_positions(text, &[p(1, 0), p(0, 3)], Utf16),
+            Err(EditError::SplitScalar)
+        );
+        assert_eq!(
+            validate_positions(text, &[p(0, 0), p(5, 0)], Utf8),
+            Err(EditError::LineOutside)
+        );
+        assert_eq!(
+            validate_positions(text, &vec![p(0, 0); MAX_BATCH_POSITIONS + 1], Utf8),
+            Err(EditError::TooManyPositions)
+        );
+        let long = "😀".repeat(MAX_TEXT_BYTES / 4);
+        let points: Vec<_> = (0..MAX_BATCH_POSITIONS)
+            .rev()
+            .map(|index| p(0, (index as u32) * 2))
+            .collect();
+        assert_eq!(validate_positions(&long, &points, Utf16), Ok(()));
     }
 }

@@ -123,6 +123,51 @@ pub(crate) fn report_independent_packaged_workbench_phase(
     }
 }
 
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackagedReceiptV2 {
+    schema_version: u32,
+    kind: String,
+    native_marker: bool,
+    production_assets: bool,
+    sidebar: bool,
+    composer: bool,
+    synthetic_history: bool,
+    read_only_session: bool,
+    update_denied: bool,
+    idle_session_verified: bool,
+    owned_sdk_runtime_observed: bool,
+    instance_id: String,
+}
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+fn packaged_receipt_variant(serialized: &str, instance: &str) -> Option<bool> {
+    if serialized.len() > 1024
+        || instance.len() != 64
+        || !instance
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let observed: PackagedReceiptV2 = serde_json::from_str(serialized).ok()?;
+    if observed.schema_version != 2
+        || observed.kind != "real-independent-packaged-workbench"
+        || observed.instance_id != instance
+        || !observed.native_marker
+        || !observed.production_assets
+        || !observed.sidebar
+        || !observed.composer
+        || !observed.synthetic_history
+        || !observed.read_only_session
+        || !observed.update_denied
+        || !observed.idle_session_verified
+    {
+        return None;
+    }
+    Some(observed.owned_sdk_runtime_observed)
+}
+
 #[tauri::command]
 pub(crate) fn report_independent_packaged_workbench_receipt(
     webview: WebviewWindow,
@@ -133,24 +178,21 @@ pub(crate) fn report_independent_packaged_workbench_receipt(
         if !packaged_window_admitted(&webview, true) {
             return serde_json::json!({"status":"unsupported"});
         }
-        let expected = serde_json::json!({
-            "schemaVersion":1, "kind":"real-independent-packaged-workbench",
-            "nativeMarker":true,"productionAssets":true,"sidebar":true,
-            "composer":true,"syntheticHistory":true,"readOnlySession":true,"updateDenied":true
-        });
-        if serialized.len() > 1024
-            || serde_json::from_str::<serde_json::Value>(&serialized)
-                .ok()
-                .as_ref()
-                != Some(&expected)
-        {
+        let Some(instance) = std::env::var("PI_DESKTOP_INSTANCE_ID").ok() else {
             return serde_json::json!({"status":"rejected"});
-        }
+        };
+        let Some(owned) = packaged_receipt_variant(&serialized, &instance) else {
+            return serde_json::json!({"status":"rejected"});
+        };
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if REPORTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return serde_json::json!({"status":"rejected"});
         }
         println!("{PACKAGED_MARKER}");
+        println!(
+            "INDEPENDENT_PACKAGED_RUNTIME_VARIANT_V2:{}",
+            if owned { "owned" } else { "compatible" }
+        );
         serde_json::json!({"status":"verified"})
     }
     #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
@@ -179,6 +221,8 @@ const PHASES: &[&str] = &[
     "token-verified",
     "session-http-ok",
     "session-list-verified",
+    "session-state-verified",
+    "session-state-rejected",
     "update-denied",
     "token-rejected",
     "session-http-rejected",
@@ -264,6 +308,39 @@ pub(crate) fn report_independent_combined_workbench_probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packaged_v2_receipt_requires_exact_idle_variant_instance_and_fields() {
+        let instance = "a".repeat(64);
+        let mut valid = serde_json::json!({"schemaVersion":2,"kind":"real-independent-packaged-workbench","nativeMarker":true,"productionAssets":true,"sidebar":true,"composer":true,"syntheticHistory":true,"readOnlySession":true,"updateDenied":true,"idleSessionVerified":true,"ownedSdkRuntimeObserved":true,"instanceId":instance});
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &instance),
+            Some(true)
+        );
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &"b".repeat(64)),
+            None
+        );
+        valid["ownedSdkRuntimeObserved"] = serde_json::json!(false);
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &instance),
+            Some(false)
+        );
+        let duplicate = valid
+            .to_string()
+            .replacen('{', "{\"ownedSdkRuntimeObserved\":true,", 1);
+        assert_eq!(packaged_receipt_variant(&duplicate, &instance), None);
+        valid["idleSessionVerified"] = serde_json::json!(false);
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &instance),
+            None
+        );
+        valid["idleSessionVerified"] = serde_json::json!(true);
+        valid["unknown"] = serde_json::json!(true);
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &instance),
+            None
+        );
+    }
     #[test]
     fn only_fixed_loopback_and_synthetic_selection() {
         let root = "http://127.0.0.1:30142/";

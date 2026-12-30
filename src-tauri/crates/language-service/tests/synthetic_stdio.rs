@@ -481,10 +481,10 @@ fn actual_fixed_stdio_through_owned_connection() {
                         assert_eq!(context.encoding(), PositionEncoding::Utf16);
                         assert_eq!(
                             context.position(),
-                            Position {
+                            Some(Position {
                                 line: 0,
                                 character: 1
-                            }
+                            })
                         );
                         assert!(connection.query_is_current(epoch(), &context));
                         assert_eq!(hover.kind, HoverTextKind::Plaintext);
@@ -512,10 +512,10 @@ fn actual_fixed_stdio_through_owned_connection() {
                         assert_eq!(context.encoding(), PositionEncoding::Utf16);
                         assert_eq!(
                             context.position(),
-                            Position {
+                            Some(Position {
                                 line: 0,
                                 character: 1
-                            }
+                            })
                         );
                         assert!(connection.query_is_current(epoch(), &context));
                         assert_eq!(locations.len(), 1);

@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-nonprobe.mjs";
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
-import {privateMaterializerSentinel,launcherManifest,ownedDirectoryManifest} from "./independent-packaged-workbench.mjs";
+import {privateMaterializerSentinel,launcherManifest,ownedDirectoryManifest,packagedLaunchProof} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDirectoryProof,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import {privateDebControl,privateDebIdentity,privateDebInventory,privateDebDataPath,privateDebVersion} from "./pixh-private-deb.mjs";
@@ -179,6 +179,7 @@ function fixture(){
     coldReadback:{schemaVersion:1,status:"verified-real-owned-app-cold-readback",readOnly:true,verifiedMessages:2,persistedTranscripts:1,transcriptSha256:"d".repeat(64),entryIdsSha256:"e".repeat(64),leafIdSha256:"f".repeat(64),noLiveWrapper:true,noPendingInputs:true,noAdditionalProviderCalls:true,providerRequests:1,providerConnections:1,settingsUnchanged:true,modelsUnchanged:true,productionExecutionAuthorized:false,firstChildReaped:true,secondChildReaped:true,freshInstanceVerified:true},
     coldReadbackClosure:{resolvedFiles:10,loadedFiles:8,inventorySha256:"b".repeat(64),rejected:0,completeFutureDynamicClosure:false},
     observedClosure:{resolvedFiles:11,loadedFiles:10,requiredLoaded:[...verifiedStandalone.ownedSdkStartup.observedClosure.requiredLoaded,ai+"dist/api/openai-completions.js","node_modules/openai/index.mjs"],inventorySha256:"a".repeat(64),rejected:0,completeFutureDynamicClosure:false},generatedOutputs:{files:0,bytes:0,inventorySha256:"c".repeat(64),removedAfterReap:true},separateFreshProfile:true,productionExecutionAuthorized:false};
+  Object.assign(launcher,packagedLaunchProof(launcher.packageManifestSha256,false));
   const owned=verifiedStandalone.ownedSdkStartup,ownedRows=overlayRows.map(row=>{const change=owned.changed.find(c=>c.path===row.path);return change?{path:row.path,...change.owned}:row;});
   owned.ownedLayoutSha256=sha(JSON.stringify(ownedRows));owned.ownedPromptExecution.ownedLayoutSha256=owned.ownedLayoutSha256;
   const planArgs={compatibleStage:stage,overlayEvidence:developmentAssembly.runtimeOverlay,verifiedNative:verifiedNativeBinary,owned};
@@ -188,11 +189,13 @@ function fixture(){
   owned.ownedResourceStage={schemaVersion:1,status:"verified-actual-private-owned-resource-stage",scope:"owned-layout-physical-resources-not-installed",baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,
     promptTranscriptSha256:owned.ownedPromptExecution.appPrompt.transcriptSha256,actualLiveStageVerified:true,stagedAfterColdReadback:true,productionExecutionAuthorized:false,materializerInvoked:true,physicalStage};
   const ownedManifest=ownedDirectoryManifest({inventory:physicalStage.inventory,proof:verifiedPackagedNative,guardBytes:guard,compatibleManifestSha256:launcher.packageManifestSha256});
-  owned.ownedDirectoryMaterialization={schemaVersion:1,status:"verified-actual-private-owned-directory-materialization",scope:"owned-private-directory-install-remove-not-launch",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+  owned.ownedDirectoryMaterialization={schemaVersion:2,status:"verified-actual-private-owned-directory-launch",scope:"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
     baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,ownedResourceInventorySha256:physicalStage.resourceInventorySha256,promptTranscriptSha256:owned.ownedResourceStage.promptTranscriptSha256,
     compatibleManifestSha256:launcher.packageManifestSha256,ownedManifestSha256:ownedManifest.manifestSha256,manifestBytes:ownedManifest.manifestBytes,installedFiles:ownedManifest.installedFiles,installedBytes:ownedManifest.installedBytes,sourceLauncherSha256:verifiedPackagedNative.binary.sha256,guardSha256:sha(guard),guardBytes:guard.length,
     sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
-    syntheticProfileSha256:sha(privateMaterializerSentinel),syntheticProfilePreserved:true,exactRemovalVerified:true,sourceUnchanged:true,actualAppLaunched:false,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true};
+    syntheticProfileSha256:sha(privateMaterializerSentinel),syntheticProfilePreserved:true,syntheticTranscriptBeforeSha256:"a".repeat(64),syntheticTranscriptAfterSha256:"b".repeat(64),runtimeTranscriptEvolution:"sdk-initial-thinking-metadata-appended",runtimeTranscriptAddedRecords:1,
+    originalTranscriptPrefixPreserved:true,postLaunchRemoval:"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,exactRemovalVerified:false,sourceUnchanged:true,
+    ownedLaunch:packagedLaunchProof(ownedManifest.manifestSha256,true),launchAudit:{...structuredClone(launcher.byteAudit),preLaunchLayoutSha256:ownedManifest.manifestSha256},actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true};
   return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="package-lock.json")return readFileSync(new URL("../package-lock.json",import.meta.url));if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
@@ -251,7 +254,11 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-owned-resource-stage-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedResourceStage.promptTranscriptSha256="e".repeat(64)],
     ["actual-owned-resource-stage-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.ownedManifestSha256=f.verifiedStandalone.developmentAssembly.packagedLauncher.packageManifestSha256],
-    ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.actualAppLaunched=true],
+    ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.actualAppLaunched=false],
+    ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.ownedLaunch.ownedSdkRuntimeObserved=false],
+    ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.ownedLaunch.observedManifestSha256="0".repeat(64)],
+    ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.ownedLaunch.idleSessionVerified=false],
+    ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.runtimeOutputDeletedToPass=true],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.installedBytes++],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.wrongSourceRefused=false],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.temporaryRootsRemoved=false],

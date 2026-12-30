@@ -107,6 +107,7 @@ pub struct Connection {
     tracker: Tracker,
     documents: Option<Documents>,
     offered: [bool; 3],
+    hierarchical_symbols_offered: bool,
     capabilities: QueryCapabilities,
     queries: HashMap<Id, QueryContext>,
     pending: Option<PendingWrite>,
@@ -121,6 +122,7 @@ impl Connection {
             tracker: Tracker::new(),
             documents: None,
             offered: [false; 3],
+            hierarchical_symbols_offered: false,
             capabilities: QueryCapabilities::default(),
             queries: HashMap::new(),
             pending: None,
@@ -233,27 +235,38 @@ impl Connection {
         match &message {
             Message::Request { id, method, params } => {
                 let mut context = None;
+                let mut hierarchy_offer = None;
                 let offer = match method.as_str() {
-                    "initialize" => Some(
-                        client_encoding_offer(params.ok_or(SessionError::InvalidParams)?)
-                            .map_err(SessionError::Document)?,
-                    ),
+                    "initialize" => {
+                        let params = params.ok_or(SessionError::InvalidParams)?;
+                        let encodings =
+                            client_encoding_offer(params).map_err(SessionError::Document)?;
+                        hierarchy_offer = Some(
+                            query::client_hierarchy_offer(params).map_err(SessionError::Query)?,
+                        );
+                        Some(encodings)
+                    }
                     "shutdown" => {
                         if params.is_some() {
                             return Err(SessionError::InvalidParams);
                         }
                         None
                     }
-                    "textDocument/hover" | "textDocument/definition" => {
+                    "textDocument/hover"
+                    | "textDocument/definition"
+                    | "textDocument/documentSymbol" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
                         }
-                        let kind = if method == "textDocument/hover" {
-                            QueryKind::Hover
-                        } else {
-                            QueryKind::Definition
+                        let kind = match method.as_str() {
+                            "textDocument/hover" => QueryKind::Hover,
+                            "textDocument/definition" => QueryKind::Definition,
+                            _ => QueryKind::DocumentSymbol,
                         };
-                        if !self.capabilities.supports(kind) {
+                        if !self.capabilities.supports(kind)
+                            || (kind == QueryKind::DocumentSymbol
+                                && !self.hierarchical_symbols_offered)
+                        {
                             return Err(SessionError::UnsupportedOutgoing);
                         }
                         let docs = self.documents.as_ref().ok_or(SessionError::QueryState)?;
@@ -280,6 +293,9 @@ impl Connection {
                     .map_err(SessionError::Lifecycle)?;
                 if let Some(offer) = offer {
                     self.offered = offer;
+                }
+                if let Some(value) = hierarchy_offer {
+                    self.hierarchical_symbols_offered = value;
                 }
                 if let Some(context) = context {
                     self.queries.insert(id.clone(), context);
@@ -378,6 +394,7 @@ impl Connection {
         self.documents = None;
         self.queries.clear();
         self.capabilities = QueryCapabilities::default();
+        self.hierarchical_symbols_offered = false;
         // Release buffered input; closed connection can never be reused.
         self.decoder = Decoder::new();
         self.tracker.transport_closed()
@@ -1232,5 +1249,312 @@ mod tests {
         assert!(closure.abandoned[1].id == Id::Number(3));
         assert_eq!(c.pending_query_count(), 0);
         assert!(c.is_closed());
+    }
+    const SYMBOL_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#;
+    fn symbol_ready(offer: bool, advertised: bool) -> Connection {
+        let mut c = Connection::new(e(1));
+        write(&mut c, if offer { SYMBOL_INIT } else { INIT }, Some(10));
+        let reply = if advertised {
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","documentSymbolProvider":{"label":"fixture"}}}}"#
+        } else {
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","documentSymbolProvider":false}}}"#
+        };
+        let batch = feed(&mut c, reply);
+        assert!(batch.terminal.is_none());
+        write(&mut c, INITIALIZED, None);
+        write(&mut c, OPEN, None);
+        c
+    }
+    fn prepare_symbol(
+        c: &mut Connection,
+        id: i32,
+        uri: &str,
+        deadline: u64,
+    ) -> Result<PreparedFrame, SessionError> {
+        let body=serde_json::json!({"jsonrpc":"2.0","id":id,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":uri}}}).to_string();
+        c.prepare_outgoing(e(1), &body, Some(deadline))
+    }
+    fn start_symbol(c: &mut Connection, id: i32, deadline: u64) {
+        let frame = prepare_symbol(c, id, URI, deadline).unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+    }
+    #[test]
+    fn exact_document_wide_hierarchical_symbols_utf16_crlf() {
+        use crate::query::{QueryResult, QueryTarget, SymbolTag};
+        let mut c = symbol_ready(true, true);
+        start_symbol(&mut c, 2, 10);
+        let result = r#"[{"name":"fixture parent","detail":"fixture detail","kind":5,"tags":[1],"deprecated":false,"range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"children":[{"name":"fixture child","kind":6,"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}}]}]"#;
+        let batch = query_reply(&mut c, "2", result);
+        assert!(batch.terminal.is_none());
+        match batch.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::DocumentSymbols(symbols)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::DocumentSymbol);
+                assert_eq!(context.target(), QueryTarget::WholeDocument);
+                assert_eq!(context.position(), None);
+                assert_eq!(context.epoch(), e(1));
+                assert_eq!(context.uri(), URI);
+                assert_eq!(context.revision(), 1);
+                assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                assert!(c.query_is_current(e(1), context));
+                assert_eq!(symbols.len(), 1);
+                let parent = &symbols[0];
+                assert_eq!(parent.name, "fixture parent");
+                assert_eq!(parent.detail.as_deref(), Some("fixture detail"));
+                assert_eq!(parent.kind, 5);
+                assert_eq!(parent.tags, [SymbolTag::Deprecated]);
+                assert_eq!(parent.deprecated, Some(false));
+                assert_eq!(parent.range.end.line, 1);
+                assert_eq!(parent.selection_range.end.character, 3);
+                assert_eq!(parent.children.len(), 1);
+                assert_eq!(parent.children[0].name, "fixture child");
+                assert_eq!(parent.children[0].kind, 6);
+            }
+            _ => panic!("expected exact typed document hierarchy"),
+        }
+        assert_eq!(c.pending_query_count(), 0);
+        assert_eq!(c.pending_request_count(), 0);
+    }
+    #[test]
+    fn document_symbol_requires_exact_capability_and_whole_document_params() {
+        let mut c = symbol_ready(false, true);
+        assert!(matches!(
+            prepare_symbol(&mut c, 2, URI, 10),
+            Err(SessionError::UnsupportedOutgoing)
+        ));
+        let mut c = symbol_ready(true, false);
+        assert!(matches!(
+            prepare_symbol(&mut c, 2, URI, 10),
+            Err(SessionError::UnsupportedOutgoing)
+        ));
+        let mut c = symbol_ready(true, true);
+        assert!(matches!(
+            prepare_symbol(&mut c, 2, "fixture:///A", 10),
+            Err(SessionError::Query(QueryError::DocumentNotOpen))
+        ));
+        let positional = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"fixture:///a"},"position":{"line":0,"character":1}}}"#;
+        assert!(matches!(
+            c.prepare_outgoing(e(1), positional, Some(10)),
+            Err(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+        assert_eq!(c.pending_request_count(), 0);
+        assert!(!c.pending_write());
+        let mut c = Connection::new(e(1));
+        let invalid = SYMBOL_INIT.replace("true", "\"true\"");
+        assert!(matches!(
+            c.prepare_outgoing(e(1), &invalid, Some(10)),
+            Err(SessionError::Query(QueryError::InvalidCapabilities))
+        ));
+        assert_eq!(c.admitted_phase(), Phase::New);
+    }
+    fn fixture_symbol(name: &str) -> serde_json::Value {
+        serde_json::json!({"name":name,"kind":5,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}})
+    }
+    #[test]
+    fn document_symbol_null_empty_and_invalid_shapes_never_fake_hierarchy() {
+        use crate::query::QueryResult;
+        let mut c = symbol_ready(true, true);
+        start_symbol(&mut c, 2, 10);
+        let batch = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Query {
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+                ..
+            }]
+        ));
+        start_symbol(&mut c, 3, 10);
+        let batch = query_reply(&mut c, "3", "[]");
+        assert!(
+            matches!(batch.events.as_slice(),[Inbound::Query{disposition:QueryDisposition::Fresh(QueryResult::DocumentSymbols(symbols)),..}]if symbols.is_empty())
+        );
+        let mut invalid = Vec::new();
+        invalid.push((r#"[{"name":"flat","kind":5,"location":{"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}}]"#.to_owned(),QueryError::UnsupportedResult));
+        let mut symbol = fixture_symbol("reversed");
+        symbol["range"]["start"]["character"] = serde_json::json!(1);
+        invalid.push((
+            serde_json::json!([symbol]).to_string(),
+            QueryError::ReversedRange,
+        ));
+        let mut symbol = fixture_symbol("selection-outside");
+        symbol["selectionRange"]["end"]["character"] = serde_json::json!(1);
+        invalid.push((
+            serde_json::json!([symbol]).to_string(),
+            QueryError::RangeOutsideContainer,
+        ));
+        let mut child = fixture_symbol("child-outside");
+        child["range"]["end"]["character"] = serde_json::json!(1);
+        let mut symbol = fixture_symbol("parent");
+        symbol["children"] = serde_json::json!([child]);
+        invalid.push((
+            serde_json::json!([symbol]).to_string(),
+            QueryError::RangeOutsideContainer,
+        ));
+        let mut symbol = fixture_symbol("half-surrogate");
+        symbol["range"]["end"]["character"] = serde_json::json!(2);
+        invalid.push((
+            serde_json::json!([symbol]).to_string(),
+            QueryError::Position(crate::positions::EditError::SplitScalar),
+        ));
+        let mut symbol = fixture_symbol("kind");
+        symbol["kind"] = serde_json::json!(27);
+        invalid.push((
+            serde_json::json!([symbol]).to_string(),
+            QueryError::UnsupportedResult,
+        ));
+        let mut symbol = fixture_symbol("tags");
+        symbol["tags"] = serde_json::json!([1, 1]);
+        invalid.push((
+            serde_json::json!([symbol]).to_string(),
+            QueryError::UnsupportedResult,
+        ));
+        let duplicate = serde_json::json!([fixture_symbol("duplicate")])
+            .to_string()
+            .replace(
+                "\"name\":\"duplicate\"",
+                "\"name\":\"duplicate\",\"nam\\u0065\":\"other\"",
+            );
+        invalid.push((duplicate, QueryError::Schema(SchemaError::InvalidObject)));
+        for (index, (result, expected)) in invalid.into_iter().enumerate() {
+            let id = (index + 4) as i32;
+            start_symbol(&mut c, id, 10);
+            let batch = query_reply(&mut c, &id.to_string(), &result);
+            assert!(batch.terminal.is_none());
+            assert!(
+                matches!(batch.events.as_slice(),[Inbound::Query{disposition:QueryDisposition::InvalidResult(error),..}]if *error==expected)
+            );
+            assert_eq!(c.pending_query_count(), 0);
+            assert_eq!(c.admitted_phase(), Phase::Ready);
+        }
+    }
+    #[test]
+    fn document_symbol_depth_global_count_and_raw_result_limits() {
+        use crate::query::{MAX_QUERY_RESULT_BYTES, MAX_SYMBOLS, MAX_SYMBOL_DEPTH};
+        let mut c = symbol_ready(true, true);
+        let mut nested = fixture_symbol("leaf");
+        for _ in 0..MAX_SYMBOL_DEPTH {
+            let mut parent = fixture_symbol("parent");
+            parent["children"] = serde_json::json!([nested]);
+            nested = parent;
+        }
+        start_symbol(&mut c, 2, 10);
+        let batch = query_reply(&mut c, "2", &serde_json::json!([nested]).to_string());
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Query {
+                disposition: QueryDisposition::InvalidResult(QueryError::SymbolDepth),
+                ..
+            }]
+        ));
+        let mut root = fixture_symbol("root");
+        root["children"] =
+            serde_json::Value::Array((0..MAX_SYMBOLS).map(|_| fixture_symbol("child")).collect());
+        start_symbol(&mut c, 3, 10);
+        let result = serde_json::json!([root]).to_string();
+        assert!(result.len() < MAX_INGRESS_CHUNK - 256);
+        let batch = query_reply(&mut c, "3", &result);
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Query {
+                disposition: QueryDisposition::InvalidResult(QueryError::TooManySymbols),
+                ..
+            }]
+        ));
+        start_symbol(&mut c, 4, 10);
+        let mut huge = fixture_symbol("huge");
+        huge["detail"] = serde_json::json!("x".repeat(MAX_QUERY_RESULT_BYTES + 1));
+        let response = serde_json::json!({"jsonrpc":"2.0","id":4,"result":[huge]}).to_string();
+        let wire = encode(&response).unwrap();
+        let mut events = Vec::new();
+        for chunk in wire.chunks(4096) {
+            let batch = c.ingest(e(1), chunk).unwrap();
+            assert!(batch.terminal.is_none());
+            events.extend(batch.events);
+        }
+        assert!(matches!(
+            events.as_slice(),
+            [Inbound::Query {
+                disposition: QueryDisposition::InvalidResult(QueryError::TooLarge),
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    #[test]
+    fn document_symbol_stale_reopen_and_cancelled_or_expired_ids_never_complete_new_query() {
+        use crate::query::QueryResult;
+        let mut c = symbol_ready(true, true);
+        start_symbol(&mut c, 2, 5);
+        write(&mut c, CHANGE, None);
+        let batch = query_reply(&mut c, "2", r#"[{"name":"invalid stale"}]"#);
+        assert!(
+            matches!(batch.events.as_slice(),[Inbound::Query{context,disposition:QueryDisposition::Stale,..}]if context.revision()==1)
+        );
+        start_symbol(&mut c, 3, 5);
+        write(
+            &mut c,
+            r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"fixture:///a"}}}"#,
+            None,
+        );
+        write(
+            &mut c,
+            &OPEN.replace("\"version\":1", "\"version\":3"),
+            None,
+        );
+        let batch = query_reply(&mut c, "3", "null");
+        assert!(
+            matches!(batch.events.as_slice(),[Inbound::Query{context,disposition:QueryDisposition::Stale,..}]if context.revision()==2)
+        );
+        start_symbol(&mut c, 4, 5);
+        assert_eq!(
+            c.cancel_query(e(1), &Id::Number(4)),
+            Ok(Cancel::Abandoned(RequestKind::Ordinary))
+        );
+        start_symbol(&mut c, 5, 7);
+        let late = query_reply(&mut c, "4", "null");
+        assert!(matches!(
+            late.events.as_slice(),
+            [Inbound::Response {
+                observation: Observation::LateResponse,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 1);
+        let expired = c.advance(e(1), 7).unwrap();
+        assert_eq!(expired.len(), 1);
+        assert!(expired[0].id == Id::Number(5));
+        start_symbol(&mut c, 6, 10);
+        let late = query_reply(&mut c, "5", "[]");
+        assert!(matches!(
+            late.events.as_slice(),
+            [Inbound::Response {
+                observation: Observation::LateResponse,
+                ..
+            }]
+        ));
+        let orphan = query_reply(&mut c, "99", "null");
+        assert!(matches!(
+            orphan.events.as_slice(),
+            [Inbound::Response {
+                observation: Observation::UnknownResponse,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 1);
+        let batch = query_reply(&mut c, "6", "[]");
+        assert!(
+            matches!(batch.events.as_slice(),[Inbound::Query{id:Id::Number(6),context,disposition:QueryDisposition::Fresh(QueryResult::DocumentSymbols(symbols))}]if context.position().is_none()&&context.revision()==3&&symbols.is_empty())
+        );
+        assert_eq!(c.pending_query_count(), 0);
+        assert_eq!(c.admitted_phase(), Phase::Ready);
     }
 }

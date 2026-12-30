@@ -42,11 +42,13 @@ export function TeamPlanApprovalEvidence({snapshot,mode,sourceSessionId,onReques
   const [result,setResult]=useState<Result>({kind:"loading"});
   const [navigationBusy,setNavigationBusy]=useState(false);
   const navigation=useRef<AbortController|null>(null);
+  const refreshInFlight=useRef(false);
   const frameRef=useRef(frame);
   useEffect(()=>{frameRef.current=frame;},[frame]);
   useEffect(()=>()=>{navigation.current?.abort();},[open,available,teamId,incarnationId,recordedLeadSessionId,request]);
   useEffect(()=>{
     if(!open||!available)return;
+    refreshInFlight.current=true;
     let active=true;
     const controller=new AbortController();
     const timeout=window.setTimeout(()=>controller.abort(),10_000);
@@ -62,11 +64,18 @@ export function TeamPlanApprovalEvidence({snapshot,mode,sourceSessionId,onReques
         setResult({kind:"ready",data});
         expiry=window.setTimeout(()=>setStale(true),30_000);
       }catch{if(active)setResult({kind:"unavailable"});}
-      finally{window.clearTimeout(timeout);}
+      finally{if(active)refreshInFlight.current=false;window.clearTimeout(timeout);}
     })();
-    return ()=>{active=false;controller.abort();window.clearTimeout(timeout);window.clearTimeout(expiry);};
+    return ()=>{active=false;refreshInFlight.current=false;controller.abort();window.clearTimeout(timeout);window.clearTimeout(expiry);};
   },[open,available,teamId,incarnationId,recordedLeadSessionId,request]);
-  const refresh=()=>{setResult({kind:"loading"});setStale(false);setRequest(n=>n+1);};
+  const refreshDisabled=result.kind==="loading"||navigationBusy;
+  const refresh=()=>{
+    // Keep the read-only refresh control focused during a request, but
+    // synchronously refuse repeated activation before React can re-render.
+    if(!open||!available||refreshDisabled||refreshInFlight.current||navigation.current)return;
+    refreshInFlight.current=true;
+    setResult({kind:"loading"});setStale(false);setRequest(n=>n+1);
+  };
   const observed=available&&result.kind==="ready"&&!stale?result.data:null;
   // Do not silently combine an explicit GET response with a different current
   // frame. The next workbench refresh may show that exact revision.
@@ -102,7 +111,7 @@ export function TeamPlanApprovalEvidence({snapshot,mode,sourceSessionId,onReques
     {open&&<div className="agent-teams-plan-evidence-body">
       <p>{t(mode==="historical"?"teams.planEvidence.historical":mode==="last-known"?"teams.planEvidence.lastKnown":"teams.planEvidence.current")}</p>
       {available&&<div className="agent-teams-plan-evidence-actions">
-        <button type="button" className="agent-teams-timeline-button" disabled={result.kind==="loading"||navigationBusy} onClick={refresh}>{t("teams.planEvidence.refresh")}</button>
+        <button type="button" className="agent-teams-timeline-button" aria-disabled={refreshDisabled} onClick={refresh}>{t("teams.planEvidence.refresh")}</button>
         <span role="status">{result.kind==="loading"?t("i18n.loading")
           :result.kind==="unavailable"?t("teams.planEvidence.unavailable")
           :stale?t("teams.planEvidence.stale"):mismatch?t("teams.planEvidence.changed"):t("teams.planEvidence.observed")}</span>

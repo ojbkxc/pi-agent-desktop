@@ -54,7 +54,7 @@ try{
  for(const width of widths)for(const colorScheme of (process.env.R26_PLAN_WIDTH?["light"]:["light","dark"])){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
-  const writes=[],errors=[],external=[];let revision=3,failed=false,delivery="unknown",wrong=false,reads=0;
+  const writes=[],errors=[],external=[];let revision=3,failed=false,delivery="unknown",wrong=false,reads=0,heldEvidence=null;
   page.on("pageerror",error=>errors.push(error.message));
   await page.route("**/*",async route=>{
    const req=route.request(),url=new URL(req.url());
@@ -65,6 +65,7 @@ try{
    if(url.pathname.endsWith("/workbench"))return route.fulfill(failed?{status:503,json:{error:"fixture unavailable"}}:{json:snapshot(revision)});
    if(url.pathname.endsWith("/plan/evidence")){
     reads++;
+    if(heldEvidence)await heldEvidence.promise;
     assert.equal(url.searchParams.get("incarnationId"),incarnationId);
     assert.equal(url.searchParams.get("recordedLeadSessionId"),"unknown-session");
     return route.fulfill({json:{...frame(revision),teamId:"red",incarnationId:wrong?"foreign":incarnationId,
@@ -82,9 +83,34 @@ try{
    await panel.getByText("No approved snapshot in this plan record",{exact:true}).waitFor();
    const refresh=panel.getByRole("button",{name:"Refresh evidence",exact:true});
    const openLead=panel.getByRole("button",{name:"Open verified lead conversation",exact:true});
-   delivery="delivered";await refresh.click();
+   delivery="delivered";
+   // Slow read-only evidence refresh: keep keyboard focus on the control
+   // instead of dropping to BODY while the native button is unavailable.
+   heldEvidence=Promise.withResolvers();
+   const readsBeforeRefresh=reads;
+   await refresh.focus();
+   await page.keyboard.press("Enter");
+   const waitReadUntil=Date.now()+5_000;
+   while(reads===readsBeforeRefresh&&Date.now()<waitReadUntil)await new Promise(resolve=>setTimeout(resolve,20));
+   assert.equal(reads,readsBeforeRefresh+1);
+   assert.equal(await refresh.evaluate(el=>document.activeElement===el),true,"keyboard refresh must retain focus during the pending read-only GET");
+   assert.equal(await refresh.getAttribute("aria-disabled"),"true");
+   await page.keyboard.press("Enter");
+   await new Promise(resolve=>setTimeout(resolve,100));
+   assert.equal(reads,readsBeforeRefresh+1,"pending refresh cannot issue another GET");
+   heldEvidence.resolve();heldEvidence=null;
    await panel.locator('[data-delivery-state="delivered"]').waitFor();
+   assert.equal(await refresh.evaluate(el=>document.activeElement===el),true,"readback retains keyboard focus");
+   assert.equal(await refresh.getAttribute("aria-disabled"),"false");
    await panel.getByText("No approved snapshot in this plan record",{exact:true}).waitFor();
+   wrong=true;
+   await page.keyboard.press("Enter");
+   await panel.getByText("The exact current plan evidence could not be verified.",{exact:true}).waitFor();
+   assert.equal(await refresh.evaluate(el=>document.activeElement===el),true,"failed refresh retains focus for explicit retry");
+   assert.equal(await refresh.getAttribute("aria-disabled"),"false");
+   wrong=false;
+   await page.keyboard.press("Enter");
+   await panel.locator('[data-delivery-state="delivered"]').waitFor();
    wrong=true;await openLead.click();
    await panel.getByText("The exact current plan evidence could not be verified.",{exact:true}).waitFor();
    assert.deepEqual(await page.evaluate(()=>window.__opened),[]);
@@ -122,6 +148,6 @@ try{
    assert.equal(await openLead.count(),0);assert.equal(reads,beforeStale);
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
    console.log(`${width}/${colorScheme}: scoped approval vs delivery vs launch, click-time stale lead rejection, historical/stale plan frames, three locales, zero writes`);
-  }finally{await page.close();}
+  }finally{heldEvidence?.resolve();await page.close();}
  }
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}

@@ -1283,9 +1283,12 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   return details.kind === "pi-web-subagent" && typeof details.sessionId === "string";
 }
 
-function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpanded, onOpenSession }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; pending?: boolean; aborted?: boolean; defaultExpanded?: boolean; onOpenSession?: (sessionId: string) => void }) {
+function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpanded, revealOutput, onOpenSession }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; pending?: boolean; aborted?: boolean; defaultExpanded?: boolean; revealOutput?: boolean; onOpenSession?: (sessionId: string) => void }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => defaultExpanded ?? isToolCallExpanded(block.toolCallId));
+  // An explicitly loaded recorded output should be revealed once. Subsequent
+  // manual disclosure toggles remain authoritative while it stays loaded.
+  useLayoutEffect(() => { if (revealOutput) setExpanded(true); }, [revealOutput]);
   const toggleExpanded = () => {
     const next = !expanded;
     setToolCallExpanded(block.toolCallId, next);
@@ -2610,39 +2613,66 @@ export function getToolPreview(block: ToolCallContent): string {
 }
 
 function BashExecutionView({ message, sessionId }: { message: BashExecutionMessage; sessionId?: string }) {
+  const fullOutputUrl = sessionId && message.fullOutputPath
+    ? `/api/agent/${encodeURIComponent(sessionId)}/bash-output?path=${encodeURIComponent(message.fullOutputPath)}`
+    : null;
+  // A reused transcript row must never retain or display another exact
+  // session/path/timestamp's readback, even if its request resolves late.
+  return <ScopedBashExecutionView key={JSON.stringify([sessionId ?? null, message.fullOutputPath ?? null, message.timestamp ?? null])}
+    message={message} fullOutputUrl={fullOutputUrl} />;
+}
+
+function ScopedBashExecutionView({ message, fullOutputUrl }: { message: BashExecutionMessage; fullOutputUrl: string | null }) {
   const { t } = useI18n();
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
   const [fullError, setFullError] = useState<string | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => () => requestRef.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (fullOutput === null || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (document.activeElement === document.body) cardRef.current?.querySelector<HTMLButtonElement>("button.message-tool-disclosure")?.focus({ preventScroll: true });
+  }, [fullOutput]);
 
   const isRunning = message.exitCode === undefined && !message.cancelled;
   // No output yet while running → keep the pending spinner; once chunks have
   // streamed in (bash_execution_update), show them as a partial result so a
   // long `!command` explains itself instead of looking stuck.
-  const isPending = isRunning && !message.output;
+  const isPending = isRunning && !message.output && fullOutput === null;
   const isError = message.cancelled || (message.exitCode !== undefined && message.exitCode !== 0);
-  const fullOutputUrl = sessionId && message.fullOutputPath
-    ? `/api/agent/${encodeURIComponent(sessionId)}/bash-output?path=${encodeURIComponent(message.fullOutputPath)}`
-    : null;
   const showFullButton = message.truncated && fullOutputUrl && fullOutput === null;
   const displayOutput = fullOutput ?? message.output;
 
-  async function loadFullOutput() {
-    if (!fullOutputUrl) return;
+  async function loadFullOutput(keyboard: boolean) {
+    if (!fullOutputUrl || requestRef.current || fullOutput !== null) return;
+    const request = new AbortController();
+    requestRef.current = request;
+    const current = () => !request.signal.aborted && requestRef.current === request;
     setLoadingFull(true);
     setFullError(null);
     try {
-      const res = await fetch(fullOutputUrl);
-      const d = await res.json() as { success?: boolean; data?: { output?: string }; error?: string };
-      if (d.success) {
-        setFullOutput(d.data?.output ?? "");
+      const res = await fetch(fullOutputUrl, { signal: request.signal });
+      const d = await res.json() as { success?: boolean; data?: { output?: string }; error?: string } | null;
+      if (!current()) return;
+      if (res.ok && d?.success === true && typeof d.data?.output === "string") {
+        // Keep the pending read's button focusable but guarded against repeats.
+        // Only its still-focused keyboard activation may transfer on removal.
+        restoreFocus.current = keyboard && document.activeElement === viewRef.current;
+        setFullOutput(d.data.output);
       } else {
-        setFullError(d.error ?? "failed");
+        setFullError(typeof d?.error === "string" && d.error ? d.error : t("i18n.failed"));
       }
     } catch (e) {
-      setFullError(String(e));
+      if (current()) setFullError(String(e));
     } finally {
-      setLoadingFull(false);
+      if (current()) {
+        requestRef.current = null;
+        setLoadingFull(false);
+      }
     }
   }
 
@@ -2667,14 +2697,18 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
         timestamp: message.timestamp,
       };
   return (
-    <div style={{ margin: "6px 0" }}>
-      <ToolCallBlock block={block} result={result} defaultExpanded={isRunning} />
+    <div ref={cardRef} style={{ margin: "6px 0" }}>
+      <ToolCallBlock block={block} result={result} defaultExpanded={isRunning} revealOutput={fullOutput !== null} />
       {message.truncated && fullOutputUrl && (
-        <div style={{ padding: "4px 10px", fontSize: "var(--fs-micro)", marginTop: -1 }}>
+        <div className="message-bash-output-actions" style={{ padding: "4px 10px", fontSize: "var(--fs-micro)", marginTop: -1 }}>
           {showFullButton && (
             <button
-              onClick={loadFullOutput}
-              disabled={loadingFull}
+              ref={viewRef}
+              type="button"
+              className="message-bash-output-action"
+              onClick={event => void loadFullOutput(event.detail === 0)}
+              aria-disabled={loadingFull}
+              aria-busy={loadingFull}
               style={{ background: "none", border: "none", color: "var(--accent)", cursor: loadingFull ? "default" : "pointer", fontSize: "var(--fs-micro)", padding: 0, textDecoration: "underline" }}
             >
               {loadingFull ? t("i18n.loading") : t("i18n.viewFullOutput")}
@@ -2682,6 +2716,7 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
           )}
           <button
             type="button"
+            className="message-bash-output-action"
             onClick={() => {
               void import("@/lib/desktop-native").then(({ downloadUrlAsFile }) =>
                 downloadUrlAsFile(`${fullOutputUrl}&download=1`, "bash-output.log"),
@@ -2700,7 +2735,7 @@ function BashExecutionView({ message, sessionId }: { message: BashExecutionMessa
           >
             {t("i18n.downloadFullOutput")}
           </button>
-          {fullError && <span style={{ marginLeft: 6, color: "var(--text-dim)", fontSize: "var(--fs-micro)" }}>({fullError})</span>}
+          {fullError && <span className="message-bash-output-error" role="alert" style={{ marginLeft: 6, color: "var(--text-dim)", fontSize: "var(--fs-micro)" }}>({fullError})</span>}
         </div>
       )}
     </div>

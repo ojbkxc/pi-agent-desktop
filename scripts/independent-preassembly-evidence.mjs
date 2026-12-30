@@ -253,7 +253,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       !isDeepStrictEqual(launcher.source,candidate.source)||!isDeepStrictEqual(launcher.readbackRun,run)||launcher.identifier!==assembly.identifier||launcher.port!==30142||
       launcher.overlayLayoutSha256!==overlay.overlayLayoutSha256||launcher.launcherManifestSha256!==verifiedPackagedNative.manifestSha256||
       launcher.launcherBinarySha256!==verifiedPackagedNative.binary.sha256||launcher.nodeSha256!==assembly.nodeSha256||!sha.test(launcher.packageManifestSha256)||
-      launcher.receiptObserver!=="dedicated-packaged-read-only-ipc"||launcher.observerAdmitted!==true||
+      launcher.receiptObserver!=="dedicated-packaged-read-only-ipc"||launcher.observerAdmitted!==true||launcher.idleSessionVerified!==true||launcher.ownedSdkRuntimeObserved!==false||
       !["actualOwnedChild","ownLoopbackIdentity","actualProductionAssets","actualNativeSidebarComposerHistory","syntheticReadOnlySession","updateDenied","cleanNativeExit","ownedChildReaped","portReleased","lockReleased","immutableSourceUnchanged"].every(key=>launcher[key]===true)||
       !["probeBinaryIncluded","actualInstallationPerformed","signedVerified","installerVerified"].every(key=>launcher[key]===false)||launcher.releaseStatus!=="blocked"||
       launcherAudit?.schemaVersion!==1||launcherAudit.scope!=="disposable-execution-copy-not-admitted-payload"||launcherAudit.preLaunchLayoutSha256!==launcher.packageManifestSha256||
@@ -295,6 +295,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       noticeBytes:stage.attributionTextBytes+stage.attributionManifestBytes,attributionManifestSha256:stage.attributionManifestSha256,stagedMode:0o600,
       noticesInstalled:true,publicIdentityActivated:false})||digest(stagedManifest)!==launcher.packageManifestSha256||
       stagedManifest.length!==materializer.manifestBytes)return invalid("actual-pixh-stage-consumption-proof-missing");
+    if(launcher.observedManifestSha256!==launcher.packageManifestSha256)return invalid("actual-packaged-launcher-workbench-proof-missing");
     const deb=launcher.privateDeb,debRows=privateDebInventory(stagedRows,stagedManifest);
     if(deb?.schemaVersion!==1||deb.status!=="verified-actual-private-linux-deb-extraction"||deb.scope!=="private-deb-format-not-system-installer"||
       deb.package!==privateDebIdentity||deb.version!==privateDebVersion||deb.architecture!=="amd64"||deb.dataPath!==privateDebDataPath||

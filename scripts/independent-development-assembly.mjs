@@ -516,13 +516,13 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
       if(admitted.binding.resourceInventorySha256!==plannedStage.resourceInventorySha256)throw Error("development-assembly-owned-stage-plan");
       await admitted.verifyStage();liveStageVerified=true;
       ownedDirectoryMaterialization=await rehearseOwnedDirectoryMaterialization({handle,stageRows,plannedStage,source:assemblyInput.source,run:assemblyInput.run,proof,artifactBinary,compatibleManifestSha256,
-        transcriptSha256:runProbe.ownedPrompt.transcriptSha256,verifySource,verifyFiles:verifyExactRows,fileProof,readCommitted});
+        transcriptSha256:runProbe.ownedPrompt.transcriptSha256,verifySource,verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof,readCommitted});
     }});
   const ownedResourceStage={schemaVersion:1,status:"verified-actual-private-owned-resource-stage",scope:"owned-layout-physical-resources-not-installed",baseLayoutSha256:plan.baseLayoutSha256,ownedLayoutSha256,
     promptTranscriptSha256:runProbe.ownedPrompt.transcriptSha256,actualLiveStageVerified:liveStageVerified,stagedAfterColdReadback:true,productionExecutionAuthorized:false,materializerInvoked:true,physicalStage};
   if(!verifyOwnedResourceStageReceipt({compatibleStage,overlayEvidence:issued.evidence,verifiedNative:assemblyInput.verifiedNative,
     owned:{changed,ownedLayoutSha256,ownedPromptExecution:{appPrompt:runProbe.ownedPrompt,coldReadback:restart},ownedResourceStage,ownedDirectoryMaterialization}}))throw Error("development-assembly-owned-stage-plan");
-  console.log("Exact private owned SDK resource stage and native directory install/remove verified after cold readback; no owned app launch or activation");
+  console.log("Exact private owned SDK resource stage, installed directory and actual native owned WebView/idle state verified; no production activation");
   phase="restore";
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);

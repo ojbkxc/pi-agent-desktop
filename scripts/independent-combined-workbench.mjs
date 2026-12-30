@@ -14,7 +14,7 @@ import { rehearsalEnvironment } from "./independent-standalone-probe.mjs";
 
 const marker="INDEPENDENT_COMBINED_WORKBENCH_VERIFIED_V1";
 const phasePrefix="INDEPENDENT_COMBINED_PHASE_V1:";
-export const combinedDiagnosticPhases=["bridge-ready","native-marker","production-assets","sidebar-visible","synthetic-row-visible","synthetic-row-clicked","navigation-ready","synthetic-row-selected","selection-url","composer-visible","user-history-visible","assistant-history-visible","token-verified","session-http-ok","session-list-verified","update-denied","token-rejected","session-http-rejected","session-list-rejected","update-rejected","final-receipt-rejected","observer-error","observer-timeout"];
+export const combinedDiagnosticPhases=["bridge-ready","native-marker","production-assets","sidebar-visible","synthetic-row-visible","synthetic-row-clicked","navigation-ready","synthetic-row-selected","selection-url","composer-visible","user-history-visible","assistant-history-visible","token-verified","session-http-ok","session-list-verified","session-state-verified","session-state-rejected","update-denied","token-rejected","session-http-rejected","session-list-rejected","update-rejected","final-receipt-rejected","observer-error","observer-timeout"];
 const knownPhases=new Set(combinedDiagnosticPhases);
 const session="independent-combined-workbench-fixture";
 const base="http://127.0.0.1:30142";

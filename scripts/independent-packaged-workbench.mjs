@@ -17,6 +17,7 @@ import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
 import {seedCombinedSession,combinedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
 const guard=fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url));
 const marker="INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1";
+const variantPrefix="INDEPENDENT_PACKAGED_RUNTIME_VARIANT_V2:";
 const admittedMarker="INDEPENDENT_PACKAGED_OBSERVER_ADMITTED_V1";
 const phasePrefix="INDEPENDENT_PACKAGED_PHASE_V1:";
 const knownPhases=new Set(combinedDiagnosticPhases);
@@ -68,7 +69,14 @@ async function waitForQuiescence(pid,session){
 function killGroup(pid,session){
   if(pid&&alive(pid,session))try{process.kill(-pid,"SIGKILL");}catch(e){if(e.code!=="ESRCH")throw e;}
 }
-async function launch({base,binary,node,runtime,manifestHash}){
+export function packagedLaunchProof(manifestHash,owned){
+  if(!/^[a-f0-9]{64}$/.test(manifestHash??"")||typeof owned!=="boolean")throw fail("launch-proof-scope");
+  return {receiptObserver:"dedicated-packaged-read-only-ipc",observerAdmitted:true,actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true,idleSessionVerified:true,ownedSdkRuntimeObserved:owned,observedManifestSha256:manifestHash};
+}
+export function expectedPackagedVariant(markers,admissions,variants,expectedOwned){
+  return markers===1&&admissions===1&&typeof expectedOwned==="boolean"&&Array.isArray(variants)&&variants.length===1&&variants[0]===(expectedOwned?"owned":"compatible");
+}
+async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false}){
   await freePort();
   const root=independentDataRoot(base),token=randomBytes(32).toString("hex"),instance=randomBytes(32).toString("hex");
   const env=independentEnvironment(process.env,root,{server:true,launch:{token,instance}});
@@ -76,7 +84,7 @@ async function launch({base,binary,node,runtime,manifestHash}){
   Object.assign(env,{PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1",PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256:manifestHash});
   for(const key of ["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS"])if(process.env[key])env[key]=process.env[key];
   const lock=join(env.XDG_RUNTIME_DIR,independentIdentifier,"pi-agent.lock");
-  let child,exited,serverPid,identity=false,markers=0,admissions=0,overflow=false,remaining="",outcome;
+  let child,exited,serverPid,identity=false,markers=0,admissions=0,variants=[],overflow=false,remaining="",outcome;
   const phases=new Set();
   try{
     child=spawn(binary,[],{cwd:base,env,stdio:["ignore","pipe","pipe"],detached:true});
@@ -85,6 +93,7 @@ async function launch({base,binary,node,runtime,manifestHash}){
       remaining+=chunk.toString("utf8");if(remaining.length>65536){overflow=true;remaining="";return;}
       const lines=remaining.split("\n");remaining=lines.pop();markers+=lines.filter(line=>line.trim()===marker).length;
       admissions+=lines.filter(line=>line.trim()===admittedMarker).length;
+      for(const line of lines)if(line.startsWith(variantPrefix)){if(variants.length>=2)overflow=true;else variants.push(line.slice(variantPrefix.length));}
       for(const line of lines)if(line.startsWith(phasePrefix)&&knownPhases.has(line.slice(phasePrefix.length)))phases.add(line.slice(phasePrefix.length));
     });child.stderr.resume();
     // No external Node is ever started here. Verify a direct, distinct process
@@ -103,7 +112,7 @@ async function launch({base,binary,node,runtime,manifestHash}){
       await delay(100);
     }
     outcome=await Promise.race([exited,delay(2000,null,{ref:false})]);
-    if(outcome?.code!==0||outcome.signal!==null||!serverPid||!identity||markers!==1||admissions!==1||overflow){
+    if(outcome?.code!==0||outcome.signal!==null||!serverPid||!identity||!expectedPackagedVariant(markers,admissions,variants,expectedOwned)||overflow){
       // Only diagnose the exact synthetic child after the normal WebView
       // path has failed. Recheck the direct child/executable/cwd and instance;
       // never print response contents, tokens, raw errors, or user paths.
@@ -112,13 +121,13 @@ async function launch({base,binary,node,runtime,manifestHash}){
         const response=await fetch(rootUrl+"/api/desktop/identity",{redirect:"error",signal:AbortSignal.timeout(1500)}).catch(()=>null);
         if(response?.status===204&&response.headers.get("x-pi-desktop-instance")===instance)serverApi=await diagnoseCombinedApi(token);
       }
-      console.error(JSON.stringify({phase:"packaged-native-workbench",nativeExit:outcome?.code??null,ownedChild:!!serverPid,identity,markers,admissions,phases:[...phases],overflow,serverApi}));
+      console.error(JSON.stringify({phase:"packaged-native-workbench",nativeExit:outcome?.code??null,ownedChild:!!serverPid,identity,markers,admissions,variant:variants.length===1&&["owned","compatible"].includes(variants[0])?variants[0]:"unverified",phases:[...phases],overflow,serverApi}));
       throw fail("actual-workbench");
     }
     if(!await waitForQuiescence(child.pid,child.pid)||!await waitForQuiescence(serverPid,child?.pid)||await access("/proc/"+serverPid).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;})||
       await access(lock).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;}))throw fail("clean-process-exit");
     await freePort();
-    return {receiptObserver:"dedicated-packaged-read-only-ipc",observerAdmitted:true,actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true};
+    return packagedLaunchProof(manifestHash,expectedOwned);
   }finally{
     // Only kill a group that was verified to be our exact owned child. Parent
     // has a kernel death signal for its Node child if the parent fails.
@@ -206,20 +215,31 @@ export function ownedDirectoryManifest({inventory,proof,guardBytes,compatibleMan
 export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,run,compatibleManifestSha256,guardBytes}){
   try{
     const stage=owned.ownedResourceStage,physical=stage.physicalStage,layout=ownedDirectoryManifest({inventory:physical.inventory,proof,guardBytes,compatibleManifestSha256});
-    return equal(owned.ownedDirectoryMaterialization,{schemaVersion:1,status:"verified-actual-private-owned-directory-materialization",scope:"owned-private-directory-install-remove-not-launch",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+    const r=owned.ownedDirectoryMaterialization,audit=r?.launchAudit,sha=/^[a-f0-9]{64}$/;
+    if(!r||!sha.test(r.syntheticTranscriptBeforeSha256??"")||!sha.test(r.syntheticTranscriptAfterSha256??"")||
+      !((r.runtimeTranscriptEvolution==="unchanged"&&r.runtimeTranscriptAddedRecords===0&&r.syntheticTranscriptBeforeSha256===r.syntheticTranscriptAfterSha256)||
+        (r.runtimeTranscriptEvolution==="sdk-initial-thinking-metadata-appended"&&r.runtimeTranscriptAddedRecords===1&&r.syntheticTranscriptBeforeSha256!==r.syntheticTranscriptAfterSha256))||
+      audit?.schemaVersion!==1||audit.scope!=="disposable-execution-copy-not-admitted-payload"||audit.preLaunchLayoutSha256!==layout.manifestSha256||audit.admittedSourceUnchanged!==true||audit.admittedExecutionFilesUnchanged!==true||audit.generatedOutputAdmittedAsPayload!==false||audit.prohibitedContentFindings!==0||
+      !Number.isSafeInteger(audit.generatedFiles)||audit.generatedFiles<0||audit.generatedFiles>2048||!Number.isSafeInteger(audit.generatedBytes)||audit.generatedBytes<0||audit.generatedBytes>128*1024*1024||!sha.test(audit.outputInventorySha256??"")||
+      !equal(Object.keys(audit.categories??{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||Object.values(audit.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(audit.categories).reduce((a,b)=>a+b,0)!==audit.generatedFiles)return false;
+    const exactRemoval=audit.generatedFiles===0;
+    return equal(r,{schemaVersion:2,status:"verified-actual-private-owned-directory-launch",scope:"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,ownedResourceInventorySha256:physical.resourceInventorySha256,promptTranscriptSha256:stage.promptTranscriptSha256,
       compatibleManifestSha256,ownedManifestSha256:layout.manifestSha256,manifestBytes:layout.manifestBytes,installedFiles:layout.installedFiles,installedBytes:layout.installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
       sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
-      syntheticProfileSha256:digest(privateMaterializerSentinel),syntheticProfilePreserved:true,exactRemovalVerified:true,sourceUnchanged:true,actualAppLaunched:false,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
+      syntheticProfileSha256:digest(privateMaterializerSentinel),syntheticProfilePreserved:true,syntheticTranscriptBeforeSha256:r.syntheticTranscriptBeforeSha256,syntheticTranscriptAfterSha256:r.syntheticTranscriptAfterSha256,
+      runtimeTranscriptEvolution:r.runtimeTranscriptEvolution,runtimeTranscriptAddedRecords:r.runtimeTranscriptAddedRecords,originalTranscriptPrefixPreserved:true,postLaunchRemoval:exactRemoval?"verified-exact-removal":"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,exactRemovalVerified:exactRemoval,sourceUnchanged:true,
+      ownedLaunch:packagedLaunchProof(layout.manifestSha256,true),launchAudit:audit,actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
   }catch{return false;}
 }
 async function ownedScratchIdentity(root){const meta=await lstat(root);if(await realpath(root)!==root||!meta.isDirectory()||meta.uid!==process.getuid()||(meta.mode&0o777)!==0o700)throw fail("owned-materializer-scratch");return {dev:meta.dev,ino:meta.ino};}
 async function removeOwnedScratch(root,identity){if(identity){if(!equal(await ownedScratchIdentity(root),identity))throw fail("owned-materializer-scratch-changed");await rm(root,{recursive:true,force:false,maxRetries:10,retryDelay:100});await absent(root);}}
-/** Actual private directory install/remove only. Must consume the exact LIVE
+/** Actual private directory install/launch/remove. Must consume the exact LIVE
  * physical owned stage handle, after source-owned prompt + cold readback.
- * Never invokes launch(), Node, a bundle builder or system installation. */
-export async function rehearseOwnedDirectoryMaterialization({handle,stageRows,plannedStage,source,run,proof,artifactBinary,compatibleManifestSha256,transcriptSha256,verifySource,verifyFiles,fileProof,readCommitted}){
-  if(process.platform!=="linux"||process.arch!=="x64"||!equal(plannedStage?.source,source)||!equal(plannedStage?.readbackRun,run)||
+ * Launches the same admitted private installed directory once for fixed
+ * synthetic read-only UI evidence; never builds a bundle or system install. */
+export async function rehearseOwnedDirectoryMaterialization({handle,stageRows,plannedStage,source,run,proof,artifactBinary,compatibleManifestSha256,transcriptSha256,verifySource,verifyFiles,auditFiles,fileProof,readCommitted}){
+  if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||!equal(plannedStage?.source,source)||!equal(plannedStage?.readbackRun,run)||
       plannedStage?.scope!=="private-owned-resource-stage-plan-not-authority"||plannedStage.productionExecutionAuthorized!==false||!(/^[a-f0-9]{64}$/).test(transcriptSha256))throw fail("owned-materializer-scope");
   const admitted=admitPixhRuntimeSource(handle,stageRows);
   if(admitted.binding.scope!=="physical-pixh-linux-stage-with-npm-and-notices"||admitted.binding.resourceInventorySha256!==plannedStage.resourceInventorySha256)throw fail("owned-materializer-stage");
@@ -261,12 +281,33 @@ export async function rehearseOwnedDirectoryMaterialization({handle,stageRows,pl
       for(let i=0;i<paths.length;i+=16)await Promise.all(paths.slice(i,i+16).map(path=>assertDifferentFile(join(sourcePkg,path),join(pkg,path))));
       await sentinelPreserved();await verifyMaterializerSource();};
     await invoke("install");await verifyInstalled();await invoke("install",{refusal:"occupied"});await verifyInstalled();
-    await invoke("remove");await absent(pkg);await sentinelPreserved();await verifyMaterializerSource();
-    receipt={schemaVersion:1,status:"verified-actual-private-owned-directory-materialization",scope:"owned-private-directory-install-remove-not-launch",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+    // The exact installed package just audited is launched, not a clone,
+    // different manifest or separately selected runtime. Fixed synthetic UI
+    // history; never use the earlier prompt profile or dispatch any prompt.
+    await seedCombinedSession(env.PI_CODING_AGENT_DIR);
+    const transcript=join(env.PI_CODING_AGENT_DIR,"sessions","combined-workbench-fixture","2026-01-01T00-00-00.000Z_independent-combined-workbench-fixture.jsonl");
+    const transcriptBeforeProof=await fileProof(transcript);if(transcriptBeforeProof.bytes>16*1024)throw fail("owned-launch-transcript");
+    const transcriptBefore=await readFile(transcript);if(transcriptBefore.length!==transcriptBeforeProof.bytes||digest(transcriptBefore)!==transcriptBeforeProof.sha256)throw fail("owned-launch-transcript");
+    const ownedLaunch=await launch({base,binary:join(pkg,binaryRel),node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256,expectedOwned:true});
+    await sentinelPreserved();
+    const transcriptAfterProof=await fileProof(transcript);if(transcriptAfterProof.bytes>transcriptBefore.length+1024)throw fail("owned-launch-transcript");
+    const transcriptAfter=await readFile(transcript);if(transcriptAfter.length!==transcriptAfterProof.bytes||digest(transcriptAfter)!==transcriptAfterProof.sha256)throw fail("owned-launch-transcript");
+    const evolution=classifySyntheticTranscriptEvolution({before:transcriptBefore,after:transcriptAfter,beforeMode:transcriptBeforeProof.mode,afterMode:transcriptAfterProof.mode});
+    if(evolution.status==="refused")throw fail("owned-launch-transcript");
+    const preserved=async()=>{await sentinelPreserved();if(!equal(transcriptAfterProof,await fileProof(transcript)))throw fail("owned-launch-transcript");};
+    const auditExpected=new Map(expected);auditExpected.set("manifest.json",{bytes:manifest.length,sha256:manifestSha256,mode:0o600});
+    const launchAudit=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});await verifyMaterializerSource();
+    let postLaunchRemoval;
+    if(launchAudit.generatedFiles===0){await invoke("remove");await absent(pkg);postLaunchRemoval="verified-exact-removal";}
+    else{await invoke("remove",{refusal:"unadmitted-file-set"});const unchanged=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});if(!equal(launchAudit,unchanged))throw fail("owned-launch-removal-mutated");postLaunchRemoval="refused-unadmitted-runtime-output";}
+    await preserved();await verifyMaterializerSource();
+    receipt={schemaVersion:2,status:"verified-actual-private-owned-directory-launch",scope:"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:plannedStage.baseLayoutSha256,ownedLayoutSha256:plannedStage.overlayLayoutSha256,ownedResourceInventorySha256:plannedStage.resourceInventorySha256,promptTranscriptSha256:transcriptSha256,
       compatibleManifestSha256,ownedManifestSha256:manifestSha256,manifestBytes,installedFiles,installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
       sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
-      syntheticProfileSha256:sentinelProof.sha256,syntheticProfilePreserved:true,exactRemovalVerified:true,sourceUnchanged:true,actualAppLaunched:false,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
+      syntheticProfileSha256:sentinelProof.sha256,syntheticProfilePreserved:true,syntheticTranscriptBeforeSha256:transcriptBeforeProof.sha256,syntheticTranscriptAfterSha256:transcriptAfterProof.sha256,
+      runtimeTranscriptEvolution:evolution.status,runtimeTranscriptAddedRecords:evolution.addedRecords,originalTranscriptPrefixPreserved:true,postLaunchRemoval,runtimeOutputDeletedToPass:false,exactRemovalVerified:postLaunchRemoval==="verified-exact-removal",sourceUnchanged:true,
+      ownedLaunch,launchAudit,actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
   }finally{try{await removeOwnedScratch(base,targetIdentity);}finally{await removeOwnedScratch(sourceParent,sourceIdentity);}}
   return {...receipt,temporaryRootsRemoved:true};
 }

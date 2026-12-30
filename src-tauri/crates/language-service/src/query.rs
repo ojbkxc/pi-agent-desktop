@@ -2,7 +2,7 @@
 //! rendering, provider dispatch or permission authority.
 use crate::{
     documents::{position, range, string, uri, Documents, Object, PositionEncoding, SchemaError},
-    positions::{byte_offset, EditError, Position, Range},
+    positions::{byte_offset, validate_positions, EditError, Position, Range},
 };
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -11,10 +11,15 @@ use std::{fmt, num::NonZeroU64};
 pub const MAX_QUERY_RESULT_BYTES: usize = 128 * 1024;
 pub const MAX_HOVER_BYTES: usize = 32 * 1024;
 pub const MAX_LOCATIONS: usize = 64;
+pub const MAX_SYMBOLS: usize = 256;
+pub const MAX_SYMBOL_DEPTH: usize = 16;
+const MAX_SYMBOL_NAME_BYTES: usize = 1024;
+const MAX_SYMBOL_DETAIL_BYTES: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryKind {
     Hover,
     Definition,
+    DocumentSymbol,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryError {
@@ -27,11 +32,15 @@ pub enum QueryError {
     TooLarge,
     ReversedRange,
     UnsupportedResult,
+    TooManySymbols,
+    SymbolDepth,
+    RangeOutsideContainer,
 }
 #[derive(Default, Clone, Copy)]
 pub(crate) struct QueryCapabilities {
     hover: bool,
     definition: bool,
+    document_symbol: bool,
 }
 impl QueryCapabilities {
     pub(crate) fn parse(raw: &RawValue) -> Result<Self, QueryError> {
@@ -41,12 +50,14 @@ impl QueryCapabilities {
         Ok(Self {
             hover: provider(caps.field("hoverProvider"))?,
             definition: provider(caps.field("definitionProvider"))?,
+            document_symbol: provider(caps.field("documentSymbolProvider"))?,
         })
     }
     pub(crate) fn supports(self, kind: QueryKind) -> bool {
         match kind {
             QueryKind::Hover => self.hover,
             QueryKind::Definition => self.definition,
+            QueryKind::DocumentSymbol => self.document_symbol,
         }
     }
 }
@@ -62,13 +73,39 @@ fn provider(raw: Option<&RawValue>) -> Result<bool, QueryError> {
         _ => Err(QueryError::InvalidCapabilities),
     }
 }
+pub(crate) fn client_hierarchy_offer(raw: &RawValue) -> Result<bool, QueryError> {
+    let init = Object::parse(raw).map_err(QueryError::Schema)?;
+    let caps = Object::parse(init.require("capabilities").map_err(QueryError::Schema)?)
+        .map_err(QueryError::Schema)?;
+    let Some(text) = caps.field("textDocument") else {
+        return Ok(false);
+    };
+    let text = Object::parse(text).map_err(QueryError::Schema)?;
+    let Some(symbols) = text.field("documentSymbol") else {
+        return Ok(false);
+    };
+    let symbols = Object::parse(symbols).map_err(QueryError::Schema)?;
+    match symbols
+        .field("hierarchicalDocumentSymbolSupport")
+        .map(|raw| raw.get())
+    {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err(QueryError::InvalidCapabilities),
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryTarget {
+    Position(Position),
+    WholeDocument,
+}
 /// Local source identity captured at admission; not a permission token.
 pub struct QueryContext {
     kind: QueryKind,
     epoch: NonZeroU64,
     uri: String,
     revision: i32,
-    position: Position,
+    target: QueryTarget,
     encoding: PositionEncoding,
 }
 impl QueryContext {
@@ -84,8 +121,14 @@ impl QueryContext {
     pub fn revision(&self) -> i32 {
         self.revision
     }
-    pub fn position(&self) -> Position {
-        self.position
+    pub fn target(&self) -> QueryTarget {
+        self.target
+    }
+    pub fn position(&self) -> Option<Position> {
+        match self.target {
+            QueryTarget::Position(position) => Some(position),
+            QueryTarget::WholeDocument => None,
+        }
     }
     pub fn encoding(&self) -> PositionEncoding {
         self.encoding
@@ -102,31 +145,41 @@ pub(crate) fn admit(
     params: &RawValue,
 ) -> Result<QueryContext, QueryError> {
     let params = Object::parse(params).map_err(QueryError::Schema)?;
-    params
-        .only(&["textDocument", "position"])
-        .map_err(QueryError::Schema)?;
+    if kind == QueryKind::DocumentSymbol {
+        params.only(&["textDocument"]).map_err(QueryError::Schema)?;
+    } else {
+        params
+            .only(&["textDocument", "position"])
+            .map_err(QueryError::Schema)?;
+    }
     let doc = Object::parse(params.require("textDocument").map_err(QueryError::Schema)?)
         .map_err(QueryError::Schema)?;
     doc.only(&["uri"]).map_err(QueryError::Schema)?;
     let uri = uri(doc.require("uri").map_err(QueryError::Schema)?).map_err(QueryError::Schema)?;
-    let position = position(params.require("position").map_err(QueryError::Schema)?)
-        .map_err(QueryError::Schema)?;
     let revision = documents
         .revision(epoch, &uri)
         .ok_or(QueryError::DocumentNotOpen)?;
     let text = documents
         .text(epoch, &uri)
         .ok_or(QueryError::DocumentNotOpen)?;
-    byte_offset(text, position, encoding).map_err(QueryError::Position)?;
+    let target = if kind == QueryKind::DocumentSymbol {
+        QueryTarget::WholeDocument
+    } else {
+        let position = position(params.require("position").map_err(QueryError::Schema)?)
+            .map_err(QueryError::Schema)?;
+        byte_offset(text, position, encoding).map_err(QueryError::Position)?;
+        QueryTarget::Position(position)
+    };
     Ok(QueryContext {
         kind,
         epoch,
         uri,
         revision,
-        position,
+        target,
         encoding,
     })
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoverTextKind {
     Plaintext,
@@ -145,10 +198,26 @@ pub struct OpaqueLocation {
     pub range: Range,
     pub source_range_verified: bool,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymbolTag {
+    Deprecated,
+}
+/// Hierarchical symbols from exact current source. No navigation or rendering authority.
+pub struct DocumentSymbol {
+    pub name: String,
+    pub detail: Option<String>,
+    pub kind: u32,
+    pub tags: Vec<SymbolTag>,
+    pub deprecated: Option<bool>,
+    pub range: Range,
+    pub selection_range: Range,
+    pub children: Vec<DocumentSymbol>,
+}
 pub enum QueryResult {
     NoResult,
     Hover(HoverText),
     Definitions(Vec<OpaqueLocation>),
+    DocumentSymbols(Vec<DocumentSymbol>),
 }
 pub enum QueryDisposition {
     Fresh(QueryResult),
@@ -276,6 +345,164 @@ fn location(
         source_range_verified,
     })
 }
+fn contains(outer: Range, inner: Range) -> bool {
+    (outer.start.line, outer.start.character) <= (inner.start.line, inner.start.character)
+        && (inner.end.line, inner.end.character) <= (outer.end.line, outer.end.character)
+}
+struct SymbolList<'a>(Vec<&'a RawValue>);
+impl<'de> Deserialize<'de> for SymbolList<'de> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = SymbolList<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("bounded symbol list")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element::<&'de RawValue>()? {
+                    if values.len() >= MAX_SYMBOLS {
+                        return Err(de::Error::custom("symbol list limit"));
+                    }
+                    values.push(value);
+                }
+                Ok(SymbolList(values))
+            }
+        }
+        d.deserialize_seq(V)
+    }
+}
+fn symbol_tags(raw: &RawValue) -> Result<Vec<SymbolTag>, QueryError> {
+    if raw.get().len() > 64 {
+        return Err(QueryError::InvalidResult);
+    }
+    let tags =
+        serde_json::from_str::<Vec<u32>>(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+    match tags.as_slice() {
+        [] => Ok(Vec::new()),
+        [1] => Ok(vec![SymbolTag::Deprecated]),
+        _ => Err(QueryError::UnsupportedResult),
+    }
+}
+fn parse_symbols(
+    raw: &RawValue,
+    depth: usize,
+    parent: Option<Range>,
+    remaining: &mut usize,
+    endpoints: &mut Vec<Position>,
+) -> Result<Vec<DocumentSymbol>, QueryError> {
+    let SymbolList(values) =
+        serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+    if !values.is_empty() && depth > MAX_SYMBOL_DEPTH {
+        return Err(QueryError::SymbolDepth);
+    }
+    let mut symbols = Vec::with_capacity(values.len());
+    for raw in values {
+        if *remaining == 0 {
+            return Err(QueryError::TooManySymbols);
+        }
+        *remaining -= 1;
+        let value = Object::parse(raw).map_err(QueryError::Schema)?;
+        if value.field("location").is_some() {
+            return Err(QueryError::UnsupportedResult);
+        }
+        value
+            .only(&[
+                "name",
+                "detail",
+                "kind",
+                "tags",
+                "deprecated",
+                "range",
+                "selectionRange",
+                "children",
+            ])
+            .map_err(QueryError::Schema)?;
+        let name = string(
+            value.require("name").map_err(QueryError::Schema)?,
+            MAX_SYMBOL_NAME_BYTES,
+        )
+        .map_err(QueryError::Schema)?;
+        if name.is_empty() {
+            return Err(QueryError::InvalidResult);
+        }
+        let detail = value
+            .field("detail")
+            .map(|raw| string(raw, MAX_SYMBOL_DETAIL_BYTES).map_err(QueryError::Schema))
+            .transpose()?;
+        let kind =
+            serde_json::from_str::<u32>(value.require("kind").map_err(QueryError::Schema)?.get())
+                .map_err(|_| QueryError::InvalidResult)?;
+        if !(1..=26).contains(&kind) {
+            return Err(QueryError::UnsupportedResult);
+        }
+        let tags = value
+            .field("tags")
+            .map(symbol_tags)
+            .transpose()?
+            .unwrap_or_default();
+        let deprecated = value
+            .field("deprecated")
+            .map(|raw| {
+                serde_json::from_str::<bool>(raw.get()).map_err(|_| QueryError::InvalidResult)
+            })
+            .transpose()?;
+        let range = ordered(
+            range(value.require("range").map_err(QueryError::Schema)?)
+                .map_err(QueryError::Schema)?,
+        )?;
+        let selection_range = ordered(
+            crate::documents::range(
+                value
+                    .require("selectionRange")
+                    .map_err(QueryError::Schema)?,
+            )
+            .map_err(QueryError::Schema)?,
+        )?;
+        if !contains(range, selection_range) || parent.is_some_and(|outer| !contains(outer, range))
+        {
+            return Err(QueryError::RangeOutsideContainer);
+        }
+        endpoints.extend([
+            range.start,
+            range.end,
+            selection_range.start,
+            selection_range.end,
+        ]);
+        let children = match value.field("children") {
+            Some(raw) => parse_symbols(raw, depth + 1, Some(range), remaining, endpoints)?,
+            None => Vec::new(),
+        };
+        symbols.push(DocumentSymbol {
+            name,
+            detail,
+            kind,
+            tags,
+            deprecated,
+            range,
+            selection_range,
+            children,
+        });
+    }
+    Ok(symbols)
+}
+fn document_symbols(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<QueryResult, QueryError> {
+    if !raw.get().starts_with('[') {
+        return Err(QueryError::InvalidResult);
+    }
+    let mut remaining = MAX_SYMBOLS;
+    let mut endpoints = Vec::new();
+    let symbols = parse_symbols(raw, 1, None, &mut remaining, &mut endpoints)?;
+    let text = documents
+        .text(context.epoch, &context.uri)
+        .ok_or(QueryError::StaleContext)?;
+    validate_positions(text, &endpoints, context.encoding).map_err(QueryError::Position)?;
+    Ok(QueryResult::DocumentSymbols(symbols))
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -292,6 +519,7 @@ pub(crate) fn validate_result(
     }
     match context.kind {
         QueryKind::Hover => hover(raw, context, documents),
+        QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
         QueryKind::Definition => {
             let locations = if raw.get().starts_with('[') {
                 let LocationList(values) =
