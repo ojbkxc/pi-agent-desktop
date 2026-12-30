@@ -1,10 +1,13 @@
 import { join } from "node:path";
+import { independentEnvironment } from "./independent-dev.mjs";
 
 /** Isolate the app server's filesystem defaults, not the Playwright installation. */
-export function createE2EServerEnv(parentEnv, agentDir, mode) {
-  const home = join(agentDir, "home");
+export function createE2EServerEnv(parentEnv, profileRoot, mode) {
+  const independent=parentEnv.PI_AGENT_INDEPENDENT_DEV==="1"||parentEnv.NEXT_PUBLIC_PI_AGENT_INDEPENDENT_DEV==="1";
+  const home = join(profileRoot, "home");
+  const agentDir=independent?join(home,".pi","agent"):profileRoot;
   const env = {
-    ...parentEnv,
+    ...(independent?independentEnvironment(parentEnv,profileRoot,{server:true}):parentEnv),
     HOME: home,
     USERPROFILE: home,
     PI_AGENT_HOME: home,
@@ -30,5 +33,7 @@ export function createE2EServerEnv(parentEnv, agentDir, mode) {
   delete env.__NEXT_PRIVATE_ORIGIN;
   delete env.__NEXT_PRIVATE_STANDALONE_CONFIG;
   delete env.PI_OFFLINE;
+  if(!independent)delete env.PI_INDEPENDENT_DATA_ROOT;
+  if(independent)delete env.PORT; // the E2E server owns its explicit ephemeral port
   return env;
 }

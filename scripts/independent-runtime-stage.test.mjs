@@ -27,7 +27,7 @@ async function fixture(t) {
   for (const dir of SDK_BUNDLE_KEEP) await put(`node_modules/${sdk}/dist/${dir}/index.js`, "export {};");
   await put(`node_modules/${sdk}/dist/extensions/llama/provider.js`, "export {};");
   await put(`node_modules/${sdk}/dist/modes/interactive/theme/system-theme.js`, "export {};");
-  await put(`node_modules/${sdk}/dist/index.js`, "removed by actual SDK prune");
+  await put(`node_modules/${sdk}/dist/index.js`, "independent raw SDK retained");
   await pkg(ai, ai);
   const required = ["@aws-sdk/client-bedrock-runtime", "@smithy/node-http-handler", "http-proxy-agent", "https-proxy-agent"];
   await put(`node_modules/${ai}/dist/api/bedrock-converse-stream.js`, required.map(name => `import '${name}';`).join("\n"));
@@ -43,7 +43,7 @@ async function fixture(t) {
   return { root, put, options };
 }
 
-test("real recipe helpers produce deterministic partial staging with exact source hashes and pruned SDK rewrite", async t => {
+test("real recipe helpers produce deterministic partial staging with exact source hashes and dormant raw SDK rewrite", async t => {
   const { root, options } = await fixture(t);
   const destination = join(root, "a");
   const first = await stageIndependentRuntime({ ...options, destination });
@@ -58,6 +58,7 @@ test("real recipe helpers produce deterministic partial staging with exact sourc
   const sdk = first.files.find(row => row.transform === "sdk-bundle-entry-rewrite");
   assert.notEqual(sdk.original.sha256, sdk.staged.sha256);
   assert.match(await readFile(join(destination, sdk.path), "utf8"), /dist\/bundle\/index.js/);
+  const raw=first.files.find(row=>row.path.endsWith("pi-coding-agent/dist/index.js"));assert.equal(raw.transform,null);assert.deepEqual(raw.original,raw.staged);assert.equal(await readFile(join(destination,raw.path),"utf8"),"independent raw SDK retained");
   assert.equal(first.runtime.node.status, "runtime-license-not-observed");
   await assert.rejects(stageIndependentRuntime({ ...options, destination }), { code: "EEXIST" });
 });
@@ -96,6 +97,7 @@ test("actual SDK/closure artifact transports every admitted package byte and ind
   assert.equal(result.files,runtime.files.length-1);
   assert.equal(result.packages,runtime.packages.length);
   assert.equal(result.exactSdkRewriteVerified,true);
+  const raw=runtime.files.find(row=>row.path.endsWith("pi-coding-agent/dist/index.js"));assert.equal(await readFile(join(directory,"payload",raw.path),"utf8"),"independent raw SDK retained");
   assert.equal(result.mergedIntoExecutableAssembly,false);
   assert.equal(result.payloadVerified,false);
   assert.equal(result.releaseStatus,"blocked");

@@ -11,7 +11,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -19,6 +19,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { pinLocale } from "./helpers/locale.mjs";
+import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -75,11 +76,14 @@ function buildFixturePdf(pageCount) {
 
 const artifacts = join(root, "test-results/e2e");
 mkdirSync(artifacts, { recursive: true });
-const agentDir = mkdtempSync(join(tmpdir(), "pi-web-pdf-e2e-"));
+const profileRoot = mkdtempSync(join(tmpdir(), "pi-web-pdf-e2e-"));
+const serverEnv = createE2EServerEnv(process.env, profileRoot, mode);
+const agentDir = serverEnv.PI_CODING_AGENT_DIR;
 const project = join(agentDir, "project");
 const sessionDir = join(agentDir, "sessions", "pdf");
 mkdirSync(project, { recursive: true });
 mkdirSync(sessionDir, { recursive: true });
+for(const key of ["HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","XDG_DATA_HOME","XDG_STATE_HOME","XDG_DOWNLOAD_DIR","APPDATA","LOCALAPPDATA"])mkdirSync(serverEnv[key],{recursive:true});
 
 const pdfPath = join(project, "report.pdf");
 writeFileSync(pdfPath, buildFixturePdf(PAGE_COUNT));
@@ -153,7 +157,7 @@ try {
     [join(root, "node_modules/next/dist/bin/next"), mode, "-H", "127.0.0.1", "-p", String(port)],
     {
       cwd: root,
-      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_PASSWORD: "", NEXT_TELEMETRY_DISABLED: "1" },
+      env: serverEnv,
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -212,5 +216,9 @@ try {
   console.log("\nAll PDF page-fragment checks passed.");
 } finally {
   await browser?.close().catch(() => {});
-  server?.kill("SIGTERM");
+  if(server&&server.exitCode===null&&server.signalCode===null){
+    const stopped=once(server,"exit");server.kill("SIGTERM");
+    if(!await Promise.race([stopped.then(()=>true),delay(5000,false)])){server.kill("SIGKILL");await Promise.race([stopped,delay(5000)]);}
+  }
+  rmSync(profileRoot,{recursive:true,force:true});
 }

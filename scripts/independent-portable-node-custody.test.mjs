@@ -22,6 +22,21 @@ test("portable custody is architecture-specific and both real preassembly gates 
   assert.match(source,/cmd\.process_group\(0\)/);
   assert.match(source,/stop-descendant/);
   assert.match(source,/scope\.empty\(\)/);
+  assert.match(source,/CreateProcessW\(/);
+  assert.match(source,/0x00000004/); // CREATE_SUSPENDED
+  assert.ok(source.indexOf("Scope::admit_handle(process.0.process)")<source.indexOf("ResumeThread(process.0.thread)"));
+  const host=await readFile(new URL("./independent-portable-node-custody.mjs",import.meta.url),"utf8");
+  assert.match(host,/RUNNER_ENVIRONMENT!=="github-hosted"/);
+  assert.match(host,/createNonprobeFixture/);
+  assert.match(host,/GetFolderPath\("ApplicationData"\)/);
+  assert.match(host,/GetFolderPath\("LocalApplicationData"\)/);
+  assert.match(host,/for\(const path of known\)await missing\(path\)/);
+  const app=await readFile(new URL("../src-tauri/src/lib.rs",import.meta.url),"utf8");
+  assert.match(app,/AppDirectoriesOverride::Root\(profile\)/);
+  assert.ok(app.indexOf("AppDirectoriesOverride::Root(profile)")<app.indexOf("let builder = tauri::Builder::default()"));
+  const policy=await readFile(new URL("../src-tauri/src/windows_rehearsal_profile.rs",import.meta.url),"utf8");
+  assert.match(policy,/file_attributes\(\) & 0x400/);
+  assert.match(policy,/fs::create_dir\(&native\)/);
 });
 test("actual local extracted Node is contained, descendants reaped and loopback listener closed",{
   skip:process.env.PI_TEST_PORTABLE_NODE_CUSTODY!=="1",

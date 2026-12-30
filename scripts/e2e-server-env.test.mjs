@@ -60,3 +60,19 @@ test("start mode overrides inherited development mode and empty offline flags", 
   assert.equal(env.NODE_ENV, "production");
   assert.equal(Object.hasOwn(env, "PI_OFFLINE"), false);
 });
+
+test("independent production fixtures use true isolated profile root and strip inherited credentials",()=>{
+  const root=mkdtempSync(join(tmpdir(),"pixh-e2e-env-test-"));
+  try{
+    const parent={PI_AGENT_INDEPENDENT_DEV:"1",PI_INDEPENDENT_DATA_ROOT:"/foreign",HOME:"/foreign",PI_CODING_AGENT_DIR:"/foreign",OPENAI_API_KEY:"synthetic-parent-canary",PORT:"1234",NODE_ENV:"development",PATH:process.env.PATH};
+    const env=createE2EServerEnv(parent,root,"start");
+    assert.equal(env.PI_INDEPENDENT_DATA_ROOT,root);
+    assert.equal(env.PI_AGENT_HOME,join(root,"home"));
+    assert.equal(env.PI_CODING_AGENT_DIR,join(root,"home",".pi","agent"));
+    assert.equal(env.PI_TEAM_DIR,join(env.PI_CODING_AGENT_DIR,"teams"));
+    assert.equal(env.NODE_ENV,"production");
+    assert.equal(env.OPENAI_API_KEY,undefined);
+    assert.equal(env.PORT,undefined);
+    assert.equal(parent.PI_INDEPENDENT_DATA_ROOT,"/foreign");
+  }finally{rmSync(root,{recursive:true,force:true});}
+});

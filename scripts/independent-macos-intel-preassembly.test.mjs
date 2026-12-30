@@ -6,7 +6,7 @@ import {lstat,mkdir,mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
 import {dirname,join} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
-import {parseMachO64X64,macExecutionEvidence,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar} from "./independent-macos-intel-preassembly.mjs";
+import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar} from "./independent-macos-intel-preassembly.mjs";
 function macho(){
   const b=Buffer.alloc(72);b.writeUInt32LE(0xfeedfacf,0);b.writeUInt32LE(0x01000007,4);b.writeUInt32LE(2,12);
   b.writeUInt32LE(2,16);b.writeUInt32LE(40,20);b.writeUInt32LE(0x32,32);b.writeUInt32LE(24,36);b.writeUInt32LE(1,40);
@@ -60,4 +60,11 @@ test("actual generic POSIX tar fixture is independently extracted by fixed parse
   const changed=structuredClone(rows);changed.find(r=>r.path===path).bytes++;
   await writeFile(inventoryPath,JSON.stringify(changed));
   assert.throws(()=>extractPrivateMacTar({archive,inventoryPath,extracted:join(root,"refused"),cwd:root}),/tar-extract/);
+});
+
+test("SDK queries use actual native macOS runner architecture, not x64 Rosetta tool startup",()=>{
+  assert.deepEqual(macNativeSdkArgs("ARM64","--show-sdk-version"),["-arm64","/usr/bin/xcrun","--sdk","macosx","--show-sdk-version"]);
+  assert.deepEqual(macNativeSdkArgs("X64","--show-sdk-path"),["-x86_64","/usr/bin/xcrun","--sdk","macosx","--show-sdk-path"]);
+  assert.throws(()=>macNativeSdkArgs("X86","--show-sdk-version"),/scope/);
+  assert.throws(()=>macNativeSdkArgs("ARM64","--find"),/scope/);
 });

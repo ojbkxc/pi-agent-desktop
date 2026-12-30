@@ -167,17 +167,20 @@ async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
   const home=join(root,"probe-home");await mkdir(home);const appRoot=independentDataRoot(home),launch={token:randomBytes(32).toString("hex"),instance:randomBytes(32).toString("hex")};
   const env=independentEnvironment(process.env,appRoot,{server:true,launch});
   await prepareIndependentStorage(appRoot,env);
-  const guard=join(root,"deny-network.cjs"),user=join(home,"empty-user-npmrc"),global=join(home,"empty-global-npmrc");
+  // Node/npm version probes may create OS/runtime bookkeeping files.
+  // Their own disposable HOME is not the guarded native app profile.
+  const versionHome=join(root,"version-home");await mkdir(versionHome);
+  const runtimeRoot=independentDataRoot(versionHome),runtimeEnv=independentEnvironment(process.env,runtimeRoot,{server:true});
+  await prepareIndependentStorage(runtimeRoot,runtimeEnv);
+  const guard=join(root,"deny-network.cjs"),user=join(versionHome,"empty-user-npmrc"),global=join(versionHome,"empty-global-npmrc");
   for(const [path,bytes] of [[guard,denyNetwork],[user,""],[global,""]])await writeFile(path,bytes,{flag:"wx"});
-  const nodePath=join(packageRoot,nodeRel),nativePath=join(packageRoot,binaryRel),probeEnv={...env,PATH:dirname(nodePath),npm_config_offline:"true",npm_config_ignore_scripts:"true",npm_config_update_notifier:"false",npm_config_audit:"false",npm_config_fund:"false",npm_config_logs_max:"0",npm_config_userconfig:user,npm_config_globalconfig:global,npm_config_cache:join(home,"npm-cache")};
-  const run=(exe,args,env)=>spawnSync(exe,args,{cwd:home,env,encoding:"utf8",maxBuffer:8192,timeout:20000,windowsHide:true});
-  function version(exe,args,wanted){const r=run(exe,args,probeEnv);if(r.error||r.signal||r.status!==0||r.stderr.trim()||r.stdout.trim()!==wanted)throw fail("offline-runtime");}
-  version(nodePath,["--require",guard,"-e","process.stdout.write(process.platform+':'+process.arch+':'+process.versions.node)"],"win32:x64:"+nodeVersion);
-  for(const cli of ["npm","npx"])version(nodePath,["--require",guard,join(packageRoot,npmPrefix+"bin/"+cli+"-cli.js"),"--version"],npmVersion);
+  const nodePath=join(packageRoot,nodeRel),nativePath=join(packageRoot,binaryRel),probeEnv={...runtimeEnv,PATH:dirname(nodePath),npm_config_offline:"true",npm_config_ignore_scripts:"true",npm_config_update_notifier:"false",npm_config_audit:"false",npm_config_fund:"false",npm_config_logs_max:"0",npm_config_userconfig:user,npm_config_globalconfig:global,npm_config_cache:join(versionHome,"npm-cache")};
+  const run=(exe,args,env,cwd=home)=>spawnSync(exe,args,{cwd,env,encoding:"utf8",maxBuffer:8192,timeout:20000,windowsHide:true});
+  function version(exe,args,wanted){const r=run(exe,args,probeEnv,versionHome);if(r.error||r.signal||r.status!==0||r.stderr.trim()||r.stdout.trim()!==wanted)throw fail("offline-runtime");}
   // Exact native refusals happen before Tauri's Windows KnownFolder,
   // WebView2, plug-in state or stable profile path can be touched.
   const sentinel=join(appRoot,"home","sentinel.txt");await writeFile(sentinel,"private-profile-sentinel",{flag:"wx"});
-  const profileSnapshot=async()=>{
+  const profileSnapshot=async(phase)=>{
     const paths=[];
     async function check(dir,rel=""){
       await ordinary(dir,false);
@@ -185,21 +188,43 @@ async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
         const path=rel?rel+"/"+entry.name:entry.name,full=join(dir,entry.name);
         if(entry.isDirectory()&&!entry.isSymbolicLink()){paths.push({path,directory:true});await check(full,path);}
         else if(entry.isFile()&&canonical(full,sentinel))paths.push({path,...await fileProof(full)});
-        else throw fail("unexpected-profile-output"); // never read any other file
+        else {
+          // A fixed allowlist of diagnostic labels, never log arbitrary names
+          // or inspect contents. Unknown entries remain strictly refused.
+          const known=new Set(["sentinel.txt",".npmrc","npm-cache","_logs","npm","npx",".node_repl_history","auth.json","models.json","settings.json","mcp-auth.json","desktop.log","last-version.json",".window-state.json","EBWebView"]);
+          const parents=new Set(["home","home/tmp","home/.pi","home/.pi/agent","home/.cache","home/AppData","home/AppData/Roaming","home/AppData/Local","home/.config","cargo-target"]);
+          console.error(JSON.stringify({phase:"windows-native-profile",step:phase,parent:parents.has(rel)?rel:"other",
+            entryClass:known.has(entry.name)?entry.name:"other",kind:entry.isSymbolicLink()?"link":entry.isFile()?"file":entry.isDirectory()?"directory":"other"}));
+          throw fail("unexpected-profile-output");
+        }
       }
     }
     await check(appRoot);return paths.sort((a,b)=>cmp(a.path,b.path));
   };
-  const snapshot=await profileSnapshot();
+  const snapshot=await profileSnapshot("prepared");
+  const unchanged=async phase=>{
+    const current=await profileSnapshot(phase);
+    if(!equal(current,snapshot)){
+      console.error(JSON.stringify({phase:"windows-native-profile",step:phase,expectedEntries:snapshot.length,observedEntries:current.length}));
+      throw fail("probe-mutation");
+    }
+  };
+  version(nodePath,["--require",guard,"-e","process.stdout.write(process.platform+':'+process.arch+':'+process.versions.node)"],"win32:x64:"+nodeVersion);
+  await unchanged("node-version");
+  for(const cli of ["npm","npx"]){
+    version(nodePath,["--require",guard,join(packageRoot,npmPrefix+"bin/"+cli+"-cli.js"),"--version"],npmVersion);
+    await unchanged(cli+"-version");
+  }
   const cases=[
     {name:"missing-independent-marker",env:{...env,PI_AGENT_INDEPENDENT_DEV:"0"},args:[],exit:1,message:"Independent development build/config mismatch or packaging blocked"},
     {name:"wrong-independent-root",env:{...env,PI_INDEPENDENT_DATA_ROOT:join(home,"wrong-root")},args:[],exit:1,message:"Independent development build/config mismatch or packaging blocked"},
     {name:"forbidden-packaged-opt-in",env:{...env,PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1"},args:[],exit:1,message:"Independent development build/config mismatch or packaging blocked"},
     {name:"unavailable-native-materializer",env,args:["--independent-development-install-rehearsal","install"],exit:2,message:"Independent development materializer unavailable"},
+    {name:"webview-rehearsal-wrong-profile",env:{...env,PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL:"1"},args:[],exit:1,message:"Independent Windows WebView rehearsal admission refused"},
   ];
   const refusals=[];
-  for(const c of cases){const r=run(nativePath,c.args,c.env);if(r.error||r.signal||r.status!==c.exit||r.stdout.trim()||r.stderr.trim()!==c.message)throw fail("native-refusal");refusals.push({name:c.name,exitCode:c.exit});}
-  if(!equal(await profileSnapshot(),snapshot)||!equal(await peProof(nativePath),native)||!equal(await peProof(nodePath),node))throw fail("probe-mutation");
+  for(const c of cases){const r=run(nativePath,c.args,c.env);if(r.error||r.signal||r.status!==c.exit||r.stdout.trim()||r.stderr.trim()!==c.message)throw fail("native-refusal");refusals.push({name:c.name,exitCode:c.exit});await unchanged(c.name);}
+  if(!equal(await peProof(nativePath),native)||!equal(await peProof(nodePath),node))throw fail("probe-mutation");
   return {actualNodeExecuted:true,npmVersionExecuted:true,npxVersionExecuted:true,earlyNativeRefusals:refusals,syntheticProfileUnchanged:true,actualNativeWindowsWebViewLaunched:false,appOwnedWindowsServerLaunched:false,packageInstallPerformed:false};
 }
 export async function windowsNativePreassembly(){
@@ -269,7 +294,9 @@ export async function windowsNativePreassembly(){
     if(!equal(await inventory(extracted),rows)||!equal(await inventory(packageRoot),rows))throw fail("zip-byte-readback");
     const execution=await offlineAndRefuse({root,packageRoot:extracted,native,node,npmVersion:npmMeta.version});
     execution.nativeCustody=await verifyPortableNodeCustody({root,nodePath:join(extracted,nodeRel),nodeProof:node,
-      sourceProof:before.inputs.find(row=>row.path===custodyFixturePath),compilerEnvironment:windowsCompilerEnvironment(),nodeVersion});
+      sourceProof:before.inputs.find(row=>row.path===custodyFixturePath),compilerEnvironment:windowsCompilerEnvironment(),nodeVersion,
+      windowsNative:{nativePath:join(extracted,binaryRel),nativeProof:native}});
+    execution.actualNativeWindowsWebViewLaunched=execution.nativeCustody.webViewVerified;
     if(!equal(await inventory(extracted),rows)||!equal(await fileProof(archive),archiveBytes)||!equal(await inventory(packageRoot),rows)||
       !equal(await peProof(compilerOutput.destination),native)||!equal(await peProof(nodePath),node)||!equal(await inventory(npmRoot,true),npmInventory))throw fail("post-probe-mutation");
     await compilerOutput.verify();

@@ -102,10 +102,18 @@ function tool(exe,args,{env=osEnv(),cwd=project,timeout=30000,maxBuffer=4*1024*1
   const r=spawnSync(exe,args,{env,cwd,encoding:"utf8",timeout,maxBuffer});
   if(r.error||r.signal!==null||r.status!==0){
     const safePhase=["sdk-version","sdk-root","rosetta","tar-build","tar-extract","plist-lint","generic"].includes(phase)?phase:"generic";
-    console.error(JSON.stringify({phase:"macos-intel-"+safePhase,exitCode:r.status,signal:r.signal}));
+    console.error(JSON.stringify({phase:"macos-intel-"+safePhase,exitCode:r.status,signal:r.signal,errorCode:typeof r.error?.code==="string"&&/^[A-Z0-9_]+$/.test(r.error.code)?r.error.code:null}));
     throw fail(safePhase+"-command");
   }
   return r.stdout.trim();
+}
+// setup-node runs x64 under Rosetta on the macos-26 arm64 image. Apple's
+// SDK lookup itself need not be translated; execute the actual installed
+// xcrun in the native runner architecture and retain exact SDK26 admission.
+export function macNativeSdkArgs(runnerArch,query){
+  const arch=runnerArch==="ARM64"?"-arm64":runnerArch==="X64"?"-x86_64":null;
+  if(!arch||!["--show-sdk-version","--show-sdk-path"].includes(query))throw fail("runner-sdk-tool-scope");
+  return [arch,"/usr/bin/xcrun","--sdk","macosx",query];
 }
 export function macExecutionEvidence({platform,architecture,node,sdk,translated}){
   if(platform!=="darwin"||architecture!=="x64"||node!==nodeVersion||!/^26(?:\.\d+){1,2}$/.test(sdk)||!["0","1",""].includes(translated))throw fail("runner-sdk-architecture");
@@ -246,9 +254,11 @@ async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
 }
 export async function macosIntelPreassembly(){
   if(process.platform!=="darwin"||process.arch!=="x64"||process.env.GITHUB_ACTIONS!=="true"||!process.env.RUNNER_TEMP)throw fail("runner-required");
-  const sdk=tool("/usr/bin/xcrun",["--sdk","macosx","--show-sdk-version"],{phase:"sdk-version"}),sdkRoot=tool("/usr/bin/xcrun",["--sdk","macosx","--show-sdk-path"],{phase:"sdk-root"});
-  const translated=tool("/usr/bin/arch",["-x86_64","/usr/sbin/sysctl","-in","sysctl.proc_translated"],{phase:"rosetta"});
-  const runner=macExecutionEvidence({platform:process.platform,architecture:process.arch,node:process.versions.node,sdk,translated});
+  const runnerArch=process.env.RUNNER_ARCH;
+  const sdk=tool("/usr/bin/arch",macNativeSdkArgs(runnerArch,"--show-sdk-version"),{phase:"sdk-version",timeout:120000}),
+    sdkRoot=tool("/usr/bin/arch",macNativeSdkArgs(runnerArch,"--show-sdk-path"),{phase:"sdk-root",timeout:120000});
+  const translated=tool("/usr/bin/arch",["-x86_64","/usr/sbin/sysctl","-in","sysctl.proc_translated"],{phase:"rosetta",timeout:120000});
+  const runner={...macExecutionEvidence({platform:process.platform,architecture:process.arch,node:process.versions.node,sdk,translated}),sdkQueryRunnerArchitecture:runnerArch};
   const before=createIndependentInventory(),source=before.source,run=candidateRun();
   if(before.sourceStatus!=="recorded"||source.status!=="clean")throw fail("source");
   const temp=await realpath(process.env.RUNNER_TEMP),root=await mkdtemp(join(temp,"pixh-macos-intel-preassembly-"));

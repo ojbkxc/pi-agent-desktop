@@ -72,11 +72,12 @@ export function missingRelativeImports(distDir, entries) {
 
 /**
  * Point a staged `@earendil-works/pi-coding-agent` at its bundle and delete the
- * unbundled `dist/` files nothing loads any more. Throws, before deleting
+ * unbundled `dist/` files nothing loads any more (unless explicitly retained
+ * by the independent dormant source rehearsal). Throws, before deleting
  * anything, when the bundle or a kept path is missing, and after pruning when a
  * kept entry's relative imports no longer resolve.
  */
-export function switchSdkToBundle(packageDir) {
+export function switchSdkToBundle(packageDir, { keepUnbundled = false } = {}) {
   const distDir = join(packageDir, "dist");
   const manifestPath = join(packageDir, "package.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -94,7 +95,8 @@ export function switchSdkToBundle(packageDir) {
   // `main` and the type declarations would name files the prune deletes: a CJS
   // require or a type lookup must reach the bundle or find nothing, never a
   // missing file. The staged server is plain JS, so it needs no types.
-  const { types: _types, ...conditions } = root;
+  const conditions = { ...root };
+  delete conditions.types;
   manifest.exports["."] = { ...conditions, import: SDK_BUNDLE_ENTRY };
   manifest.main = SDK_BUNDLE_ENTRY;
   delete manifest.types;
@@ -115,7 +117,7 @@ export function switchSdkToBundle(packageDir) {
       rmSync(path, { recursive: true, force: true });
     }
   };
-  prune(distDir);
+  if (!keepUnbundled) prune(distDir);
 
   const missing = missingRelativeImports(distDir, SDK_BUNDLE_PATH_ENTRIES);
   if (missing.length > 0) {

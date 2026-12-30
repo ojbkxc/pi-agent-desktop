@@ -8,9 +8,11 @@ import test from "node:test";
 import {createJiti} from "jiti";
 const jiti=createJiti(import.meta.url,{alias:{"@":process.cwd()},interopDefault:true});
 const recovery=await jiti.import("./route.ts");
+const history=await jiti.import("./receipt/route.ts");
 const membersRoute=await jiti.import("../route.ts");
 const engine=await jiti.import("@/lib/team-engine/index.ts");
-const {decodeStartRecoveryObservation,startRecoveryUrl}=await jiti.import("@/lib/team-contract/member-start-recovery.ts");
+const {decodeStartRecoveryObservation,startRecoveryUrl,startRecoveryReconcileRequest,startRecoveryReconcileBody,
+  startRecoveryReceiptUrl,decodeStartRecoveryReconcileReceipt}=await jiti.import("@/lib/team-contract/member-start-recovery.ts");
 const team="start-check",sessionId="synthetic-start",executionId="4045b7a5-f8ca-4409-850a-ba6834cddca4";
 async function setup(t){
   const root=await mkdtemp(join(tmpdir(),"pi-start-check-"));
@@ -316,4 +318,128 @@ test("actual native host adapter exact active execution authorizes only explicit
     assert.equal((await result.json()).status,"reconciled");
     assert.equal(starts,1);assert.equal(legacyGets,0);
   }finally{active=false;deferred.resolve({...run,status:"completed"});await deferred.promise;}
+});
+
+function historyGet(request,host="localhost",url=startRecoveryReceiptUrl(request)){
+  return history.GET(new Request("http://localhost"+url,{headers:{host}}),{params:Promise.resolve({team:request.team})});
+}
+const historicalRequest=(body)=>({team,identity:body.identity,target:body.target,reconciliationKey:body.reconciliationKey});
+
+test("lost explicit reconciliation response is recovered from exact v2 durable historical receipt with no host or lifecycle access",async t=>{
+  const f=await setup(t),body=await registeredHold(f),request=historicalRequest(body);
+  const candidate=decodeStartRecoveryObservation(await (await f.get()).json(),f.request).candidates[0];
+  assert.deepEqual(startRecoveryReconcileRequest(f.request,candidate),request);
+  assert.deepEqual(startRecoveryReconcileBody(request),body);
+  const before=await historyGet(request);assert.equal(before.status,409);
+  // Simulate a lost response: only perform the explicit original request,
+  // discard its payload, then recover solely from historical durable evidence.
+  const committed=await reconcile(body);assert.equal(committed.status,200);
+  const bytes=await readFile(f.configPath),saved=JSON.parse(bytes).members.find(row=>row.name==="qa").scopedStartReconciliation;
+  assert.equal(saved.version,2);assert.ok(saved.scope.directoryIdentity);assert.equal(saved.scope.rawTeamName,team);
+  assert.equal(saved.scope.planId,"p1");
+  engine.dropLifecycle(team);engine.dropBus(team);
+  let observations=0;
+  f.host.observeActiveExecution=()=>{observations++;throw Error("history must not use active proof");};
+  await rm(f.lifePath); // historical acknowledgement is not current lifecycle
+  const response=await historyGet(request);
+  assert.equal(response.status,200);assert.equal(response.headers.get("Cache-Control"),"no-store");
+  const envelope=await response.json(),verified=decodeStartRecoveryReconcileReceipt(envelope,request);
+  assert.deepEqual(verified,{...request,action:"reconcile-start",status:"reconciled",reconciledAt:saved.reconciledAt});
+  assert.doesNotMatch(JSON.stringify(envelope),/directoryIdentity|originalIntent|sessionFileSha256|private-session-file/);
+  assert.equal(decodeStartRecoveryReconcileReceipt({...envelope,status:"uncertain"},request),null);
+  assert.equal(decodeStartRecoveryReconcileReceipt({...envelope,ok:false},request),null);
+  assert.equal(decodeStartRecoveryReconcileReceipt({...envelope,reconciliationKey:"f".repeat(64)},request),null);
+  assert.equal(decodeStartRecoveryReconcileReceipt({...envelope,target:{...envelope.target,generation:9}},request),null);
+  assert.equal(engine.peekLifecycle(team),undefined);
+  assert.equal(engine.peekBus(team),undefined);
+  assert.equal((await reconcile(body)).status,409); // no repeated write
+  assert.equal((await historyGet(request)).status,200);
+  assert.deepEqual(await readFile(f.configPath),bytes);
+  assert.equal(observations,0);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+
+test("missing or conflicting historical record, forged target/key and copied v2 scope all remain uncertain",async t=>{
+  const f=await setup(t),body=await registeredHold(f),request=historicalRequest(body);
+  assert.equal((await reconcile(body)).status,200);
+  const original=await readFile(f.configPath),plan=await readFile(f.planPath);
+  const make=()=>JSON.parse(original);
+  const reject=async value=>{
+    await writeFile(f.configPath,JSON.stringify(value));
+    const before=await readFile(f.configPath),response=await historyGet(request);
+    assert.equal(response.status,409,JSON.stringify(await response.clone().json()));
+    assert.equal((await response.json()).status,"uncertain");
+    assert.deepEqual(await readFile(f.configPath),before);
+  };
+  // Mere disappearance of the pending marker is not a reconciliation receipt.
+  const absent=make();delete absent.members.find(row=>row.name==="qa").scopedStartReconciliation;
+  await reject(absent);
+  const old=make(),legacy=old.members.find(row=>row.name==="qa").scopedStartReconciliation;
+  legacy.version=1;delete legacy.scope;
+  await reject(old);
+  const foreign=make();foreign.members.find(row=>row.name==="qa").scopedStartReconciliation.originalIntent.agentId="foreign";
+  await reject(foreign);
+  const replaced=make();replaced.members.find(row=>row.name==="qa").agentId="new-member";
+  await reject(replaced);
+  const duplicate=make(),row=duplicate.members.find(row=>row.name==="qa");
+  duplicate.members.find(item=>item.name==="other").scopedStartReconciliation=structuredClone(row.scopedStartReconciliation);
+  await reject(duplicate);
+  const pending=make(),held=pending.members.find(row=>row.name==="qa");
+  held.scopedStartIntent=held.scopedStartReconciliation.originalIntent;
+  await reject(pending);
+  await writeFile(f.configPath,original);
+  assert.equal((await historyGet({...request,reconciliationKey:"a".repeat(64)})).status,409);
+  assert.equal((await historyGet({...request,target:{...request.target,memberId:"other"}})).status,409);
+  assert.equal((await historyGet({...request,target:{...request.target,generation:2}})).status,409);
+  assert.equal((await historyGet({...request,identity:{...request.identity,leadSessionId:"foreign"}})).status,409);
+  const changedPlan=JSON.parse(plan);changedPlan.planId="replacement";
+  await writeFile(f.planPath,JSON.stringify(changedPlan));
+  assert.equal((await historyGet(request)).status,409);
+  await writeFile(f.planPath,plan);
+  // Copy exact durable bytes (including key/receipt) into a new same-name
+  // directory. Original physical identity, not a reusable name, must match.
+  await rename(f.dir,f.dir+"-retired");await mkdir(f.dir);
+  await writeFile(f.configPath,original);await writeFile(f.planPath,plan);
+  assert.equal((await historyGet(request)).status,409);
+  assert.deepEqual(await readFile(f.configPath),original);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+
+test("historical receipt query is scoped, bounded and strictly read-only even for malformed requests",async t=>{
+  const f=await setup(t),body=await registeredHold(f),request=historicalRequest(body);
+  const url=startRecoveryReceiptUrl(request);
+  const before=await readFile(f.configPath);
+  assert.equal((await historyGet(request,"attacker.invalid")).status,403);
+  for(const malformed of [url+"&generation=1",url+"&unknown=1",url.replace(/generation=\d+/,"generation=1e1"),url.replace(/status=[^&]+/,"status=aborted"),url+"&oversized="+"x".repeat(17000)]){
+    assert.equal((await historyGet(request,"localhost",malformed)).status,400);
+  }
+  assert.equal(typeof history.POST,"undefined");
+  assert.equal((await historyGet(request)).status,409);
+  assert.deepEqual(await readFile(f.configPath),before);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
+});
+
+test("historical readback loses its exact proof if the team directory is replaced during bounded final verification",async t=>{
+  const f=await setup(t),body=await registeredHold(f),request=historicalRequest(body);
+  assert.equal((await reconcile(body)).status,200);
+  const config=await readFile(f.configPath),plan=await readFile(f.planPath);
+  const {SnapshotReader}=await jiti.import("@/lib/team-contract/read-legacy-execution.ts");
+  const original=SnapshotReader.prototype.verify;
+  let raced=false;
+  SnapshotReader.prototype.verify=async function(){
+    if(!raced){
+      raced=true;
+      await rename(f.dir,f.dir+"-retired");
+      await mkdir(f.dir);await writeFile(f.configPath,config);await writeFile(f.planPath,plan);
+    }
+    return original.call(this);
+  };
+  try{
+    const result=await historyGet(request);
+    assert.ok([409,503].includes(result.status));
+    assert.equal((await result.json()).status,"uncertain");
+    assert.equal(raced,true);
+  }finally{SnapshotReader.prototype.verify=original;}
+  assert.deepEqual(await readFile(f.configPath),config);
+  assert.deepEqual(f.calls,{start:1,get:0,revive:0,stop:0,wake:0});
 });

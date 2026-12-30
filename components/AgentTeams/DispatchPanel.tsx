@@ -508,8 +508,9 @@ export function DispatchPanel({
   const runtimeEntry = useTeamRuntimeControlEntry(memberStartScope ? teamRuntimeControlKey(memberStartScope) : null);
   const runtimeGated = memberStartScope !== undefined;
   const runtimeReady = !runtimeGated || runtimeCanStartMembers(runtimeEntry);
-  const startRecovery = useMemberStartRecovery(team, addIdentity, runtimeGated && Boolean(memberStartScope));
+  const startRecovery = useMemberStartRecovery(team, addIdentity, runtimeGated && Boolean(memberStartScope), runtimeReady);
   const checkStartRecovery = startRecovery.check;
+  const pendingReconciliationNames = startRecovery.pendingNames;
   const rosterRef = useRef(rosterNames);
   rosterRef.current = rosterNames;
   const [addAgentType, setAddAgentType] = useState("");
@@ -837,7 +838,9 @@ export function DispatchPanel({
           setMembersError(t("teams.memberStart.recovery.preflightUnavailable"));
           return;
         }
-        const held = new Set(recovery.map(row => row.candidate.name.toLowerCase()));
+        const unresolved = pendingReconciliationNames();
+        if (!unresolved) { setMembersError(t("teams.memberStart.reconcile.journalUnavailable")); return; }
+        const held = new Set([...recovery.map(row => row.candidate.name.toLowerCase()), ...unresolved]);
         const blocked = parsedNow.names.filter(name => held.has(name.toLowerCase()));
         if (blocked.length) {
           setMembersError(t("teams.memberStart.blockedNames", { names: blocked.join(", ") }));
@@ -852,6 +855,14 @@ export function DispatchPanel({
           if (stopped || recommendationEpoch.current !== epoch || !runtimeCurrent() || (runtimeGated && workloadErrorRef.current)) {
             merge(chunk.map(name => ({ name, status: "not_sent" })));
             return;
+          }
+          if (runtimeGated) {
+            const unresolved = pendingReconciliationNames();
+            if (!unresolved || chunk.some(name => unresolved.includes(name.toLowerCase()))) {
+              stopped = true;
+              merge(chunk.map(name => ({ name, status: "not_sent" })));
+              return;
+            }
           }
           if (directStart && chunk.some(name => rosterRef.current?.some(n => n.toLowerCase() === name.toLowerCase()))) {
             stopped = true;
@@ -916,7 +927,7 @@ export function DispatchPanel({
     } finally {
       if (stillCurrent()) { membersPendingRef.current = false; setMembersPending(false); }
     }
-  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t, scope, runtimeGated, memberStartScope, workload, directStart, checkStartRecovery]);
+  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t, scope, runtimeGated, memberStartScope, workload, directStart, checkStartRecovery, pendingReconciliationNames]);
 
   const candidates = idleCandidateNames(workload).filter(name=>!!scope && !!evidence && !!exactAssignmentTarget(assignmentTargets,name));
   const parsedNames = useMemo(() => parseMemberNames(addNames), [addNames]);
@@ -929,7 +940,7 @@ export function DispatchPanel({
     ))
     : null;
   const dependencyBlocks = !loadError ? workload?.dependencyBlocks ?? [] : [];
-  const memberListBusy = membersPending || startRecovery.status === "loading";
+  const memberListBusy = membersPending || startRecovery.status === "loading" || startRecovery.reconciliationBusy;
   const anyPending = scopedEvidence.some(record=>record.phase==="pending"&&isEvidenceRunning(record));
 
   const readyToOpen = Boolean(validAssignmentIdentity(addIdentity) && runtimeReady && startEvidence!==null
@@ -937,7 +948,7 @@ export function DispatchPanel({
   const reviewed = startReview.current;
   const canStartReviewed = readyToOpen && (!runtimeGated || (reviewed && runtimeEntry?.view?.revision===reviewed.revision
     && runtimeEntry.view.epoch===reviewed.epoch));
-  const blockedNames = parsedNames.names.filter(name=>startEvidence?.includes(name.toLowerCase()) || startRecovery.rows.some(row=>row.candidate.name.toLowerCase()===name.toLowerCase()) || (directStart && rosterNames?.some(n=>n.toLowerCase()===name.toLowerCase())));
+  const blockedNames = parsedNames.names.filter(name=>startEvidence?.includes(name.toLowerCase()) || startRecovery.rows.some(row=>row.candidate.name.toLowerCase()===name.toLowerCase()) || startRecovery.journal?.some(entry=>entry.phase!=="reconciled"&&entry.request.target.name.toLowerCase()===name.toLowerCase()) || (directStart && rosterNames?.some(n=>n.toLowerCase()===name.toLowerCase())));
   const quotaExceeded = runtimeGated && quotaRemaining!==null && parsedNames.names.length>quotaRemaining;
   const captureReview = () => {
     if(runtimeGated && (!startRecovery.available || !memberStartScope || !runtimeEntry?.view || !runtimeCanStartMembers(runtimeEntry)
@@ -1090,7 +1101,7 @@ export function DispatchPanel({
           disabled={memberListBusy} onClick={onRefreshRoster}>{t("teams.memberStart.checkRoster")}</button>}
         {(!readyToOpen && !directStart) && <span role="status">{t("teams.memberStart.unavailable")}</span>}
       </div>
-      {runtimeGated && <MemberStartRecovery status={startRecovery.status} rows={startRecovery.rows} disabled={membersPending || !startRecovery.available} onCheck={()=>void checkStartRecovery()}/>}
+      {runtimeGated && <MemberStartRecovery status={startRecovery.status} rows={startRecovery.rows} disabled={membersPending || !startRecovery.available} onCheck={()=>void checkStartRecovery()} scope={startRecovery.scope} journal={startRecovery.journal} reconciliationBusy={startRecovery.reconciliationBusy} reconcileAllowed={runtimeReady} feedback={startRecovery.feedback} onReconcile={startRecovery.reconcile} onCheckReceipt={startRecovery.checkReceipt}/>}
       {startEvidence && startEvidence.length>0 && <p role="status">{t("teams.memberStart.held",{names:startEvidence.join(", ")})}</p>}
       {directStart && renderAddForm()}
     </div>,memberStartMount);

@@ -68,8 +68,11 @@ export async function reconcileRegisteredMemberStart(request:StartRecoveryReconc
         // Exact observed marker becomes a durable reconciliation provenance
         // record, not a completed task or permission to issue a new start.
         const row=found[0];
-        const receipt:StartRecoveryReconcileReceipt={...request,action:"reconcile-start",status:"reconciled",reconciledAt:Date.now()};
-        row.scopedStartReconciliation={version:1,action:receipt.action,identity:{...identity},
+        const reconciledAt=Date.now();
+        if(!Number.isSafeInteger(reconciledAt)||reconciledAt<target.observedAt)throw conflict();
+        const receipt:StartRecoveryReconcileReceipt={...request,action:"reconcile-start",status:"reconciled",reconciledAt};
+        row.scopedStartReconciliation={version:2,action:receipt.action,identity:{...identity},
+          scope:{directoryIdentity:originalDirectory,rawTeamName:rawName,planId},
           target:{...target},originalIntent:row.scopedStartIntent,
           reconciliationKey:request.reconciliationKey,reconciledAt:receipt.reconciledAt};
         delete row.scopedStartIntent;

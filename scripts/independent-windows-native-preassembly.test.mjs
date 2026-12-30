@@ -32,6 +32,18 @@ test("private Windows CI compiles actual host and archives only isolated probe; 
   const script=readFileSync(new URL("./independent-windows-native-preassembly.mjs",import.meta.url),"utf8");
   assert.match(script,/--no-default-features/);assert.match(script,/--message-format=json/);
   assert.match(script,/ZipArchiveMode\]::Create/);assert.match(script,/FileMode\]::CreateNew/);
-  assert.match(script,/actualNativeWindowsWebViewLaunched:false/);assert.match(script,/appOwnedWindowsServerLaunched:false/);
+  assert.match(script,/actualNativeWindowsWebViewLaunched:false/);assert.match(script,/execution\.actualNativeWindowsWebViewLaunched=execution\.nativeCustody\.webViewVerified/);assert.match(script,/windowsNative:\{nativePath:join\(extracted,binaryRel\),nativeProof:native\}/);assert.match(script,/appOwnedWindowsServerLaunched:false/);
   assert.match(script,/PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1"/);
+});
+
+test("offline version tools have separate HOME and guarded native profile is checked after every phase",()=>{
+  const script=readFileSync(new URL("./independent-windows-native-preassembly.mjs",import.meta.url),"utf8");
+  assert.match(script,/runtimeRoot=independentDataRoot\(versionHome\)/);
+  assert.match(script,/probeEnv=\{\.\.\.runtimeEnv/);
+  assert.match(script,/profileSnapshot\("prepared"\)/);
+  assert.match(script,/await unchanged\("node-version"\)/);
+  assert.match(script,/await unchanged\(cli\+"-version"\)/);
+  assert.match(script,/await unchanged\(c\.name\)/);
+  assert.match(script,/entryClass:known\.has\(entry\.name\)\?entry\.name:"other"/);
+  assert.match(script,/throw fail\("unexpected-profile-output"\)/);
 });

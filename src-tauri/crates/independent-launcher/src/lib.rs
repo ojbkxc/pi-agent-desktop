@@ -635,62 +635,119 @@ impl Admission {
             if owned.try_wait()?.is_some() {
                 return Err(reject("independent-launcher-child-exited"));
             }
-            if identity_matches(address, &self.instance) && owned.try_wait()?.is_none() {
+            if identity_matches(address, &self.instance, deadline) && owned.try_wait()?.is_none() {
                 return Ok(owned);
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(50)),
+            );
         }
         Err(reject("independent-launcher-identity-timeout"))
     }
 }
-fn identity_matches(address: SocketAddr, expected: &str) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(500)) else {
+const IDENTITY_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+const IDENTITY_HEADER_LIMIT: usize = 8192;
+
+fn remaining_time(deadline: Instant) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    (!remaining.is_zero()).then_some(remaining)
+}
+
+fn identity_matches(address: SocketAddr, expected: &str, startup_deadline: Instant) -> bool {
+    // A slow peer must not renew the timeout with every fragment. All socket
+    // operations share one absolute per-probe *and* enclosing startup deadline.
+    let deadline = startup_deadline.min(Instant::now() + IDENTITY_PROBE_TIMEOUT);
+    let Some(remaining) = remaining_time(deadline) else {
         return false;
     };
-    let timeout = Some(Duration::from_millis(500));
-    if stream.set_read_timeout(timeout).is_err()
-        || stream.set_write_timeout(timeout).is_err()
-        || write!(
-            stream,
-            "GET /api/desktop/identity HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
-        )
-        .is_err()
-    {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, remaining) else {
         return false;
+    };
+    let request = format!(
+        "GET /api/desktop/identity HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    );
+    let mut pending = request.as_bytes();
+    while !pending.is_empty() {
+        let Some(remaining) = remaining_time(deadline) else {
+            return false;
+        };
+        if stream.set_write_timeout(Some(remaining)).is_err() {
+            return false;
+        }
+        match stream.write(pending) {
+            Ok(n) if n > 0 => pending = &pending[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            _ => return false,
+        }
     }
     let mut response = Vec::new();
     let mut buf = [0_u8; 512];
-    while response.len() < 8192 {
-        let Ok(n) = stream.read(&mut buf) else {
+    let header_end = loop {
+        let limit = (IDENTITY_HEADER_LIMIT - response.len()).min(buf.len());
+        if limit == 0 {
+            return false;
+        }
+        let Some(remaining) = remaining_time(deadline) else {
             return false;
         };
-        if n == 0 {
-            break;
+        if stream.set_read_timeout(Some(remaining)).is_err() {
+            return false;
         }
+        let n = match stream.read(&mut buf[..limit]) {
+            Ok(0) => return false,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        };
+        let search_from = response.len().saturating_sub(3);
         response.extend_from_slice(&buf[..n]);
-        if response.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+        if remaining_time(deadline).is_none() {
+            return false;
+        }
+        if let Some(index) = response[search_from..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+        {
+            break search_from + index;
+        }
+    };
+    // 204 has no response body. Do not accept malformed/over-limit framing.
+    if header_end + 4 != response.len() {
+        return false;
+    }
+    let Ok(headers) = std::str::from_utf8(&response[..header_end]) else {
+        return false;
+    };
+    let mut lines = headers.split("\r\n");
+    if !lines.next().is_some_and(|line| {
+        !line.bytes().any(|b| b.is_ascii_control())
+            && (line.starts_with("HTTP/1.1 204 ") || line.starts_with("HTTP/1.0 204 "))
+    }) {
+        return false;
+    }
+    let mut identity = None;
+    for line in lines {
+        let Some((key, value)) = line.split_once(':') else {
+            return false;
+        };
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+        {
+            return false;
+        }
+        if key.eq_ignore_ascii_case("x-pi-desktop-instance") {
+            if identity.is_some() {
+                return false;
+            }
+            identity = Some(value.trim_matches([' ', '\t']));
         }
     }
-    let Ok(text) = std::str::from_utf8(&response) else {
-        return false;
-    };
-    let Some((headers, _)) = text.split_once("\r\n\r\n") else {
-        return false;
-    };
-    let mut lines = headers.lines();
-    if !lines
-        .next()
-        .is_some_and(|line| line.starts_with("HTTP/1.1 204 ") || line.starts_with("HTTP/1.0 204 "))
-    {
-        return false;
-    }
-    let matches: Vec<_> = lines
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(key, _)| key.eq_ignore_ascii_case("x-pi-desktop-instance"))
-        .map(|(_, v)| v.trim())
-        .collect();
-    matches == [expected]
+    identity == Some(expected) && remaining_time(deadline).is_some()
 }
 
 // Observe exit without reaping: the owned child PID stays allocated until
@@ -778,6 +835,106 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn identity_probe_rejects_slow_trickle() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0; 512];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            for part in [
+                b"HTTP/1.1 204 No Content\r\n".as_slice(),
+                b"X-Pi-Desktop-Instance: expected\r\n",
+                b"\r\n",
+            ] {
+                if socket.write_all(part).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let start = Instant::now();
+        let matched =
+            identity_matches(address, "expected", Instant::now() + Duration::from_secs(2));
+        let elapsed = start.elapsed();
+        peer.join().unwrap();
+        assert!(
+            !matched,
+            "a trickling response cannot satisfy the probe after its total deadline"
+        );
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "probe took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn identity_probe_respects_outer_deadline_and_exact_header_bound() {
+        fn probe(response: Vec<u8>, wait: Duration, budget: Duration) -> (bool, Duration) {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = [0; 512];
+                assert!(socket.read(&mut request).unwrap() > 0);
+                thread::sleep(wait);
+                let _ = socket.write_all(&response);
+            });
+            let start = Instant::now();
+            let matched = identity_matches(address, "expected", start + budget);
+            let elapsed = start.elapsed();
+            peer.join().unwrap();
+            (matched, elapsed)
+        }
+
+        let valid = b"HTTP/1.1 204 No Content\r\nX-Pi-Desktop-Instance: expected\r\n\r\n";
+        assert!(probe(valid.to_vec(), Duration::ZERO, Duration::from_secs(2)).0);
+        let (matched, elapsed) = probe(
+            valid.to_vec(),
+            Duration::from_millis(350),
+            Duration::from_millis(100),
+        );
+        assert!(!matched);
+        assert!(
+            elapsed < Duration::from_millis(300),
+            "outer deadline ignored: {elapsed:?}"
+        );
+
+        // The terminator is split across reads at the exact byte limit.
+        let prefix = b"HTTP/1.1 204 No Content\r\nX-Pi-Desktop-Instance: expected\r\nX-Padding: ";
+        for (size, expected) in [
+            (IDENTITY_HEADER_LIMIT, true),
+            (IDENTITY_HEADER_LIMIT + 1, false),
+        ] {
+            let mut header = prefix.to_vec();
+            header.resize(size - 4, b'a');
+            header.extend_from_slice(b"\r\n\r\n");
+            assert_eq!(
+                probe(header, Duration::ZERO, Duration::from_secs(2)).0,
+                expected
+            );
+        }
+        let duplicate = b"HTTP/1.1 204 No Content\r\nX-Pi-Desktop-Instance: expected\r\nx-pi-desktop-instance: expected\r\n\r\n";
+        assert!(!probe(duplicate.to_vec(), Duration::ZERO, Duration::from_secs(2)).0);
+        let malformed = b"HTTP/1.1 204 No Content\r\n X-Padding: bad\r\nX-Pi-Desktop-Instance: expected\r\n\r\n";
+        assert!(!probe(malformed.to_vec(), Duration::ZERO, Duration::from_secs(2)).0);
+        assert!(
+            !probe(
+                valid[..valid.len() - 1].to_vec(),
+                Duration::ZERO,
+                Duration::from_secs(2)
+            )
+            .0
+        );
+    }
 
     struct Fixture {
         parent: PathBuf,
@@ -1125,7 +1282,8 @@ mod tests {
             .unwrap();
         assert!(identity_matches(
             SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)),
-            &"b".repeat(64)
+            &"b".repeat(64),
+            Instant::now() + Duration::from_secs(1),
         ));
         let receipt: serde_json::Value =
             serde_json::from_slice(&fs::read(f.profile.join("home/receipt.json")).unwrap())

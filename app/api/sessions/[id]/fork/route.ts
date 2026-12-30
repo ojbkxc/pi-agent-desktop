@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { existsSync } from "node:fs";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { sideChatNameFromText } from "@/lib/session-family";
@@ -8,10 +9,13 @@ import {
   invalidateSessionListCache,
   invalidateSessionPathCache,
   readLatestSessionEntryId,
+  readSessionHeader,
   readSessionInfo,
   resolveSessionPath,
 } from "@/lib/session-reader";
 import type { SessionInfo } from "@/lib/types";
+import { independentSessionStorageEnabled, isIndependentSessionStoragePath } from "@/lib/independent-session-storage";
+import { sessionPathKey } from "@/lib/session-path";
 
 export const dynamic = "force-dynamic";
 
@@ -46,8 +50,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const sideName = typeof body?.name === "string" ? sideChatNameFromText(body.name) ?? undefined : undefined;
     const opened = getRpcSession(id);
     const sourcePath = (opened?.isAlive() ? opened.sessionFile : "") || await resolveSessionPath(id);
-    if (!sourcePath) {
+    if (!sourcePath || !isIndependentSessionStoragePath(sourcePath, { allowMissing: true })) {
       invalidateSessionListCache();
+      return refusal(404, "not_found", "Session not found");
+    }
+    if (independentSessionStorageEnabled() && existsSync(sourcePath) && readSessionHeader(sourcePath)?.id !== id) {
       return refusal(404, "not_found", "Session not found");
     }
     // The title the sidebar shows for the source, which the copy's name
@@ -60,6 +67,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     // by forkSessionBranch() see the same entries. The leaf is the one
     // GET /api/sessions/[id] shows: the open wrapper's, else the file's.
     const wrapper = getRpcSession(id);
+    if (!isIndependentSessionStoragePath(sourcePath, { allowMissing: true })
+        || (independentSessionStorageEnabled() && wrapper?.isAlive()
+          && (!wrapper.sessionFile || !isIndependentSessionStoragePath(wrapper.sessionFile, { allowMissing: true })
+            || sessionPathKey(wrapper.sessionFile) !== sessionPathKey(sourcePath)))) {
+      return refusal(404, "not_found", "Session not found");
+    }
+    if (independentSessionStorageEnabled() && existsSync(sourcePath) && readSessionHeader(sourcePath)?.id !== id) {
+      return refusal(404, "not_found", "Session not found");
+    }
     let liveLeafId = wrapper?.isAlive() ? wrapper.inner.sessionManager.getLeafId() : undefined;
     if (wrapper && liveLeafId !== undefined && !wrapper.isRunning()) {
       // Another pi process appended to the file of an idle wrapper: a page

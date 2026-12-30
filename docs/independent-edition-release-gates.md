@@ -1446,3 +1446,19 @@ evidence. This is the **compatible packaged SDK** application path, not a claim
 the privately owned, unbundled SDK is executing the packaged application.
 The new real candidate CI must actually pass; public release, production provider
 execution, updater, and installer gates stay blocked.
+
+### Dormant source-owned SDK staging prerequisites
+
+The independent runtime producer now retains the complete pinned coding-agent
+dist (1,170 ordinary files, 20,474,945 bytes) alongside the unchanged
+compatible bundle entry. The prior pruning excluded 1,012 files needed for
+a coherent unbundled graph. Real local installed package bytes pin the
+complete and raw non-bundle canonical path/size/digest inventories and eleven
+core/session/service entry files. Same-run package producer and byte readback
+bind and recompute these proofs; the actual standalone candidate refuses
+missing or mismatched evidence before assembly or launch. Existing stable
+package pruning and the independent compatible bundle default remain unchanged.
+The dormant raw source is **not** proof of executable dependency closure,
+source-owned packaged application startup, provider execution, or public
+release. Future isolated clone activation must verify an actual coherent
+module graph and restore baseline bytes without modifying any reusable package.

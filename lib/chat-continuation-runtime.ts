@@ -8,6 +8,7 @@ import { getRpcSession } from "./rpc-manager";
 import { cacheSessionPath, invalidateSessionListCache, readSessionHeader, resolveSessionPath } from "./session-reader";
 import { prepareChatProjectCopy } from "./session-fork";
 import type { ChatContinuationPort } from "./chat-continuation";
+import { isIndependentSessionStoragePath } from "./independent-session-storage";
 
 function fingerprint(path: string): string | null {
   try {
@@ -46,7 +47,7 @@ export const chatContinuationPort: ChatContinuationPort = {
   },
   isRunning: (id) => getRpcSession(id)?.isRunning() === true,
   sourceUnchanged(source) {
-    return fingerprint(source.path) === source.fingerprint;
+    return isIndependentSessionStoragePath(source.path) && fingerprint(source.path) === source.fingerprint;
   },
   prepare: (source, cwd) => prepareChatProjectCopy(source, cwd),
   didPublish(result, cwd) {

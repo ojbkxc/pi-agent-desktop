@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import { basename, dirname, join, resolve } from "path";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
 import { replaceFileAtomicSync } from "./atomic-file";
@@ -10,7 +10,8 @@ import { SIDE_SESSION_NAME } from "./session-family";
 import { appendClearedSessionToolSelection, createSessionToolSelectionEntry, readSessionToolSelection } from "./session-tool-selection";
 import { forgetChatSystemPrompt, snapshotChatTranscript } from "./chat-continue";
 import { asSessionHistoryEntries } from "./session-history-projection";
-import type { ChatContinuationSource, PreparedChatContinuation } from "./chat-continuation";
+import { ChatContinuationConflictError, type ChatContinuationSource, type PreparedChatContinuation } from "./chat-continuation";
+import { independentSessionStorageEnabled, isIndependentSessionStoragePath } from "./independent-session-storage";
 import { createSideBoundaryEntry, createSideMetadataEntry, readSideRelation } from "./side-session";
 import type { SessionEntry } from "./types";
 
@@ -95,6 +96,7 @@ export function createSideSession(
   name: string = SIDE_SESSION_NAME,
 ): { sessionId: string; path: string } {
   const copy = copySessionBranch(sourcePath, liveLeafId, () => name);
+  if (!isIndependentSessionStoragePath(copy.path)) throw new SessionForkError("not_found", "Session storage ownership changed");
   const [header, first, ...rest] = readFileSync(copy.path, "utf8").trimEnd().split("\n");
   const firstEntry = JSON.parse(first) as { parentId?: string | null };
   const metadata = createSideMetadataEntry(copy.sourceSessionId, `side-${randomUUID()}`, firstEntry.parentId ?? null);
@@ -114,6 +116,7 @@ function copySessionBranch(
   nameFor: (source: SessionManager) => string | undefined,
 ): { sessionId: string; path: string; name: string | undefined; sourceSessionId: string; toolSelection: string[] | undefined } {
   const live = liveLeafId !== undefined;
+  if (!isIndependentSessionStoragePath(sourcePath, { allowMissing: true })) throw new SessionForkError("not_found", "Session not found");
   // SessionManager.open() of a missing path silently starts an empty session.
   if (!existsSync(sourcePath)) {
     throw live
@@ -122,6 +125,7 @@ function copySessionBranch(
   }
   // The copy goes beside the source: since pi 1.8 open() without a sessionDir
   // would put it in the default folder of the session's cwd instead.
+  if (!isIndependentSessionStoragePath(sourcePath)) throw new SessionForkError("not_found", "Session not found");
   const manager = SessionManager.open(sourcePath, dirname(sourcePath));
   const leafId = live ? liveLeafId : manager.getLeafId();
   if (!leafId) throw new SessionForkError("empty", "Nothing to fork: the session has no messages");
@@ -149,7 +153,12 @@ function copySessionBranch(
   const name = nameFor(manager);
   const sourceSessionId = manager.getSessionId();
   const toolSelection = readSessionToolSelection(manager.getEntries() as unknown as SessionEntry[]);
+  if (!isIndependentSessionStoragePath(sourcePath)
+      || !isIndependentSessionStoragePath(manager.getSessionDir(), { directory: true })) {
+    throw new SessionForkError("not_found", "Session storage ownership changed");
+  }
   const path = manager.createBranchedSession(leafId);
+  if (path && !isIndependentSessionStoragePath(path, { allowMissing: true })) throw new SessionForkError("not_found", "Session storage ownership changed");
   // Appended to the copy's file; a shell-only copy keeps it in memory until
   // it is written below.
   if (name) manager.appendSessionInfo(name);
@@ -175,12 +184,43 @@ export async function prepareChatProjectCopy(
 ): Promise<PreparedChatContinuation> {
   // Use the SDK's own destination directory calculation rather than
   // duplicating its cwd/path encoding. A fresh manager has no written session.
+  const independent = independentSessionStorageEnabled();
+  const ownershipChanged = () => new ChatContinuationConflictError("Independent session storage ownership changed; no copy was authorized.");
+  if (!isIndependentSessionStoragePath(source.path)) throw ownershipChanged();
+  // SDK create() computes the path without touching it until first persist.
   const destinationDir = SessionManager.create(cwd).getSessionDir();
+  if (!isIndependentSessionStoragePath(destinationDir, { directory: true, allowMissing: true })) throw ownershipChanged();
   mkdirSync(destinationDir, { recursive: true });
+  if (!isIndependentSessionStoragePath(destinationDir, { directory: true })) throw ownershipChanged();
   const stagingDir = mkdtempSync(join(destinationDir, ".chat-continuation-"));
+  const stagingIdentity = independent ? lstatSync(stagingDir, { bigint: true }) : null;
+  const stagingOwned = () => {
+    if (!independent) return true;
+    if (!independentSessionStorageEnabled() || !isIndependentSessionStoragePath(destinationDir, { directory: true })) return false;
+    try {
+      const current = lstatSync(stagingDir, { bigint: true });
+      return current.isDirectory() && !current.isSymbolicLink()
+        && stagingIdentity !== null && current.dev === stagingIdentity.dev && current.ino === stagingIdentity.ino;
+    } catch { return false; }
+  };
+  const discard = () => {
+    // Never traverse a redirected parent to remove a same-named foreign
+    // staging directory. A lost staging identity needs manual cleanup.
+    if (!stagingOwned()) return;
+    if (!independent) {
+      rmSync(stagingDir, { recursive: true, force: true });
+      return;
+    }
+    // Cleanup is best-effort after an already committed publication. Never
+    // turn a verified success into a generic retryable failure.
+    try { rmSync(stagingDir, { recursive: true, force: true }); }
+    catch { console.warn("[pi-web] Independent chat continuation staging cleanup not confirmed"); }
+  };
   const snapshot = join(stagingDir, "source.jsonl");
   try {
+    if (!stagingOwned() || !isIndependentSessionStoragePath(source.path)) throw ownershipChanged();
     const version = await snapshotChatTranscript(source.path, snapshot, source);
+    if (!stagingOwned() || !isIndependentSessionStoragePath(source.path)) throw ownershipChanged();
     if (version > CURRENT_SESSION_VERSION) throw new Error("Unsupported source transcript version");
     // SDK migration runs only against this private snapshot for old versions;
     // forkFrom writes the current header, so it must not receive old entries.
@@ -201,6 +241,7 @@ export async function prepareChatProjectCopy(
     appendClearedSessionToolSelection(manager);
     // The SDK fork currently points at the private snapshot; restore the
     // verified original origin while stripping the obsolete chat prompt/tools.
+    if (!stagingOwned()) throw ownershipChanged();
     await forgetChatSystemPrompt(copiedFile, { parentSession: resolve(source.path) });
 
     const target = join(destinationDir, basename(copiedFile));
@@ -210,16 +251,37 @@ export async function prepareChatProjectCopy(
         if (published) throw new Error("Chat continuation already published");
         // Same-directory-volume hard-link publication is atomic and fails if
         // the generated destination already exists. No unsafe copy fallback.
+        if (!stagingOwned() || !isIndependentSessionStoragePath(source.path)
+            || !isIndependentSessionStoragePath(target, { allowMissing: true })) throw ownershipChanged();
+        const copy = independent ? lstatSync(copiedFile, { bigint: true }) : null;
+        if (copy && (!copy.isFile() || copy.isSymbolicLink() || copy.nlink !== BigInt(1))) throw ownershipChanged();
+        const sameCopy = (path: string, links: bigint) => {
+          const observed = lstatSync(path, { bigint: true });
+          return copy !== null && observed.isFile() && !observed.isSymbolicLink()
+            && observed.dev === copy.dev && observed.ino === copy.ino
+            && observed.size === copy.size && observed.nlink === links;
+        };
         linkSync(copiedFile, target);
         published = true;
+        if (independent) {
+          // The exclusive link is now the published copy. Drop its private
+          // staging link before returning so the catalogue sees nlink=1.
+          // If that cannot be verified, do not claim a retryable failure or
+          // delete the target by name: a copy may already exist.
+          try {
+            if (!stagingOwned() || !sameCopy(copiedFile, BigInt(2)) || !sameCopy(target, BigInt(2))) throw ownershipChanged();
+            unlinkSync(copiedFile);
+            if (!isIndependentSessionStoragePath(target) || !sameCopy(target, BigInt(1))) throw ownershipChanged();
+          } catch {
+            throw new ChatContinuationConflictError("Copy publication is unconfirmed; a copy may already exist. Verify the destination before retrying.");
+          }
+        }
         return { sessionId, path: target };
       },
-      discard() {
-        rmSync(stagingDir, { recursive: true, force: true });
-      },
+      discard,
     };
   } catch (error) {
-    rmSync(stagingDir, { recursive: true, force: true });
+    discard();
     throw error;
   }
 }

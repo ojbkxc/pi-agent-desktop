@@ -14,7 +14,10 @@ import { createE2EServerEnv } from "../scripts/e2e-server-env.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const artifacts = join(root, "test-results/title-feedback");
 await mkdir(artifacts, { recursive: true });
-const agent = await mkdtemp(join(artifacts, "agent-"));
+const profile = await mkdtemp(join(artifacts, "agent-"));
+const mode = process.env.E2E_SERVER_MODE || "dev";
+const env = createE2EServerEnv(process.env, profile, mode);
+const agent = env.PI_CODING_AGENT_DIR;
 const workspace = join(agent, "workspace");
 await mkdir(join(agent, "sessions/test"), { recursive: true });
 await mkdir(workspace);
@@ -36,8 +39,6 @@ await once(probe, "listening");
 const port = probe.address().port;
 await new Promise(resolveClose => probe.close(resolveClose));
 const origin = `http://127.0.0.1:${port}`;
-const mode = process.env.E2E_SERVER_MODE || "dev";
-const env = createE2EServerEnv(process.env, agent, mode);
 for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_DOWNLOAD_DIR", "APPDATA", "LOCALAPPDATA"]) {
   await mkdir(env[key], { recursive: true });
 }
@@ -177,5 +178,5 @@ try {
     await exited;
   }
   await writeFile(join(artifacts, "server.log"), logs.join(""));
-  await rm(agent, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true });
 }

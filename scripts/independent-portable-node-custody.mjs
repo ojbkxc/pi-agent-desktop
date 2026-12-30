@@ -1,11 +1,14 @@
 /** Actual native custody fixture for an already verified private extracted Node.
  * Not Tauri's launcher, not an SDK/Next or WebView test and never packaged. */
-import {createHash} from "node:crypto";
+import {createHash,randomBytes} from "node:crypto";
 import {createReadStream} from "node:fs";
 import {lstat,mkdtemp,readFile,realpath,readdir,rm} from "node:fs/promises";
 import {join,relative,isAbsolute,sep} from "node:path";
 import {fileURLToPath} from "node:url";
-import {spawnSync} from "node:child_process";
+import {spawn,spawnSync} from "node:child_process";
+import {setTimeout as delay} from "node:timers/promises";
+import {createNonprobeFixture,deniedProbeCommands} from "./independent-native-nonprobe.mjs";
+import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
 const fixturePath="scripts/fixtures/portable-node-custody.rs";
 const project=fileURLToPath(new URL("../",import.meta.url));
 const fixture=join(project,fixturePath);
@@ -25,7 +28,7 @@ async function proof(path){
   return {bytes,sha256:hash.digest("hex")};
 }
 const same=(a,b)=>!!a&&!!b&&a.bytes===b.bytes&&a.sha256===b.sha256;
-export async function verifyPortableNodeCustody({root,nodePath,nodeProof,sourceProof,compilerEnvironment,nodeVersion}){
+export async function verifyPortableNodeCustody({root,nodePath,nodeProof,sourceProof,compilerEnvironment,nodeVersion,windowsNative}){
   const target=custodyTarget(process.platform,process.arch);
   root=await realpath(root);nodePath=await realpath(nodePath);
   const extracted=join(root,"extracted"),rel=relative(extracted,nodePath);
@@ -62,15 +65,95 @@ export async function verifyPortableNodeCustody({root,nodePath,nodeProof,sourceP
       console.error(JSON.stringify({phase:"portable-node-custody-run",exitCode:result.status??null,signal:result.signal??null}));
       throw fail("execution");
     }
+    const webview=windowsNative
+      ?await verifyFreshWindowsWebview({scratch,exe,compilerEnvironment,...windowsNative})
+      :null;
     if(!same(await proof(exe),nativeProof)||!same(await proof(nodePath),nodeProof)||
       !same({bytes:fixtureBytes.length,sha256:digest(await readFile(fixture))},sourceProof))throw fail("post-probe");
-    if((await readdir(scratch)).filter(name=>name!==exe.split(sep).at(-1)&&name!== "fixture.pdb").length)throw fail("unexpected-output");
+    if((await readdir(scratch)).filter(name=>name!==exe.split(sep).at(-1)&&name!== "fixture.pdb"&&!(webview&&name==="pixh-windows-webview-profile")).length)throw fail("unexpected-output");
     return {schemaVersion:1,scope:"actual-extracted-node-native-synthetic-custody-not-app-launcher",target,
       sourceSha256:sourceProof.sha256,nativeHostSha256:nativeProof.sha256,extractedNodeSha256:nodeProof.sha256,
       containment:process.platform==="win32"?"windows-job-object-kill-on-close":"posix-process-group",
       actualNativeHostExecuted:true,actualExtractedNodeExecuted:true,actualLoopbackHttpRoundTrip:true,
       actualContainedDescendantReaped:true,actualNativeChildTerminatedAndReaped:true,containmentEmpty:true,
-      loopbackListenerClosed:true,negativeScopeRefusals:4,appOwnedLauncherVerified:false,fullNextSdkVerified:false,webViewVerified:false};
+      loopbackListenerClosed:true,negativeScopeRefusals:4,appOwnedLauncherVerified:false,fullNextSdkVerified:false,webViewVerified:!!webview,...(webview?{webview}: {})};
   }finally{await rm(scratch,{recursive:true,force:false,maxRetries:10,retryDelay:150});}
+}
+async function missing(path){
+  try{await lstat(path);throw fail("known-folder-occupied");}catch(error){if(error.code!=="ENOENT")throw error;}
+}
+async function ordinaryDir(path){
+  const stat=await lstat(path);
+  if(!stat.isDirectory()||stat.isSymbolicLink()||await realpath(path)!==path)throw fail("profile-path");
+}
+async function freshWindowsKnownFolders(compilerEnvironment){
+  if(process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted")throw fail("hosted-windows-only");
+  // Only query actual OS paths; never read pre-existing directories or infer
+  // that HOME/APPDATA overrides native KnownFolder resolution.
+  const result=spawnSync("pwsh",["-NoLogo","-NoProfile","-NonInteractive","-Command",
+    '[Console]::WriteLine(([Environment]::GetFolderPath("ApplicationData")));[Console]::WriteLine(([Environment]::GetFolderPath("LocalApplicationData")))'],
+    {env:compilerEnvironment,encoding:"utf8",timeout:15000,maxBuffer:8192,windowsHide:true});
+  const roots=result.stdout?.trim().split(/\r?\n/)??[];
+  if(result.error||result.signal||result.status!==0||result.stderr.trim()||roots.length!==2||roots.some(path=>!isAbsolute(path)))throw fail("known-folder-query");
+  const paths=[];
+  for(const path of roots){const canonical=await realpath(path);await ordinaryDir(canonical);paths.push(join(canonical,independentIdentifier));}
+  if(new Set(paths.map(path=>path.toLowerCase())).size!==2)throw fail("known-folder-alias");
+  for(const path of paths)await missing(path);
+  return paths;
+}
+async function verifyFreshWindowsWebview({scratch,exe,compilerEnvironment,nativePath,nativeProof}){
+  const known=await freshWindowsKnownFolders(compilerEnvironment);
+  nativePath=await realpath(nativePath);
+  if(!same(await proof(nativePath),nativeProof))throw fail("webview-native-proof");
+  const profile=join(scratch,"pixh-windows-webview-profile"),root=independentDataRoot(profile);
+  const launch={token:randomBytes(32).toString("hex"),instance:randomBytes(32).toString("hex")};
+  const env=independentEnvironment(compilerEnvironment,root,{server:true,launch});
+  await prepareIndependentStorage(root,env);
+  Object.assign(env,{PIXH_NATIVE_CUSTODY_FIXTURE:"1",PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL:"1"});
+  for(const name of ["PI_INDEPENDENT_QUERY_PROBE","PI_INDEPENDENT_V2_PROBE","PI_INDEPENDENT_V2_SESSION_PROBE","PI_INDEPENDENT_COMBINED_WORKBENCH_PROBE"])env[name]="1";
+  const ownNative=join(root,"native-webview"),args=["--synthetic-native-webview",scratch,nativePath];
+  await missing(ownNative);
+  // Both explicit marker and exact owned path are necessary before the
+  // suspended-launch helper may start the actual compiled app.
+  const refused=spawnSync(exe,args,{cwd:scratch,env:{...env,PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL:"0"},encoding:"utf8",timeout:10000,windowsHide:true});
+  if(refused.error||refused.signal||refused.status!==2||refused.stdout.trim()||refused.stderr.trim()!=="PIXH_NATIVE_WEBVIEW_CUSTODY_REFUSED")throw fail("webview-scope-refusal");
+  await missing(ownNative);
+  const fixture=createNonprobeFixture({...launch,verifyLock:async()=>ordinaryDir(ownNative)});
+  const server=fixture.server;
+  let child,done;
+  try{
+    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(independentPort,"127.0.0.1",resolve);});
+    child=spawn(exe,args,{cwd:scratch,env,stdio:["ignore","pipe","pipe"],windowsHide:true});
+    let stdout="",stderrBytes=0,overflow=false;
+    child.stdout.on("data",chunk=>{if(stdout.length+chunk.length>8192)overflow=true;else stdout+=chunk.toString();});
+    child.stderr.on("data",chunk=>{stderrBytes+=chunk.length;if(stderrBytes>8192)overflow=true;});
+    done=new Promise(resolve=>{child.once("error",()=>resolve(null));child.once("close",(code,signal)=>resolve({code,signal}));});
+    const result=await Promise.race([done,delay(125000,null,{ref:false})]);
+    if(result?.code!==0||result.signal!==null||overflow||!stdout.split(/\r?\n/).includes("PIXH_NATIVE_WEBVIEW_CUSTODY_VERIFIED")||
+      !fixture.state.confirmed||!fixture.state.visited||!fixture.state.receipt||fixture.state.invalid){
+      console.error(JSON.stringify({phase:"windows-actual-webview",exitCode:result?.code??null,signal:result?.signal??null,overflow,stderrBytes,
+        confirmed:fixture.state.confirmed,visited:fixture.state.visited,receipt:fixture.state.receipt,invalid:fixture.state.invalid}));
+      throw fail("webview-execution");
+    }
+    // The actual Tauri path override must have written an ordinary native
+    // log, version marker, and WebView2 private profile, not KnownFolders.
+    for(const path of [ownNative,join(ownNative,"logs"),join(ownNative,"EBWebView")])await ordinaryDir(path);
+    for(const path of [join(ownNative,"logs","desktop.log"),join(ownNative,"last-version.json")]){
+      const st=await lstat(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||await realpath(path)!==path)throw fail("webview-profile-output");
+    }
+    for(const path of known)await missing(path);
+    if(!same(await proof(nativePath),nativeProof))throw fail("webview-native-mutation");
+    return {scope:"actual-windows-nonprobe-webview2-private-profile-not-app-owned-server",actualNativeWebView:true,
+      nativeSha256:nativeProof.sha256,allProbeCommandsDenied:deniedProbeCommands,actualIdentityHandshake:true,
+      suspendedJobAdmission:true,cleanJobExit:true,privateNativeProfileWritten:true,realKnownFolderTargetsAbsent:true,
+      explicitOptInsSet:true,negativeScopeRefusal:true,appOwnedServer:false,fullNextSdk:false,systemInstall:false};
+  }finally{
+    if(child&&child.exitCode===null&&child.signalCode===null)child.kill(); // Job kill-on-close handles only admitted descendants.
+    if(done)await Promise.race([done,delay(10000,null,{ref:false})]);
+    if(child&&child.exitCode===null&&child.signalCode===null)throw fail("webview-custody-cleanup");
+    if(server.listening){server.closeAllConnections();await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
+    // Never delete actual OS KnownFolder directories, even after a failure.
+    for(const path of known)await missing(path);
+  }
 }
 export {fixturePath};

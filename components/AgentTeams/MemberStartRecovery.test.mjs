@@ -23,7 +23,8 @@ test("an unavailable read preserves stale evidence; an empty read never claims l
 test("readback is only read-only and precedes explicit member mutation; local holds cannot be cleared by an inventory read",async()=>{
  const component=await readFile(new URL("./MemberStartRecovery.tsx",import.meta.url),"utf8");
  const dispatch=await readFile(new URL("./DispatchPanel.tsx",import.meta.url),"utf8");
- assert.match(component,/fetch\(startRecoveryUrl\(visit\), \{ cache: "no-store", signal: controller.signal \}\)/);assert.doesNotMatch(component,/method:\s*"POST"|confirmMemberStarts|setInterval/);
+ assert.match(component,/fetch\(startRecoveryUrl\(visit\), \{ cache: "no-store", signal: controller.signal \}\)/);const inventory=component.slice(component.indexOf("const check ="),component.indexOf("const pendingNames ="));assert.doesNotMatch(inventory,/method:\s*"POST"|confirmMemberStarts|setInterval/);
+ assert.equal((component.match(/method:\s*"POST"/g)||[]).length,1);assert.doesNotMatch(component,/confirmMemberStarts|setInterval/);
  const start=dispatch.indexOf("const submitMembers =");const submit=dispatch.slice(start,dispatch.indexOf("const candidates =",start));
  assert.ok(submit.indexOf("await checkStartRecovery()")<submit.indexOf('method: "POST"'));assert.match(submit,/if \(!recovery \|\| !runtimeCurrent\(\)/);
 });
@@ -32,4 +33,15 @@ test("exact host observation adds read-only execution evidence but never unlocks
  const observed={...candidate,reasonCode:"host_observation_confirmed",hostObservation:{sessionId:"session-a",executionId:"execution-a",status:"running"}};
  const html=render({status:"ready",rows:[{candidate:observed,observed:true}]});
  assert.match(html,/exact active host execution was observed/);assert.match(html,/Observed host state \(read-only\)/);assert.match(html,/Start blocked/);assert.equal((html.match(/<button/g)||[]).length,1);
+});
+
+test("only an observed exact key and active review capability offers reconciliation; history never grants another start",()=>{
+ const scope={team:"demo",identity:{incarnationId:"a".repeat(64),leadSessionId:"lead"}};
+ const executionId="00000000-0000-4000-8000-000000000001";
+ const eligible={...candidate,reasonCode:"host_observation_confirmed",reconciliationKey:"f".repeat(64),receipt:{...candidate.receipt,executionId},registration:{...candidate.registration,executionId},hostObservation:{sessionId:candidate.receipt.sessionId,executionId,status:"running"}};
+ const props={status:"ready",scope,journal:[],reconcileAllowed:true,onReconcile:async()=>{},onCheckReceipt:async()=>{}};
+ assert.match(render({...props,rows:[{candidate:eligible,observed:true}]}),/Review reconciliation/);
+ assert.doesNotMatch(render({...props,rows:[{candidate:eligible,observed:false}]}),/Review reconciliation/);
+ assert.doesNotMatch(render({...props,rows:[{candidate:{...eligible,reconciliationKey:undefined},observed:true}]}),/Review reconciliation/);
+ const blocked=render({...props,reconcileAllowed:false,rows:[{candidate:eligible,observed:true}]});assert.match(blocked,/aria-disabled="true"[^>]*>Review reconciliation/);
 });

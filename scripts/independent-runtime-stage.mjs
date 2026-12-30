@@ -10,12 +10,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { candidateRun } from "./independent-candidate-evidence.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 import { externalPackageSpecifiers, stageCompletePackage, stageResolvedClosure } from "./stage-package.mjs";
-import { SDK_BUNDLE_KEEP, SDK_BUNDLE_ENTRY, switchSdkToBundle } from "./sdk-bundle.mjs";
+import { SDK_BUNDLE_ENTRY, switchSdkToBundle } from "./sdk-bundle.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { stageIndependentNpmRuntime } from "./independent-npm-runtime.mjs";
 import { auditBundledRuntime } from "./independent-license-audit.mjs";
 import { stageRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
 import { stageIndependentNodeBinary } from "./independent-node-binary.mjs";
+import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -141,10 +142,9 @@ export async function stageIndependentRuntime({ root = project, destination, exe
   const sdk = "@earendil-works/pi-coding-agent";
   for (const name of piNames) {
     const { sourceDir, meta } = await sourcePackage(name, name);
-    let files = (await walk(sourceDir, "dist")).map(path => path);
+    const files = (await walk(sourceDir, "dist")).map(path => path);
     let transformed;
     if (name === sdk) {
-      files = files.filter(path => SDK_BUNDLE_KEEP.some(part => path.startsWith(`dist/${part}/`) || path === `dist/${part}`));
       const conditions = { ...meta.exports["."] };
       delete conditions.types;
       meta.exports["."] = { ...conditions, import: SDK_BUNDLE_ENTRY };
@@ -191,7 +191,7 @@ export async function stageIndependentRuntime({ root = project, destination, exe
     await cp(join(sourceDir, "dist"), join(dir, "dist"), { recursive: true });
     await copyFile(join(sourceDir, "package.json"), join(dir, "package.json"));
   }
-  switchSdkToBundle(join(modules, sdk));
+  switchSdkToBundle(join(modules, sdk),{keepUnbundled:true});
   for (const pkg of complete) await stageCompletePackage({ name: pkg.name, sources: [pkg.source], stagedNodeModulesDir: modules });
   for (const closure of closures) {
     const written = await stageResolvedClosure({ importer: closure.importer, specifiers: closure.specifiers, sourceRoot: root, stagedNodeModulesDir: modules });
@@ -227,10 +227,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (JSON.stringify(result) !== JSON.stringify(replica)) throw new Error("runtime input staging not reproducible");
       const output = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP ? join(process.env.RUNNER_TEMP, "independent-runtime-inputs.json") : join(parent, "runtime-inputs.json");
       const receipt = { ...result, candidateRun: candidateRun(), reproductionStatus: "verified-two-source-stages" };
+      const lock=JSON.parse(await readFile(join(project,"package-lock.json"),"utf8"));
+      receipt.ownedSdkSourcePrerequisites=proveOwnedSdkSourcePrerequisites(receipt.files,lock);
       if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
         receipt.sdkPackagePayload=await stageRuntimePackagePayload({stagedRoot:join(parent,"candidate"),originalRoot:project,
           destination:join(process.env.RUNNER_TEMP,"independent-sdk-runtime-package-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun,
-          lock:JSON.parse(await readFile(join(project,"package-lock.json"),"utf8"))});
+          lock});
         receipt.nodeBinaryPayload=await stageIndependentNodeBinary({stagedRoot:join(parent,"candidate"),destination:join(process.env.RUNNER_TEMP,"independent-node-binary-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun});
         receipt.npmRuntimePayload=await stageIndependentNpmRuntime({destination:join(process.env.RUNNER_TEMP,"independent-npm-runtime-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun});
       }

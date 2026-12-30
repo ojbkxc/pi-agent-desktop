@@ -25,6 +25,7 @@ mod native_team_projection;
 #[path = "../public-release-guard.rs"]
 mod public_release_guard;
 mod shell;
+mod windows_rehearsal_profile;
 
 use logging::{
     desktop_log, install_panic_hook, mark_process_start, rotate_log_on_start,
@@ -2026,7 +2027,7 @@ pub fn run() {
         mark_process_start();
         install_panic_hook();
     }
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
     let independent_identifier = context.config().identifier == INDEPENDENT_DEV_IDENTIFIER;
     if public_release_guard::reserved_pixh_identity(
         Some(context.config().identifier.as_str()),
@@ -2055,6 +2056,29 @@ pub fn run() {
     {
         eprintln!("Independent development build/config mismatch or packaging blocked");
         std::process::exit(1);
+    }
+
+    // Exact, explicitly synthetic Windows private WebView admission. This
+    // runtime override covers native prefs, logs, window-state and WebView2
+    // paths before any plugin/known-folder access. No ordinary launch fallback.
+    if env::var_os("PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL").is_some() {
+        let profile = if INDEPENDENT_DEV
+            && independent_identifier
+            && env::var("PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL")
+                .ok()
+                .as_deref()
+                == Some("1")
+        {
+            windows_rehearsal_profile::prepare()
+        } else {
+            None
+        };
+        let Some(profile) = profile else {
+            eprintln!("Independent Windows WebView rehearsal admission refused");
+            std::process::exit(1);
+        };
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(profile));
     }
 
     #[cfg(feature = "independent-packaged-launch-rehearsal")]

@@ -13,6 +13,7 @@ import { verifyRuntimePackagePayload } from "./independent-runtime-package-paylo
 import { verifyOverlayDynamicModules } from "./independent-runtime-module-probe.mjs";
 import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
+import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
 import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePixhResources } from "./independent-development-assembly.mjs";
 
 const compare=(a,b)=>a<b?-1:a>b?1:0;
@@ -219,6 +220,10 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
       !isDeepStrictEqual(verifiedNode.source,source)||!sameCandidateRun(verifiedNode.candidateRun,run)||!resolve(executable).startsWith(tmp+sep)||!/^independent-node-byte-probe-[A-Za-z0-9]+\/node$/.test(relative)
       ||await realpath(executable)!==executable||!same(await proof(executable),verifiedNode.binary))throw new Error("standalone-payload-verified-node-required");
     corroborateStandaloneRuntimeInputs(runtimeReceipt,trace,source,run);
+    let ownedSources;
+    try{ownedSources=proveOwnedSdkSourcePrerequisites(runtimeReceipt.files,lock);}catch{throw Error("standalone-payload-owned-sdk-source-prerequisites");}
+    if(!isDeepStrictEqual(runtimeReceipt.ownedSdkSourcePrerequisites,ownedSources)||!isDeepStrictEqual(verifiedSdkPackages?.ownedSdkSourcePrerequisites,ownedSources))throw Error("standalone-payload-owned-sdk-source-prerequisites");
+
     const fs=await statfs(tmp);
     if(!verifiedNative?.nativeProbeBytesVerified||!Number.isSafeInteger(verifiedNative.binary?.bytes)||Number(fs.bavail)*Number(fs.bsize)<2*(trace.bytes+trace.webAssets.bytes+verifiedNative.binary.bytes+verifiedNode.binary.bytes)+(verifiedSdkPackages?.bytes??0)+(verifiedNonprobeNative?.binary?.bytes??0)+256*1024*1024)throw new Error("standalone-payload-disk-or-native-bound");
     scratch=await mkdtemp(join(tmp,"independent-standalone-byte-readback-"));
@@ -252,7 +257,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
       ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage,packagedLauncher,pixhResourceStage},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
-      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,
+      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,ownedSdkSourcePrerequisites:ownedSources,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){
     const safe=typeof error?.message==="string"&&/^(?:standalone-payload|development-assembly)-[a-z-]{1,65}$/.test(error.message)?error.message:"standalone-payload-unreadable-or-probe-failed";

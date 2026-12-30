@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { SDK_BUNDLE_ENTRY } from "./sdk-bundle.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
+import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
 
 const packagePrefix="resources/server/node_modules/";
 const sdkSource="node_modules/@earendil-works/pi-coding-agent/package.json";
@@ -93,7 +94,12 @@ function admitted({runtime,source,run,lock}){
   files.sort((a,b)=>compare(a.path,b.path));
   // Every admitted package must have its own actual manifest.
   for(const key of packages.keys())if(!seen.has(packagePrefix+key+"/package.json"))throw fail("missing-package-manifest");
-  return {files,bytes,packages,inventorySha256:digest(Buffer.from(JSON.stringify(files))),sdk:files.find(row=>row.transform==="sdk-bundle-entry-rewrite")};
+  let ownedSdkSourcePrerequisites;
+  if(runtime.ownedSdkSourcePrerequisites!==undefined){
+    ownedSdkSourcePrerequisites=proveOwnedSdkSourcePrerequisites(runtime.files,lock);
+    if(!isDeepStrictEqual(runtime.ownedSdkSourcePrerequisites,ownedSdkSourcePrerequisites))throw fail("owned-source-prerequisites");
+  }
+  return {files,bytes,packages,inventorySha256:digest(Buffer.from(JSON.stringify(files))),sdk:files.find(row=>row.transform==="sdk-bundle-entry-rewrite"),ownedSdkSourcePrerequisites};
 }
 function rewriteSdk(original){
   const value=JSON.parse(original);
@@ -107,6 +113,7 @@ function metadata(plan,{source,runtime}){
   return {schemaVersion:1,scope:"actual-admitted-sdk-runtime-package-bytes-not-app",source,candidateRun:runtime.candidateRun,platform:runtime.platform,architecture:runtime.architecture,
     files:plan.files.length,bytes:plan.bytes,packages:plan.packages.size,inventorySha256:plan.inventorySha256,
     sdkOriginal:plan.sdk.original,sdkStaged:plan.sdk.staged,nodeTransport:"separate-pinned-node-artifact",
+    ...(plan.ownedSdkSourcePrerequisites?{ownedSdkSourcePrerequisites:plan.ownedSdkSourcePrerequisites}:{}),
     payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
 }
 async function verifyFiles(root,plan,lock){
@@ -156,6 +163,7 @@ export async function verifyRuntimePackagePayload({directory,runtime,source,run,
     await verifyFiles(root,plan,lock);
     return {schemaVersion:1,status:"verified-actual-sdk-runtime-package-byte-readback",source,candidateRun:runtime.candidateRun,platform:runtime.platform,architecture:runtime.architecture,
       ...summary,packages:plan.packages.size,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
+      ...(plan.ownedSdkSourcePrerequisites?{ownedSdkSourcePrerequisites:plan.ownedSdkSourcePrerequisites}:{}),
       mergedIntoExecutableAssembly:false,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){
     return invalid(typeof error?.message==="string"&&/^runtime-packages-[a-z-]{1,50}$/.test(error.message)?error.message:"runtime-packages-unreadable");

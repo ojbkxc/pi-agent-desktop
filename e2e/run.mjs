@@ -28,10 +28,12 @@ assert.ok(mode === "dev" || mode === "start", "E2E_SERVER_MODE must be dev or st
 assert.ok(mode !== "dev" || !existsSync(join(root, ".next/dev/lock")), "Use a checkout without an active dev server");
 const artifacts = join(root, "test-results/e2e");
 mkdirSync(artifacts, { recursive: true });
-const agentDir = mkdtempSync(join(tmpdir(), "pi-web-e2e-"));
+const profileRoot = mkdtempSync(join(tmpdir(), "pi-web-e2e-"));
+const serverEnv = createE2EServerEnv(process.env, profileRoot, mode);
+const agentDir = serverEnv.PI_CODING_AGENT_DIR;
 const project = join(agentDir, "project");
 const sessionDir = join(agentDir, "sessions", "e2e");
-mkdirSync(project);
+mkdirSync(project,{recursive:true});
 const previewFile = join(project, "preview.html");
 writeFileSync(previewFile, filePanelFixture);
 writeFileSync(join(project, "preview.css"), filePanelStylesheet);
@@ -75,7 +77,6 @@ process.once("SIGINT", interrupt);
 process.once("SIGTERM", interrupt);
 
 try {
-  const serverEnv = createE2EServerEnv(process.env, agentDir, mode);
   for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_DOWNLOAD_DIR", "APPDATA", "LOCALAPPDATA"]) {
     mkdirSync(serverEnv[key], { recursive: true });
   }
@@ -616,7 +617,7 @@ try {
     clearTimeout(forceKill);
   }
   serverLog.end();
-  rmSync(agentDir, { recursive: true, force: true });
+  rmSync(profileRoot, { recursive: true, force: true });
   process.off("SIGINT", interrupt);
   process.off("SIGTERM", interrupt);
 }

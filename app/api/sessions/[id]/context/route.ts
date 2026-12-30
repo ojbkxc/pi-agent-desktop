@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { existsSync } from "node:fs";
 import { resolveSessionPath, openSessionManager } from "@/lib/session-reader";
 import { getLiveRpcSession } from "@/lib/rpc-manager";
+import { isIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 import { attachTranscriptNotices, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 import { asSessionHistoryEntries, buildSessionContext } from "@/lib/session-history-projection";
 import { RustHistoryError, readPersistedRustHistory, rustHistoryAllowed, rustHistoryContext } from "@/lib/session-history-rust-adapter";
@@ -36,8 +37,9 @@ export async function GET(
   try {
     const liveRpc = getLiveRpcSession(id);
     const filePath = liveRpc ? null : await resolveSessionPath(id);
-    if (!liveRpc && (!filePath || !existsSync(filePath))) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    if ((!liveRpc && (!filePath || !existsSync(filePath) || !isIndependentSessionStoragePath(filePath))) ||
+        (liveRpc?.sessionFile && !isIndependentSessionStoragePath(liveRpc.sessionFile, { allowMissing: true }))) {
+      return native ? nativeError("source_unavailable", 404) : NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
     if (native) {

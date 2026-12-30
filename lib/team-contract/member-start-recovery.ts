@@ -109,3 +109,46 @@ export function candidateMatchesStartReconciliation(candidate:StartRecoveryCandi
 export interface StartRecoveryReconcileReceipt extends StartRecoveryReconcileRequest {
   action:"reconcile-start";status:"reconciled";reconciledAt:number;
 }
+
+/** Preserve the exact reviewed command for explicit write and read-only
+ * lost-response observation. Never derive one from a missing pending row. */
+export function startRecoveryReconcileRequest(request:StartRecoveryRequest,candidate:unknown):StartRecoveryReconcileRequest|null {
+  if(!validStartRecoveryRequest(request)||!validStartRecoveryCandidate(candidate)||
+    candidate.reasonCode!=="host_observation_confirmed"||!candidate.reconciliationKey||!candidate.receipt||
+    !candidate.registration||candidate.admittedAt===null||
+    (candidate.registration.status!=="idle"&&candidate.registration.status!=="running"))return null;
+  const intent:StartRecoveryReconcileRequest={team:request.team,identity:{...request.identity},
+    reconciliationKey:candidate.reconciliationKey,target:{name:candidate.name,memberId:candidate.memberId,
+      admittedAt:candidate.admittedAt,sessionId:candidate.receipt.sessionId,executionId:candidate.receipt.executionId,
+      observedAt:candidate.receipt.observedAt,generation:candidate.registration.generation,status:candidate.registration.status}};
+  return validStartRecoveryReconcileRequest(intent)?intent:null;
+}
+export function startRecoveryReconcileBody(request:StartRecoveryReconcileRequest){
+  if(!validStartRecoveryReconcileRequest(request))throw Error("Invalid start reconciliation request");
+  return {action:"reconcile-start" as const,identity:{...request.identity},target:{...request.target},reconciliationKey:request.reconciliationKey};
+}
+export function startRecoveryReceiptUrl(request:StartRecoveryReconcileRequest):string{
+  startRecoveryReconcileBody(request);
+  const t=request.target,query=new URLSearchParams({...request.identity,name:t.name,memberId:t.memberId,
+    admittedAt:String(t.admittedAt),sessionId:t.sessionId,executionId:t.executionId,observedAt:String(t.observedAt),
+    generation:String(t.generation),status:t.status,reconciliationKey:request.reconciliationKey});
+  return `/api/teams/${encodeURIComponent(request.team)}/members/start-recovery/receipt?${query}`;
+}
+export function sameStartRecoveryReconcileTarget(a:StartRecoveryReconcileTarget,b:StartRecoveryReconcileTarget):boolean {
+  return a.name===b.name&&a.memberId===b.memberId&&a.admittedAt===b.admittedAt&&a.sessionId===b.sessionId&&
+    a.executionId===b.executionId&&a.observedAt===b.observedAt&&a.generation===b.generation&&a.status===b.status;
+}
+/** Exact historical receipt acknowledgement only. This confirms one prior
+ * reconciliation, not the worker's current activity or task completion. */
+export function decodeStartRecoveryReconcileReceipt(value:unknown,request:StartRecoveryReconcileRequest):StartRecoveryReconcileReceipt|null{
+  if(!validStartRecoveryReconcileRequest(request)||!validStartRecoveryReconcileRequest(value)||
+    value.team!==request.team||value.identity.incarnationId!==request.identity.incarnationId||
+    value.identity.leadSessionId!==request.identity.leadSessionId||value.reconciliationKey!==request.reconciliationKey||
+    !sameStartRecoveryReconcileTarget(value.target,request.target))return null;
+  const v=value as unknown as Record<string,unknown>;
+  if(Object.keys(v).some(key=>!["team","identity","reconciliationKey","target","action","status","reconciledAt"].includes(key))||
+    v.action!=="reconcile-start"||v.status!=="reconciled"||!validStartEvidenceTime(v.reconciledAt)||
+    v.reconciledAt<request.target.observedAt)return null;
+  return {team:request.team,identity:{...request.identity},reconciliationKey:request.reconciliationKey,
+    target:{...request.target},action:"reconcile-start",status:"reconciled",reconciledAt:v.reconciledAt};
+}

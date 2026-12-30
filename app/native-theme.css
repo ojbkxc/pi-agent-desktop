@@ -19726,3 +19726,13 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   .settings-updates .settings-update-side { margin-inline-start: 0; inline-size: 100%; align-items: flex-start; text-align: start; }
   .settings-updates .config-button { min-block-size: 44px; }
 }
+
+/* Reconcile an already registered start only; retain readable exact IDs and
+   a separate receipt journal until its own historical readback is verified. */
+.agent-teams-start-reconciliation-review { display: grid; gap: 6px; justify-items: start; min-inline-size: 0; }
+.agent-teams-start-reconciliation-review .agent-teams-dispatch-confirm { width: 100%; min-inline-size: 0; overflow-wrap: anywhere; }
+.agent-teams-start-reconciliation-review [aria-disabled="true"], .agent-teams-start-recovery-journal [aria-disabled="true"] { opacity: .65; cursor: default; }
+.agent-teams-start-recovery-journal { display: grid; min-inline-size: 0; gap: 6px; }
+@media (max-width: 640px) {
+  .agent-teams-start-reconciliation-review button, .agent-teams-start-recovery-journal button { min-block-size: 44px; max-inline-size: 100%; }
+}

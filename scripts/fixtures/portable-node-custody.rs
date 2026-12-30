@@ -89,7 +89,12 @@ mod containment {
 #[cfg(windows)]
 mod containment {
     use super::*;
-    use std::{ffi::c_void, mem, os::windows::io::AsRawHandle, ptr};
+    use std::{
+        ffi::c_void,
+        mem,
+        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        ptr,
+    };
     type Handle = *mut c_void;
     #[repr(C)]
     #[derive(Default)]
@@ -131,6 +136,34 @@ mod containment {
         active: u32,
         terminated: u32,
     }
+    #[repr(C)]
+    struct StartupInfo {
+        cb: u32,
+        reserved: *mut u16,
+        desktop: *mut u16,
+        title: *mut u16,
+        x: u32,
+        y: u32,
+        x_size: u32,
+        y_size: u32,
+        x_chars: u32,
+        y_chars: u32,
+        fill: u32,
+        flags: u32,
+        show_window: u16,
+        reserved2_bytes: u16,
+        reserved2: *mut u8,
+        stdin: Handle,
+        stdout: Handle,
+        stderr: Handle,
+    }
+    #[repr(C)]
+    struct ProcessInfo {
+        process: Handle,
+        thread: Handle,
+        pid: u32,
+        tid: u32,
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
@@ -147,11 +180,30 @@ mod containment {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
         fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
+        fn CreateProcessW(
+            application: *const u16,
+            command_line: *mut u16,
+            process_attributes: *const c_void,
+            thread_attributes: *const c_void,
+            inherit: i32,
+            flags: u32,
+            environment: *const c_void,
+            cwd: *const u16,
+            startup: *const StartupInfo,
+            process: *mut ProcessInfo,
+        ) -> i32;
+        fn ResumeThread(thread: Handle) -> u32;
+        fn WaitForSingleObject(handle: Handle, timeout_ms: u32) -> u32;
+        fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+        fn TerminateProcess(process: Handle, code: u32) -> i32;
     }
     pub struct Scope(Handle);
     impl Scope {
         pub fn configure(_: &mut Command) {}
         pub fn admit(child: &Child) -> Option<Self> {
+            Self::admit_handle(child.as_raw_handle().cast())
+        }
+        fn admit_handle(process: Handle) -> Option<Self> {
             let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
             if job.is_null() {
                 return None;
@@ -172,7 +224,7 @@ mod containment {
                     mem::size_of::<ExtendedLimit>() as u32,
                 )
             } == 0
-                || unsafe { AssignProcessToJobObject(job, child.as_raw_handle().cast()) } == 0
+                || unsafe { AssignProcessToJobObject(job, process) } == 0
             {
                 return None;
             }
@@ -209,6 +261,75 @@ mod containment {
         fn drop(&mut self) {
             unsafe { CloseHandle(self.0) };
         }
+    }
+
+    struct ProcessGuard(ProcessInfo);
+    impl Drop for ProcessGuard {
+        fn drop(&mut self) {
+            // Only the handles returned by our single CreateProcessW call.
+            unsafe {
+                if WaitForSingleObject(self.0.process, 0) != 0 {
+                    let _ = TerminateProcess(self.0.process, 127);
+                    let _ = WaitForSingleObject(self.0.process, 5000);
+                }
+                CloseHandle(self.0.thread);
+                CloseHandle(self.0.process);
+            }
+        }
+    }
+    pub fn launch_webview(executable: &Path, cwd: &Path) -> Option<()> {
+        let wide =
+            |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain(Some(0)).collect() };
+        let executable_wide = wide(executable);
+        let cwd_wide = wide(cwd);
+        let mut command_line: Vec<u16> = std::iter::once(34)
+            .chain(executable.as_os_str().encode_wide())
+            .chain([34, 0])
+            .collect();
+        let mut startup: StartupInfo = unsafe { mem::zeroed() };
+        startup.cb = mem::size_of::<StartupInfo>() as u32;
+        let mut process: ProcessInfo = unsafe { mem::zeroed() };
+        // No inherited handles, no shell and no arguments. Inherit only the
+        // runner's explicitly constructed fixture environment. The primary
+        // thread cannot execute the app/launch WebView before job admission.
+        if unsafe {
+            CreateProcessW(
+                executable_wide.as_ptr(),
+                command_line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                0x00000004,
+                ptr::null(),
+                cwd_wide.as_ptr(),
+                &startup,
+                &mut process,
+            )
+        } == 0
+        {
+            return None;
+        }
+        let process = ProcessGuard(process);
+        let scope = Scope::admit_handle(process.0.process)?;
+        if !scope.contains(process.0.pid) || unsafe { ResumeThread(process.0.thread) } != 1 {
+            return None;
+        }
+        if unsafe { WaitForSingleObject(process.0.process, 100_000) } != 0 {
+            return None;
+        }
+        let mut exit = u32::MAX;
+        if unsafe { GetExitCodeProcess(process.0.process, &mut exit) } == 0 || exit != 0 {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !scope.empty() {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("PIXH_NATIVE_WEBVIEW_CUSTODY_VERIFIED");
+        Some(())
     }
 }
 
@@ -335,7 +456,56 @@ fn run() -> Option<()> {
     Some(())
 }
 
+#[cfg(windows)]
+fn webview_run() -> Option<()> {
+    if env::var("PIXH_NATIVE_CUSTODY_FIXTURE").ok().as_deref() != Some("1")
+        || env::var("PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL")
+            .ok()
+            .as_deref()
+            != Some("1")
+    {
+        return None;
+    }
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() != 3 || args[0] != "--synthetic-native-webview" {
+        return None;
+    }
+    let scratch = Path::new(&args[1]).canonicalize().ok()?;
+    let app = Path::new(&args[2]).canonicalize().ok()?;
+    let root = Path::new(&env::var_os("PI_INDEPENDENT_DATA_ROOT")?)
+        .canonicalize()
+        .ok()?;
+    if !scratch
+        .file_name()?
+        .to_str()?
+        .starts_with("pixh-runtime-custody-")
+        || env::current_dir().ok()?.canonicalize().ok()? != scratch
+        || app
+            != scratch
+                .parent()?
+                .join("extracted")
+                .join("bin")
+                .join("pi-agent-independent-dev.exe")
+        || root
+            != scratch
+                .join("pixh-windows-webview-profile")
+                .join(".pi-agent-independent-development")
+    {
+        return None;
+    }
+    containment::launch_webview(&app, &root)
+}
+
 fn main() {
+    #[cfg(windows)]
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--synthetic-native-webview"))
+    {
+        if webview_run().is_none() {
+            eprintln!("PIXH_NATIVE_WEBVIEW_CUSTODY_REFUSED");
+            std::process::exit(2);
+        }
+        return;
+    }
     if run().is_none() {
         eprintln!("PIXH_NATIVE_CUSTODY_REFUSED");
         std::process::exit(2);

@@ -1,5 +1,11 @@
 // Application-owned chat -> project continuation port. A prepared copy is
 // private until the app has rechecked the source and chosen to publish it.
+/** A refusal before publication, or explicitly uncertain publication, must
+ * not be described as a retryable generic copy failure. */
+export class ChatContinuationConflictError extends Error {
+  constructor(message: string) { super(message); this.name = "ChatContinuationConflictError"; }
+}
+
 export interface ChatContinuationRequest {
   sessionId: string;
   cwd: string;
@@ -69,7 +75,8 @@ export async function continueChatInProject(
     } finally {
       prepared.discard();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ChatContinuationConflictError) return refusal(409, error.message);
     // A failed continuation can contain source paths and SDK transcript
     // diagnostics. Do not expose raw parse/file errors to the HTTP client.
     return refusal(500, "This chat could not be continued in a project");
