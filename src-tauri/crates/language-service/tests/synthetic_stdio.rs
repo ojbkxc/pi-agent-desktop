@@ -5,10 +5,10 @@ use language_service::{
     encode,
     jsonrpc::{parse, Id, Message, Outcome},
     lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
-    positions::Position,
+    positions::{Position, Range},
     query::{
-        DocumentDiagnosticReport, DocumentHighlightKind, HoverTextKind, QueryDisposition,
-        QueryKind, QueryResult, QueryTarget, SymbolTag,
+        DocumentDiagnosticReport, DocumentHighlightKind, HoverTextKind, PrepareRenameResult,
+        QueryDisposition, QueryKind, QueryResult, QueryTarget, SymbolTag,
     },
     synthetic_stdio::{
         BAD_DIAGNOSTIC_INIT, CHANGED_TEXT, CLIENT, MAX_FIXTURE_BYTES, MAX_FIXTURE_FRAME, OPEN_TEXT,
@@ -285,7 +285,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                     DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate)
                 );
             }
-            4..=13 => {
+            4..=14 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Ordinary)
@@ -305,15 +305,15 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.pending_count(), 0);
             }
-            14 => {
+            15 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Shutdown)
                 ));
-                let frame = fixture.frame(13);
+                let frame = fixture.frame(14);
                 let response = parse(&frame).unwrap();
                 assert!(
-                    matches!(&response,Message::Response{id:Id::Number(12),outcome:Outcome::Success(value)}if value.get()=="null")
+                    matches!(&response,Message::Response{id:Id::Number(13),outcome:Outcome::Success(value)}if value.get()=="null")
                 );
                 assert!(matches!(
                     tracker.observe(S, &response, None).unwrap(),
@@ -324,7 +324,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.phase(), Phase::AwaitExit);
             }
-            15 => assert!(
+            16 => assert!(
                 matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
             ),
             _ => panic!("unreachable fixture step"),
@@ -421,7 +421,7 @@ fn actual_fixed_stdio_through_owned_connection() {
     let mut connection = Connection::new(epoch());
     for (step, body) in CLIENT.into_iter().enumerate() {
         connection.advance(epoch(), step as u64).unwrap();
-        let deadline = matches!(step, 0 | 4..=14).then_some(100);
+        let deadline = matches!(step, 0 | 4..=15).then_some(100);
         let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
         match step {
             0 => {
@@ -905,10 +905,55 @@ fn actual_fixed_stdio_through_owned_connection() {
             }
             14 => {
                 assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(12),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::PrepareRename(
+                                PrepareRenameResult::RangeWithPlaceholder { range, placeholder },
+                            )),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::PrepareRename);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(
+                            context.position(),
+                            Some(Position {
+                                line: 0,
+                                character: 1,
+                            })
+                        );
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(
+                            range,
+                            Range {
+                                start: Position {
+                                    line: 0,
+                                    character: 1,
+                                },
+                                end: Position {
+                                    line: 0,
+                                    character: 2,
+                                },
+                            }
+                        );
+                        assert_eq!(placeholder, "界");
+                    }
+                    _ => panic!("missing exact typed prepareRename result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            15 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
                 assert!(matches!(
                     receive_connection(&fixture, &mut connection),
                     Inbound::Response {
-                        id: Id::Number(12),
+                        id: Id::Number(13),
                         observation: Observation::Matched {
                             kind: RequestKind::Shutdown,
                             reply: Reply::Success
@@ -917,7 +962,7 @@ fn actual_fixed_stdio_through_owned_connection() {
                 ));
                 assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
             }
-            15 => {
+            16 => {
                 assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
                 assert_eq!(connection.admitted_phase(), Phase::Exited);
                 assert_eq!(connection.pending_request_count(), 0);

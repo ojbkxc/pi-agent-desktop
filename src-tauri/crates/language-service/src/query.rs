@@ -31,6 +31,7 @@ pub enum QueryKind {
     Diagnostic,
     DocumentSymbol,
     PrepareCallHierarchy,
+    PrepareRename,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryError {
@@ -59,6 +60,7 @@ pub(crate) struct QueryCapabilities {
     diagnostic: bool,
     document_symbol: bool,
     call_hierarchy: bool,
+    prepare_rename: bool,
 }
 impl QueryCapabilities {
     pub(crate) fn parse(raw: &RawValue) -> Result<Self, QueryError> {
@@ -76,6 +78,7 @@ impl QueryCapabilities {
             diagnostic: provider(caps.field("diagnosticProvider"))?,
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
             call_hierarchy: provider(caps.field("callHierarchyProvider"))?,
+            prepare_rename: prepare_rename_provider(caps.field("renameProvider"))?,
         })
     }
     pub(crate) fn supports(self, kind: QueryKind) -> bool {
@@ -90,6 +93,7 @@ impl QueryCapabilities {
             QueryKind::Diagnostic => self.diagnostic,
             QueryKind::DocumentSymbol => self.document_symbol,
             QueryKind::PrepareCallHierarchy => self.call_hierarchy,
+            QueryKind::PrepareRename => self.prepare_rename,
         }
     }
 }
@@ -101,6 +105,21 @@ fn provider(raw: Option<&RawValue>) -> Result<bool, QueryError> {
             Object::parse(raw.ok_or(QueryError::InvalidCapabilities)?)
                 .map_err(QueryError::Schema)?;
             Ok(true)
+        }
+        _ => Err(QueryError::InvalidCapabilities),
+    }
+}
+fn prepare_rename_provider(raw: Option<&RawValue>) -> Result<bool, QueryError> {
+    match raw.map(|value| value.get()) {
+        None | Some("false") | Some("true") => Ok(false),
+        Some(value) if value.starts_with('{') => {
+            let options = Object::parse(raw.ok_or(QueryError::InvalidCapabilities)?)
+                .map_err(QueryError::Schema)?;
+            match options.field("prepareProvider").map(|v| v.get()) {
+                None | Some("false") => Ok(false),
+                Some("true") => Ok(true),
+                _ => Err(QueryError::InvalidCapabilities),
+            }
         }
         _ => Err(QueryError::InvalidCapabilities),
     }
@@ -195,7 +214,8 @@ pub(crate) fn admit(
         | QueryKind::TypeDefinition
         | QueryKind::Implementation
         | QueryKind::DocumentHighlight
-        | QueryKind::PrepareCallHierarchy => params
+        | QueryKind::PrepareCallHierarchy
+        | QueryKind::PrepareRename => params
             .only(&["textDocument", "position"])
             .map_err(QueryError::Schema)?,
     }
@@ -316,6 +336,14 @@ pub struct CallHierarchyItem {
     pub selection_range: Range,
     pub source_range_verified: bool,
 }
+/// Bounded read-only result of `textDocument/prepareRename`.
+/// Never performs any edit or filesystem write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareRenameResult {
+    Range(Range),
+    RangeWithPlaceholder { range: Range, placeholder: String },
+    DefaultBehavior(bool),
+}
 pub enum QueryResult {
     NoResult,
     Hover(HoverText),
@@ -328,6 +356,7 @@ pub enum QueryResult {
     DiagnosticReport(DocumentDiagnosticReport),
     DocumentSymbols(Vec<DocumentSymbol>),
     CallHierarchyItems(Vec<CallHierarchyItem>),
+    PrepareRename(PrepareRenameResult),
 }
 pub enum QueryDisposition {
     Fresh(QueryResult),
@@ -786,6 +815,51 @@ fn call_hierarchy_item(
         source_range_verified,
     })
 }
+fn prepare_rename(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<QueryResult, QueryError> {
+    let value = Object::parse(raw).map_err(QueryError::Schema)?;
+    if let Some(flag_raw) = value.field("defaultBehavior") {
+        value
+            .only(&["defaultBehavior"])
+            .map_err(QueryError::Schema)?;
+        let flag =
+            serde_json::from_str::<bool>(flag_raw.get()).map_err(|_| QueryError::InvalidResult)?;
+        return Ok(QueryResult::PrepareRename(
+            PrepareRenameResult::DefaultBehavior(flag),
+        ));
+    }
+    if value.field("range").is_some() {
+        value
+            .only(&["range", "placeholder"])
+            .map_err(QueryError::Schema)?;
+        let r = ordered(
+            range(value.require("range").map_err(QueryError::Schema)?)
+                .map_err(QueryError::Schema)?,
+        )?;
+        verify_source(r, context, documents)?;
+        let placeholder = string(
+            value.require("placeholder").map_err(QueryError::Schema)?,
+            MAX_SYMBOL_NAME_BYTES,
+        )
+        .map_err(QueryError::Schema)?;
+        if placeholder.is_empty() {
+            return Err(QueryError::InvalidResult);
+        }
+        return Ok(QueryResult::PrepareRename(
+            PrepareRenameResult::RangeWithPlaceholder {
+                range: r,
+                placeholder,
+            },
+        ));
+    }
+    value.only(&["start", "end"]).map_err(QueryError::Schema)?;
+    let r = ordered(range(raw).map_err(QueryError::Schema)?)?;
+    verify_source(r, context, documents)?;
+    Ok(QueryResult::PrepareRename(PrepareRenameResult::Range(r)))
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -807,6 +881,7 @@ pub(crate) fn validate_result(
         QueryKind::Hover => hover(raw, context, documents),
         QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
         QueryKind::Diagnostic => diagnostic_report(raw, context, documents),
+        QueryKind::PrepareRename => prepare_rename(raw, context, documents),
         QueryKind::PrepareCallHierarchy => {
             if !raw.get().starts_with('[') {
                 return Err(QueryError::InvalidResult);

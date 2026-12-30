@@ -261,7 +261,8 @@ impl Connection {
                     | "textDocument/documentHighlight"
                     | "textDocument/diagnostic"
                     | "textDocument/documentSymbol"
-                    | "textDocument/prepareCallHierarchy" => {
+                    | "textDocument/prepareCallHierarchy"
+                    | "textDocument/prepareRename" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
                         }
@@ -275,6 +276,7 @@ impl Connection {
                             "textDocument/documentHighlight" => QueryKind::DocumentHighlight,
                             "textDocument/diagnostic" => QueryKind::Diagnostic,
                             "textDocument/prepareCallHierarchy" => QueryKind::PrepareCallHierarchy,
+                            "textDocument/prepareRename" => QueryKind::PrepareRename,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -2616,6 +2618,161 @@ mod tests {
         start(&mut c, 9);
         write(&mut c, CHANGE, None);
         let stale = query_reply(&mut c, "9", "[]");
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn prepare_rename_capability_validation_and_staleness() {
+        use crate::{
+            positions::{EditError, Position, Range},
+            query::{PrepareRenameResult, QueryResult},
+        };
+        let req = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/prepareRename","params":{{"textDocument":{{"uri":"{URI}"}},"position":{{"line":0,"character":1}}}}}}"#
+            )
+        };
+        // Bare `renameProvider: true` does NOT advertise prepareRename per LSP 3.17.
+        let mut bare_rename = nav_ready(r#""renameProvider":true"#, "utf-16");
+        assert_eq!(
+            bare_rename.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // `prepareProvider: false` also refuses prepareRename.
+        let mut disabled = nav_ready(r#""renameProvider":{"prepareProvider":false}"#, "utf-16");
+        assert_eq!(
+            disabled.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // `prepareProvider: true` enables prepareRename.
+        let mut c = nav_ready(r#""renameProvider":{"prepareProvider":true}"#, "utf-16");
+        let start = |conn: &mut Connection, id: u32| {
+            assert_eq!(write(conn, &req(id), Some(10)), WriteConfirmation::Recorded);
+        };
+        // Null result is valid (position cannot be renamed).
+        start(&mut c, 2);
+        let null_reply = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::PrepareRename
+        ));
+        // Bare Range result verified against current source.
+        start(&mut c, 3);
+        let range_reply = query_reply(
+            &mut c,
+            "3",
+            r#"{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}"#,
+        );
+        assert!(matches!(
+            range_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::PrepareRename(
+                    PrepareRenameResult::Range(Range {
+                        start: Position {
+                            line: 0,
+                            character: 1
+                        },
+                        end: Position {
+                            line: 0,
+                            character: 3
+                        },
+                    })
+                )),
+                ..
+            }]
+        ));
+        // Range + placeholder result.
+        start(&mut c, 4);
+        let placeholder_reply = query_reply(
+            &mut c,
+            "4",
+            r#"{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"placeholder":"😀"}"#,
+        );
+        assert!(matches!(
+            placeholder_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::Fresh(QueryResult::PrepareRename(
+                    PrepareRenameResult::RangeWithPlaceholder { ref placeholder, .. }
+                )),
+                ..
+            }] if placeholder == "😀"
+        ));
+        // DefaultBehavior result.
+        start(&mut c, 5);
+        let default_reply = query_reply(&mut c, "5", r#"{"defaultBehavior":true}"#);
+        assert!(matches!(
+            default_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::Fresh(QueryResult::PrepareRename(
+                    PrepareRenameResult::DefaultBehavior(true)
+                )),
+                ..
+            }]
+        ));
+        // Empty placeholder rejected.
+        start(&mut c, 6);
+        let empty_ph = query_reply(
+            &mut c,
+            "6",
+            r#"{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"placeholder":""}"#,
+        );
+        assert!(matches!(
+            empty_ph.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Unknown field rejected.
+        start(&mut c, 7);
+        let extra = query_reply(&mut c, "7", r#"{"defaultBehavior":true,"extra":1}"#);
+        assert!(matches!(
+            extra.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Half-surrogate range rejected.
+        start(&mut c, 8);
+        let half = query_reply(
+            &mut c,
+            "8",
+            r#"{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::SplitScalar
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending prepareRename query stale.
+        start(&mut c, 9);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "9", r#"{"defaultBehavior":true}"#);
         assert!(matches!(
             stale.events.as_slice(),
             [Inbound::Query {

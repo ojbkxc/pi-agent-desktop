@@ -20130,3 +20130,100 @@ button.message-tool-disclosure:focus-visible,
 @media (max-width: 640px), (pointer: coarse) {
   .message-bash-output-action { min-height: 44px; min-width: 44px; }
 }
+
+/* ==========================================================================
+   PIXH R80: ChatGPT-style conversational polish
+   Clean breathing room, pill-rounded user turns, rounded code cards with
+   quiet ghost header actions, and refined empty-state / action affordances.
+   Uses existing semantic tokens only; no cascade overrides.
+   ========================================================================== */
+.new-session-welcome-context {
+  padding: 5px 14px;
+  border-radius: 999px;
+}
+
+.new-session-welcome-title {
+  letter-spacing: -0.03em;
+}
+
+.message-user-bubble {
+  padding: 10px 16px;
+  border-radius: 18px;
+  line-height: 1.58;
+}
+
+.markdown-body p {
+  margin: 0 0 12px;
+}
+
+.markdown-body li {
+  margin: 5px 0;
+}
+
+.markdown-body th,
+.markdown-body td {
+  padding: 8px 12px;
+}
+
+.markdown-body hr {
+  margin: 18px 0;
+  background: var(--separator);
+}
+
+.markdown-code-block {
+  margin: 12px 0;
+  border-radius: var(--radius-lg);
+}
+
+.markdown-code-header {
+  padding: 7px 14px;
+}
+
+.markdown-code-action {
+  border-color: transparent;
+  background: transparent;
+  padding: 3px 8px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.markdown-code-action:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.conversation-message-copy {
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.conversation-message-copy:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.conversation-message-copy[data-copy-state="copied"] {
+  color: var(--accent);
+}
+
+.conversation-message-copy[data-copy-state="failed"] {
+  color: var(--danger);
+}
+
+.chat-scroll-to-bottom.is-visible {
+  border-radius: 999px;
+  background: var(--surface);
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native),
+    border-color var(--dur-fast) var(--ease-native);
+}
+
+.chat-scroll-to-bottom.is-visible:hover {
+  background: var(--surface-elevated);
+  color: var(--text);
+}
+
