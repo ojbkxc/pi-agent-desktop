@@ -164,14 +164,14 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.9.5 (fork)
+            ## Pi Agent Desktop 0.9.6 (fork)
 
             ### 更新内容
 
-            - **团队协作工作台与编排全面升级**：完善任务依赖就绪态与派活结果历史、计划审批与证据回读、成员模型与运行时配置同步、邮箱证据、离线/故障复活恢复及配额控制。
-            - **会话与交互体验优化**：新增对话大纲导航、提及补全与搜索恢复，优化工具卡片、终端输出与思考过程折叠，完善表格/数学公式/图表键盘阅读、移动端布局、深浅色主题及三语（简/繁/英）支持。
-            - **启动与可靠性加固**：将后台任务（`background-jobs`）、断线恢复（`outage`/`keepalive`）与常驻会话（`pinned-sessions`）启动路径与 Pi SDK 静态解耦，减少启动期主线程阻塞；修复任务详情抽屉初始挂载焦点抢占竞态与 Windows 服务启动稳定性。
-            - **Rust 领域边界与安全加固**：新增独立 Rust `team-domain`、`team-store`、`session-history`、`session-runtime`、`independent-launcher` 与 `language-service`（含 LSP 3.17 `hover`/`definition`/`declaration`/`typeDefinition`/`implementation`/`references`/`documentSymbol` 及真实管道校验）测试边界，并收紧已审阅的 SDK 导入清单。
+            - **全页面 ChatGPT 风格视觉打磨**：在 [app/native-theme.css] 统一优化侧栏导航与会话行、对话顶栏、欢迎页、气泡消息与代码块、输入区工具按钮与圆角停止/发送控制、浮层菜单、设置对话框与登录页的留白、圆角与过渡动画，完整兼顾浅色/深色主题、移动端布局与 AA 对比度。
+            - **启动解耦与交互可靠性提升**：将 23 个仅依赖 `getAgentDir` 的模块及 `CONFIG_DIR_NAME`（含 `mcp-config-read`/`mcp-host` 降级为 type-only）与 Pi SDK 运行时静态解耦；修复 `ChatInput` 斜杠/历史命令 `rAF` 过时焦点抢占竞态，对齐 `project-trust` 源码守卫。
+            - **Rust `language-service` LSP 3.17 能力持续完善**：新增有界只读 `textDocument/documentHighlight`、`textDocument/diagnostic`（pull 诊断）、`textDocument/prepareCallHierarchy`、`textDocument/prepareRename` 与 `textDocument/foldingRange`，真实 OS 管道 `synthetic-stdio` 夹具扩展至 18/16 帧。
+            - **CI 与发布流程加固**：修复 `relay-e2e` 欢迎标题选择器，延长 `main` 端到端测试超时与 macOS Intel 预组装解压超时，并新增签名草稿清单发布辅助工作流。
             - **保持完全兼容**：继续沿用原有应用标识、签名更新通道与 `~/.pi/agent/` 数据目录；覆盖安装即可，现有配置、会话与任务记录不受影响。
           releaseDraft: true
           prerelease: false

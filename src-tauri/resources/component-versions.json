@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "appVersion": "0.9.5",
+  "appVersion": "0.9.6",
   "components": [
     {
       "id": "pi-agent-desktop",
       "repository": "ojbkxc/pi-agent-desktop",
-      "version": "0.9.5"
+      "version": "0.9.6"
     },
     {
       "id": "pi",
