@@ -1,0 +1,12 @@
+{
+  "productName": "PIXH",
+  "appIdentifier": "com.ojbkxc.pixh",
+  "packageName": "pixh",
+  "binaryName": "pixh",
+  "repository": "ojbkxc/PIXH",
+  "updateFeed": "https://github.com/ojbkxc/PIXH/releases/latest/download/latest.json",
+  "version": "",
+  "tagPrefix": "pixh-v",
+  "updaterPublicKey": "",
+  "stableUpdaterPublicKey": ""
+}

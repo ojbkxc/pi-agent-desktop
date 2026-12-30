@@ -5,7 +5,8 @@ import {createHash,randomBytes} from "node:crypto";
 import {constants} from "node:fs";
 import {access,chmod,copyFile,lstat,mkdir,mkdtemp,readFile,realpath,rm,statfs,writeFile} from "node:fs/promises";
 import {createServer} from "node:net";
-import {join,dirname} from "node:path";
+import {join,dirname,basename} from "node:path";
+import {isDeepStrictEqual as equal} from "node:util";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
@@ -58,7 +59,7 @@ async function launch({base,binary,node,runtime,manifestHash}){
   await freePort();
   const root=independentDataRoot(base),token=randomBytes(32).toString("hex"),instance=randomBytes(32).toString("hex");
   const env=independentEnvironment(process.env,root,{server:true,launch:{token,instance}});
-  await prepareIndependentStorage(root,env);await seedCombinedSession(env.PI_CODING_AGENT_DIR);
+  await prepareIndependentStorage(root,env);
   Object.assign(env,{PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1",PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256:manifestHash});
   for(const key of ["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS"])if(process.env[key])env[key]=process.env[key];
   const lock=join(env.XDG_RUNTIME_DIR,independentIdentifier,"pi-agent.lock");
@@ -113,35 +114,133 @@ async function launch({base,binary,node,runtime,manifestHash}){
     if(!await waitForQuiescence(child?.pid,child?.pid)||!await waitForQuiescence(serverPid,child?.pid))throw fail("cleanup");
   }
 }
+const materializerScope="private-independent-development-materializer";
+const materializerFlag="--independent-development-install-rehearsal";
+const cliOptIn="PI_INDEPENDENT_DEVELOPMENT_INSTALL_REHEARSAL";
+export function materializerReceipt({operation,manifestSha256,files,bytes}){
+  if(!["install","remove"].includes(operation)||!/^[a-f0-9]{64}$/.test(manifestSha256)||
+    (operation==="install"&&(!Number.isSafeInteger(files)||files<1||files>50001||!Number.isSafeInteger(bytes)||bytes<1||bytes>1568*1024*1024)))throw fail("materializer-receipt-arguments");
+  const common={schemaVersion:1,scope:materializerScope,status:operation==="install"?"installed":"removed",manifestSha256};
+  return operation==="install"?{...common,files,bytes}:common;
+}
+function materializerCall({binary,sourceParent,manifestSha256,operation,expected,refusal,optIn=true,extraArgs=[]}){
+  if(!["install","remove"].includes(operation)||!/^[a-f0-9]{64}$/.test(manifestSha256))throw fail("materializer-arguments");
+  const env={LANG:"C",PI_AGENT_INDEPENDENT_DEV:"1",PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256:manifestSha256,...(optIn?{[cliOptIn]:"1"}:{})};
+  // Same verified native binary, not a script or user-selected installer.
+  // No inherited home/credentials/display/model settings, no shell fallback.
+  const result=spawnSync(binary,[materializerFlag,operation,...extraArgs],{cwd:sourceParent,env,encoding:"utf8",timeout:300000,killSignal:"SIGKILL",maxBuffer:16384});
+  let body;
+  try{body=JSON.parse(result.stdout?.trim());}catch{/* fixed diagnostic below */}
+  const expectedReceipt=refusal?{schemaVersion:1,scope:materializerScope,status:"refused",code:refusal}:expected;
+  if(result.error||result.signal!==null||result.status!==(refusal?2:0)||!equal(body,expectedReceipt)){
+    const known=new Set(["unadmitted-file-set","portable-path","portable-collision","busy","occupied","native-lock","materializer-refused"]);
+    console.error(JSON.stringify({phase:"private-native-materializer",operation,exitCode:result.status??null,
+      status:body?.status==="refused"?"refused":"unverified",code:known.has(body?.code)?body.code:"invalid-receipt"}));
+    throw fail("materializer-receipt");
+  }
+  return body;
+}
+async function absent(path){
+  if(await lstat(path).then(()=>true,error=>{if(error.code==="ENOENT")return false;throw error;}))throw fail("materializer-target-present");
+}
+async function assertDifferentFile(a,b){
+  const [one,two]=await Promise.all([lstat(a),lstat(b)]);
+  if(one.nlink!==1||two.nlink!==1||(one.dev===two.dev&&one.ino===two.ino))throw fail("materializer-file-alias");
+}
+
 export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,execution,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof}){
   if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||
     expected.has(guardRel)||expected.has(binaryRel))throw fail("scope");
   const temp=await realpath("/tmp"),fs=await statfs(temp),bytes=[...expected.values()].reduce((n,r)=>n+r.bytes,0)+proof.binary.bytes;
-  if(bytes>1536*1024*1024||Number(fs.bavail)*Number(fs.bsize)<bytes+256*1024*1024)throw fail("disk-bound");
-  const base=await mkdtemp(join(temp,"pi-independent-packaged-launch-"));
+  // Immutable materializer source + independently materialized target.
+  if(bytes>1536*1024*1024||Number(fs.bavail)*Number(fs.bsize)<2*bytes+256*1024*1024)throw fail("disk-bound");
+  const sourceParent=await mkdtemp(join(temp,"pi-independent-packaged-install-source-"));
+  const nonce=basename(sourceParent).slice("pi-independent-packaged-install-source-".length);
+  const base=join(temp,"pi-independent-packaged-launch-"+nonce);
+  let targetCreated=false;
   try{
-    const pkg=join(base,"development-package");await mkdir(pkg,{mode:0o700});
+    await mkdir(base,{mode:0o700});targetCreated=true;
+    const sourcePkg=join(sourceParent,"development-package"),pkg=join(base,"development-package");
+    await mkdir(sourcePkg,{mode:0o700});
     // Copy admitted byte rows only. Never alias or mutate the original overlay.
     for(const [rel,row] of expected){
-      const from=join(execution,rel),to=join(pkg,rel);await mkdir(dirname(to),{recursive:true,mode:0o700});
-      const old=await lstat(from);await copyFile(from,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);await chmod(to,row.mode);
-      const copy=await lstat(to);if(copy.nlink!==1||(old.dev===copy.dev&&old.ino===copy.ino))throw fail("alias");
+      const from=join(execution,rel),to=join(sourcePkg,rel);await mkdir(dirname(to),{recursive:true,mode:0o700});
+      await copyFile(from,to,constants.COPYFILE_EXCL|constants.COPYFILE_FICLONE);await chmod(to,row.mode);
+      await assertDifferentFile(from,to);
     }
-    const binary=join(pkg,binaryRel);await mkdir(dirname(binary),{mode:0o700});await copyFile(artifactBinary,binary,constants.COPYFILE_EXCL);await chmod(binary,0o700);
+    const sourceBinary=join(sourcePkg,binaryRel),binary=join(pkg,binaryRel);
+    await mkdir(dirname(sourceBinary),{mode:0o700});await copyFile(artifactBinary,sourceBinary,constants.COPYFILE_EXCL);await chmod(sourceBinary,0o700);
     expected.set(binaryRel,{...proof.binary,mode:0o700});
-    const guardBytes=await readFile(guard);await writeFile(join(pkg,guardRel),guardBytes,{flag:"wx",mode:0o600});
+    const guardBytes=await readFile(guard);await writeFile(join(sourcePkg,guardRel),guardBytes,{flag:"wx",mode:0o600});
     expected.set(guardRel,{bytes:guardBytes.length,sha256:digest(guardBytes),mode:0o600});
     const manifest=launcherManifest(expected),manifestSha256=digest(manifest);
-    await writeFile(join(pkg,"manifest.json"),manifest,{flag:"wx",mode:0o600});
-    await verifyFiles(pkg,expected,manifest);await verifySource();
-    // The Rust admission independently rehashes the whole package against
-    // exactly this manifest before spawning its child.
+    await writeFile(join(sourcePkg,"manifest.json"),manifest,{flag:"wx",mode:0o600});
+    const manifestRow=await fileProof(join(sourcePkg,"manifest.json"));
+    const installedFiles=expected.size+1,installedBytes=[...expected.values()].reduce((n,r)=>n+r.bytes,manifestRow.bytes);
+    const verifyMaterializerSource=async()=>{await verifyFiles(sourcePkg,expected,manifest);await verifySource();};
+    const invoke=async(operation,options={})=>{
+      // The whole source is checked at each install/launch boundary and
+      // Rust rehashes it for admitted operations. Recheck the executable
+      // and exact manifest immediately before every CLI invocation too.
+      if(!equal(expected.get(binaryRel),await fileProof(sourceBinary))||
+        !equal(manifestRow,await fileProof(join(sourcePkg,"manifest.json"))))throw fail("materializer-source-mutation");
+      return materializerCall({binary:sourceBinary,sourceParent,manifestSha256,operation,
+        expected:materializerReceipt({operation,manifestSha256,files:installedFiles,bytes:installedBytes}),...options});
+    };
+    const verifyInstalled=async()=>{
+      await verifyFiles(pkg,expected,manifest);
+      for(const rel of [binaryRel,"resources/node/node"])await assertDifferentFile(join(sourcePkg,rel),join(pkg,rel));
+      await verifyMaterializerSource();
+    };
+    await verifyMaterializerSource();
+    // Exact opt-in and no destination argument can be bypassed.
+    await invoke("install",{optIn:false,refusal:"materializer-refused"});
+    await absent(pkg);await absent(independentDataRoot(base));
+    await invoke("install",{extraArgs:[join(base,"unexpected-target")],refusal:"materializer-refused"});
+    await absent(pkg);await absent(independentDataRoot(base));
+    await invoke("install");await verifyInstalled();
+    // Occupancy is a real refusal, never an overwrite via the same CLI.
+    await invoke("install",{refusal:"occupied"});await verifyInstalled();
+    const root=independentDataRoot(base),profileEnv=independentEnvironment({},root,{server:true});
+    await prepareIndependentStorage(root,profileEnv);
+    await seedCombinedSession(profileEnv.PI_CODING_AGENT_DIR);
+    const transcript=join(profileEnv.PI_CODING_AGENT_DIR,"sessions","combined-workbench-fixture","2026-01-01T00-00-00.000Z_independent-combined-workbench-fixture.jsonl");
+    const transcriptProof=await fileProof(transcript);
+    const preserved=async()=>{if(!equal(transcriptProof,await fileProof(transcript)))throw fail("materializer-profile-mutation");};
+    await invoke("remove");await absent(pkg);await preserved();
+    await invoke("install");await verifyInstalled();await preserved();
+    console.log("Independent actual packaged native materializer verified install, occupancy refusal, exact remove, retained synthetic profile and reinstall");
+    // Rust admission independently rehashes the installed package before
+    // spawning the exact bundled Node. Its synthetic transcript is preexisting.
     const launchProof=await launch({base,binary,node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256});
-    expected.set("manifest.json",await fileProof(join(pkg,"manifest.json")));
-    if(expected.get("manifest.json").sha256!==manifestSha256)throw fail("manifest-mutation");
-    const audit=await auditFiles({target:pkg,expected,layoutSha256:manifestSha256});await verifySource();
+    await preserved();
+    const auditExpected=new Map(expected);auditExpected.set("manifest.json",manifestRow);
+    const audit=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});await verifyMaterializerSource();
+    // Runtime-generated output is never deleted to manufacture successful
+    // uninstall. Exact removal either genuinely succeeds, or the native
+    // materializer refuses extra files (and the package remains unchanged).
+    let postLaunchRemoval;
+    if(audit.generatedFiles===0){
+      await invoke("remove");await absent(pkg);postLaunchRemoval="verified-exact-removal";
+    }else{
+      await invoke("remove",{refusal:"unadmitted-file-set"});
+      const unchanged=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});
+      if(!equal(audit,unchanged))throw fail("materializer-refusal-mutated-package");
+      postLaunchRemoval="refused-unadmitted-runtime-output";
+    }
+    await preserved();await verifyMaterializerSource();
+    const materializer={schemaVersion:1,scope:"private-development-materializer-not-system-install",sourceManifestSha256:manifestSha256,
+      sourceBinarySha256:proof.binary.sha256,guardBytes:guardBytes.length,guardSha256:digest(guardBytes),manifestBytes:manifest.length,installedFiles,installedBytes,installCount:2,successfulPreLaunchRemoval:true,reinstallVerified:true,
+      optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,syntheticProfileSha256:transcriptProof.sha256,
+      syntheticProfilePreservedBeforeLaunch:true,syntheticProfilePreservedAfterLaunch:true,postLaunchRemoval,
+      runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
     return {schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:independentIdentifier,port:independentPort,overlayLayoutSha256:overlaySha256,
       launcherManifestSha256:proof.manifestSha256,launcherBinarySha256:proof.binary.sha256,nodeSha256:expected.get("resources/node/node").sha256,packageManifestSha256:manifestSha256,
-      ...launchProof,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
-  }finally{await rm(base,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+      ...launchProof,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
+  }finally{
+    // These are the two newly created CI-only scratch roots, not a product
+    // uninstall, even when the strict native removal refused runtime outputs.
+    try{if(targetCreated)await rm(base,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+    finally{await rm(sourceParent,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+  }
 }

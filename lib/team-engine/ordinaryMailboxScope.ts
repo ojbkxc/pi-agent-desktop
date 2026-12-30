@@ -107,3 +107,16 @@ export async function verifyOrdinaryMailboxScope(scope:OrdinaryMailboxScope,requ
   if(await memberIdentity(scope.dir,config,scope.recipient)!==scope.memberIdentity)throw Error("Team mailbox recipient changed");
   if(await directoryIdentity(scope.dir)!==scope.directoryIdentity)throw Error("Team mailbox directory changed");
 }
+
+/** Only independently recorded lead identities can authorize a review.
+ * Unlike read-only team discovery, do not guess from a member session's
+ * ancestry (which may include retired or ambiguous sessions). */
+export async function readScopedReviewerSession(scope:MailboxDirectoryScope):Promise<string|null>{
+  const config=await verifyMailboxDirectoryScope(scope,false);
+  const recorded=config.leadSessionId;
+  if(typeof recorded==="string"&&recorded.length>0&&recorded!=="unknown-session")return recorded;
+  const marker=await metadata(scope.dir,"desktop-lead.json");
+  const lead=marker?.leadSessionId;
+  await verifyMailboxDirectoryScope(scope,false);
+  return typeof lead==="string"&&lead.trim()&&lead!=="unknown-session"&&lead.trim()===lead?lead:null;
+}

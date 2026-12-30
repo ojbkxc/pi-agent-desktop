@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {launcherManifest} from "./independent-packaged-workbench.mjs";
+import {launcherManifest,materializerReceipt} from "./independent-packaged-workbench.mjs";
 import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
@@ -58,4 +58,26 @@ test("only the exact dedicated launcher capability grants the two fixed receipt 
   assert.match(title,/new MutationObserver\(sync\)/);
   assert.match(title,/doc\.title = title/);
 
+});
+
+test("native private materializer receipts bind operation, byte inventory and manifest, not an installer",()=>{
+  const manifestSha256="c".repeat(64);
+  assert.deepEqual(materializerReceipt({operation:"install",manifestSha256,files:5,bytes:128}),{
+    schemaVersion:1,scope:"private-independent-development-materializer",status:"installed",manifestSha256,files:5,bytes:128});
+  assert.deepEqual(materializerReceipt({operation:"remove",manifestSha256}),{
+    schemaVersion:1,scope:"private-independent-development-materializer",status:"removed",manifestSha256});
+  for(const op of ["upgrade","uninstall-anywhere",""])assert.throws(()=>materializerReceipt({operation:op,manifestSha256}),/receipt-arguments/);
+  assert.throws(()=>materializerReceipt({operation:"install",manifestSha256,files:0,bytes:128}),/receipt-arguments/);
+});
+test("native CLI is feature-only, fixed paired source path, and cannot take a destination argument",async()=>{
+  const native=await readFile(new URL("../src-tauri/src/lib.rs",import.meta.url),"utf8");
+  const install=await readFile(new URL("../src-tauri/crates/independent-launcher/src/install.rs",import.meta.url),"utf8");
+  const candidate=await readFile(new URL("./independent-packaged-workbench.mjs",import.meta.url),"utf8");
+  assert.match(native,/cfg\(feature = "independent-packaged-launch-rehearsal"\)/);
+  assert.match(native,/independent_launcher::install::run_materializer_current_process\(\)/);
+  assert.match(install,/args.len\(\) != 2/);
+  assert.match(install,/strip_prefix\(SOURCE_PREFIX\)/);
+  assert.match(install,/format!\("\{TARGET_PREFIX\}\{suffix\}"\)/);
+  assert.match(candidate,/await invoke\("remove",\{refusal:"unadmitted-file-set"\}\)/);
+  assert.match(candidate,/runtimeOutputDeletedToPass:false/);
 });

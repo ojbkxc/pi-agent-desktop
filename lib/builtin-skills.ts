@@ -72,7 +72,7 @@ export function additionalBuiltinSkillPaths(
  * 该技能文件是否来自内置根（技能面板据此把它显示成只读的「内置」技能）。
  *
  * 内置根是**应用资源目录**（macOS 的 `.app` 只读），每次升级还会被重建；技能面板的
- * `disable-model-invocation` 开关走 `PATCH /api/skills` 的 `getSkillEditRoots()`，那里并不放行
+ * `disable-model-invocation` 开关走 `PATCH /api/skills` 的技能目录授权，那里并不放行
  * 资源目录 —— 所以放行写入只会得到 403 或一个升级后失效的开关，面板改为只读展示。
  */
 export function isBuiltinSkillPath(

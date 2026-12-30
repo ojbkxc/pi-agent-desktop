@@ -49,3 +49,36 @@ pinned faux SDK session, not live providers. The adapter's receipts describe
 only its invocation, not durable authority or permission to replay. It is
 not imported by production transport or legacy queue admission. The existing
 legacy asynchronous SDK hook limitation is unchanged.
+
+## Actual independent synthetic bridge and remaining SDK cutover
+
+The fixed Linux `--synthetic-queue-transport` process now accepts bounded
+interactive fixture frames over inherited streams and stores a private
+SQLite custody journal. The actual Node bridge test combines that native
+journal, a paused real ComposerQueue, a synchronous one-shot local claim,
+and the pinned SDK's faux provider. The provider sees the exact normalized
+text and synthetic PNG bytes. Stopping after SDK invocation but before the
+input hook completes leaves the first row held uncertain and another row
+held unsent; a late genuine SDK acceptance cannot automatically reconcile
+the retired generation, and a later input cannot bypass that held FIFO.
+The exact revision, event SHA and ordered custody SHA survive a checkpoint
+reopen. A separate fresh synthetic journal/session validates a current
+handoff and acknowledgement. None of these fixtures authorizes production
+execution or migrates the default SDK queue.
+
+A separate actual pinned SDK synthetic test during investigation found
+another unresolved publication-order problem: a synchronous queue-update
+subscriber that calls clearQueue can remove the reported display row before
+the native queue append, leaving an invisible native entry. The next prompt
+can then send that entry. This is not fixed by the synthetic bridge.
+
+The proposed independent cutover is a narrow owned fork of the exact pinned
+SDK packages: add an opt-in per-admission cancellation signal and stable
+ticket checked at the synchronous native enqueue boundary after any async
+extensions, mutate authoritative native and display custody before emitting
+an observable queue update, and expose an exact-ID atomic snapshot/recall
+of all queue entries including attachments and custom messages. Preserve
+legacy no-option behavior in the compatible edition. Activation requires
+actual late-hook, reentrant-recall, duplicate-text, attachment, custom-row,
+transfer and retirement tests. Extension effects that may have occurred
+remain uncertain. The underlying SDK is unmodified in this round.

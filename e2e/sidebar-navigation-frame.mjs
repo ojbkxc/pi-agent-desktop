@@ -10,22 +10,23 @@ import { pinLocale } from "./helpers/locale.mjs";
 const source=`
 import React,{useState} from "react";
 import {createRoot} from "react-dom/client";
-import {I18nProvider} from "./hooks/useI18n";
+import {I18nProvider,useI18n} from "./hooks/useI18n";
 import {SessionSidebar} from "./components/SessionSidebar";
 function Fixture(){
   const [selected,setSelected]=useState("fixture-project");
   const [refresh,setRefresh]=useState(0);
   window.__refresh=()=>setRefresh(v=>v+1);
-  return <I18nProvider><aside className="app-sidebar" style={{width:innerWidth<=640?"100%":280,height:"100dvh",display:"flex",flexDirection:"column",minWidth:0}}>
+  const {setLocale}=useI18n();window.__setLocale=setLocale;
+  return <aside className="app-sidebar" style={{width:innerWidth<=640?"100%":280,height:"100dvh",display:"flex",flexDirection:"column",minWidth:0}}>
     <SessionSidebar selectedSessionId={selected} selectedCwd="/fixture/project/worktree" refreshKey={refresh} skipInitialProjectSelection
       onSelectSession={(session,restore,entry,block)=>{window.__selected={id:session.id,entry,block};setSelected(session.id);}}
       onNewSession={(id,cwd,kind)=>{window.__created={cwd,kind};}} onOpenTeams={()=>{window.__teams=true;}}
       onOpenTasks={()=>{}} onOpenScheduled={()=>{}} onOpenArtifacts={()=>{}} onOpenAutofix={()=>{}} onOpenCampaigns={()=>{}} onOpenMarket={()=>{}}
       headerControls={<button type="button" className="sidebar-chrome-button">×</button>}
     />
-  </aside></I18nProvider>
+  </aside>
 }
-createRoot(document.querySelector("#root")).render(<Fixture/>);
+createRoot(document.querySelector("#root")).render(<I18nProvider><Fixture/></I18nProvider>);
 `;
 const bundle=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:"jsx"},bundle:true,platform:"browser",
   format:"iife",write:false,jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'}});
@@ -35,9 +36,12 @@ const session=(id,name,kind,cwd)=>({id,name,cwd,workspaceKind:kind,path:"/fixtur
   projectRoot:kind==="project"?"/fixture/project":cwd,projectKey:kind==="project"?"/fixture/project":cwd,
   firstMessage:name,created:"2026-01-01T00:00:00Z",modified:"2026-12-20T00:00:00Z",messageCount:2});
 const chat=session("fixture-chat","Fixture chat","chat","/fixture/chat");
-const project={...session("fixture-project","Fixture project task","project","/fixture/project/worktree"),branch:"feature",isWorktree:true};
+const project={...session("fixture-project","Fixture project task","project","/fixture/project/worktree"),branch:"feature",worktreeBranch:"feature",isWorktree:true};
 const resident=session("fixture-resident","Fixture resident","chat","/fixture/chat");
-const sessions=[chat,project,resident];
+const worker={...session("fixture-worker","Private worker-only title","project",project.cwd),relation:{kind:"subagent",parentSessionId:project.id}};
+const other={...session("fixture-other","Review invoices","project","/other/project/worktree"),projectRoot:"/other/project",projectKey:"/other/project",worktreeBranch:"release"};
+const archived=session("fixture-archive","Archived conversation fixture","chat",chat.cwd);
+const sessions=[chat,project,resident,worker,other,archived];
 const writes=[];
 const streams=new Set();
 const json=(res,value)=>{res.setHeader("Content-Type","application/json");res.end(JSON.stringify(value));};
@@ -47,15 +51,15 @@ const server=createServer((req,res)=>{
   switch(path){
     case "/bundle.js":res.setHeader("Content-Type","text/javascript");return res.end(bundle.outputFiles[0].contents);
     case "/style.css":res.setHeader("Content-Type","text/css");return res.end(css);
-    case "/api/sessions":return json(res,{sessions,sessionListVersion:1,runningSessionIds:[project.id],awaitingInputSessionIds:[project.id],chatWorkspaceCwd:chat.cwd});
-    case "/api/sessions/ui-state":return json(res,{state:{version:1,revision:1,sessions:{},projects:{},projectOrder:["/fixture/project"]}});
+    case "/api/sessions":return json(res,{sessions,sessionListVersion:1,runningSessionIds:[project.id,worker.id],awaitingInputSessionIds:[project.id],chatWorkspaceCwd:chat.cwd});
+    case "/api/sessions/ui-state":return json(res,{state:{version:1,revision:1,sessions:{[archived.id]:{archivedAt:1735689600000}},projects:{},projectOrder:["/fixture/project"]}});
     case "/api/sessions/search":return json(res,{results:[{session:chat,entryId:"fixture-entry",blockIndex:2,before:"",match:"Fixture",after:" result"}],truncated:false});
     case "/api/agent/running/events":
       res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-cache"});
-      res.write("data: "+JSON.stringify({type:"running",runningSessionIds:[project.id],awaitingInputSessionIds:[project.id],sessionListVersion:1,sessionUiStateRevision:1})+"\n\n");
+      res.write("data: "+JSON.stringify({type:"running",runningSessionIds:[project.id,worker.id],awaitingInputSessionIds:[project.id],sessionListVersion:1,sessionUiStateRevision:1})+"\n\n");
       streams.add(res);res.on("close",()=>streams.delete(res));return;
     case "/api/pinned-sessions":return json(res,{sessions:[{sessionId:resident.id,role:"worker"}]});
-    case "/api/teams":return json(res,{teams:[{memberSessionIds:[project.id]}]});
+    case "/api/teams":return json(res,{teams:[{memberSessionIds:[worker.id]}]});
     case "/api/home":return json(res,{home:"/fixture"});
     case "/api/worktrees":return json(res,{projectRoot:"/fixture/project",projectKey:"/fixture/project",isGit:true,isTopLevel:true,currentWorktreePath:project.cwd,worktrees:[]});
     case "/api/open-in-explorer":return json(res,{supported:false,reason:null,platform:"linux"});
@@ -78,10 +82,17 @@ try{
     page.on("pageerror",e=>errors.push(e.message));
     await pinLocale(page,"en");
     await page.route("**/*",route=>route.request().url().startsWith(base)?route.continue():route.abort());
-    let failList=true, listReads=0;
+    let failList=true, listReads=0, forcedReads=0, forcedFailures=0, forcedSuccesses=0;
     await page.route(url=>new URL(url).pathname==="/api/sessions",async route=>{
       listReads++;
-      if(failList) return route.fulfill({status:503,contentType:"application/json",body:'{"error":"fixture unavailable"}'});
+      const force=new URL(route.request().url()).searchParams.has("force");
+      if(force) forcedReads++;
+      if(failList){
+        await route.fulfill({status:503,contentType:"application/json",body:'{"error":"fixture unavailable"}'});
+        if(force) forcedFailures++;
+        return;
+      }
+      if(force) forcedSuccesses++;
       return route.continue();
     });
     try{
@@ -95,9 +106,20 @@ try{
       assert.equal(await page.locator(".sidebar-empty-action").count(),0);
       assert.ok((await retry.boundingBox()).height>=44);
       const field=page.getByRole("searchbox");
-      failList=false;
-      await retry.focus();await page.keyboard.press("Enter");
+      // The controller schedules one initial detail hydrate. Let that actual
+      // forced read fail as well, then permit only the keyboard retry to
+      // recover. Otherwise a slow browser can auto-recover before focus.
+      const deadline=Date.now()+10000;
+      while(forcedFailures===0&&Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,20));
+      assert.ok(forcedFailures>0,"initial detailed hydrate must have finished failing before explicit retry");
+      await retry.focus();
+      assert.equal(await retry.evaluate(el=>document.activeElement===el),true);
+      const beforeExplicitRetry=forcedReads;
+      assert.equal(forcedSuccesses,0);
+      failList=false;await page.keyboard.press("Enter");
       await listStatus.waitFor({state:"hidden"});
+      assert.equal(forcedReads,beforeExplicitRetry+1,"exactly one forced keyboard retry recovered the catalog");
+      assert.equal(forcedSuccesses,1,"background non-forced session refreshes cannot stand in for the explicit retry");
       assert.equal(await field.evaluate(e=>e===document.activeElement),true);
       await page.locator(".sidebar-needs-you-list .session-item").waitFor();
       await page.locator(".sidebar-resident-list .session-item").waitFor();
@@ -109,6 +131,42 @@ try{
       assert.deepEqual(await page.evaluate(()=>window.__created),{cwd:project.cwd,kind:"project"});
       await page.locator(".sidebar-start-chat").click();
       assert.deepEqual(await page.evaluate(()=>window.__created),{cwd:chat.cwd,kind:"chat"});
+      const mainProject=page.locator(".sidebar-project-tree-group").filter({has:page.locator(".session-item-title",{hasText:"Fixture project task"})});
+      const mainRow=mainProject.locator(".session-item").filter({has:page.locator(".session-item-title",{hasText:"Fixture project task"})});
+      await mainRow.locator(".session-item-team-dot").waitFor();
+      assert.match(await mainProject.locator(".sidebar-project-tree-name").innerText(),/fixture\/project/);
+      assert.equal(await page.locator(".session-item-title",{hasText:"Archived conversation fixture"}).count(),0);
+      await field.fill("Fixture project task");
+      assert.equal(await mainRow.locator(".session-item-team-dot").count(),1,"title filtering must preserve the running team member aggregate");
+      assert.match(await mainProject.locator(".sidebar-project-tree-name").innerText(),/fixture\/project/,"project identity must remain disambiguated while searching");
+      assert.equal(await page.locator(".session-item-title",{hasText:"Private worker-only title"}).count(),0);
+      await field.fill("Private worker-only title");
+      assert.equal(await page.locator(".session-item-title",{hasText:"Private worker-only title"}).count(),0,"hidden worker never becomes a standalone search hit");
+      await field.fill(chat.cwd);
+      assert.equal(await page.locator(".sidebar-chats-list .session-item").count(),0,"the private chat workspace path is not a searchable field");
+      await field.fill("/other/project release invoices");
+      const otherRow=page.locator(".sidebar-project-tree-group .session-item").filter({has:page.locator(".session-item-title",{hasText:"Review invoices"})});
+      await otherRow.waitFor();
+      assert.equal(await page.locator(".sidebar-project-tree-group").count(),1);
+      assert.equal(await page.locator(".sidebar-project-tree-name").innerText(),"other/project");
+      await field.press("ArrowDown");
+      assert.equal(await otherRow.evaluate(el=>el===document.activeElement),true);
+      await page.keyboard.press("Enter");
+      assert.deepEqual(await page.evaluate(()=>window.__selected),{id:other.id,entry:undefined,block:undefined});
+      await field.fill("Archived conversation fixture");
+      await page.locator(".session-item-title",{hasText:"Archived conversation fixture"}).waitFor();
+      await field.press("Escape");
+      assert.equal(await page.locator(".session-item-title",{hasText:"Archived conversation fixture"}).count(),0,"search never mutates archived visibility");
+      for(const [locale,label,mode] of [["en","Search conversations or projects…","Titles & projects"],["zh-CN","搜索会话或项目…","标题与项目"],["zh-TW","搜尋對話或專案…","標題與專案"]]){
+        await page.evaluate(locale=>window.__setLocale(locale),locale);
+        await page.waitForFunction(label=>document.querySelector(".sidebar-search-input")?.getAttribute("aria-label")===label,label);
+        await field.fill("/other/project");
+        assert.equal(await page.locator(".sidebar-search-titles").innerText(),mode);
+        await otherRow.waitFor();
+      }
+      await page.evaluate(()=>window.__setLocale("en"));
+      await field.press("Escape");
+
       // A refresh with already loaded rows must not silently fail. Fold the
       // project section and search by title: recovery is still visible.
       await page.locator(".sidebar-chats-list .session-item").first().waitFor();

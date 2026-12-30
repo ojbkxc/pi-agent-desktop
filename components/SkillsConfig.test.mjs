@@ -43,10 +43,16 @@ test("bundled skills stay read-only and out of the bulk switches", () => {
   //   3. 不进分组批量开关的 targets / 计数 —— 否则一次「全部停用」会刷一堆 403。
   assert.match(skillsSource, /if \(skill\.builtin\) return "builtin";/);
   assert.match(skillsSource, /matches: \(skill: Skill\) => sourceLabel\(skill\) === "builtin"/);
-  assert.match(skillsSource, /disabled=\{Boolean\(skill\.builtin\)\}/);
-  assert.match(skillsSource, /const toggleable = grpSkills\.filter\(\(skill\) => !skill\.builtin\);/);
+  assert.match(skillsSource, /disabled=\{Boolean\(skill\.builtin \|\| !skill\.toggleKey\)\}/);
+  assert.match(skillsSource, /const toggleable = grpSkills\.filter\(\(skill\) => !skill\.builtin && !!skill\.toggleKey\);/);
   assert.match(skillsSource, /total=\{toggleable\.length\}/);
   assert.match(skillsSource, /onChange=\{\(enabled\) => void setGroupSkills\(grpLabel, toggleable, enabled\)\}/);
   // 批量开关只对可改的技能渲染。
   assert.match(skillsSource, /toggleable\.length > 0 \? \(\s*<ConfigSidebarGroupSwitch/);
+});
+
+
+test("skill switch sends the current workspace and the exact catalogue key, with no keyless fallback", () => {
+  assert.match(skillsSource, /if \(skill\.builtin \|\| !skill\.toggleKey\) return;/);
+  assert.match(skillsSource, /body: JSON\.stringify\(\{\s*cwd,\s*filePath: skill\.filePath,\s*toggleKey: skill\.toggleKey,\s*disableModelInvocation: next,/);
 });

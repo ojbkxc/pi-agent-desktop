@@ -71,7 +71,7 @@ export function inspectIndependentRelease(plan = {}) {
     if (values[field] !== undefined && !valid(values[field])) issue(field, "invalid", code);
   };
 
-  const productNames = ["Pi Agent", stableConfig.productName, devConfig.productName].map(normalized);
+  const productNames = ["Pi Agent", "Pi Agent Independent (Development)", stableConfig.productName, devConfig.productName].map(normalized);
   check("productName", (name) => name.length <= 64 && !/[<>:"/\\|?*\p{Cc}\p{Cf}]/u.test(name)
     && !/[. ]$/.test(name) && !!normalized(name) && !productNames.includes(normalized(name))
     && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name), "product-name-conflict-or-invalid");

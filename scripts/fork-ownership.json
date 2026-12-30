@@ -1771,6 +1771,14 @@
     }
   },
   "forkOwnedPaths": [
+    "scripts/fixtures/pixh-release-public-plan.draft.json",
+    "lib/sidebar-conversation-search.ts",
+    "lib/sidebar-conversation-search.test.mjs",
+    "docs/skill-control-v1.md",
+    "lib/skill-control-runtime.ts",
+    "lib/skill-control.ts",
+    "lib/owned-input-custody-bridge.test.mjs",
+    "lib/session-runtime-queue-transport.test.mjs",
     "src-tauri/capabilities/independent-packaged-workbench-receipt.json",
     "src-tauri/permissions/independent-packaged-workbench-receipt.toml",
     "src-tauri/crates/independent-launcher/src/install.rs",

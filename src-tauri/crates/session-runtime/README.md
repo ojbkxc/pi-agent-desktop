@@ -410,3 +410,90 @@ individual Recall, exact transfer/reopen, unknown handoff/reconcile,
 attachment mismatch/corrupt chain, explicit known-unsent disposition and
 actual injected SQLite COMMIT failure. No model, worker, SDK call or
 production migration occurs.
+
+### Interactive fixed native queue transport (Linux only)
+
+The standalone executable also accepts exactly
+`--synthetic-queue-transport` on Linux. It uses the existing bounded
+anonymous inherited FIFO/unnamed connected AF_UNIX stream framing, not a
+listener, arbitrary path, URL, product writer or provider. Input frame cap
+8192 bytes, reply 16384 bytes, 64 frames per child, five-second bounded
+per-frame IO; SQLite/OS/callback stalls are not covered by a hard IO deadline.
+The child accepts only fixed synthetic inputs and IDs. Non-Linux exits 2.
+No arbitrary CLI argument, existing profile, real user data, SDK queue or
+actual model is opened.
+
+Request outer envelope:
+`{schemaVersion:1,requestId,scope,command}`. Scope is exactly
+`{sessionId:"fixture-session",incarnationId:"fixture-incarnation"}`.
+Transport and durable request IDs are distinct, each required to begin
+`fixture-` and bounded by the existing canonical ID rules. Initial owner
+is `fixture-owner-1`, generation 1, revision 0. Exact queue domain envelope:
+`{schemaVersion:1,scope,ownerId,generation,expectedRevision,requestId,command}`.
+Operations:
+
+* `{kind:"open"}` creates a fresh isolated scratch only once and returns
+  the durable empty projection; no implicit startup/open.
+* `{kind:"apply",envelope}` validates fixture and domain identity and
+  calls the real SQLite journal; on reply, data is `{receipt,projection}`.
+  Receipt is `{revision,duplicate,effect}`. A duplicate transports the
+  original durable receipt, not new dispatch authority. Domain queue Stop
+  is the apply envelope's `{kind:"stop"}`, not the outer operation.
+* `{kind:"inspect"}` returns `{projection}`. Outer `{kind:"stop"}`
+  closes the database writer and returns its exact projection, **not**
+  external cancellation or a cleared queue. Stopped/faulted inspect opens
+  a genuine read-only, NOFOLLOW SQLite connection and verifies original
+  DB identity and full exact replay; bytes/mtime remain unchanged.
+* `{kind:"resume",revision,headSha256,custodySha256}` requires all three
+  checkpoint values from explicit replay, validates the original generated
+  database inode and exact state before/after reopening. No commands may
+  mutate a stopped/faulted writer until this succeeds. This is a writer
+  connection stop/reopen within the child, not process-crash persistence
+  of a real user profile.
+* `{kind:"shutdown"}` removes the scratch after dropping the writer;
+  only then does it give `{temporaryStoreRemoved:true}` and exit zero.
+
+Reply: `{schemaVersion:1,requestId,phase,status,code,data}`; phases fresh,
+open, stopped, faulted, closed. status reply / rejected / unknown.
+Malformed wire uses the same strict frame and ID rejection as the existing
+lifecycle transport. Domain rejection is not proof of confirmed-unsent
+external effect. Unknown transaction/post-commit projection errors close
+the writer. EOF, truncated/oversized frame, IO timeout and frame exhaustion
+are terminal nonzero exit, not affirmative cleanup acknowledgements. Transport
+ambiguity must never be retried automatically. The existing run transport is
+unchanged at wire level; both use the same framing implementation.
+
+To avoid permitting arbitrary text or images, messages are only
+`fixture-message-N` for canonical N=1..8, original text
+`fixture input N`, normalized text `fixture input N normalized`, exact
+UTF-8 SHA-256 and a single fixed ordered attachment:
+`{id:"fixture-message-N:0",mediaType:"image/png",sha256,byteLength:69,bytes}`.
+The 69-byte valid synthetic 1x1 RGB PNG is pinned in Rust, base64
+`iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC`,
+SHA-256
+`fdf040aaee9270aef6cf03752d51615cf6025c72081820fe0945f0c9c9cbdd9c`.
+All current domain modes supported as fixture metadata. Ticket, attempt,
+evidence, owner IDs must also use the bounded fixture prefix. The original
+R32 one-shot queue fixture remains unchanged. This restriction applies only
+to the interactive synthetic bridge, not a user content storage policy.
+
+Raw protocol tests run real compiled Rust processes, independently derive
+canonical event and custody digests, verify full replay, repeated/stale
+attempts, rejected foreign/altered input, strict malformed frames,
+oversize and EOF behavior. Rust tests verify real injected commit failure
+closes the writer, exact read-only checkpoint recovery and full eight-entry
+reply size with maximum permitted ID lengths.
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+cargo build --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST=1 node --test lib/session-runtime-queue-transport.test.mjs
+```
+
+This native contract can be exercised by a separate fixture-only SDK
+adapter test, but durable synthetic acceptance and local adapter receipt are
+different evidence; a current local attempt may have known late acceptance
+while the durable owner rolled over. Stale receipt cannot be auto-applied
+to replacement scope; explicit exact reconciliation is required. There is
+no production SDK queue admission or retirement integration, no actual
+worker/model execution, and no verified fix of the legacy SDK late-queue bug.

@@ -1,7 +1,7 @@
 # Independent development edition: release isolation
 
-**Development-only, not a release channel.** The working name is
-Pi Agent Independent (Development). The current stable app continues using
+**Development-only, not a release channel.** The independent brand is PIXH
+(Pi eXecution Harness); the development UI is PIXH (Development). The current stable app continues using
 `com.abcwyc.pi-agent`, its existing installer and updater URL, port and data
 locations. Run the independent desktop using `npm run desktop:dev:independent`.
 The development wrapper supplies the independent config
@@ -13,9 +13,17 @@ the native updater is not registered even if a stable public key was inherited.
 The runtime child uses its own HOME, agent/team and XDG/application data paths.
 The build wrapper rejects extra config/build arguments.
 
-Independent packaged builds are intentionally blocked. No signing key, public
-update URL, installer, release tag, new public repository or final brand is
-authorized by this development configuration. Stable signing/sync workflows are
+Independent public packaged builds are intentionally blocked. The product name PIXH
+is chosen, but no signing key, active public update URL, public installer, release
+tag or new public repository is activated by this development configuration.
+The proposed separate publication identity is recorded in
+`scripts/fixtures/pixh-release-public-plan.draft.json`: planned repository
+`ojbkxc/PIXH`, binary/package `pixh`, app identifier `com.ojbkxc.pixh`,
+and tag namespace `pixh-v`. This is offline draft data only, not an assertion
+that the repository/feed exists. Version and both public signing keys remain
+unset; no private keys or public release changes are made. The development
+identifier, runtime directories, lock, port and compatible edition stay unchanged.
+Stable signing/sync workflows are
 restricted to main; their version and updater feed are unchanged.
 
 ## Required before independent packaging/public release
@@ -960,3 +968,55 @@ cache placement must be finalized before uninstalling a real production
 installation; unknown outputs remain blocked in this rehearsal. This code
 does not produce or run a signed installer, add a public product identity,
 enable automatic updates, modify stable packaging, or access real user state.
+
+### Materializer integrated with the actual assembled workbench candidate
+
+The real same-run packaged launcher artifact now also supplies its own
+feature-only `--independent-development-install-rehearsal install|remove`
+entry point, before Tauri window/server startup. It must execute from the
+exact verified private **source** package location with the explicit
+`PI_INDEPENDENT_DEVELOPMENT_INSTALL_REHEARSAL=1` marker, independent
+development identity and trusted manifest hash. The destination is the
+same-nonce private launcher root derived by Rust from the current executable;
+there are **no arbitrary source/destination paths or extra options**. Stable
+and other non-feature binaries refuse this explicit operation instead of
+starting their normal desktop. Ordinary startup is unchanged. The native
+materializer returns only a fixed bounded receipt, not paths, provider
+configuration or raw error output.
+
+The Linux candidate copies only the same-run admitted Node/Next/SDK/static
+bytes, exact verified native launcher and committed loopback guard into
+its separate private source. It verifies source bytes and executable/manifest
+again before calling the actual native CLI with no inherited credentials or
+home. The explicit opt-out, an additional destination argument, and an
+occupied target are genuine refusals. It materializes the target, verifies
+every admitted byte/mode (including non-aliasing of executables), seeds one
+fixed synthetic transcript in the separate independent profile, exactly
+removes and reinstalls the package while verifying that transcript remains
+byte-identical, and starts the **reinstalled** native shell with its own
+verified Node/Next child. The ordinary independent workbench, receipt-only
+IPC and clean lifecycle remain required.
+
+After launch, the existing byte audit still rejects changed admitted files
+and scans bounded generated runtime output. If no additional output exists,
+actual exact native removal must succeed and the profile remain unchanged.
+If runtime output exists, actual native removal must refuse the unadmitted
+file set and a second audit must confirm the refusal changed nothing. The
+harness does not delete output to manufacture a successful uninstall. Only
+its two explicitly owned temporary CI roots are subsequently discarded;
+this scratch cleanup is not an installer/uninstaller. The preassembly
+receipt binds the private materialization to the exact source/native/manifest
+and independently checked committed guard bytes, file/byte counts, profile
+proof and observed output/removal disposition. It remains a Linux x64
+private **development** rehearsal, neither a production system installation
+nor a signed/public distribution. Final platform-specific runtime mutable
+storage, native install paths/permissions, brand, signed installer,
+coexistence and update/rollback gates remain blocked.
+
+The dedicated compiler invocation alone optimizes the unchanged SHA-256
+dependency in its debug profile, avoiding repeated debug-only hashing costs;
+stable build and release configurations are untouched. Actual dedicated
+native compilation, same-run materialization and WebView end-to-end CI
+evidence are still required; the standalone Rust tests exercise the private
+filesystem materializer, fixed CLI request admission and actual pinned Node
+process, not the complete Tauri invocation.

@@ -46,9 +46,9 @@ const wf=process.env.SEARCH_RECOVERY_WIDTH,tf=process.env.SEARCH_RECOVERY_THEME;
 assert.ok(!wf||widths.includes(Number(wf)),"invalid search recovery width");
 assert.ok(!tf||themes.includes(tf),"invalid search recovery theme");
 const labels={
- en:{messages:"Search messages",titles:"Titles",retry:"Retry",failed:"Could not search conversations"},
- "zh-CN":{messages:"搜索对话内容",titles:"标题",retry:"重试"},
- "zh-TW":{messages:"搜尋對話內容",titles:"標題",retry:"重試"},
+ en:{messages:"Search messages",titles:"Titles & projects",retry:"Retry",failed:"Could not search conversations"},
+ "zh-CN":{messages:"搜索对话内容",titles:"标题与项目",retry:"重试"},
+ "zh-TW":{messages:"搜尋對話內容",titles:"標題與專案",retry:"重試"},
 };
 function response(id){
   return {results:[{session:{id,name:`Result ${id}`,workspaceKind:"project",cwd:"/fixture/alpha",path:"/fixture/"+id,firstMessage:"Needle",messageCount:1,created:"2021-01-01",modified:"2021-01-02"},entryId:"entry-"+id,blockIndex:3,before:"",match:"needle",after:" fixture"}],truncated:false};
@@ -100,7 +100,7 @@ try{
    await page.getByText("Result initial",{exact:true}).waitFor();
    assert.deepEqual(requests,["needle","needle"]);
    assert.equal(await page.getByTestId("fixture-project-choices").textContent(),"/fixture/alpha|/fixture/beta");
-   await page.getByRole("button",{name:"Titles",exact:true}).click();
+   await page.getByRole("button",{name:"Titles & projects",exact:true}).click();
    await page.getByRole("button",{name:"Search messages",exact:true}).click();
    await page.getByText("Searching...",{exact:true}).waitFor();
    assert.equal(await rows.count(),0,"reopening identical query cannot expose initial result");
@@ -108,7 +108,7 @@ try{
    // Wait until the controlled old query has actually started (not a sleep).
    await Promise.race([new Promise(resolve=>{const timer=setInterval(()=>{if(blocked.length){clearInterval(timer);resolve()}},10);setTimeout(()=>{clearInterval(timer);resolve()},4000)}),page.waitForTimeout(4100)]);
    assert.equal(blocked.length,1);
-   await page.getByRole("button",{name:"Titles",exact:true}).click();
+   await page.getByRole("button",{name:"Titles & projects",exact:true}).click();
    await page.getByRole("button",{name:"Search messages",exact:true}).click();
    await page.getByText("Result current",{exact:true}).waitFor();
    await blocked[0].fulfill({json:response("late")}).catch(()=>{});

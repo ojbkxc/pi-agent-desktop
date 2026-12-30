@@ -14,7 +14,12 @@ export function focusSidebarSearchInput(current: HTMLElement): boolean {
 export function focusFirstSidebarResult(current: HTMLElement, content: boolean): boolean {
   const sidebar = current.closest(".session-sidebar");
   const selector = content ? "[data-sidebar-search-result], [data-sidebar-search-retry]" : "[data-sidebar-tree-row]";
-  const first = Array.from(sidebar?.querySelectorAll<HTMLElement>(selector) ?? []).find(isNavigationRowVisible);
+  const rows = Array.from(sidebar?.querySelectorAll<HTMLElement>(selector) ?? []).filter(isNavigationRowVisible);
+  // An empty search enters normal tree navigation. A local search, however,
+  // should take ArrowDown directly to a matching visible conversation, never
+  // an empty section header (Enter still means explicit message search).
+  const localQuery = !content && current instanceof HTMLInputElement && current.value.trim();
+  const first = localQuery ? rows.find(row => row.classList.contains("session-item")) : rows[0];
   first?.focus();
   return Boolean(first);
 }

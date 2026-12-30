@@ -12,7 +12,7 @@ interface Props {
   onContentSearchChange: (open: boolean) => void;
 }
 
-/** One search field; local title filtering and server message search are explicit modes. */
+/** One search field; local titles/project context and server message search are explicit modes. */
 export function SidebarSearchControls({ query, contentSearch, onChange, onContentSearchChange }: Props) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);

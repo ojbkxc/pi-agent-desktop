@@ -218,6 +218,13 @@ try {
     for (const w of workers.filter(w=>w.team===team&&w!==cancelled)) {
       const tool=leaderTools.get(team);
       assert.match(JSON.stringify(successful(await tool("team_result",{member:w.name}))),new RegExp(w.output));
+      const attemptedPass={member:w.name,verdict:"pass",evidence:[{command:"fixture",exit_code:0}]};
+      const selfReview=await w.tool("team_accept",attemptedPass);
+      assert.equal(selfReview.isError,true,"a worker cannot certify its own report");
+      const otherLead=leaderTools.get(teams.find(t=>t!==team));
+      assert.equal((await otherLead("team_accept",{...attemptedPass,team_name:team})).isError,true,
+        "another team's lead cannot certify this report");
+
       assert.equal((await tool("team_accept",{member:w.name,verdict:"pass",
         evidence:[{command:"fixture negative assertion",exit_code:1}]})).isError,true);
       successful(await tool("team_accept",{member:w.name,verdict:"pass",

@@ -38,7 +38,7 @@ function graphValid(g){
     equal(g.buildFeatures,packagedFeatures)&&g.teamStoreResolved===false&&g.launcherResolved===true&&g.actualBinaryCompilerArtifact===true;
 }
 async function compile(binary,env){
-  const args=["--manifest-path","src-tauri/Cargo.toml","--no-default-features","--features",packagedFeatures[0],"--offline","--locked"];
+  const args=["--config","profile.dev.package.sha2.opt-level=3","--manifest-path","src-tauri/Cargo.toml","--no-default-features","--features",packagedFeatures[0],"--offline","--locked"];
   const meta=spawnSync("cargo",["metadata",...args,"--filter-platform","x86_64-unknown-linux-gnu","--format-version","1"],{cwd:root,env,encoding:"utf8",maxBuffer:48*1024*1024});
   if(meta.status!==0)throw fail("metadata");
   const graph=verifyPackagedCargoGraph(JSON.parse(meta.stdout));

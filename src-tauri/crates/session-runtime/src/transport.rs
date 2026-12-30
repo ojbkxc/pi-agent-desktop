@@ -1,7 +1,8 @@
 //! Actual bounded Linux JSONL transport over inherited anonymous streams only.
 //! Uses existing private journal owner, not another writer or provider runtime.
+use crate::queue_custody::{Envelope as QueueEnvelope, QueueError, SyntheticQueueSession};
 use crate::{journal::SyntheticSession, valid_id, Command, Envelope, Error, Scope};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -34,11 +35,11 @@ fn fixed_envelope(e: &Envelope) -> bool {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Request {
+struct Request<T> {
     schema_version: u16,
     request_id: String,
     scope: Scope,
-    command: Operation,
+    command: T,
 }
 #[derive(Deserialize)]
 #[serde(
@@ -53,6 +54,28 @@ enum Operation {
     Inspect {},
     Stop {},
     Resume { revision: u64, head_sha256: String },
+    Shutdown {},
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum QueueOperation {
+    Open {},
+    Apply {
+        envelope: QueueEnvelope,
+    },
+    Inspect {},
+    Stop {},
+    Resume {
+        revision: u64,
+        head_sha256: String,
+        custody_sha256: String,
+    },
     Shutdown {},
 }
 
@@ -269,9 +292,91 @@ fn dispatch(session: &mut SyntheticSession, request: Operation) -> (Result<Value
     };
     (result, false)
 }
-fn terminal(session: &mut SyntheticSession, out: &Pipe, code: &str) {
+struct Failure {
+    code: String,
+    unknown: bool,
+}
+impl Failure {
+    fn run(error: Error) -> Self {
+        Self {
+            code: serde_json::to_value(error)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "outcome_unknown".into()),
+            unknown: matches!(error, Error::OutcomeUnknown | Error::CleanupFailed),
+        }
+    }
+    fn queue(error: QueueError) -> Self {
+        Self {
+            code: serde_json::to_value(error)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "unknown".into()),
+            unknown: matches!(error, QueueError::Unknown),
+        }
+    }
+}
+trait FramedSession {
+    type Operation: DeserializeOwned;
+    fn phase(&self) -> &'static str;
+    fn shutdown(&mut self) -> bool;
+    fn dispatch(&mut self, operation: Self::Operation) -> (Result<Value, Failure>, bool);
+}
+impl FramedSession for SyntheticSession {
+    type Operation = Operation;
+    fn phase(&self) -> &'static str {
+        self.phase()
+    }
+    fn shutdown(&mut self) -> bool {
+        self.shutdown().is_ok()
+    }
+    fn dispatch(&mut self, operation: Operation) -> (Result<Value, Failure>, bool) {
+        let (result, exit) = dispatch(self, operation);
+        (result.map_err(Failure::run), exit)
+    }
+}
+impl FramedSession for SyntheticQueueSession {
+    type Operation = QueueOperation;
+    fn phase(&self) -> &'static str {
+        self.phase()
+    }
+    fn shutdown(&mut self) -> bool {
+        self.shutdown().is_ok()
+    }
+    fn dispatch(&mut self, operation: QueueOperation) -> (Result<Value, Failure>, bool) {
+        let mut exit = false;
+        let result = match operation {
+            QueueOperation::Open {} => self
+                .open()
+                .map(|projection| json!({"projection":projection})),
+            QueueOperation::Apply { envelope } => self
+                .apply(envelope)
+                .map(|(receipt, projection)| json!({"receipt":receipt,"projection":projection})),
+            QueueOperation::Inspect {} => self
+                .inspect()
+                .map(|projection| json!({"projection":projection})),
+            QueueOperation::Stop {} => self
+                .stop()
+                .map(|projection| json!({"projection":projection})),
+            QueueOperation::Resume {
+                revision,
+                head_sha256,
+                custody_sha256,
+            } => self
+                .resume(revision, &head_sha256, &custody_sha256)
+                .map(|projection| json!({"projection":projection})),
+            QueueOperation::Shutdown {} => {
+                exit = true;
+                self.shutdown()
+                    .map(|_| json!({"temporaryStoreRemoved":true}))
+            }
+        };
+        (result.map_err(Failure::queue), exit)
+    }
+}
+fn terminal(session: &mut impl FramedSession, out: &Pipe, code: &str) {
     let clean = session.shutdown();
-    let _ = if clean.is_ok() {
+    let _ = if clean {
         out.send(None, session.phase(), "rejected", Some(code), Value::Null)
     } else {
         out.send(
@@ -284,13 +389,18 @@ fn terminal(session: &mut SyntheticSession, out: &Pipe, code: &str) {
     };
 }
 pub(crate) fn run() -> i32 {
+    run_frames(SyntheticSession::new())
+}
+pub(crate) fn run_queue() -> i32 {
+    run_frames(SyntheticQueueSession::new())
+}
+fn run_frames<S: FramedSession>(mut session: S) -> i32 {
     let Ok(input) = Pipe::new(libc::STDIN_FILENO) else {
         return 2;
     };
     let Ok(output) = Pipe::new(libc::STDOUT_FILENO) else {
         return 2;
     };
-    let mut session = SyntheticSession::new();
     let mut seen = HashSet::new();
     let mut buffer = Vec::new();
     for _ in 0..MAX_FRAMES {
@@ -305,7 +415,7 @@ pub(crate) fn run() -> i32 {
                 return 1;
             }
         };
-        let request: Request = match serde_json::from_slice(&frame) {
+        let request: Request<S::Operation> = match serde_json::from_slice(&frame) {
             Ok(r) => r,
             Err(_) => {
                 if output
@@ -369,22 +479,17 @@ pub(crate) fn run() -> i32 {
             }
             continue;
         }
-        let (result, exit) = dispatch(&mut session, request.command);
+        let (result, exit) = session.dispatch(request.command);
         let success = result.is_ok();
         let sent = match result {
             Ok(data) => output.send(Some(id), session.phase(), "reply", None, data),
             Err(error) => {
-                let code = serde_json::to_value(error).unwrap_or_else(|_| json!("outcome_unknown"));
-                let status = if matches!(error, Error::OutcomeUnknown | Error::CleanupFailed) {
-                    "unknown"
-                } else {
-                    "rejected"
-                };
+                let status = if error.unknown { "unknown" } else { "rejected" };
                 output.send(
                     Some(id),
                     session.phase(),
                     status,
-                    code.as_str(),
+                    Some(&error.code),
                     Value::Null,
                 )
             }

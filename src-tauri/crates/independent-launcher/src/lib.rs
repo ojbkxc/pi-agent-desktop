@@ -784,6 +784,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
+        install::assert_materializer_request_fixture(&source.parent, &f.parent, &manifest);
         let portable_cases = [
             ["resources/server/Readme", "resources/server/README"],
             ["resources/server/Foo/a", "resources/server/foo/b"],

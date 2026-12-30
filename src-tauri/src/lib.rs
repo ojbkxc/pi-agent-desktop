@@ -2013,10 +2013,27 @@ fn independent_runtime_configured() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    mark_process_start();
-    install_panic_hook();
+    // A dedicated materializer invocation must never start a browser,
+    // daemon, stable profile or updater. Non-feature builds refuse this
+    // explicit command/marker before touching an ordinary desktop instance.
+    let materializer_requested = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--independent-development-install-rehearsal")
+        || std::env::var_os("PI_INDEPENDENT_DEVELOPMENT_INSTALL_REHEARSAL").is_some();
+    if !materializer_requested {
+        mark_process_start();
+        install_panic_hook();
+    }
     let context = tauri::generate_context!();
     let independent_identifier = context.config().identifier == INDEPENDENT_DEV_IDENTIFIER;
+    if materializer_requested {
+        #[cfg(feature = "independent-packaged-launch-rehearsal")]
+        if INDEPENDENT_DEV && independent_identifier {
+            std::process::exit(independent_launcher::install::run_materializer_current_process());
+        }
+        eprintln!("Independent development materializer unavailable");
+        std::process::exit(2);
+    }
     // A direct invocation with the wrong build/config pairing cannot attach to
     // the other edition's lock, data, server or signed updater.
     if independent_identifier != INDEPENDENT_DEV

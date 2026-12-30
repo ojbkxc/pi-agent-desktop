@@ -170,6 +170,26 @@ jobs:
           assert.equal(r.projection.entries[1].attemptId,null);
           NODE
 
+      - name: Verify live synthetic Rust queue custody and pinned SDK handoff
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          NODE_ENV: test
+          PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST: "1"
+        run: |
+          set -euo pipefail
+          binary="$PWD/src-tauri/crates/session-runtime/target/debug/session-runtime"
+          test -x "$binary"
+          test "$(stat -c %h "$binary")" = 1
+          test "$(sha256sum "$binary" | cut -d' ' -f1)" = "$(cat "$binary.sha256")"
+          report="$(mktemp "$RUNNER_TEMP/queue-transport-sdk.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --test --test-reporter=tap lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs | tee "$report"
+          grep -Fx '# tests 6' "$report"
+          grep -Fx '# pass 6' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
       - name: Verify native provider stream step through actual application reducer
         if: matrix.toolchain == 'stable'
         shell: bash

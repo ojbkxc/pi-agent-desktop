@@ -815,6 +815,303 @@ mod persisted {
             })
         }
     }
+    // The transport owns an exact generated DB inode throughout its lifetime.
+    // Stopped/faulted inspection is genuinely read-only, not a hidden writer.
+    #[cfg(target_os = "linux")]
+    fn inspect_readonly(scratch: &Scratch, original: &Metadata) -> Result<Projection, QueueError> {
+        use rusqlite::OpenFlags;
+        let path = scratch.path();
+        same_identity(&path, original).map_err(|_| QueueError::Unknown)?;
+        let mut conn = sql(Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        ))?;
+        sql(conn.busy_timeout(std::time::Duration::from_secs(2)))?;
+        sql(conn.pragma_update(None, "trusted_schema", false))?;
+        // Connection-local durability setting; cannot modify read-only DB.
+        sql(conn.pragma_update(None, "synchronous", "FULL"))?;
+        same_identity(&path, original).map_err(|_| QueueError::Unknown)?;
+        let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Deferred))?;
+        let result = replay(&tx, &scope(), "fixture-owner-1").map(|(state, _)| state.projection);
+        tx.finish().map_err(|_| QueueError::Unknown)?;
+        same_identity(&path, original).map_err(|_| QueueError::Unknown)?;
+        result
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_fixture_id(value: &str) -> bool {
+        valid_id(value) && value.starts_with("fixture-") && value.len() > 8
+    }
+
+    #[cfg(target_os = "linux")]
+    fn message_number(value: &str) -> Option<u8> {
+        let raw = value.strip_prefix("fixture-message-")?;
+        let number = raw.parse::<u8>().ok()?;
+        (number >= 1 && number <= 8 && raw == number.to_string()).then_some(number)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn transport_input(n: u8, normalized: bool) -> Input {
+        // Valid fixed 1x1 RGB PNG, generated with stdlib zlib and CRC.
+        // No external file/asset/user content. Matches the app test's
+        // message-owned attachment ID convention (messageId:index).
+        let bytes = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 96, 104,
+            248, 15, 0, 2, 3, 1, 128, 36, 97, 245, 151, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let text = if normalized {
+            format!("fixture input {n} normalized")
+        } else {
+            format!("fixture input {n}")
+        };
+        Input {
+            text_sha256: hash(b"", &[text.as_bytes()]),
+            text,
+            attachments: vec![Attachment {
+                id: format!("fixture-message-{n}:0"),
+                media_type: "image/png".into(),
+                sha256: hash(b"", &[&bytes]),
+                byte_length: bytes.len(),
+                bytes,
+            }],
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fixed_envelope(e: &Envelope) -> Result<(), QueueError> {
+        if e.scope != scope() || !is_fixture_id(&e.owner_id) || !is_fixture_id(&e.request_id) {
+            return Err(QueueError::WrongScope);
+        }
+        let message_and_ticket = |message: &str, ticket: &str| {
+            message_number(message).is_some() && is_fixture_id(ticket)
+        };
+        let valid = match &e.command {
+            Command::Begin {
+                message_id,
+                ticket_id,
+                original,
+                ..
+            } => {
+                message_and_ticket(message_id, ticket_id)
+                    && message_number(message_id)
+                        .is_some_and(|n| transport_input(n, false) == *original)
+            }
+            Command::Enqueue {
+                message_id,
+                ticket_id,
+                normalized,
+            } => {
+                message_and_ticket(message_id, ticket_id)
+                    && message_number(message_id)
+                        .is_some_and(|n| transport_input(n, true) == *normalized)
+            }
+            Command::Recall {
+                message_id,
+                ticket_id,
+            }
+            | Command::DiscardUnsent {
+                message_id,
+                ticket_id,
+            } => message_and_ticket(message_id, ticket_id),
+            Command::BeginHandoff {
+                message_id,
+                ticket_id,
+                attempt_id,
+            } => message_and_ticket(message_id, ticket_id) && is_fixture_id(attempt_id),
+            Command::Observe {
+                message_id,
+                ticket_id,
+                attempt_id,
+                evidence_id,
+                ..
+            }
+            | Command::Reconcile {
+                message_id,
+                ticket_id,
+                attempt_id,
+                evidence_id,
+                ..
+            } => {
+                message_and_ticket(message_id, ticket_id)
+                    && is_fixture_id(attempt_id)
+                    && is_fixture_id(evidence_id)
+            }
+            Command::ReviewUnsent {
+                message_id,
+                ticket_id,
+                new_ticket_id,
+            } => message_and_ticket(message_id, ticket_id) && is_fixture_id(new_ticket_id),
+            Command::Retire {
+                next_owner_id,
+                custody_sha256,
+            } => is_fixture_id(next_owner_id) && digest(custody_sha256),
+            Command::Stop {} => true,
+        };
+        if !valid {
+            return Err(QueueError::Invalid);
+        }
+        Ok(())
+    }
+
+    /// Exclusive fixed queue rehearsal owner, no path/source input, independent
+    /// scratch from lifecycle transport. Only fixture data/identities accepted.
+    #[cfg(target_os = "linux")]
+    pub(crate) struct SyntheticQueueSession {
+        scratch: Option<Scratch>,
+        store: Option<Store>,
+        original: Option<Metadata>,
+        phase: &'static str,
+    }
+    #[cfg(target_os = "linux")]
+    impl SyntheticQueueSession {
+        pub(crate) fn new() -> Self {
+            Self {
+                scratch: None,
+                store: None,
+                original: None,
+                phase: "fresh",
+            }
+        }
+        pub(crate) fn phase(&self) -> &'static str {
+            self.phase
+        }
+        fn fault(&mut self) {
+            self.store.take();
+            self.phase = "faulted";
+        }
+        pub(crate) fn open(&mut self) -> Result<Projection, QueueError> {
+            if self.phase != "fresh" {
+                return Err(QueueError::Transition);
+            }
+            self.scratch = Some(Scratch::create().map_err(|_| QueueError::Unavailable)?);
+            let result = Store::create(
+                self.scratch.as_ref().ok_or(QueueError::Unknown)?,
+                scope(),
+                "fixture-owner-1".into(),
+            );
+            match result {
+                Ok(mut store) => {
+                    self.original = Some(store.original.clone());
+                    match store.inspect() {
+                        Ok(p) => {
+                            self.store = Some(store);
+                            self.phase = "open";
+                            Ok(p)
+                        }
+                        Err(_) => {
+                            drop(store);
+                            self.fault();
+                            Err(QueueError::Unknown)
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.fault();
+                    Err(error)
+                }
+            }
+        }
+        pub(crate) fn apply(&mut self, e: Envelope) -> Result<(Receipt, Projection), QueueError> {
+            if self.phase != "open" {
+                return Err(QueueError::Transition);
+            }
+            fixed_envelope(&e)?;
+            match self.store.as_mut().ok_or(QueueError::Unknown)?.apply(e) {
+                Ok(receipt) => match self.inspect() {
+                    Ok(p) => Ok((receipt, p)),
+                    Err(_) => {
+                        self.fault();
+                        Err(QueueError::Unknown)
+                    }
+                },
+                Err(error @ QueueError::Unknown) | Err(error @ QueueError::Corrupt) => {
+                    self.fault();
+                    Err(error)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        pub(crate) fn inspect(&mut self) -> Result<Projection, QueueError> {
+            match self.phase {
+                "open" => match self.store.as_mut().ok_or(QueueError::Unknown)?.inspect() {
+                    Ok(p) => Ok(p),
+                    Err(error @ QueueError::Unknown) | Err(error @ QueueError::Corrupt) => {
+                        self.fault();
+                        Err(error)
+                    }
+                    Err(error) => Err(error),
+                },
+                "stopped" | "faulted" => inspect_readonly(
+                    self.scratch.as_ref().ok_or(QueueError::Unavailable)?,
+                    self.original.as_ref().ok_or(QueueError::Unavailable)?,
+                ),
+                _ => Err(QueueError::Transition),
+            }
+        }
+        /// Pause the database writer only; does not enqueue/stop/revoke an
+        /// actual SDK or acknowledge an in-flight message effect.
+        pub(crate) fn stop(&mut self) -> Result<Projection, QueueError> {
+            if self.phase != "open" {
+                return Err(QueueError::Transition);
+            }
+            let p = self.inspect()?;
+            self.store.take();
+            self.phase = "stopped";
+            Ok(p)
+        }
+        pub(crate) fn resume(
+            &mut self,
+            revision: u64,
+            head: &str,
+            custody: &str,
+        ) -> Result<Projection, QueueError> {
+            if !matches!(self.phase, "stopped" | "faulted") {
+                return Err(QueueError::Transition);
+            }
+            if revision > MAX_EVENTS || !digest(head) || !digest(custody) {
+                return Err(QueueError::Invalid);
+            }
+            let before = self.inspect()?;
+            if before.revision != revision
+                || before.head_sha256 != head
+                || before.custody_sha256 != custody
+            {
+                return Err(QueueError::Conflict);
+            }
+            let scratch = self.scratch.as_ref().ok_or(QueueError::Unavailable)?;
+            let original = self.original.as_ref().ok_or(QueueError::Unavailable)?;
+            same_identity(&scratch.path(), original).map_err(|_| QueueError::Unknown)?;
+            let mut store = Store::reopen(scratch, scope(), "fixture-owner-1".into())?;
+            same_identity(&scratch.path(), original).map_err(|_| QueueError::Unknown)?;
+            let after = store.inspect()?;
+            if after != before {
+                return Err(QueueError::Conflict);
+            }
+            self.store = Some(store);
+            self.phase = "open";
+            Ok(after)
+        }
+        pub(crate) fn shutdown(&mut self) -> Result<(), QueueError> {
+            self.store.take();
+            if let Some(scratch) = self.scratch.as_mut() {
+                if scratch.cleanup().is_err() {
+                    self.phase = "faulted";
+                    return Err(QueueError::Unknown);
+                }
+            }
+            self.phase = "closed";
+            Ok(())
+        }
+    }
+    #[cfg(target_os = "linux")]
+    impl Drop for SyntheticQueueSession {
+        fn drop(&mut self) {
+            let _ = self.shutdown();
+        }
+    }
+
     fn scope() -> Scope {
         Scope {
             session_id: "fixture-session".into(),
@@ -1146,6 +1443,127 @@ mod persisted {
                 input(2).attachments
             );
         }
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn transport_faulted_owner_requires_readonly_exact_full_checkpoint() {
+            let mut session = SyntheticQueueSession::new();
+            let p = session.open().unwrap();
+            let begin = Command::Begin {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                mode: Mode::Steer,
+                original: transport_input(1, false),
+            };
+            let (_, before) = session.apply(envelope(&p, "fixture-begin", begin)).unwrap();
+            let request = envelope(
+                &before,
+                "fixture-enqueue",
+                Command::Enqueue {
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                    normalized: transport_input(1, true),
+                },
+            );
+            // SAFETY: only the isolated synthetic fixture connection; no userdata.
+            assert_eq!(
+                unsafe {
+                    rusqlite::ffi::sqlite3_set_authorizer(
+                        session
+                            .store
+                            .as_ref()
+                            .unwrap()
+                            .connection
+                            .as_ref()
+                            .unwrap()
+                            .handle(),
+                        Some(deny_commit),
+                        std::ptr::null_mut(),
+                    )
+                },
+                rusqlite::ffi::SQLITE_OK
+            );
+            assert_eq!(session.apply(request.clone()), Err(QueueError::Unknown));
+            assert_eq!(session.phase(), "faulted");
+            assert_eq!(session.apply(request), Err(QueueError::Transition));
+            let path = session.scratch.as_ref().unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+            assert_eq!(session.inspect().unwrap(), before);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().modified().unwrap(),
+                modified
+            );
+            assert_eq!(
+                session.resume(before.revision, &before.head_sha256, &"0".repeat(64)),
+                Err(QueueError::Conflict)
+            );
+            assert_eq!(
+                session
+                    .resume(before.revision, &before.head_sha256, &before.custody_sha256)
+                    .unwrap(),
+                before
+            );
+            assert_eq!(
+                session.inspect().unwrap().entries[0].phase,
+                Phase::Preparing
+            );
+            session.shutdown().unwrap();
+            assert!(!path.exists());
+        }
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn all_eight_fixed_inputs_and_maximum_ids_fit_existing_reply_bound() {
+            let mut session = SyntheticQueueSession::new();
+            let mut p = session.open().unwrap();
+            let long = |prefix: &str, n: u8| {
+                format!("fixture-{prefix}-{n}-")
+                    .chars()
+                    .chain(std::iter::repeat('x'))
+                    .take(128)
+                    .collect::<String>()
+            };
+            for n in 1..=8 {
+                let message_id = format!("fixture-message-{n}");
+                let ticket_id = long("ticket", n);
+                let attempt_id = long("attempt", n);
+                for command in [
+                    Command::Begin {
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        mode: Mode::Steer,
+                        original: transport_input(n, false),
+                    },
+                    Command::Enqueue {
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        normalized: transport_input(n, true),
+                    },
+                    Command::BeginHandoff {
+                        message_id: message_id.clone(),
+                        ticket_id: ticket_id.clone(),
+                        attempt_id: attempt_id.clone(),
+                    },
+                    Command::Observe {
+                        message_id,
+                        ticket_id,
+                        attempt_id,
+                        evidence_id: long("evidence", n),
+                        disposition: Disposition::Accepted,
+                    },
+                ] {
+                    let request_id = long("request", p.revision as u8);
+                    let (receipt, next) =
+                        session.apply(envelope(&p, &request_id, command)).unwrap();
+                    let response = serde_json::json!({"schemaVersion":1,"requestId":long("transport",p.revision as u8),"phase":"open","status":"reply","code":null,"data":{"receipt":receipt,"projection":next}});
+                    assert!(serde_json::to_vec(&response).unwrap().len() <= 16 * 1024);
+                    p = next;
+                }
+            }
+            assert_eq!(p.entries.len(), 8);
+            assert_eq!(p.revision, 32);
+            session.shutdown().unwrap();
+        }
         #[test]
         fn wrong_scope_tamper_attachment_reuse_and_stale_transfer_refused() {
             let scratch = Scratch::create().unwrap();
@@ -1211,3 +1629,6 @@ pub fn run_synthetic_queue_custody() -> Result<Projection, QueueError> {
         Err(QueueError::Unavailable)
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use persisted::SyntheticQueueSession;

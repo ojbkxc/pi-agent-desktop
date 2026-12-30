@@ -93,6 +93,14 @@ async function artifact():Promise<FileHandle>{
     return handle;
   }catch{await handle?.close();return error("artifact_unavailable","not-attempted");}
 }
+/** Test-only fixed synthetic queue child. Callers must bound frames and reap it. */
+export async function openSyntheticQueueFixtureProcess():Promise<ChildProcessWithoutNullStreams>{
+  if(process.platform!=="linux"||process.env.NODE_ENV!=="test"||process.env.PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST!=="1")error("disabled","not-attempted");
+  const handle=await artifact();
+  try{return spawn("/proc/self/fd/3",["--synthetic-queue-transport"],{cwd:"/",env:{NODE_ENV:"test",LANG:"C",LC_ALL:"C"},stdio:["pipe","pipe","pipe",handle.fd]}) as ChildProcessWithoutNullStreams;}
+  catch{return error("child_unavailable","not-attempted");}
+  finally{await handle.close();}
+}
 const initial:RunProjection=freeze({schemaVersion:1,scope:SCOPE,revision:0,headSha256:sha("pi-independent-run-genesis-v1\0"+JSON.stringify(SCOPE)),active:null,lastSettled:null,executionAuthorized:false});
 const REJECT_CODES=new Set(["invalid_wire","invalid_identity","wrong_scope","revision_conflict","request_conflict","active_run","attempt_mismatch","run_reuse","invalid_transition","evidence_conflict","limit_exceeded","store_unavailable","corrupt_store","invalid_frame","duplicate_transport_id"]);
 type Prior={envelope:SyntheticRunEnvelope;revision:number};

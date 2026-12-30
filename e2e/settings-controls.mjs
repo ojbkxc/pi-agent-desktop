@@ -30,7 +30,7 @@ const data = {
   '/api/models-config':{providers:{Example:{api:'openai-completions',baseUrl:'https://example.invalid',models:[{id:'first-model'},{id:'second-model'}]}}},
   '/api/models/enabled':{error:'No model calls in UI tests'},
   '/api/skills':{skills:['Review','Design','Test'].map(name=>({name,description:'Test skill',filePath:'D:/fixture/'+name+'/SKILL.md',
-    baseDir:'D:/fixture/'+name,disableModelInvocation:false,sourceInfo:{source:'user',scope:'user'}})),diagnostics:[],projectResourcesLoaded:true},
+    baseDir:'D:/fixture/'+name,disableModelInvocation:false,toggleKey:'A'.repeat(43),sourceInfo:{source:'user',scope:'user'}})),diagnostics:[],projectResourcesLoaded:true},
   '/api/plugins/search':{packages:[],nextOffset:null},
   '/api/plugins':{packages:[],standaloneExtensions:['First extension','Second extension','Third extension'].map(name=>({
     name,kind:'extension',scope:'global',path:'D:/fixture/'+name+'.ts',relativePath:name+'.ts',enabled:true})),

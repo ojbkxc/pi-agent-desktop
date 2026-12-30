@@ -193,6 +193,18 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       !Number.isSafeInteger(launcherAudit.generatedBytes)||launcherAudit.generatedBytes<0||launcherAudit.generatedBytes>128*1024*1024||!sha.test(launcherAudit.outputInventorySha256)||
       !isDeepStrictEqual(Object.keys(launcherAudit.categories||{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||
       Object.values(launcherAudit.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(launcherAudit.categories).reduce((a,b)=>a+b,0)!==launcherAudit.generatedFiles)return invalid("actual-packaged-launcher-workbench-proof-missing");
+    const materializer=launcher.materializer,committedGuard=readCommitted("scripts/independent-standalone-network.cjs");
+    if(materializer?.schemaVersion!==1||materializer.scope!=="private-development-materializer-not-system-install"||
+      materializer.sourceManifestSha256!==launcher.packageManifestSha256||materializer.sourceBinarySha256!==launcher.launcherBinarySha256||
+      !Buffer.isBuffer(committedGuard)||committedGuard.length<1||committedGuard.length>1024*1024||
+      materializer.guardBytes!==committedGuard.length||materializer.guardSha256!==digest(committedGuard)||
+      !Number.isSafeInteger(materializer.manifestBytes)||materializer.manifestBytes<1||materializer.manifestBytes>32*1024*1024||
+      materializer.installedFiles!==overlay.files+2||
+      materializer.installedBytes!==overlay.bytes-verifiedNativeBinary.binary.bytes+verifiedPackagedNative.binary.bytes+materializer.guardBytes+materializer.manifestBytes||
+      materializer.installedBytes>1568*1024*1024||materializer.installCount!==2||
+      !["successfulPreLaunchRemoval","reinstallVerified","optOutRefused","arbitraryTargetRefused","occupiedTargetRefused","syntheticProfilePreservedBeforeLaunch","syntheticProfilePreservedAfterLaunch","sourceUnchanged","scratchCleanupIsNotInstaller","actualPrivateDevelopmentMaterializationVerified"].every(k=>materializer[k]===true)||
+      materializer.systemInstallationPerformed!==false||materializer.runtimeOutputDeletedToPass!==false||!sha.test(materializer.syntheticProfileSha256)||
+      materializer.postLaunchRemoval!==(launcherAudit.generatedFiles===0?"verified-exact-removal":"refused-unadmitted-runtime-output"))return invalid("actual-private-materializer-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{

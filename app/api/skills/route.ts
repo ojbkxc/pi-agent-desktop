@@ -1,120 +1,31 @@
 import { NextResponse } from "next/server";
-import { existsSync, readFileSync } from "fs";
-import path from "path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import type { SkillToggleResult } from "@/lib/api-types";
-import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
-import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { userHome } from "@/lib/user-home";
-import { ccHahaSkillsDir, hasCcHahaSkills } from "@/lib/cc-haha-skills";
-import { replaceFileAtomicSync } from "@/lib/atomic-file";
+import { parseSkillToggleCommand } from "@/lib/skill-control";
+import { skillControl } from "@/lib/skill-control-runtime";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
 
-// GET /api/skills?cwd=<path>
-// Uses DefaultResourceLoader (same logic as AgentSession startup) so settings.json
-// skill paths, package skills, and .agents/skills directories are all included.
+// GET /api/skills?cwd=<path>: the real SDK catalogue with opaque edit keys
+// for editable entries. The route never exposes a provider/runtime object.
 export async function GET(req: Request) {
-  const { searchParams } = new URL(req.url);
-  const cwd = searchParams.get("cwd");
+  const cwd = new URL(req.url).searchParams.get("cwd");
   if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
-
-  try {
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
-    return NextResponse.json(await loadSkillsWithInstallInfo(cwd));
-  } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
-  }
+  const result = await skillControl.read(cwd);
+  return result.ok ? NextResponse.json(result.value, { headers: { "Cache-Control": "no-store" } })
+    : NextResponse.json({ error: result.error }, { status: result.status });
 }
 
-async function getSkillEditRoots(): Promise<Set<string>> {
-  const allowedRoots = new Set(await getAllowedFileRoots());
-  allowedRoots.add(getAgentDir());
-  // Globally installed skills live in ~/.agents/skills and are symlinked into
-  // the agent's skills dir; isExistingFilePathAllowed resolves the symlink, so
-  // the real target sits outside getAgentDir(). Allow the global skills root
-  // too (the SDK always treats ~/.agents/skills as trusted).
-  const globalSkillsDir = path.join(userHome(), ".agents", "skills");
-  if (existsSync(globalSkillsDir)) allowedRoots.add(globalSkillsDir);
-  // cc-haha downloads skills into ~/.claude/skills, which the runtime now loads
-  // as an additional skill root (lib/cc-haha-skills.ts). Allow it for editing
-  // too, or toggling disable-model-invocation on a cc-haha skill would 403.
-  if (hasCcHahaSkills()) allowedRoots.add(ccHahaSkillsDir());
-  return allowedRoots;
-}
-
-/** Edits one SKILL.md, or returns the status and message that refused it. */
-function toggleSkillFile(
-  filePath: string,
-  disableModelInvocation: boolean,
-  allowedRoots: Set<string>,
-): { status: number; error: string } | null {
-  // Skills are SKILL.md or *.md files. The allowed roots also hold settings,
-  // auth.json and project files, whose top a frontmatter edit would break.
-  if (path.extname(filePath).toLowerCase() !== ".md") return { status: 400, error: "Not a skill file" };
-  if (!existsSync(filePath)) return { status: 404, error: "file not found" };
-  if (!isExistingFilePathAllowed(filePath, allowedRoots)) {
-    return { status: 403, error: "Access denied" };
-  }
-  const content = readFileSync(filePath, "utf8");
-  const updated = setDisableModelInvocation(content, disableModelInvocation);
-  // A skill already in the requested state keeps its file and mtime.
-  if (updated !== content) replaceFileAtomicSync(filePath, updated);
-  return null;
-}
-
-// PATCH /api/skills — toggle disable-model-invocation on SKILL.md files.
-// Body: { filePath, disableModelInvocation } for one skill, or
-// { filePaths, disableModelInvocation } for the panel's "Enable all" /
-// "Disable all". A batch edits each file on its own and reports every one, so
-// a skill the route refuses does not stop the rest.
+// PATCH /api/skills — only a currently discovered skill in the reviewed cwd.
+// Single: { cwd, filePath, toggleKey, disableModelInvocation }.
+// Batch: { cwd, filePaths, toggleKeys, disableModelInvocation } with separate
+// per-file results. No arbitrary Markdown path write or legacy keyless grant.
 export async function PATCH(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
-  try {
-    const read = await readJsonBody(req);
-    if (!read.ok) return read.response;
-    const body = read.body as {
-      filePath?: string;
-      filePaths?: unknown;
-      disableModelInvocation: boolean;
-    };
-    const { filePath, filePaths, disableModelInvocation } = body;
-
-    if (filePaths !== undefined) {
-      if (!Array.isArray(filePaths) || !filePaths.every((item) => typeof item === "string" && item)) {
-        return NextResponse.json({ error: "filePaths must be a list of paths" }, { status: 400 });
-      }
-      if (typeof disableModelInvocation !== "boolean") {
-        return NextResponse.json({ error: "disableModelInvocation must be a boolean" }, { status: 400 });
-      }
-      const allowedRoots = await getSkillEditRoots();
-      const results: SkillToggleResult[] = [];
-      for (const target of new Set(filePaths as string[])) {
-        try {
-          const refused = toggleSkillFile(target, disableModelInvocation, allowedRoots);
-          results.push(refused ? { filePath: target, error: refused.error } : { filePath: target });
-        } catch (e) {
-          results.push({ filePath: target, error: e instanceof Error ? e.message : String(e) });
-        }
-      }
-      return NextResponse.json({ results });
-    }
-
-    if (!filePath) return NextResponse.json({ error: "filePath required" }, { status: 400 });
-    const refused = toggleSkillFile(filePath, disableModelInvocation, await getSkillEditRoots());
-    if (refused) return NextResponse.json({ error: refused.error }, { status: refused.status });
-    return NextResponse.json({ success: true });
-  } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
-  }
+  if (!isApiRequestAllowed(req)) return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
+  if (!hasJsonContentType(req)) return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  const read = await readJsonBody(req);
+  if (!read.ok) return read.response;
+  const parsed = parseSkillToggleCommand(read.body);
+  if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+  const result = await skillControl.toggle(parsed.value);
+  return result.ok ? NextResponse.json(result.value) : NextResponse.json({ error: result.error }, { status: result.status });
 }

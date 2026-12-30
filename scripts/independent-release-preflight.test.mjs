@@ -31,7 +31,7 @@ const invalid = (patch, field) => {
   assert.ok(result.issues.some((issue) => issue.field === field && issue.status === "invalid"), JSON.stringify(result));
 };
 
-test("no final identity has been chosen: all placeholder values remain missing; no release can occur", () => {
+test("empty public identity example cannot release", () => {
   const empty = JSON.parse(readFileSync(new URL("./fixtures/independent-release-public-plan.example.json", import.meta.url), "utf8"));
   const report = inspectIndependentRelease(empty);
   assert.equal(report.configurationStatus, "missing");
@@ -39,6 +39,25 @@ test("no final identity has been chosen: all placeholder values remain missing; 
   assert.equal(report.issues.length, Object.keys(empty).length);
   assert.ok(report.issues.every(({ status }) => status === "missing"));
   assert.equal(inspectIndependentRelease({ ...valid, repository: "" }).configurationStatus, "missing", "a structurally valid feed can wait for the repo decision");
+});
+
+test("chosen PIXH product has a draft dedicated identity, not an active feed or signed release", () => {
+  const draft=JSON.parse(readFileSync(new URL("./fixtures/pixh-release-public-plan.draft.json",import.meta.url),"utf8"));
+  assert.equal(draft.productName,"PIXH");
+  assert.equal(draft.appIdentifier,"com.ojbkxc.pixh");
+  assert.equal(draft.repository,"ojbkxc/PIXH");
+  assert.equal(draft.tagPrefix,"pixh-v");
+  const report=inspectIndependentRelease(draft);
+  assert.equal(report.configurationStatus,"missing");
+  assert.equal(report.releaseStatus,"blocked");
+  assert.deepEqual(report.issues.map(i=>[i.field,i.status]),[["version","missing"],["updaterPublicKey","missing"],["stableUpdaterPublicKey","missing"]]);
+  for(const variant of ["dev","nonprobe","packaged-rehearsal"]){
+    const cfg=JSON.parse(readFileSync(new URL("../src-tauri/tauri.independent."+variant+".conf.json",import.meta.url),"utf8"));
+    assert.equal(cfg.productName,"PIXH (Development)");
+    assert.equal(cfg.identifier,"com.ojbkxc.pi-agent-independent-dev");
+    assert.equal(cfg.bundle.active,false);
+    assert.deepEqual(cfg.plugins.updater.endpoints,[]);
+  }
 });
 
 test("distinct public candidate configuration can be ready, but never unlocks release", () => {
@@ -53,6 +72,7 @@ test("distinct public candidate configuration can be ready, but never unlocks re
 test("rejects stable product/app/package/binary and dev-only identity collisions", () => {
   invalid({ productName: "Pi.Agent" }, "productName");
   invalid({ productName: "Pi Agent Independent (Development)" }, "productName");
+  invalid({ productName: "PIXH (Development)" }, "productName");
   invalid({ appIdentifier: "com.abcwyc.pi-agent" }, "appIdentifier");
   invalid({ appIdentifier: "com.ojbkxc.pi-agent-independent-dev" }, "appIdentifier");
   invalid({ packageName: "pi-agent-desktop" }, "packageName");

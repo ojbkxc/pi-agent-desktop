@@ -10,7 +10,7 @@ import { SidebarSectionHeading } from "./SidebarSectionHeading";
 import { SidebarSearchControls } from "./SidebarSearchControls";
 import { handleSidebarTreeKeyDown, focusSidebarSearchInput } from "@/lib/sidebar-navigation";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
-import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
+import { isHiddenRelation, listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
   buildSessionTree,
   countTreeDescendants,
@@ -47,6 +47,7 @@ import { getRecentProjects, PathLabel } from "./path-ui";
 import { SESSION_NAME_MAX_LENGTH } from "@/lib/session-names";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
 import { groupByProject, listAvailableProjectRoots } from "@/lib/project-group";
+import { filterSidebarConversationFamilies } from "@/lib/sidebar-conversation-search";
 import { getProjectDisplayName, getProjectDisplayNames } from "@/lib/project-display";
 import type { CheckoutSnapshot } from "@/lib/chat-workspace-header";
 import { notifyDesktop } from "@/lib/desktop-notify";
@@ -408,11 +409,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   /** Chat detection always comes from server-provided identity or the exact
    *  chat cwd the server returned. The browser never derives the hidden path. */
-  const isChatCwd = useCallback((cwd: string | null): boolean => {
-    if (!cwd) return false;
-    if (chatWorkspaceCwd && cwd === chatWorkspaceCwd) return true;
-    return allSessions.some((session) => session.workspaceKind === "chat" && session.cwd === cwd);
+  const recognizedChatCwds = useMemo(() => {
+    const cwds = new Set(allSessions.filter(session => session.workspaceKind === "chat").map(session => session.cwd));
+    if (chatWorkspaceCwd) cwds.add(chatWorkspaceCwd);
+    return cwds;
   }, [allSessions, chatWorkspaceCwd]);
+  const isChatCwd = useCallback((cwd: string | null): boolean => Boolean(cwd && recognizedChatCwds.has(cwd)), [recognizedChatCwds]);
   const selectedCwdIsChat = selectedCwd ? isChatCwd(selectedCwd) : false;
 
   /** Resolve the project root for a cwd from the freshest data available */
@@ -1618,9 +1620,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // hourly task would otherwise bury the sessions the user started themselves.
   const treeSessions = allSessions.filter((session) => session.relation?.kind !== "scheduled");
   const filteredSessions = trimmedSessionQuery
-    ? treeSessions.filter((session) =>
-        (session.name ?? "").toLowerCase().includes(trimmedSessionQuery)
-        || session.firstMessage.toLowerCase().includes(trimmedSessionQuery))
+    ? filterSidebarConversationFamilies(treeSessions, sessionQuery,
+      session => session.workspaceKind === "chat" || isChatCwd(session.cwd))
     : treeSessions;
   const chatSessions = filteredSessions
     .filter((session) => session.workspaceKind === "chat" || isChatCwd(session.cwd))
@@ -1639,16 +1640,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     : orderedChatFamilies.filter((family) => archivedChats.has(family.root.id));
   const sessionFamilies = listSessionFamilies(projectSessions);
   const sessionsById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
-  const allProjects = groupByProject(projectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds });
+  const allProjects = groupByProject(projectSessions, { runningIds: runningSessionIds, unreadIds: unreadSessionIds })
+    // Hidden workers in a different checkout still belong to their real
+    // family for aggregate state; a search never creates a worker-only group.
+    .filter(group => !trimmedSessionQuery || group.sessions.some(session => !isHiddenRelation(session.relation)));
   const activeProjects = pinnedFirst(
     allProjects.filter((group) => !archivedProjectRoots.has(group.projectRoot)),
     (group) => pinnedProjects.has(group.projectRoot),
   );
   const activeProjectRoots = activeProjects.map((group) => group.projectRoot);
-  const projectDisplayNames = getProjectDisplayNames(activeProjectRoots);
   // A search looks inside the archive too, and unfolds it to show the matches.
   const archivedProjects = allProjects.filter((group) => archivedProjectRoots.has(group.projectRoot));
-  const archivedDisplayNames = getProjectDisplayNames(archivedProjects.map((group) => group.projectRoot));
   const archiveShown = archiveExpanded || Boolean(trimmedSessionQuery);
   const canCollapseAllProjects = activeProjects.some((group) => !collapsedProjects.has(group.projectRoot));
   const canExpandAllProjects = activeProjects.some((group) => collapsedProjects.has(group.projectRoot));
@@ -1670,6 +1672,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   useEffect(() => {
     onProjectsChange?.(availableProjectRoots);
   }, [availableProjectRoots, onProjectsChange]);
+  // Disambiguate labels against the full inventories, not the filtered tree.
+  // A unique search match must not rename one of two equal-basename projects.
+  const projectDisplayNames = useMemo(() => getProjectDisplayNames(availableProjectRoots), [availableProjectRoots]);
+  const archivedDisplayNames = getProjectDisplayNames(Array.from(new Set(treeSessions.filter(session =>
+    session.workspaceKind !== "chat" && !isChatCwd(session.cwd) && archivedProjectRoots.has(session.projectRoot || session.cwd),
+  ).map(session => session.projectRoot || session.cwd))));
   // Sessions of every worktree in the selected project are shown together
   const selectedProjectObject = projectFor(selectedCwd);
   const selectedProjectRoot = selectedProjectObject?.kind === "project"
@@ -1829,7 +1837,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
     const isActive = group.projectRoot === projectRootFor(selectedCwd);
     const runningCount = group.runningIds.size;
     const unreadCount = group.unreadIds.size;
-    const fullGroupTree = buildSessionTree(group.sessions);
+    const fullGroupTree = buildSessionTree(group.sessions)
+      .filter(node => !trimmedSessionQuery || !isHiddenRelation(node.session.relation));
     const archivedGroupTree = trimmedSessionQuery
       ? []
       : fullGroupTree.filter((node) => archivedSessions.has(node.session.id));
@@ -2085,7 +2094,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         if (!node) return null;
         const projectRoot = family.root.projectRoot ?? family.root.cwd;
         const projectName = projectDisplayNames.get(projectRoot)
-          ?? getProjectDisplayName(projectRoot, activeProjectRoots);
+          ?? getProjectDisplayName(projectRoot, availableProjectRoots);
         const familySessions = [family.root, ...family.subagents];
         return (
           <SessionFamilyItem

@@ -425,3 +425,181 @@ pub fn remove_development_package(target_parent: &Path, manifest_hash: &str) -> 
     fs::remove_dir(&custody.path)?;
     Ok(())
 }
+
+/// Dedicated feature-only native CLI, reached before Tauri/browser startup.
+/// The executable's validated source location supplies both roots; there is
+/// deliberately no path argument, general destination, update or system install.
+pub const MATERIALIZER_FLAG: &str = "--independent-development-install-rehearsal";
+pub const MATERIALIZER_OPT_IN: &str = "PI_INDEPENDENT_DEVELOPMENT_INSTALL_REHEARSAL";
+
+#[derive(Debug, PartialEq, Eq)]
+enum MaterializerAction {
+    Install,
+    Remove,
+}
+fn materializer_request(
+    executable: &Path,
+    args: &[std::ffi::OsString],
+    opt_in: Option<&std::ffi::OsStr>,
+    independent: Option<&std::ffi::OsStr>,
+    manifest_hash: &str,
+) -> io::Result<(PathBuf, PathBuf, MaterializerAction)> {
+    use std::ffi::OsStr;
+    if opt_in != Some(OsStr::new("1"))
+        || independent != Some(OsStr::new("1"))
+        || args.len() != 2
+        || args[0] != MATERIALIZER_FLAG
+        || !hex(manifest_hash)
+    {
+        return Err(reject("independent-install-cli-scope"));
+    }
+    let action = match args[1].to_str() {
+        Some("install") => MaterializerAction::Install,
+        Some("remove") => MaterializerAction::Remove,
+        _ => return Err(reject("independent-install-cli-action")),
+    };
+    let source = executable
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .ok_or_else(|| reject("independent-install-cli-source"))?;
+    owned_root(source, SOURCE_PREFIX)?;
+    if executable != source.join(PACKAGE).join(super::NATIVE) {
+        return Err(reject("independent-install-cli-source"));
+    }
+    owner_metadata(executable, false)?;
+    let suffix = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix(SOURCE_PREFIX))
+        .ok_or_else(|| reject("independent-install-cli-source"))?;
+    let target = source
+        .parent()
+        .ok_or_else(|| reject("independent-install-cli-source"))?
+        .join(format!("{TARGET_PREFIX}{suffix}"));
+    owned_root(&target, TARGET_PREFIX)?;
+    Ok((source.to_path_buf(), target, action))
+}
+
+/// Runtime output is bounded and contains only fixed machine-readable
+/// receipts, never argument text, paths, tokens or raw OS error messages.
+pub fn run_materializer_current_process() -> i32 {
+    let result = (|| -> io::Result<serde_json::Value> {
+        // No native server/probe mode may accidentally enter the installer.
+        for forbidden in [
+            "PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL",
+            "PI_INDEPENDENT_QUERY_PROBE",
+            "PI_INDEPENDENT_V2_PROBE",
+            "PI_INDEPENDENT_V2_SESSION_PROBE",
+            "PI_INDEPENDENT_COMBINED_WORKBENCH_PROBE",
+        ] {
+            if std::env::var_os(forbidden).is_some() {
+                return Err(reject("independent-install-cli-scope"));
+            }
+        }
+        let executable = std::env::current_exe()?;
+        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        let opt_in = std::env::var_os(MATERIALIZER_OPT_IN);
+        let independent = std::env::var_os("PI_AGENT_INDEPENDENT_DEV");
+        let digest = std::env::var("PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256")
+            .map_err(|_| reject("independent-install-cli-scope"))?;
+        let (source, target, action) = materializer_request(
+            &executable,
+            &args,
+            opt_in.as_deref(),
+            independent.as_deref(),
+            &digest,
+        )?;
+        let receipt = match action {
+            MaterializerAction::Install => {
+                let installed = materialize_development_package(&source, &target, &digest)?;
+                serde_json::json!({"schemaVersion":1,"scope":"private-independent-development-materializer","status":"installed",
+                    "manifestSha256":digest,"files":installed.files,"bytes":installed.bytes})
+            }
+            MaterializerAction::Remove => {
+                // The executing source is independently verified before it can
+                // request removal of the paired target.
+                verify_manifest(&source.join(PACKAGE), &digest)?;
+                remove_development_package(&target, &digest)?;
+                serde_json::json!({"schemaVersion":1,"scope":"private-independent-development-materializer","status":"removed","manifestSha256":digest})
+            }
+        };
+        Ok(receipt)
+    })();
+    match result {
+        Ok(receipt) => {
+            println!("{receipt}");
+            0
+        }
+        Err(error) => {
+            // Only these internal, fixed codes can leave the CLI. OS errors,
+            // input paths and arbitrary text are never returned.
+            let text = error.to_string();
+            let code = match text.as_str() {
+                "independent-launcher-file-set" => "unadmitted-file-set",
+                "independent-install-portable-path" => "portable-path",
+                "independent-install-portable-collision" => "portable-collision",
+                "independent-install-busy" => "busy",
+                "independent-install-target-occupied" => "occupied",
+                "independent-install-native-lock" => "native-lock",
+                _ => "materializer-refused",
+            };
+            println!(
+                "{}",
+                serde_json::json!({"schemaVersion":1,"scope":"private-independent-development-materializer","status":"refused","code":code})
+            );
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_materializer_request_fixture(source: &Path, target: &Path, digest: &str) {
+    use std::ffi::{OsStr, OsString};
+    let exe = source.join(PACKAGE).join(super::NATIVE);
+    for (op, expected) in [
+        ("install", MaterializerAction::Install),
+        ("remove", MaterializerAction::Remove),
+    ] {
+        let args = [OsString::from(MATERIALIZER_FLAG), OsString::from(op)];
+        let request = materializer_request(
+            &exe,
+            &args,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("1")),
+            digest,
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            (source.to_path_buf(), target.to_path_buf(), expected)
+        );
+        assert!(materializer_request(&exe, &args, None, Some(OsStr::new("1")), digest).is_err());
+        assert!(materializer_request(&exe, &args, Some(OsStr::new("1")), None, digest).is_err());
+        assert!(materializer_request(
+            &exe,
+            &args,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("1")),
+            &"x".repeat(64)
+        )
+        .is_err());
+        assert!(materializer_request(
+            &target.join(PACKAGE).join(super::NATIVE),
+            &args,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("1")),
+            digest
+        )
+        .is_err());
+        let extra = [args[0].clone(), args[1].clone(), OsString::from("/usr")];
+        assert!(materializer_request(
+            &exe,
+            &extra,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("1")),
+            digest
+        )
+        .is_err());
+    }
+}

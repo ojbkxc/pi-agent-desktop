@@ -362,3 +362,15 @@ test("durable synthetic queue custody requires the real CLI and exact held-state
   for(const marker of ['"$binary" --synthetic-queue-custody','r.executionAuthorized,false','r.temporaryStoreRemoved,true','held_uncertain','held_unsent','snapshot.textSha256','a.sha256','a.byteLength'])assert.ok(step.run.includes(marker));
   assert.ok(config.jobs["session-runtime"].steps.indexOf(step)<config.jobs["session-runtime"].steps.findIndex(s=>s.name==="Verify real opt-in native loopback provider HTTP framing and cancellation"));
 });
+
+test("real synthetic queue custody and SDK fixture are mandatory on stable Linux default Rust",()=>{
+  const {config}=workflow("independent-domain");
+  const steps=config.jobs["session-runtime"].steps;
+  const step=steps.find(s=>s.env?.PI_RUST_SESSION_RUNTIME_QUEUE_TRANSPORT_TEST==="1");
+  assert.equal(step.if,"matrix.toolchain == 'stable'");
+  assert.equal(step.env.NODE_ENV,"test");
+  assert.equal(step["continue-on-error"],undefined);
+  for(const marker of ['stat -c %h','"$binary.sha256"','lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs','# tests 6','# pass 6','# fail 0','# skipped 0'])assert.ok(step.run.includes(marker));
+  assert.ok(steps.indexOf(step)>steps.findIndex(s=>s.env?.PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST==="1"));
+  assert.ok(steps.indexOf(step)<steps.findIndex(s=>s.name==="Verify real opt-in native loopback provider HTTP framing and cancellation"));
+});

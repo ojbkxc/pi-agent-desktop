@@ -12,7 +12,7 @@ const file=b=>({bytes:b.length,sha256:sha(b)});
 function fixture(){
   const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"2"};
   const common={source,candidateRun:{runId:"123",attempt:"1"},licenseStatus:"unverified",releaseStatus:"blocked"};
-  const digest=file(Buffer.from("same locked bytes")),changed=file(Buffer.from("SDK rewritten")),committed=Buffer.from("exact committed blob");
+  const digest=file(Buffer.from("same locked bytes")),changed=file(Buffer.from("SDK rewritten")),committed=Buffer.from("exact committed blob"),guard=Buffer.from("exact committed network guard");
   const sdk="node_modules/@earendil-works/pi-coding-agent/package.json",jiti="node_modules/jiti/index.js";
   const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[]}};
   const receipts={attribution:"c".repeat(64),runtime:"d".repeat(64),trace:"e".repeat(64),native:"f".repeat(64)};
@@ -65,10 +65,18 @@ function fixture(){
     syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true,immutableSourceUnchanged:true,
     probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked",
     byteAudit:{...developmentAssembly.executionClone,preLaunchLayoutSha256:"9".repeat(64)}};
+  developmentAssembly.packagedLauncher.materializer={schemaVersion:1,scope:"private-development-materializer-not-system-install",
+    sourceManifestSha256:developmentAssembly.packagedLauncher.packageManifestSha256,sourceBinarySha256:verifiedPackagedNative.binary.sha256,
+    guardBytes:guard.length,guardSha256:sha(guard),manifestBytes:123,installedFiles:developmentAssembly.runtimeOverlay.files+2,
+    installedBytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes+verifiedPackagedNative.binary.bytes+guard.length+123,
+    installCount:2,successfulPreLaunchRemoval:true,reinstallVerified:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
+    syntheticProfileSha256:"7".repeat(64),syntheticProfilePreservedBeforeLaunch:true,syntheticProfilePreservedAfterLaunch:true,
+    postLaunchRemoval:"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,
+    actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -113,6 +121,11 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.ownedChildReaped=false],
     ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedPackagedNative.graph.teamStoreResolved=true],
     ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.receiptObserver="title-marker"],
+    ["actual-private-materializer-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer],
+    ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.syntheticProfilePreservedAfterLaunch=false],
+    ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.guardSha256="0".repeat(64)],
+    ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.postLaunchRemoval="verified-exact-removal"],
+    ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeOutputDeletedToPass=true],
     ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],

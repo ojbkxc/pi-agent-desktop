@@ -6,7 +6,7 @@
  */
 import { assertTeamExecutionAllowed } from "./teamExecutionGate";
 import { constants, existsSync } from "node:fs";
-import { captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope } from "./ordinaryMailboxScope";
+import { captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope, readScopedReviewerSession } from "./ordinaryMailboxScope";
 import { hasApprovalAdmission } from "../agent-teams-plan-approval";
 import { desktopApprovalRequestId } from "../agent-teams-plan";
 import { getTeamPlanApprovalMode } from "../agent-teams-settings";
@@ -1093,7 +1093,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
     name: "team_accept",
     label: "验收结果",
     description:
-      "确认验收某成员的产出并记入 accepted 账本。支持附带结构化验证证据（command + exit_code + assertions）与 verdict（pass/fail/needs_review）。\n"
+      "仅当前团队的已确认负责人可验收成员产出并记入 accepted 账本。成员交流及回执请用 team_message 或 team_ticket ack。支持附带结构化验证证据（command + exit_code + assertions）与 verdict（pass/fail/needs_review）。\n"
       + "若 verdict=pass 且存在 exit_code !== 0 的证据，工具会拒绝验收以防止假交付。",
     parameters: Type.Object({
       member: Type.String({ description: "成员名" }),
@@ -1112,9 +1112,14 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
       team_name: Type.Optional(Type.String({ description: "团队名；缺省用当前团队上下文" })),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
+      const denial = requireTeamLead(runtime);
+      if (denial) return toolErrorResult(denial);
       try {
         const name = params.team_name || resolveTeamContext(runtime.teamName);
         if (!name) throw new Error("未指定团队名，且当前会话没有团队上下文。");
+        if (runtime.teamName && runtime.teamName !== name) return toolErrorResult("当前负责人会话不属于该团队。");
+        const reviewer = runtime.getSessionInfo(ctx as CompatToolContext).sessionId;
+        if (!reviewer || reviewer === "unknown-session") return toolErrorResult("负责人会话身份未确认，不能验收。");
         const evidence = params.evidence ?? [];
         const hasFailedEvidence = evidence.some((item) => item.exit_code !== 0);
         if (params.verdict === "pass" && hasFailedEvidence) {
@@ -1124,6 +1129,13 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         const accepting = verdict === undefined || verdict === "pass";
         const verified = verdict === "pass" && evidence.length > 0 && !hasFailedEvidence;
         const directory = await captureMailboxDirectoryScope(name);
+        const assertReviewer = async () => {
+          if (await readScopedReviewerSession(directory) !== reviewer ||
+              runtime.getSessionInfo(ctx as CompatToolContext).sessionId !== reviewer) {
+            throw new Error("当前会话不是该团队已确认的负责人，验收未授权或已失效。");
+          }
+        };
+        await assertReviewer();
         if (!(await readMergedMemberNames(name)).includes(params.member)) {
           return toolErrorResult("成员不属于当前团队，不能验收。");
         }
@@ -1136,6 +1148,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         const sessionId = entry.sessionId;
         const receipt = entry.completionReceipt;
         const current = async () => {
+          await assertReviewer();
           await verifyOrdinaryMailboxScope(scope, false);
           const latest = await env.lifecycle.get(params.member);
           if (peekLifecycle(name) !== env.lifecycle || await env.lifecycle.hasReadFailure() ||
@@ -1170,6 +1183,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         await appendAccepted(name, {
           member: params.member,
           sessionId,
+          reviewerSessionId: reviewer,
           ...(entry.executionId ? { executionId: entry.executionId } : {}),
           summary: params.summary,
           result,
@@ -1601,9 +1615,14 @@ async function appendAccepted(teamName: string, record: Record<string, unknown>,
     const stat = await file.stat();
     if (!stat.isFile() || stat.nlink !== 1) throw new Error("验收账本无效。");
     await assertCurrent();
-    await file.appendFile(`${JSON.stringify(record)}\n`, "utf8");
-    await file.sync();
-    await assertCurrent();
+    try {
+      await file.appendFile(`${JSON.stringify(record)}\n`, "utf8");
+      await file.sync();
+      await assertCurrent();
+    } catch {
+      // A write or sync may have taken effect even if readback fails.
+      throw new Error("验收写入结果待核对，请勿自动重试。");
+    }
   } finally {
     await file.close();
   }

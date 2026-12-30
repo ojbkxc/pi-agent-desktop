@@ -75,9 +75,9 @@ try{
   browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined});
   await mkdir("test-results/independent-sidebar-navigation",{recursive:true});
   const labels={
-    en:{needs:"Needs you",resident:"Always on",chats:"Chats",titles:"Titles",messages:"Search messages",clear:"Clear search",add:"Add project",menu:"Projects menu"},
-    "zh-CN":{needs:"需要你",resident:"常驻",chats:"对话",titles:"标题",messages:"搜索对话内容",clear:"清除搜索",add:"添加项目",menu:"项目菜单"},
-    "zh-TW":{needs:"需要你",resident:"常駐",chats:"對話",titles:"標題",messages:"搜尋對話內容",clear:"清除搜尋",add:"新增專案",menu:"專案選單"},
+    en:{needs:"Needs you",resident:"Always on",chats:"Chats",titles:"Titles & projects",messages:"Search messages",clear:"Clear search",add:"Add project",menu:"Projects menu"},
+    "zh-CN":{needs:"需要你",resident:"常驻",chats:"对话",titles:"标题与项目",messages:"搜索对话内容",clear:"清除搜索",add:"添加项目",menu:"项目菜单"},
+    "zh-TW":{needs:"需要你",resident:"常駐",chats:"對話",titles:"標題與專案",messages:"搜尋對話內容",clear:"清除搜尋",add:"新增專案",menu:"專案選單"},
   };
   for(const width of [1280,390])for(const theme of ["light","dark"])for(const locale of Object.keys(labels)){
     const label=labels[locale];

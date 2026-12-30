@@ -225,14 +225,16 @@ function SkillDetail({
           <ConfigDetailActions>
             <ConfigSwitch
               checked={enabled}
-              disabled={Boolean(skill.builtin)}
+              disabled={Boolean(skill.builtin || !skill.toggleKey)}
               loading={toggling}
               label={skill.builtin
                 ? t("skills.builtinReadonly")
-                : enabled
-                  ? t("i18n.visibleInPrompt")
-                  : t("i18n.hiddenFromPrompt")}
-              describedBy={skill.builtin ? "skill-builtin-note" : undefined}
+                : !skill.toggleKey
+                  ? t("skills.toggleUnavailable")
+                  : enabled
+                    ? t("i18n.visibleInPrompt")
+                    : t("i18n.hiddenFromPrompt")}
+              describedBy={skill.builtin ? "skill-builtin-note" : !skill.toggleKey ? "skill-toggle-unavailable" : undefined}
               onChange={() => onToggle(skill)}
             />
           </ConfigDetailActions>
@@ -245,6 +247,9 @@ function SkillDetail({
             >
               {t("skills.builtinReadonly")}
             </span>
+          )}
+          {!skill.builtin && !skill.toggleKey && (
+            <span id="skill-toggle-unavailable">{t("skills.toggleUnavailable")}</span>
           )}
           {!enabled && (
             <span style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)" }}>
@@ -825,6 +830,7 @@ export function SkillsConfig({
   }, [cwd, loadSkills]);
 
   const toggle = useCallback(async (skill: Skill) => {
+    if (skill.builtin || !skill.toggleKey) return;
     const next = !skill.disableModelInvocation;
     setToggling((s) => new Set(s).add(skill.filePath));
     setSaveError(null);
@@ -834,7 +840,9 @@ export function SkillsConfig({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          cwd,
           filePath: skill.filePath,
+          toggleKey: skill.toggleKey,
           disableModelInvocation: next,
         }),
       });
@@ -859,13 +867,13 @@ export function SkillsConfig({
         return n;
       });
     }
-  }, []);
+  }, [cwd]);
 
   // One PATCH for the whole group: each file is edited on its own and
   // reported separately, so the skills the route refuses keep their state and
   // are named under the group heading while the rest switch.
   const setGroupSkills = useCallback(async (group: string, groupSkills: Skill[], enabled: boolean) => {
-    const targets = skillsToSwitch(groupSkills, enabled);
+    const targets = skillsToSwitch(groupSkills.filter((skill) => !skill.builtin && !!skill.toggleKey), enabled);
     if (targets.length === 0) return;
     const filePaths = targets.map((skill) => skill.filePath);
     const disableModelInvocation = !enabled;
@@ -877,7 +885,7 @@ export function SkillsConfig({
       const res = await fetch("/api/skills", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filePaths, disableModelInvocation }),
+        body: JSON.stringify({ cwd, filePaths, toggleKeys: Object.fromEntries(targets.map((skill) => [skill.filePath, skill.toggleKey])), disableModelInvocation }),
       });
       const d = (await res.json()) as { results?: SkillToggleResult[]; error?: string };
       if (!res.ok || d.error || !d.results) throw new Error(d.error ?? `HTTP ${res.status}`);
@@ -904,7 +912,7 @@ export function SkillsConfig({
         return next;
       });
     }
-  }, [t]);
+  }, [cwd, t]);
 
   const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
   const bulkBusy = loading || toggling.size > 0 || updatingSkill !== null;
@@ -1018,7 +1026,7 @@ export function SkillsConfig({
                     ({ label: grpLabel, skills: grpSkills }) => {
                       // 内置技能不可改（只读资源目录）：从分组批量开关里排除，
                       // 否则一次「全部停用」会给它们刷一堆 403。
-                      const toggleable = grpSkills.filter((skill) => !skill.builtin);
+                      const toggleable = grpSkills.filter((skill) => !skill.builtin && !!skill.toggleKey);
                       const visible = toggleable.filter((skill) => !skill.disableModelInvocation).length;
                       const allVisible = toggleable.length > 0 && visible === toggleable.length;
                       return (

@@ -12,6 +12,9 @@ fn main() {
         }
         return;
     }
+    if args == ["--synthetic-queue-transport"] {
+        std::process::exit(session_runtime::run_synthetic_queue_transport());
+    }
     if args == ["--synthetic-queue-custody"] {
         match session_runtime::queue_custody::run_synthetic_queue_custody() {
             Ok(projection) => println!(

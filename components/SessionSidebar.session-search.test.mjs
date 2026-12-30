@@ -118,3 +118,14 @@ test("catalog recovery is shared by all navigation modes and distinguishes a ret
     assert.equal(new Set(translations).size, 3);
   }
 });
+
+test("local project-aware matching retains family evidence while suppressing hidden worker-only search rows", () => {
+  assert.match(source,/filterSidebarConversationFamilies\(treeSessions, sessionQuery,/);
+  assert.match(source,/\.filter\(group => !trimmedSessionQuery \|\| group.sessions.some\(session => !isHiddenRelation\(session.relation\)\)\)/);
+  assert.match(source,/\.filter\(node => !trimmedSessionQuery \|\| !isHiddenRelation\(node.session.relation\)\)/);
+  assert.match(source,/getProjectDisplayNames\(availableProjectRoots\)/);
+  assert.match(source,/projectDisplayNames.get\(projectRoot\)[\s\S]*?getProjectDisplayName\(projectRoot, availableProjectRoots\)/);
+  assert.match(navigation,/localQuery \? rows.find\(row => row.classList.contains\("session-item"\)\) : rows\[0\]/);
+  assert.deepEqual(forkLocalePlugins.map(({messages})=>messages["sidebar.searchTitles"]),["Titles & projects","标题与项目","標題與專案"]);
+  assert.deepEqual(forkLocalePlugins.map(({messages})=>messages["sidebar.searchSessions"]),["Search conversations or projects…","搜索会话或项目…","搜尋對話或專案…"]);
+});

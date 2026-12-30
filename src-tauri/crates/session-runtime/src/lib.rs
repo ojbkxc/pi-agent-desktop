@@ -385,3 +385,13 @@ pub fn run_synthetic_transport() -> i32 {
 pub fn run_synthetic_transport() -> i32 {
     2
 }
+
+/// Fixed Linux queue custody process transport. No caller paths or live data.
+#[cfg(target_os = "linux")]
+pub fn run_synthetic_queue_transport() -> i32 {
+    transport::run_queue()
+}
+#[cfg(not(target_os = "linux"))]
+pub fn run_synthetic_queue_transport() -> i32 {
+    2
+}
