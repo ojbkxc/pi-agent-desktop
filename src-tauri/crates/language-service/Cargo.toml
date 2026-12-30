@@ -1,0 +1,7 @@
+[package]
+name = "language-service"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.0"
+description = "Independent language-server protocol transport primitives"
+publish = false

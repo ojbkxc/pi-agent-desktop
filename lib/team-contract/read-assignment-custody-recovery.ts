@@ -1,5 +1,6 @@
 /** Bounded, non-mutating view of currently eligible same-name custody
  * recoveries. Only the real POST, not this observation, may authorize one. */
+import {isRuntimeDependencySettled} from "./runtime-dependency-settlement";
 import {readdir} from "node:fs/promises";
 import {join} from "node:path";
 import {openScopedTeamObservation,ScopedTeamObservationChanged} from "./scoped-team-observation";
@@ -61,7 +62,7 @@ export async function readRecoveryAvailability(request:RecoveryAvailabilityReque
   }
   const confirmedGuards:Array<()=>Promise<void>>=[];
   for(const ticket of tickets){
-    if(ticket.status!=="open"||ticket.dependsOn.some(dep=>byId.get(dep)?.status!=="ended"))continue;
+    if(ticket.status!=="open"||ticket.dependsOn.some(dep=>!isRuntimeDependencySettled(byId.get(dep))))continue;
     const active=ticket.assignments.filter(a=>a.status!=="ended");
     if(active.length!==1||active[0].status!=="pending")continue;
     const old=active[0],memberId=roster.get(old.assignee),entry=lifecycle.members[old.assignee];

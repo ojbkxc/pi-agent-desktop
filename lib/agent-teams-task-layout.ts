@@ -12,6 +12,7 @@
  * 纯函数、零副作用：不 import node:fs，客户端组件与服务端路由都能安全 import。
  */
 
+import { isRuntimeDependencySettled } from "./team-contract/runtime-dependency-settlement.ts";
 import type { TeamWorkbenchSnapshot, WorkbenchTicket } from "./agent-teams-swimlane";
 
 /** 深度泳道画布尺寸常量（与 cc-haha 取值一致）。 */
@@ -160,7 +161,8 @@ export function runtimeDependencyBlockers(
     const dep = ticketsById.get(dependencyId);
     return !dep ? [{dependencyId,state:"missing"}]
       : dep.source === "plan" ? [{dependencyId,state:"plan_only"}]
-      : dep.status !== "ended" ? [{dependencyId,state:"open"}] : [];
+      : !isRuntimeDependencySettled({status:dep.status,assignments:dep.assignments.filter(a=>a.evidenceOrigin!=="plan")})
+        ? [{dependencyId,state:dep.status==="ended"?"unverified":"open"}] : [];
   });
 }
 

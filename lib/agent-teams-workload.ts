@@ -17,6 +17,8 @@
  *   批量点击把多张票塞给同一人造成多主。
  */
 
+import { isRuntimeDependencySettled } from "./team-contract/runtime-dependency-settlement";
+
 /** tickets/<id>.json 的投影子集（route 从落盘原样读入）。 */
 export interface WorkloadTicket {
   id: string;
@@ -148,7 +150,7 @@ export function deriveTeamWorkload(input: {
     // consume an idle candidate or count the ticket toward staffing backlog.
     const dependencies = [...new Set(ticket.dependsOn ?? [])].flatMap(dependencyId => {
       const dependency = byId.get(dependencyId);
-      return dependency?.status === "ended" ? [] : [{dependencyId,state: dependency ? "open" as const : "missing" as const}];
+      return isRuntimeDependencySettled(dependency) ? [] : [{dependencyId,state: dependency ? "open" as const : "missing" as const}];
     });
     if (dependencies.length) {
       dependencyBlocks.push({ticketId:ticket.id,dependencies});

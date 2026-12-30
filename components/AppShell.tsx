@@ -224,6 +224,10 @@ export function AppShell() {
     if (soundEnabledRef.current) playDoneSound();
   }, [playDoneSound, soundEnabledRef]);
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
+  // A delete response can hold an older render's callback across its await.
+  // Read the latest selection instead of resetting that captured conversation.
+  const selectedSessionForDeleteRef = useRef<SessionInfo | null>(null);
+  selectedSessionForDeleteRef.current = selectedSession;
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
   const [newSessionWorkspaceKind, setNewSessionWorkspaceKind] = useState<SessionWorkspaceKind>("project");
   // Resolve the hidden chat cwd independently of the sidebar's session poll so
@@ -1079,6 +1083,7 @@ export function AppShell() {
   // Guards the async workspace restore so a slow response from an earlier
   // switch cannot resurrect a session into a project the user already left.
   const workspaceRestoreTokenRef = useRef(0);
+  const workspaceRestoreTargetRef = useRef<string | null>(null);
   // A delayed detail/continue response must not override a newer navigation,
   // including direct sidebar selections, blank conversations or workbenches.
   const openSessionRequestRef = useRef(0);
@@ -1095,6 +1100,7 @@ export function AppShell() {
 
   const invalidateWorkspaceRestore = useCallback(() => {
     workspaceRestoreTokenRef.current += 1;
+    workspaceRestoreTargetRef.current = null;
   }, []);
 
   // Persist every active-session transition, including new and forked sessions
@@ -1185,9 +1191,11 @@ export function AppShell() {
   const restoreWorkspaceContext = useCallback((projectKey: string, cwd: string) => {
     const token = ++workspaceRestoreTokenRef.current;
     const lastOpenSessionId = getLastOpenSession(projectKey);
+    workspaceRestoreTargetRef.current = lastOpenSessionId;
     if (!lastOpenSessionId) return;
     const adopt = (d: { sessions: SessionInfo[] } | null) => {
       if (token !== workspaceRestoreTokenRef.current) return; // stale switch
+      workspaceRestoreTargetRef.current = null;
       const s = d?.sessions.find((x) => x.id === lastOpenSessionId);
       if (!s) {
         // The list loaded but the remembered session is gone — forget it.
@@ -1212,6 +1220,7 @@ export function AppShell() {
       // present: useAgentSession loads content in a mount-only effect, so
       // the null-session welcome mount from the switch would never load
       // the restored session's messages.
+      selectedSessionForDeleteRef.current = s;
       setSelectedSession(s);
       setSessionKey((k) => k + 1);
       // A direct Scheduled / Artifacts URL can restore its hidden workspace while
@@ -1233,6 +1242,7 @@ export function AppShell() {
       .then(adopt)
       .catch(() => {
         // Network hiccup: keep the remembered session for a later retry.
+        if (token === workspaceRestoreTokenRef.current) workspaceRestoreTargetRef.current = null;
       });
   }, [router, sessionCatalog]);
 
@@ -1302,6 +1312,7 @@ export function AppShell() {
     rekeyDraft(parkedNewSessionDraftKey(cwd), draftKey);
     setNewSessionDraftId(draftId);
     activeNewSessionDraftKeyRef.current = draftKey;
+    selectedSessionForDeleteRef.current = null;
     setSelectedSession(null);
     setNewSessionCwd((prev) => {
       if (prev && prev !== cwd) return null;
@@ -1384,6 +1395,7 @@ export function AppShell() {
       }
     }
     setNewSessionCwd(null);
+    selectedSessionForDeleteRef.current = session;
     setSelectedSession(session);
     // Do not bump sessionKey here — ChatWindow stays mounted and swaps
     // session data in place so the fixed input dock does not flash.
@@ -1446,6 +1458,7 @@ export function AppShell() {
     rekeyDraft(parkedNewSessionDraftKey(cwd), draftKey);
     activeNewSessionDraftKeyRef.current = draftKey;
     setNewSessionDraftId(sessionId);
+    selectedSessionForDeleteRef.current = null;
     setSelectedSession(null);
     setNewSessionCwd(cwd);
     // A second click in the same cwd must still create a clean composer. The
@@ -1689,6 +1702,7 @@ export function AppShell() {
     invalidateWorkspaceRestore();
     activeNewSessionDraftKeyRef.current = null;
     setNewSessionCwd(null);
+    selectedSessionForDeleteRef.current = session;
     setSelectedSession(session);
     hydrateSelectedSession(session.id);
     router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
@@ -1950,17 +1964,22 @@ export function AppShell() {
   }, []);
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
-    invalidateWorkspaceRestore();
     setRefreshKey((k) => k + 1);
-    if (selectedSession?.id === sessionId) {
+    const current = selectedSessionForDeleteRef.current;
+    // The same delete can settle while a newer workspace restore is pending.
+    // Only its own target can invalidate that restore.
+    if (workspaceRestoreTargetRef.current === sessionId) invalidateWorkspaceRestore();
+    if (current?.id === sessionId && !activeNewSessionDraftKeyRef.current) {
+      invalidateWorkspaceRestore();
       clearTabOpenSession(sessionId);
-      const cwd = selectedSession.cwd;
-      const wasChat = isChatWorkspaceActive || selectedSession.workspaceKind === "chat";
+      const cwd = current.cwd;
+      const wasChat = current.workspaceKind === "chat" || (!current.workspaceKind && chatWorkspaceCwd === cwd);
       const draftId = typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       setNewSessionDraftId(draftId);
       activeNewSessionDraftKeyRef.current = cwd ? `new:${draftId}:${cwd}` : null;
+      selectedSessionForDeleteRef.current = null;
       setSelectedSession(null);
       setNewSessionCwd(cwd ?? null);
       if (wasChat) {
@@ -1980,7 +1999,7 @@ export function AppShell() {
       setActiveTopPanel(null);
       router.replace(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"), { scroll: false });
     }
-  }, [invalidateWorkspaceRestore, isChatWorkspaceActive, selectedSession, router]);
+  }, [chatWorkspaceCwd, invalidateWorkspaceRestore, router]);
 
   const handleOpenFile = useCallback((
     filePath: string,

@@ -7,6 +7,7 @@
  *       全局锁序固定：**列表锁 → 票锁**（绝不在票锁内再拿列表锁）。
  * - U4: `tickets/.lifecycle.json` 记录 deleted 终局；删除后迟到写入抛 410，绝不 mkdir 幽灵复活。
  */
+import { isRuntimeDependencySettled } from "../team-contract/runtime-dependency-settlement";
 import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./assignmentCustody";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink, writeFile, open, lstat } from "node:fs/promises";
@@ -723,7 +724,10 @@ export async function claimTicket(
     }
 
     // 依赖未全部 ended → blocked。
-    const blockingIds = ticket.dependsOn.filter((depId) => byId.get(depId)?.status !== "ended");
+    const blockingIds = ticket.dependsOn.filter((depId) => {
+      const dependency=byId.get(depId);
+      return dependency?.teamName!==teamName||!isRuntimeDependencySettled(dependency);
+    });
     if (blockingIds.length > 0) {
       return { ok: false, reason: "blocked", blockingIds, revision: rev };
     }
@@ -878,7 +882,7 @@ export async function setAssignmentStatus(
       if (pendingStartOrSuccess) {
         for (const id of ticket.dependsOn) {
           const dependency = await readTicket(teamName,id);
-          if (!dependency || dependency.id !== id || dependency.teamName !== teamName || dependency.status !== "ended")
+          if (!dependency || dependency.id !== id || dependency.teamName !== teamName || !isRuntimeDependencySettled(dependency))
             throw new TeamTicketError("工单仍有未完成或不可确认的依赖，不能开始或标记成功完成派活。",409);
         }
       }

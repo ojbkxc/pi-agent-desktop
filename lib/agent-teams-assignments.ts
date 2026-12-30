@@ -1,3 +1,4 @@
+import { isRuntimeDependencySettled } from "./team-contract/runtime-dependency-settlement";
 import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./team-engine/assignmentCustody";
 import type { ObservedAssignmentCustody } from "./team-engine/assignmentCustodyScope";
 /**
@@ -465,7 +466,7 @@ async function verifyDispatchEligibility(teamDir: string, ticket: Record<string,
   }
   const parsed = safeParseTicket(ticket);
   if (!parsed.success) throw new AssignmentConflictError("工单记录损坏，未派发。");
-  if (parsed.data.dependsOn.some((id) => targets.get(id)?.status !== "ended")) {
+  if (parsed.data.dependsOn.some((id) => !isRuntimeDependencySettled(targets.get(id)))) {
     throw new AssignmentConflictError("工单仍有未完成的依赖，未派发。");
   }
   for (const [id, other] of targets) {

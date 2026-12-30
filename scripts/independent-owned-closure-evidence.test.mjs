@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {spawn} from "node:child_process";
-import {mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from "node:fs/promises";
+import {lstat,mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
-import {buildOwnedSdkExecutionTransform,deriveOwnedInstalledLayout} from "./independent-development-assembly.mjs";
+import {buildOwnedSdkExecutionTransform,deriveOwnedInstalledLayout,deriveOwnedResourceStageInventory,verifyOwnedResourceStageInventory,developmentLayout} from "./independent-development-assembly.mjs";
+import {mappedResourcePath} from "./pixh-resource-stage.mjs";
+import {pixhPlatformResources} from "./pixh-resource-layout.mjs";
 import {SDK_BUNDLE_ENTRY} from "./sdk-bundle.mjs";
 import {parseOwnedClosureEvidence} from "./independent-owned-closure-evidence.mjs";
 const preload=fileURLToPath(new URL("./independent-owned-closure.cjs",import.meta.url));
@@ -70,4 +72,47 @@ test("private owned layout plan derives the exact three-file delta and rejects s
  // Mutating the supplied Map/row/Buffer cannot mutate an already derived plan.
  const saved=JSON.stringify(plan);rows.get(unchanged).mode=0o644;replacement[0][0]^=1;
  assert.equal(JSON.stringify(plan),saved);assert.throws(()=>deriveOwnedInstalledLayout(rows,baseProof,originals,replacement),/owned-layout-plan/);
+});
+
+// Physical synthetic stage files are measured independently below. This does
+// not execute a package, issue a live stage token, or claim an installed app.
+test("owned stage inventory reconstructs exact full compatible overlay and actual three-file physical delta",async t=>{
+ const base=fileURLToPath(new URL("../node_modules/@earendil-works/",import.meta.url)),sha=b=>createHash("sha256").update(b).digest("hex");
+ const session=await readFile(join(base,"pi-coding-agent/dist/core/agent-session.js")),core=await readFile(join(base,"pi-agent-core/dist/agent.js")),manifest=await readFile(join(base,"pi-coding-agent/package.json"));
+ const compat=JSON.parse(manifest),conditions={...compat.exports["."]};delete conditions.types;
+ compat.exports["."]={...conditions,import:SDK_BUNDLE_ENTRY};compat.main=SDK_BUNDLE_ENTRY;delete compat.types;delete compat.typings;
+ const originals=[Buffer.from(JSON.stringify(compat,null,2)+"\n"),session,core],replacement=buildOwnedSdkExecutionTransform(session,core,manifest);
+ const prefix="resources/server/node_modules/@earendil-works/",paths=[prefix+"pi-coding-agent/package.json",prefix+"pi-coding-agent/dist/core/agent-session.js",prefix+"pi-agent-core/dist/agent.js"],nodePath=developmentLayout.node,nativePath=developmentLayout.native;
+ const npm="resources/node/node_modules/npm/package.json",notice="resources/notices/source-attribution-manifest.json",staticPath="resources/server/.next-desktop/static/chunks/a.js";
+ const payload=new Map([...paths.map((p,i)=>[p,originals[i]]),[nodePath,Buffer.from("fixture node")],[nativePath,Buffer.from("fixture native")],
+  [developmentLayout.server+"/server.js",Buffer.from("fixture server")],[staticPath,Buffer.from("fixture asset")],[npm,Buffer.from("fixture npm")],[notice,Buffer.from("fixture notice")]]);
+ const proof=(bytes,mode=0o600)=>({bytes:bytes.length,sha256:sha(bytes),mode}),rows=new Map([...payload].filter(([p])=>p!==npm&&p!==notice).map(([p,b])=>[p,proof(b,p===nodePath?0o700:0o600)]));
+ const overlayEvidence={overlayLayoutSha256:sha(Buffer.from(JSON.stringify([...rows.keys()].sort().map(path=>({path,...rows.get(path)}))))),files:rows.size,bytes:[...rows.values()].reduce((n,r)=>n+r.bytes,0)};
+ const plan=deriveOwnedInstalledLayout(rows,overlayEvidence,originals,replacement),source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},readbackRun={runId:"123",attempt:"1"};
+ const verifiedNative={nativeProbeBytesVerified:true,source,candidateRun:readbackRun,binary:proof(payload.get(nativePath))};
+ const resources=pixhPlatformResources("linux"),inventory=[...payload].filter(([p])=>p!==nativePath).map(([p,b])=>({category:p===npm?"verified-npm-runtime":p===notice?"verified-attribution":"verified-runtime",
+  sourcePath:p===notice?"attribution/manifest.json":p,stagePath:mappedResourcePath(p,resources),destinationPath:p,bytes:b.length,sha256:sha(b),sourceMode:p===nodePath?0o700:0o600,stagedMode:0o600})).sort((a,b)=>a.stagePath<b.stagePath?-1:1);
+ function measuredMetrics(inv){const bytes=Buffer.from(JSON.stringify(inv)+"\n"),runtime=inv.filter(r=>r.category==="verified-runtime");return {inventory:inv,resourceInventorySha256:sha(bytes),resourceInventoryBytes:bytes.length,resourceFiles:inv.length,resourceBytes:inv.reduce((n,r)=>n+r.bytes,0),runtimeFiles:runtime.length,runtimeBytes:runtime.reduce((n,r)=>n+r.bytes,0)};}
+ const compatibleStage={schemaVersion:1,status:"verified-actual-pixh-private-resource-stage",scope:"linux-x64-resources-and-macos-plist-only-not-installer",source,readbackRun,
+  overlayLayoutSha256:overlayEvidence.overlayLayoutSha256,actualNodeSha256:sha(payload.get(nodePath)),...measuredMetrics(inventory)};
+ const args={compatibleStage,overlayEvidence,verifiedNative,plan},owned=deriveOwnedResourceStageInventory(args);
+ assert.equal(owned.productionExecutionAuthorized,false);assert.equal(owned.scope,"private-owned-resource-stage-plan-not-authority");
+ assert.equal(owned.resourceBytes-compatibleStage.resourceBytes,plan.ownedBytes-plan.baseBytes);assert.equal(owned.inventory.length,inventory.length);
+ for(const key of [staticPath,npm,notice])assert.deepEqual(owned.inventory.find(r=>r.destinationPath===key),inventory.find(r=>r.destinationPath===key));
+ const root=await mkdtemp(join(await realpath(tmpdir()),"pixh-owned-inventory-fixture-"));t.after(()=>rm(root,{recursive:true,force:true}));
+ // Independently construct the actual temporary files using fixed pinned
+ // replacement bytes, then read every row back; no expected SHA is trusted.
+ for(const row of inventory){const index=paths.indexOf(row.destinationPath),bytes=index<0?payload.get(row.destinationPath):replacement[index],path=join(root,row.stagePath);await mkdir(dirname(path),{recursive:true});await writeFile(path,bytes,{flag:"wx",mode:0o600});}
+ async function measure(){const actual=[];for(const row of inventory){const path=join(root,row.stagePath),stat=await lstat(path),bytes=await readFile(path);assert.ok(stat.isFile()&&stat.nlink===1);actual.push({...row,bytes:bytes.length,sha256:sha(bytes),stagedMode:stat.mode&0o777});}return {source,readbackRun,overlayLayoutSha256:plan.ownedLayoutSha256,...measuredMetrics(actual)};}
+ const actual=await measure();assert.equal(verifyOwnedResourceStageInventory(args,actual),true);
+ // Tamper even unchanged content and rehash the actual stage; exact proof fails.
+ await writeFile(join(root,inventory.find(r=>r.destinationPath===notice).stagePath),"different notice");assert.equal(verifyOwnedResourceStageInventory(args,await measure()),false);
+ for(const edit of [x=>{x.verifiedNative.binary.mode=0o700;x.verifiedNative.binary.sha256="0".repeat(64);},x=>{x.compatibleStage.source.commitSha="c".repeat(40);},
+  x=>{x.plan.changed.reverse();},x=>{x.plan.rows[0].mode=0o700;},x=>{x.compatibleStage.inventory.reverse();Object.assign(x.compatibleStage,measuredMetrics(x.compatibleStage.inventory));},
+  x=>{x.compatibleStage.inventory=x.compatibleStage.inventory.filter(r=>r.destinationPath!==staticPath);Object.assign(x.compatibleStage,measuredMetrics(x.compatibleStage.inventory));},
+  x=>{x.compatibleStage.inventory[0].sha256="0".repeat(64);Object.assign(x.compatibleStage,measuredMetrics(x.compatibleStage.inventory));}]){
+  const bad=structuredClone(args);edit(bad);assert.equal(verifyOwnedResourceStageInventory(bad,actual),false);
+ }
+ assert.equal(verifyOwnedResourceStageInventory(args,{...actual,readbackRun:{runId:"124",attempt:"1"}}),false);
+ assert.equal(verifyOwnedResourceStageInventory(args,{...actual,overlayLayoutSha256:overlayEvidence.overlayLayoutSha256}),false);
 });

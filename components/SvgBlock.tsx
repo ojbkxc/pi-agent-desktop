@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import {
   CodeBlock,
@@ -9,6 +9,7 @@ import {
   PreviewToggleButton,
   SvgDownloadButton,
   downloadSvgFile,
+  useDiagramReturnFocus,
 } from "./MermaidBlock";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -49,6 +50,7 @@ export function SvgBlock({ code, isStreaming }: { code: string; isStreaming?: bo
   const { t } = useI18n();
   const [showPreview, setShowPreview] = useState(true);
   const [zoomOpen, setZoomOpen] = useState(false);
+  const previewRef = useRef<HTMLButtonElement>(null);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [unsizedUrl, setUnsizedUrl] = useState<string | null>(null);
   const previewVisible = showPreview && !isStreaming;
@@ -58,6 +60,8 @@ export function SvgBlock({ code, isStreaming }: { code: string; isStreaming?: bo
     [code, previewVisible],
   );
   const url = useMemo(() => (source ? svgDataUrl(source) : null), [source]);
+  const rememberReturnFocus = useDiagramReturnFocus(previewRef, zoomOpen, url);
+  const closeViewer = () => { rememberReturnFocus(); setZoomOpen(false); };
 
   const previewButton = useMemo(() => (
     <PreviewToggleButton
@@ -106,6 +110,7 @@ export function SvgBlock({ code, isStreaming }: { code: string; isStreaming?: bo
         <>
           {!zoomOpen && (
             <button
+              ref={previewRef}
               type="button"
               className="mermaid-block mermaid-preview-button"
               title={t("i18n.openSvgViewer")}
@@ -116,7 +121,7 @@ export function SvgBlock({ code, isStreaming }: { code: string; isStreaming?: bo
             </button>
           )}
           {zoomOpen && (
-            <DiagramZoomDialog title={t("i18n.svgImage")} label={t("i18n.svgViewer")} onClose={() => setZoomOpen(false)}>
+            <DiagramZoomDialog title={t("i18n.svgImage")} label={t("i18n.svgViewer")} onClose={closeViewer}>
               {image("svg-zoom-image")}
             </DiagramZoomDialog>
           )}

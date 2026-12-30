@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
 import { createJiti } from "jiti";
+import { getTabOpen, setTabOpenSession, setTabOpenNewSession, clearTabOpenSession } from "../lib/tab-session.ts";
 
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
@@ -67,28 +68,32 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
     callbackBody("handleSessionForkStarted", "handleSessionForked"),
     callbackBody("handleSessionForked", "handleContinueArtifact"),
   ].join("\n");
+  const deleteCallback = callbackBody("handleSessionDeleted", "handleOpenFile");
   const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
   const cleanupStart = hookSource.indexOf("    return () => {", hookSource.indexOf("  // Load session on mount"));
   const cleanupEnd = hookSource.indexOf("    // eslint-disable-next-line", cleanupStart);
 
   for (const rememberedCwd of ["/draft-project", "/draft-project-worktree"]) {
-    await t.test(`remembered session cwd: ${rememberedCwd}`, async () => {
+    await t.test(`remembered session cwd: ${rememberedCwd}`, async (subtest) => {
       const cwd = "/draft-project";
-      t.after(() => {
+      subtest.after(() => {
         for (const path of [cwd, "/draft-other-project", "/draft-chat", "/other-project"]) {
           draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(path));
         }
       });
       const session = { id: "remembered", cwd: rememberedCwd, projectKey: cwd };
       const response = Promise.withResolvers();
+      const urls = [], tabValues = new Map();
+      const tabStorage = { getItem:key=>tabValues.get(key)??null, setItem:(key,value)=>tabValues.set(key,value), removeItem:key=>tabValues.delete(key) };
       const context = vm.createContext({
         ...draftStore,
         crypto: globalThis.crypto,
         queueMicrotask,
         URLSearchParams,
         window: { location: { pathname: "/", search: "" } },
-        router: { replace() {} },
+        router: { replace(url) { urls.push(url); } },
+        clearTabOpenSession: id => clearTabOpenSession(id, tabStorage),
         fetch: () => response.promise,
         getLastOpenSession: (key) => key === cwd ? session.id : null,
         clearLastOpen() {},
@@ -108,9 +113,11 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
         requestTeamReturnFocus() {},
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
+        workspaceRestoreTargetRef: { current: null },
         openSessionRequestRef: { current: 0 },
         abandonInitialCwdRestore() {},
         selectedSessionIdRef: { current: null },
+        selectedSessionForDeleteRef: { current: null },
         hydrateSelectedSession() {},
         console,
         refreshKey: 0,
@@ -136,8 +143,11 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
         sessionCatalog: [],
         sessionKey: 0,
       });
-      context.invalidateWorkspaceRestore = () => context.workspaceRestoreTokenRef.current++;
-      for (const [setter] of callbacks.matchAll(/\bset[A-Z]\w*(?=\()/g)) {
+      context.invalidateWorkspaceRestore = () => {
+        context.workspaceRestoreTokenRef.current++;
+        context.workspaceRestoreTargetRef.current = null;
+      };
+      for (const [setter] of (callbacks+deleteCallback).matchAll(/\bset[A-Z]\w*(?=\()/g)) {
         const state = setter[3].toLowerCase() + setter.slice(4);
         context[setter] = (value) => {
           context[state] = typeof value === "function" ? value(context[state]) : value;
@@ -166,6 +176,7 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       let cleanup = makeCleanup(true, context.activeNewSessionDraftKeyRef.current);
       async function commit() {
         context.selectedSessionIdRef.current = context.selectedSession?.id ?? null;
+        context.selectedSessionForDeleteRef.current = context.selectedSession;
         if (mountedKey !== context.sessionKey) {
           cleanup();
           mountedKey = context.sessionKey;
@@ -420,6 +431,93 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       await finishClone();
       assert.equal(context.selectedSession.id, "normal-clone");
       assert.ok(notices.every(notice => notice.type === "success"));
+      // Sidebar DELETE keeps its original callback across await. Use a
+      // separate lexical render context, while refs/setters still belong
+      // to the live AppShell (ordinary delete responses only, no backend).
+      function captureDelete() {
+        const oldRender = vm.createContext({...context, selectedSession:context.selectedSession});
+        vm.runInContext(stripTypeScriptTypes(`${deleteCallback}\nglobalThis.finishDelete = handleSessionDeleted;`),oldRender);
+        return oldRender.finishDelete;
+      }
+      const deletionSource=context.selectedSession;
+      const finishOldDelete=captureDelete();
+      context.navigate.handleNewSession("after-delete-new",cwd,"project");
+      await commit();
+      const afterDeleteKey=context.activeNewSessionDraftKeyRef.current;
+      draftStore.setDraft(afterDeleteKey,projectDraft);
+      setTabOpenNewSession(cwd,tabStorage,"after-delete-new");
+      const afterDeleteUrl=urls.at(-1);
+      const restoreToken=context.workspaceRestoreTokenRef.current;
+      finishOldDelete(deletionSource.id);
+      await commit();
+      assert.equal(context.selectedSession,null,"completed old delete cannot select another session");
+      assert.equal(context.activeNewSessionDraftKeyRef.current,afterDeleteKey,"completed old delete cannot clear newer draft identity");
+      assert.deepEqual(draftStore.getDraft(afterDeleteKey),projectDraft);
+      assert.equal(urls.at(-1),afterDeleteUrl);
+      assert.equal(context.workspaceRestoreTokenRef.current,restoreToken,"completed old delete cannot invalidate unrelated restore");
+      assert.equal(getTabOpen(tabStorage).draftId,"after-delete-new");
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      const finishLateDelete=captureDelete();
+      context.navigate.handleSelectSession(session);
+      await commit();
+      setTabOpenSession(session.id,tabStorage);
+      const newSessionUrl=urls.at(-1);
+      finishLateDelete(latest.id);
+      await commit();
+      assert.equal(context.selectedSession.id,session.id,"completed old delete cannot clear newer selected session");
+      assert.equal(urls.at(-1),newSessionUrl);
+      assert.equal(getTabOpen(tabStorage).sessionId,session.id);
+      // If the user opens the target while its delete is in flight, the
+      // completion should still clear that actual now-selected target.
+      const finishOtherTarget=captureDelete();
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      setTabOpenSession(latest.id,tabStorage);
+      finishOtherTarget(latest.id);
+      await commit();
+      assert.equal(context.selectedSession,null,"deleting currently selected target clears it even when initiated elsewhere");
+      assert.equal(context.newSessionCwd,latest.cwd);
+      assert.equal(getTabOpen(tabStorage),null);
+      assert.equal(urls.at(-1),`?cwd=${encodeURIComponent(latest.cwd)}`);
+      // Real pending workspace restore: a stale DELETE for another target must
+      // not cancel it, but deletion of the exact remembered candidate must.
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      const backgroundDelete=captureDelete();
+      const restoreGate=Promise.withResolvers();
+      context.fetch=()=>restoreGate.promise;
+      context.navigate.handleCwdChange(cwd,cwd,cwd,"project");
+      await commit();
+      assert.equal(context.workspaceRestoreTargetRef.current,session.id);
+      const pendingToken=context.workspaceRestoreTokenRef.current;
+      backgroundDelete(latest.id);
+      assert.equal(context.workspaceRestoreTokenRef.current,pendingToken);
+      restoreGate.resolve({ok:true,json:async()=>({sessions:[session]})});
+      await new Promise(resolve=>setImmediate(resolve));
+      await commit();
+      assert.equal(context.selectedSession.id,session.id,"unrelated delete does not cancel actual pending restore");
+      assert.equal(context.workspaceRestoreTargetRef.current,null);
+      const deleteRemembered=captureDelete();
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      context.navigate.handleCwdChange(latest.cwd,latest.cwd,latest.projectKey,"project");
+      await commit();
+      const deletedGate=Promise.withResolvers();
+      context.fetch=()=>deletedGate.promise;
+      context.navigate.handleCwdChange(cwd,cwd,cwd,"project");
+      await commit();
+      assert.equal(context.workspaceRestoreTargetRef.current,session.id);
+      const pendingDraftKey=context.activeNewSessionDraftKeyRef.current;
+      deleteRemembered(session.id);
+      assert.equal(context.workspaceRestoreTargetRef.current,null);
+      deletedGate.resolve({ok:true,json:async()=>({sessions:[session]})});
+      await new Promise(resolve=>setImmediate(resolve));
+      await commit();
+      assert.equal(context.selectedSession,null,"exact deleted candidate cannot resurrect from an in-flight catalogue");
+      assert.equal(context.activeNewSessionDraftKeyRef.current,pendingDraftKey);
+      draftStore.clearDraft(afterDeleteKey);
+      draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
       for (const id of ["late-fork", "old-same-source", "old-team-fork", "side-child", "old-before-detail", "normal-child"]) draftStore.clearDraft(id);
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
     });

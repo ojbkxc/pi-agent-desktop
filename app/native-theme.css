@@ -19959,3 +19959,25 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 .agent-teams-formation-badge--settled { background: var(--bg-hover); color: var(--text-muted); }
 .agent-teams-task-locator-urgency.is-cancelled,
 .agent-teams-task-locator-urgency.is-settled { color: var(--text-muted); }
+
+/* Real fullscreen diagram controls remain touch-sized on narrow or coarse
+   pointer devices. The title can truncate while the complete action set fits. */
+@media (max-width: 640px), (hover: none) {
+  .mermaid-zoom-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mermaid-zoom-toolbar {
+    min-width: 0;
+  }
+  .mermaid-zoom-stepper {
+    height: 46px;
+  }
+  .mermaid-zoom-stepper button,
+  .mermaid-zoom-icon-button {
+    width: 44px;
+    height: 44px;
+  }
+  .mermaid-zoom-icon-button {
+    flex-basis: 44px;
+  }
+}

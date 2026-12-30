@@ -69,6 +69,25 @@ jobs:
           grep -Fx 'independent-private-upgrade-v1: atomic exact old-new exchange, live lease and stale/foreign refusal, retained profile, digest-selected rollback verified' "$report"
           grep -F 'test result: ok. 5 passed; 0 failed' "$report"
 
+  language-service:
+    # Original, dependency-free LSP framing only; no server launch or package action.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.85.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt
+      - run: cargo fmt --manifest-path src-tauri/crates/language-service/Cargo.toml -- --check
+      - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked
+
   session-runtime:
     # Standalone Rust run-lifecycle journal; no model, worker, or production store.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')

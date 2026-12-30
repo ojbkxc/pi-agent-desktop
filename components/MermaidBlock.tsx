@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { SyntaxHighlighter } from "@/lib/syntax-highlighting";
 import { calmCodeTheme } from "@/lib/code-theme";
 import { useTheme } from "@/hooks/useTheme";
@@ -121,6 +121,20 @@ export function PreviewFrame({ lang, actions, children }: { lang: string; action
   );
 }
 
+/** A zoom viewer replaces the preview DOM while open (avoiding duplicate SVG
+ * IDs). Native dialog focus restoration cannot find that removed trigger. Only
+ * an explicit close of this exact diagram may focus the remounted preview. */
+export function useDiagramReturnFocus(preview: RefObject<HTMLButtonElement | null>, open: boolean, key: string | null) {
+  const requested = useRef<string | null>(null);
+  useEffect(() => {
+    if (open || requested.current === null) return;
+    const matches = requested.current === key;
+    requested.current = null;
+    if (matches) preview.current?.focus({ preventScroll: true });
+  }, [key, open, preview]);
+  return () => { requested.current = key; };
+}
+
 export function DiagramZoomDialog({ title, label, onClose, children }: {
   title: string;
   label: string;
@@ -152,11 +166,13 @@ export function DiagramZoomDialog({ title, label, onClose, children }: {
       aria-label={label}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || isImeComposing(event)) return;
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
     >
@@ -292,6 +308,8 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false, fit = 
   const [attempt, setAttempt] = useState(0);
   const currentKey = `${isDark ? "dark" : "light"}\n${code}`;
   const previewVisible = showPreview && !isStreaming;
+  const rememberReturnFocus = useDiagramReturnFocus(previewRef, zoomOpen, currentKey);
+  const closeViewer = () => { rememberReturnFocus(); setZoomOpen(false); };
 
   const updatePreviewZoom = useCallback((delta: number) => {
     setPreviewZoom((zoom) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + delta)));
@@ -405,7 +423,7 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false, fit = 
           />
         )}
         {zoomOpen && (
-          <DiagramZoomDialog title={t("i18n.mermaidDiagram")} label={t("i18n.mermaidViewer")} onClose={() => setZoomOpen(false)}>
+          <DiagramZoomDialog title={t("i18n.mermaidDiagram")} label={t("i18n.mermaidViewer")} onClose={closeViewer}>
             <div dangerouslySetInnerHTML={{ __html: renderState.svg }} />
           </DiagramZoomDialog>
         )}

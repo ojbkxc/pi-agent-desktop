@@ -448,3 +448,23 @@ test("SDK26 Mac queue is isolated from core CI without weakening mandatory platf
   assert.equal(gate.steps.filter(step=>step.uses?.startsWith("actions/upload-artifact@")).length,4);
   assert.doesNotMatch(text,/gh release|secrets\.|workflow_run:|continue-on-error:/);
 });
+
+test("packaged launcher Linux dependency step remains bounded and mandatory",()=>{
+  const job=workflow("independent-checks").config.jobs["packaged-launcher-native"];
+  const step=job.steps.find(row=>row.name==="Install Linux desktop dependencies");
+  assert.equal(job["timeout-minutes"],35);
+  assert.equal(step["timeout-minutes"],8);
+  assert.equal(step["continue-on-error"],undefined);
+  assert.equal(step.if,undefined);
+  assert.equal(step.run.trim(),"sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update\nsudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60 install --yes libayatana-appindicator3-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev binutils");
+  assert.ok(commandList(job).includes("node scripts/independent-packaged-native.mjs stage"));
+});
+
+test("original language-service framing is tested offline on MSRV and stable, with no publish or launch",()=>{
+  const job=workflow("independent-domain").config.jobs["language-service"];
+  assert.deepEqual(job.strategy.matrix.toolchain,["1.85.0","stable"]);
+  assert.deepEqual(commandList(job),[
+    "cargo fmt --manifest-path src-tauri/crates/language-service/Cargo.toml -- --check",
+    "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked",
+  ]);
+});

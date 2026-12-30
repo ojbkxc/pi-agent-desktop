@@ -37,6 +37,8 @@ function fixture(t) {
     put(`${dir}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "1.0.0"\nlicense = "MIT"\n`);
     put(`${dir}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${name}"\nversion = "1.0.0"\ndependencies = [\n "crate-x 1.0.0",\n]\n\n[[package]]\nname = "crate-x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n\n[[package]]\nname = "crate-x"\nversion = "2.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`);
   }
+  put("src-tauri/crates/language-service/Cargo.toml", '[package]\nname = "language-service"\nversion = "0.1.0"\npublish = false\n');
+  put("src-tauri/crates/language-service/Cargo.lock", 'version = 4\n\n[[package]]\nname = "language-service"\nversion = "0.1.0"\n');
   put("cargo/registry/src/index.crates.io-a123/crate-x-1.0.0/Cargo.toml", '[package]\nname = "crate-x"\nversion = "1.0.0"\nlicense = "MIT OR Apache-2.0"\nlicense-file = "docs/terms.txt"\n');
   put("cargo/registry/src/index.crates.io-a123/crate-x-1.0.0/docs/terms.txt", "original example terms");
   put("LICENSE", "project license");
@@ -78,6 +80,11 @@ test("Cargo lock source identity distinguishes versions and hashes manifest-decl
   assert.ok(packages[1].notices[0].sha256);
   assert.equal(packages[2].relationship, "transitive");
   assert.equal(packages[2].localSource, "not-observed");
+  const language=audit().cargo.find(row=>row.path==="src-tauri/crates/language-service/Cargo.lock");
+  assert.equal(language.packages.length,1);
+  assert.equal(language.packages[0].relationship,"root");
+  assert.equal(language.packages[0].license,null);
+
 });
 
 test("no symlink traversal or unsafe manifest license-file paths; no content or absolute paths in report", t => {

@@ -7,7 +7,8 @@ import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFil
 import { basename,dirname,join,resolve,sep } from "node:path";
 import { tmpdir } from "node:os";
 import { rehearseOwnedPackagedWorkbench } from "./independent-packaged-workbench.mjs";
-import { rehearsePixhResourceStage,admitPixhRuntimeSource } from "./pixh-resource-stage.mjs";
+import { rehearsePixhResourceStage,admitPixhRuntimeSource,mappedResourcePath } from "./pixh-resource-stage.mjs";
+import { pixhPlatformResources } from "./pixh-resource-layout.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities,rehearseRelocatedNonprobe } from "./independent-native-nonprobe.mjs";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
@@ -342,6 +343,69 @@ export function deriveOwnedInstalledLayout(baseRows,baseEvidence,originals,repla
   const rows=Object.freeze([...expected.keys()].sort(compare).map(path=>Object.freeze({path,...expected.get(path)})));
   return Object.freeze({schemaVersion:1,scope:"private-owned-layout-plan-not-authority",baseLayoutSha256:baseEvidence.overlayLayoutSha256,ownedLayoutSha256,
     files:rows.length,baseBytes,ownedBytes,changed:Object.freeze(changed),rows,productionExecutionAuthorized:false});
+}
+/** Reconstruct the private resource-stage delta from the *complete* admitted
+ * compatible overlay, including its non-executable native proof row omitted
+ * by resource staging. Pure receipt accounting only: no live stage handle,
+ * filesystem access, installation, native launch or execution authorization.
+ */
+export function deriveOwnedResourceStageInventory({compatibleStage,overlayEvidence,verifiedNative,plan}){
+  const fail=()=>{throw Error("development-assembly-owned-stage-plan");};
+  const s=compatibleStage,base=overlayEvidence,native=verifiedNative;
+  const maxStageRows=60000,maxStageBytes=maxBytes+64*1024*1024;
+  if(s?.schemaVersion!==1||s.status!=="verified-actual-pixh-private-resource-stage"||s.scope!=="linux-x64-resources-and-macos-plist-only-not-installer"||
+      !native?.nativeProbeBytesVerified||!same(native.binary,native.binary)||!isDeepStrictEqual(native.source,s.source)||!sameCandidateRun(native.candidateRun,s.readbackRun)||
+      !base||base.overlayLayoutSha256!==s.overlayLayoutSha256||!sha.test(base.overlayLayoutSha256)||
+      !Array.isArray(s.inventory)||s.inventory.length!==s.resourceFiles||s.inventory.length>maxStageRows||
+      plan?.schemaVersion!==1||plan.scope!=="private-owned-layout-plan-not-authority"||plan.productionExecutionAuthorized!==false||
+      plan.baseLayoutSha256!==base.overlayLayoutSha256||plan.baseBytes!==base.bytes||plan.files!==base.files||!Array.isArray(plan.rows)||
+      plan.rows.length!==base.files||!Array.isArray(plan.changed)||plan.changed.length!==3)fail();
+  const previousBytes=Buffer.from(JSON.stringify(s.inventory)+"\n");
+  if(previousBytes.length>32*1024*1024||previousBytes.length!==s.resourceInventoryBytes||digest(previousBytes)!==s.resourceInventorySha256)fail();
+  const linux=pixhPlatformResources("linux"),rows=new Map(),destinations=new Set();let previous="",resourceBytes=0,runtimeBytes=0,npmBytes=0;
+  for(const row of s.inventory){
+    if(!row||!isDeepStrictEqual(Object.keys(row).sort(),["bytes","category","destinationPath","sha256","sourceMode","sourcePath","stagePath","stagedMode"])||
+        !safe(row.sourcePath)||!safe(row.destinationPath)||!safe(row.stagePath)||row.stagePath<=previous||destinations.has(row.destinationPath)||
+        row.stagePath!==mappedResourcePath(row.destinationPath,linux)||!same(row,row)||!Number.isSafeInteger(row.sourceMode)||row.sourceMode<0||row.sourceMode>0o777||(row.sourceMode&0o7022)!==0||row.stagedMode!==0o600)fail();
+    previous=row.stagePath;destinations.add(row.destinationPath);resourceBytes+=row.bytes;if(resourceBytes>maxStageBytes)fail();
+    if(row.category==="verified-runtime"){
+      if(row.sourcePath!==row.destinationPath||!(row.destinationPath.startsWith("resources/server/")||row.destinationPath===developmentLayout.node))fail();
+      rows.set(row.destinationPath,{bytes:row.bytes,sha256:row.sha256,mode:row.sourceMode});runtimeBytes+=row.bytes;
+    }else if(row.category==="verified-npm-runtime"){
+      if(row.sourcePath!==row.destinationPath||!row.destinationPath.startsWith("resources/node/node_modules/npm/"))fail();npmBytes+=row.bytes;
+    }else if(row.category==="verified-attribution"){
+      if(!row.sourcePath.startsWith("attribution/")||!row.destinationPath.startsWith("resources/notices/"))fail();
+    }else fail();
+  }
+  if(runtimeBytes+npmBytes>maxBytes||resourceBytes!==s.resourceBytes||runtimeBytes!==s.runtimeBytes||rows.size!==s.runtimeFiles||!rows.has(developmentLayout.node)||!rows.has(developmentLayout.server+"/server.js")||
+      rows.get(developmentLayout.node).mode!==0o700||rows.get(developmentLayout.node).sha256!==s.actualNodeSha256)fail();
+  rows.set(developmentLayout.native,{bytes:native.binary.bytes,sha256:native.binary.sha256,mode:0o600});
+  if(rows.size!==base.files||runtimeBytes+native.binary.bytes!==base.bytes||base.bytes>maxBytes||layoutInventory(rows)!==base.overlayLayoutSha256)fail();
+  const replacements=new Map();
+  for(let i=0;i<3;i++){
+    const change=plan.changed[i],path=ownedTransformPaths[i],before=rows.get(path),owned=change?.owned;
+    if(change?.path!==path||!before||!isDeepStrictEqual(change.before,before)||before.sha256!==ownedBeforePins[i]||
+        !owned||!isDeepStrictEqual(Object.keys(owned).sort(),["bytes","mode","sha256"])||!same(owned,owned)||owned.bytes<1||owned.mode!==before.mode||owned.sha256!==ownedAfterPins[i])fail();
+    rows.set(path,{bytes:owned.bytes,sha256:owned.sha256,mode:owned.mode});replacements.set(path,owned);
+  }
+  const finalRows=[...rows.keys()].sort(compare).map(path=>({path,...rows.get(path)})),ownedBytes=finalRows.reduce((n,row)=>n+row.bytes,0);
+  if(!isDeepStrictEqual(plan.rows,finalRows)||ownedBytes!==plan.ownedBytes||ownedBytes>maxBytes||layoutInventory(rows)!==plan.ownedLayoutSha256||plan.ownedLayoutSha256===base.overlayLayoutSha256)fail();
+  const inventory=Object.freeze(s.inventory.map(row=>{const owned=replacements.get(row.destinationPath);return Object.freeze(owned?{...row,bytes:owned.bytes,sha256:owned.sha256}:{...row});}));
+  const bytes=Buffer.from(JSON.stringify(inventory)+"\n"),delta=ownedBytes-base.bytes;
+  if(bytes.length>32*1024*1024||resourceBytes+delta>maxStageBytes||runtimeBytes+npmBytes+delta>maxBytes)fail();
+  return Object.freeze({schemaVersion:1,scope:"private-owned-resource-stage-plan-not-authority",source:Object.freeze({...s.source}),readbackRun:Object.freeze({...s.readbackRun}),
+    baseLayoutSha256:base.overlayLayoutSha256,overlayLayoutSha256:plan.ownedLayoutSha256,baseResourceInventorySha256:s.resourceInventorySha256,
+    resourceInventorySha256:digest(bytes),resourceInventoryBytes:bytes.length,inventory,resourceFiles:inventory.length,resourceBytes:s.resourceBytes+delta,
+    runtimeFiles:s.runtimeFiles,runtimeBytes:s.runtimeBytes+delta,productionExecutionAuthorized:false});
+}
+/** Compare actual measured stage inventory fields, never manufacture a
+ * physical readback receipt. Callers must still establish live stage custody. */
+export function verifyOwnedResourceStageInventory(args,measured){
+  try{
+    const expected=deriveOwnedResourceStageInventory(args);
+    return ["source","readbackRun","overlayLayoutSha256","resourceInventorySha256","resourceInventoryBytes","inventory","resourceFiles","resourceBytes","runtimeFiles","runtimeBytes"]
+      .every(key=>isDeepStrictEqual(measured?.[key],expected[key]));
+  }catch{return false;}
 }
 export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory,before,sdkDirectory,ownedSources,isolated}){
   let phase="scope";

@@ -232,7 +232,7 @@ test("late cold cwd validation cannot replace a newer explicit New or selected c
         initialNavigation:{requestedCwd:oldCwd,requestedDraftId:"old-draft"},
         openSessionRequestRef:{current:0},workspaceRestoreTokenRef:{current:0},initialCwdRestoreAbandonedRef:{current:false},
         suppressCwdBumpRef:{current:false},activeProjectKeyRef:{current:null},
-        activeNewSessionDraftKeyRef:{current:null},branchLeafChangeFnRef:{current:null},
+        activeNewSessionDraftKeyRef:{current:null},selectedSessionForDeleteRef:{current:null},branchLeafChangeFnRef:{current:null},
         pageOpenRef:{current:false},isMobile:false,newSessionWorkspaceKind:"project",chatWorkspaceCwd:null,
         newSessionCwd:null,activeCwd:null,activeFileTabId:null,selectedSession:null,sessionKey:0,
         initialCwdStatus:"validating",initialSessionRestored:false,

@@ -615,6 +615,31 @@ test("recovery availability is exact and read-only, only current explicit recove
     target:{...f.target,expectedSessionId:"replacement"},rowKey:`reassign:${f.ticket.id}:${old.id}:${old.updatedAt}`};
   assert.deepEqual(envelope,{team:f.team,identity:f.identity,candidates:[candidate]});
   assert.deepEqual(await observedTree(root),before);assert.deepEqual(host.calls,calls);
+  // A historic closed-but-running prerequisite cannot authorize custody
+  // recovery, even though the candidate's exact new owner is otherwise valid.
+  const parentPath=join(f.dir,"tickets","legacy-dep.json");
+  const parent={...f.ticket,id:"legacy-dep",status:"ended",assignments:[{id:"unfinished",assignee:"retired",status:"running",createdAt:1,updatedAt:1}]};
+  await writeFile(parentPath,JSON.stringify(parent));
+  const dependent={...await readTicket(f),dependsOn:["legacy-dep"]};
+  await writeFile(join(f.dir,"tickets","same-ticket.json"),JSON.stringify(dependent));
+  const blockedTree=await observedTree(root),journalBefore=await readSidecar(f);
+  const revisionBefore=await engine.readTicketsRevision(f.team);
+  result=await get();assert.equal(result.status,200);assert.deepEqual((await result.json()).candidates,[]);
+  assert.deepEqual(await observedTree(root),blockedTree);
+  const blocked=await post(f,{clientRequestId:"blocked-recovery",assignmentId:candidate.assignmentId,expectedUpdatedAt:candidate.expectedUpdatedAt,target:candidate.target,recoverCustody:true});
+  assert.equal(blocked.status,409);
+  // Acquiring/releasing the existing real list lock changes directory
+  // metadata; no actual ticket, journal, revision or host effect changes.
+  assert.deepEqual(await readTicket(f),dependent);
+  assert.deepEqual(JSON.parse(await readFile(parentPath,"utf8")),parent);
+  assert.deepEqual(await readSidecar(f),journalBefore);
+  assert.equal(await engine.readTicketsRevision(f.team),revisionBefore);
+  assert.deepEqual(host.calls,calls);
+  // Only in this synthetic fixture, settle the old assignment explicitly.
+  // Cancellation is a legitimate closure; it is not a success assertion.
+  parent.assignments[0]={...parent.assignments[0],status:"ended",outcome:"cancelled"};
+  await writeFile(parentPath,JSON.stringify(parent));
+  result=await get();assert.equal(result.status,200);assert.deepEqual((await result.json()).candidates,[candidate]);
   await writeRuntime(f,runtimeRecord(f,"paused",1));
   assert.equal((await get()).status,409);
   await writeRuntime(f,runtimeRecord(f,"running",2));
