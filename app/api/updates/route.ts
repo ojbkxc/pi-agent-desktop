@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { isIndependentDevelopment } from "@/lib/branding";
 import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { dirname, join } from "path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "@/lib/agent-dir";
 import {
   APP_UPDATE_PROJECTS,
   APP_UPDATE_RETRY_INTERVAL_MS,
@@ -40,7 +40,7 @@ declare global {
 }
 
 function statePath(): string {
-  return join(getAgentDir(), STATE_FILE);
+  return join(defaultAgentDir(), STATE_FILE);
 }
 
 function emptyState(): UpdateCheckState {

@@ -2,6 +2,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+/** Project-local configuration directory name (`.pi`), matching pi's `CONFIG_DIR_NAME`. */
+export const CONFIG_DIR_NAME = ".pi";
+
 /**
  * The agent directory pi keeps its global files in (`~/.pi/agent/`), resolved
  * as pi's `getAgentDir()` resolves it: `PI_CODING_AGENT_DIR` when set, read on
@@ -16,7 +19,7 @@ import { fileURLToPath } from "node:url";
  */
 export function defaultAgentDir(): string {
   let configured = process.env.PI_CODING_AGENT_DIR;
-  if (!configured) return join(homedir(), ".pi", "agent");
+  if (!configured) return join(homedir(), CONFIG_DIR_NAME, "agent");
 
   // pi's normalizePath(): Git Bash, MSYS, Cygwin and WSL drive paths on
   // Windows, then `~`, then file: URLs. The value is not trimmed.

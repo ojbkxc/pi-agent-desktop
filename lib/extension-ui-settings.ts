@@ -15,7 +15,7 @@
 // 自动作答不 emit UI 请求，前端因此不会弹窗、不会占住 pendingUiRequests，
 // 那些「等对话框」的阻塞判据也就不会误判会话「在等人」。
 
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { getPiWebSettingsPath, readStored, updatePiWebSettings } from "./artifact-settings";
 
 /** settings.json 里的容器键。 */
@@ -61,7 +61,7 @@ export function writeExtensionUiAutoAllow(
 }
 
 /** 会话侧调用：避开注入 agentDir 的测试与多 agent 目录。 */
-export function extensionUiAutoAllowForAgentDir(agentDir: string = getAgentDir()): boolean {
+export function extensionUiAutoAllowForAgentDir(agentDir: string = defaultAgentDir()): boolean {
   return readExtensionUiSettings(getPiWebSettingsPath(agentDir)).autoAllow;
 }
 

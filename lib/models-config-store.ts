@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { stripJsonComments } from "./jsonc";
 import { invalidateModelsCache } from "./models-cache";
@@ -143,7 +143,7 @@ function sanitizeModelsConfig(data: Record<string, unknown>): Record<string, unk
 }
 
 export function getModelsConfigPath(): string {
-  return join(getAgentDir(), "models.json");
+  return join(defaultAgentDir(), "models.json");
 }
 
 /** models.json exists but its contents cannot be used, so it must not be replaced. */

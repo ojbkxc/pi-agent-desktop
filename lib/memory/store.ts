@@ -14,7 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 
 export const MEMORY_VERSION = 1 as const;
@@ -59,7 +59,7 @@ export function isMemoryValidationError(error: unknown): error is MemoryValidati
 }
 
 /** `<agent dir>/pi-web/memory.json`；与 Pi Web 设置文件同源。 */
-export function memoryFilePath(agentDir = getAgentDir()): string {
+export function memoryFilePath(agentDir = defaultAgentDir()): string {
   return join(agentDir, "pi-web", "memory.json");
 }
 

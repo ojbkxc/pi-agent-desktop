@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "@/lib/agent-dir";
 import { runNpx } from "@/lib/npx";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
       if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
         return NextResponse.json({ error: "Access denied" }, { status: 403 });
       }
-      if (!getProjectTrustStatus(cwd, getAgentDir()).trusted) {
+      if (!getProjectTrustStatus(cwd, defaultAgentDir()).trusted) {
         return NextResponse.json(
           { error: "Project resources must be trusted before installing project skills" },
           { status: 403 },

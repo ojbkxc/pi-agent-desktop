@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   CAMPAIGN_DEFAULT_ITEM_MAX_ROUNDS,
@@ -36,11 +36,11 @@ import {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function campaignDir(agentDir: string = getAgentDir()): string {
+export function campaignDir(agentDir: string = defaultAgentDir()): string {
   return join(agentDir, "campaigns");
 }
 
-export function campaignPath(id: string, agentDir: string = getAgentDir()): string {
+export function campaignPath(id: string, agentDir: string = defaultAgentDir()): string {
   if (!UUID_PATTERN.test(id)) throw new Error("Invalid campaign id");
   return join(campaignDir(agentDir), `${id}.json`);
 }
@@ -123,7 +123,7 @@ export function isCampaign(value: unknown): value is Campaign {
 // ───────────────────────────── 读 ─────────────────────────────
 
 /** 读一个战役；缺文件 / 坏 JSON / 守卫不过一律 undefined。 */
-export function getCampaign(id: string, agentDir: string = getAgentDir()): Campaign | undefined {
+export function getCampaign(id: string, agentDir: string = defaultAgentDir()): Campaign | undefined {
   if (!UUID_PATTERN.test(id)) return undefined;
   try {
     const parsed: unknown = JSON.parse(readFileSync(campaignPath(id, agentDir), "utf8"));
@@ -134,7 +134,7 @@ export function getCampaign(id: string, agentDir: string = getAgentDir()): Campa
 }
 
 /** 全部战役，最新的在前（列表页 / sweep 共用）。坏文件跳过但不删除。 */
-export function listCampaigns(agentDir: string = getAgentDir()): Campaign[] {
+export function listCampaigns(agentDir: string = defaultAgentDir()): Campaign[] {
   let files: string[];
   try {
     files = readdirSync(campaignDir(agentDir));
@@ -183,7 +183,7 @@ function prepareForWrite(campaign: Campaign): Campaign {
  * 低层落盘：校验收紧后的对象，原子写入并返回。runner 与 updateCampaign 共用。
  * 校验不过抛 `CampaignValidationError('invalidCampaign')`——这是程序错误，不是用户输入错误。
  */
-export function writeCampaign(campaign: Campaign, agentDir: string = getAgentDir()): Campaign {
+export function writeCampaign(campaign: Campaign, agentDir: string = defaultAgentDir()): Campaign {
   const prepared = prepareForWrite(campaign);
   if (!isCampaign(prepared)) {
     throw new CampaignValidationError("Campaign shape is invalid", "invalidCampaign");
@@ -203,7 +203,7 @@ export function writeCampaign(campaign: Campaign, agentDir: string = getAgentDir
 export function updateCampaign(
   id: string,
   change: (campaign: Campaign) => Campaign,
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): Campaign | undefined {
   if (!UUID_PATTERN.test(id)) return undefined;
   const current = getCampaign(id, agentDir);
@@ -222,7 +222,7 @@ export function updateCampaign(
  * 建一个排队战役（结构校验通过才落盘；git / 审批档由 `campaignCreateErrors` 在路由层做）。
  * 战役数达到上限时拒绝，防止 campaigns 目录无限膨胀。
  */
-export function createCampaign(input: CampaignCreateInput, agentDir: string = getAgentDir()): Campaign {
+export function createCampaign(input: CampaignCreateInput, agentDir: string = defaultAgentDir()): Campaign {
   const errors = campaignInputShapeErrors(input);
   if (errors.length > 0) {
     throw new CampaignValidationError(`Invalid campaign input: ${errors.join(", ")}`, errors[0]);
@@ -280,7 +280,7 @@ export function createCampaign(input: CampaignCreateInput, agentDir: string = ge
   return writeCampaign(created, agentDir);
 }
 
-export function deleteCampaign(id: string, agentDir: string = getAgentDir()): boolean {
+export function deleteCampaign(id: string, agentDir: string = defaultAgentDir()): boolean {
   if (!UUID_PATTERN.test(id)) return false;
   const path = campaignPath(id, agentDir);
   if (!existsSync(path)) return false;

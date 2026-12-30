@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import {
-  CONFIG_DIR_NAME,
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
@@ -13,6 +12,7 @@ import {
   type LoadedMcpConfig,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME } from "./agent-dir";
 import { McpHost, type McpHostOptions } from "./mcp-host";
 import { createPiWebMcpTransportFactory } from "./mcp-transport";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   KEEPALIVE_HISTORY_LIMIT,
@@ -32,11 +32,11 @@ export const KEEPALIVE_SUPERVISOR_FILE = "supervisor.json";
 export const KEEPALIVE_STOP_MARKER = "manually-stopped";
 export const KEEPALIVE_LOGS_DIR = "logs";
 
-export function keepaliveDir(agentDir: string = getAgentDir()): string {
+export function keepaliveDir(agentDir: string = defaultAgentDir()): string {
   return join(agentDir, "keepalive");
 }
 
-export function keepalivePaths(agentDir: string = getAgentDir()) {
+export function keepalivePaths(agentDir: string = defaultAgentDir()) {
   const dir = keepaliveDir(agentDir);
   return {
     dir,
@@ -74,7 +74,7 @@ export const DEFAULT_KEEPALIVE_SETTINGS: KeepaliveSettings = {
 };
 
 /** 读用户开关；缺文件/坏文件按「关闭」处理（关闭的代价是多点一次开关，不是静默重启）。 */
-export function readKeepaliveSettings(agentDir: string = getAgentDir()): KeepaliveSettings {
+export function readKeepaliveSettings(agentDir: string = defaultAgentDir()): KeepaliveSettings {
   const raw = readJson(keepalivePaths(agentDir).settings);
   if (!isRecord(raw) || typeof raw.enabled !== "boolean") return { ...DEFAULT_KEEPALIVE_SETTINGS };
   return {
@@ -86,7 +86,7 @@ export function readKeepaliveSettings(agentDir: string = getAgentDir()): Keepali
 
 export function writeKeepaliveSettings(
   settings: Pick<KeepaliveSettings, "enabled"> & { updatedAt?: string },
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): KeepaliveSettings {
   const next: KeepaliveSettings = {
     version: KEEPALIVE_VERSION,
@@ -99,25 +99,25 @@ export function writeKeepaliveSettings(
 
 // ───────────────────────────── stop marker ─────────────────────────────
 
-export function isKeepaliveStopped(agentDir: string = getAgentDir()): boolean {
+export function isKeepaliveStopped(agentDir: string = defaultAgentDir()): boolean {
   return existsSync(keepalivePaths(agentDir).stopMarker);
 }
 
 /** 先写标记再停服务（dsh 语义）：即使优雅停机超时，守护也不会把服务复活。 */
 export function writeKeepaliveStopMarker(
   reason: string,
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): void {
   const path = keepalivePaths(agentDir).stopMarker;
   mkdirSync(keepalivePaths(agentDir).dir, { recursive: true });
   writePrivateFileAtomicSync(path, `${JSON.stringify({ at: new Date().toISOString(), reason })}\n`);
 }
 
-export function clearKeepaliveStopMarker(agentDir: string = getAgentDir()): void {
+export function clearKeepaliveStopMarker(agentDir: string = defaultAgentDir()): void {
   rmSync(keepalivePaths(agentDir).stopMarker, { force: true });
 }
 
-export function readKeepaliveStopMarker(agentDir: string = getAgentDir()): { at: string | null; reason: string | null } | null {
+export function readKeepaliveStopMarker(agentDir: string = defaultAgentDir()): { at: string | null; reason: string | null } | null {
   if (!isKeepaliveStopped(agentDir)) return null;
   const raw = readJson(keepalivePaths(agentDir).stopMarker);
   if (!isRecord(raw)) return { at: null, reason: null };
@@ -164,7 +164,7 @@ function normalizeResume(value: unknown): KeepaliveResumeInfo {
 }
 
 /** 读上一次进程留下的状态；坏文件返回 null（首次启动就是 null）。 */
-export function readKeepaliveState(agentDir: string = getAgentDir()): KeepaliveState | null {
+export function readKeepaliveState(agentDir: string = defaultAgentDir()): KeepaliveState | null {
   const raw = readJson(keepalivePaths(agentDir).state);
   if (!isRecord(raw) || typeof raw.pid !== "number" || !Number.isFinite(raw.pid)) return null;
   const interrupted = isRecord(raw.interrupted) && Array.isArray(raw.interrupted.sessionIds)
@@ -193,7 +193,7 @@ export function readKeepaliveState(agentDir: string = getAgentDir()): KeepaliveS
   };
 }
 
-export function writeKeepaliveState(state: KeepaliveState, agentDir: string = getAgentDir()): void {
+export function writeKeepaliveState(state: KeepaliveState, agentDir: string = defaultAgentDir()): void {
   writeJson(keepalivePaths(agentDir).state, {
     ...state,
     version: KEEPALIVE_VERSION,
@@ -212,7 +212,7 @@ export function appendKeepaliveEvent(
 
 // ───────────────────────────── supervisor record ─────────────────────────────
 
-export function readSupervisorRecord(agentDir: string = getAgentDir()): SupervisorRecord | null {
+export function readSupervisorRecord(agentDir: string = defaultAgentDir()): SupervisorRecord | null {
   const raw = readJson(keepalivePaths(agentDir).supervisor);
   if (!isRecord(raw)) return null;
   const lastAction = typeof raw.lastAction === "string" ? raw.lastAction : "none";
@@ -241,6 +241,6 @@ export function readSupervisorRecord(agentDir: string = getAgentDir()): Supervis
   };
 }
 
-export function writeSupervisorRecord(record: SupervisorRecord, agentDir: string = getAgentDir()): void {
+export function writeSupervisorRecord(record: SupervisorRecord, agentDir: string = defaultAgentDir()): void {
   writeJson(keepalivePaths(agentDir).supervisor, { ...record, version: KEEPALIVE_VERSION });
 }

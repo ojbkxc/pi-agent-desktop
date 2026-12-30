@@ -22,7 +22,7 @@ import { createReadStream, existsSync, mkdirSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir.ts";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 import { userHome } from "./user-home.ts";
 import { artifactHasActiveContent, splitArtifacts, type ArtifactType } from "./artifacts.ts";
@@ -156,7 +156,7 @@ function cache(): Map<string, FileIndex> {
 function persistState(): PersistState {
   if (!globalThis.__piWebArtifactIndexPersist) {
     globalThis.__piWebArtifactIndexPersist = {
-      path: join(getAgentDir(), "pi-web", "artifact-index.json"),
+      path: join(defaultAgentDir(), "pi-web", "artifact-index.json"),
       rolesPath: getFileRolesPath(),
       favoritesPath: getFavoritesPath(),
       loaded: null,

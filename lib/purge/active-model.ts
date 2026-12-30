@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 
 /**
  * 本机默认模型：读一次 `~/.pi/agent/settings.json` 的 `defaultModel`。
@@ -26,7 +26,7 @@ export interface DefaultModel {
  * Absent, unparsable or half-written all answer null: a badge is not worth an
  * error, and guessing a model here would put a wrong label on the library.
  */
-export function readDefaultModel(agentDir = getAgentDir()): DefaultModel | null {
+export function readDefaultModel(agentDir = defaultAgentDir()): DefaultModel | null {
   let text: string;
   try {
     text = readFileSync(join(agentDir, "settings.json"), "utf8");

@@ -15,7 +15,7 @@ import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileS
 import { open, readdir, stat } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { attachmentAwareTitle } from "./chat-attachments";
 import { stripAgentTeamRequest } from "./agent-team-request";
@@ -575,7 +575,7 @@ function getIndex(): Map<string, IndexEntry> {
 	return globalThis.__piWebScanIndex;
 }
 
-function indexFilePath(agentDir = getAgentDir()): string {
+function indexFilePath(agentDir = defaultAgentDir()): string {
 	return join(agentDir, independentSessionStorageEnabled() ? "pi-web-session-index-independent-v1.json" : "pi-web-session-index.json");
 }
 
@@ -700,7 +700,7 @@ function queueIndexPersist(path: string): void {
 export async function listSessionsIncremental(
 	options: { deferDetails?: boolean } = {},
 ): Promise<ScannedSessionInfo[]> {
-	const agentDir = getAgentDir();
+	const agentDir = defaultAgentDir();
 	const sessionsDir = join(agentDir, "sessions");
 	if (!isIndependentSessionStoragePath(sessionsDir, { directory: true })) return [];
 	loadPersistedIndex();

@@ -19,7 +19,7 @@ pub const MAX_FIXTURE_FRAME: usize = 4096;
 pub const URI: &str = "fixture:///note.rs";
 pub const OPEN_TEXT: &str = "a😀b\r\nc";
 pub const CHANGED_TEXT: &str = "a界X\r\nc";
-pub const CLIENT: [&str; 13] = [
+pub const CLIENT: [&str; 18] = [
     r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#,
     r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"fixture:///note.rs","languageId":"fixture","version":1,"text":"a😀b\r\nc"}}}"#,
@@ -31,11 +31,16 @@ pub const CLIENT: [&str; 13] = [
     r#"{"jsonrpc":"2.0","id":6,"method":"textDocument/declaration","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
     r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/typeDefinition","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
     r#"{"jsonrpc":"2.0","id":8,"method":"textDocument/implementation","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
-    r#"{"jsonrpc":"2.0","id":9,"method":"shutdown"}"#,
+    r#"{"jsonrpc":"2.0","id":9,"method":"textDocument/documentHighlight","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":10,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"fixture:///note.rs"},"identifier":"fixture-pull"}}"#,
+    r#"{"jsonrpc":"2.0","id":11,"method":"textDocument/prepareCallHierarchy","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":12,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"fixture:///note.rs"},"position":{"line":0,"character":1}}}"#,
+    r#"{"jsonrpc":"2.0","id":13,"method":"textDocument/foldingRange","params":{"textDocument":{"uri":"fixture:///note.rs"}}}"#,
+    r#"{"jsonrpc":"2.0","id":14,"method":"shutdown"}"#,
     r#"{"jsonrpc":"2.0","method":"exit"}"#,
 ];
-pub const SERVER: [&str; 11] = [
-    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"declarationProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,"documentSymbolProvider":true}}}"#,
+pub const SERVER: [&str; 16] = [
+    r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":2,"hoverProvider":true,"definitionProvider":true,"declarationProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"diagnosticProvider":true,"documentSymbolProvider":true,"callHierarchyProvider":true,"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true}}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"message":"fixture initial"}]}}"#,
     r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///note.rs","version":2,"diagnostics":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"fixture changed"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"message":"fixture cross CRLF"}]}}"#,
     r#"{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"plaintext","value":"fixture hover"}}}"#,
@@ -45,7 +50,12 @@ pub const SERVER: [&str; 11] = [
     r#"{"jsonrpc":"2.0","id":6,"result":{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}}"#,
     r#"{"jsonrpc":"2.0","id":7,"result":[{"uri":"fixture:///note.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}}},{"uri":"fixture:///types.rs","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":5}}}]}"#,
     r#"{"jsonrpc":"2.0","id":8,"result":[{"uri":"fixture:///impl.rs","range":{"start":{"line":7,"character":2},"end":{"line":7,"character":10}}}]}"#,
-    r#"{"jsonrpc":"2.0","id":9,"result":null}"#,
+    r#"{"jsonrpc":"2.0","id":9,"result":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"kind":2},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"kind":3}]}"#,
+    r#"{"jsonrpc":"2.0","id":10,"result":{"kind":"full","resultId":"rev-2","items":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"message":"fixture pull"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"message":"fixture pull cross CRLF"}]}}"#,
+    r#"{"jsonrpc":"2.0","id":11,"result":[{"name":"fixture_fn","kind":12,"detail":"fn()","uri":"fixture:///note.rs","range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"data":{"token":1}},{"name":"remote_fn","kind":12,"tags":[1],"uri":"fixture:///caller.rs","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":9}},"selectionRange":{"start":{"line":2,"character":0},"end":{"line":2,"character":5}}}]}"#,
+    r#"{"jsonrpc":"2.0","id":12,"result":{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}},"placeholder":"界"}}"#,
+    r#"{"jsonrpc":"2.0","id":13,"result":[{"startLine":0,"startCharacter":1,"endLine":1,"endCharacter":1,"kind":"region","collapsedText":"..."}]}"#,
+    r#"{"jsonrpc":"2.0","id":14,"result":null}"#,
 ];
 /// One exact finite alternative for an invalid current diagnostic.
 pub const BAD_DIAGNOSTIC_INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"clientInfo":{"name":"fixture-invalid-diagnostic"},"capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#;
@@ -206,7 +216,7 @@ impl Fixture {
                 }
                 self.send(expected.3, None, out)?;
             }
-            4..=10 => {
+            4..=15 => {
                 if !matches!(observed, Observation::Admitted(RequestKind::Ordinary)) {
                     return Err(FixtureError::State);
                 }
@@ -234,16 +244,16 @@ impl Fixture {
                 // Fixed result for the exact synthetic request only; no dynamic method handler.
                 self.send(self.step - 1, Some(RequestKind::Ordinary), out)?;
             }
-            11 => {
+            16 => {
                 if !matches!(observed, Observation::Admitted(RequestKind::Shutdown)) {
                     return Err(FixtureError::State);
                 }
-                self.send(10, Some(RequestKind::Shutdown), out)?;
+                self.send(15, Some(RequestKind::Shutdown), out)?;
                 if self.tracker.phase() != Phase::AwaitExit {
                     return Err(FixtureError::State);
                 }
             }
-            12 => {
+            17 => {
                 if !matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
                 {
                     return Err(FixtureError::State);
@@ -255,7 +265,7 @@ impl Fixture {
         Ok(())
     }
 }
-/// Thirteen fixed positive input frames, actual EOF after clean exit; one exact
+/// Fifteen fixed positive input frames, actual EOF after clean exit; one exact
 /// three-frame adversarial alternative emits the invalid diagnostic and terminates nonzero.
 /// Intermediate frames are consumed by the original production-independent decoder.
 pub fn run(mut input: impl Read, mut output: impl Write) -> Result<(), FixtureError> {

@@ -5,8 +5,12 @@ use language_service::{
     encode,
     jsonrpc::{parse, Id, Message, Outcome},
     lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
-    positions::Position,
-    query::{HoverTextKind, QueryDisposition, QueryKind, QueryResult, QueryTarget},
+    positions::{Position, Range},
+    query::{
+        DocumentDiagnosticReport, DocumentHighlightKind, FoldingRange, FoldingRangeKind,
+        HoverTextKind, PrepareRenameResult, QueryDisposition, QueryKind, QueryResult, QueryTarget,
+        SymbolTag,
+    },
     synthetic_stdio::{
         BAD_DIAGNOSTIC_INIT, CHANGED_TEXT, CLIENT, MAX_FIXTURE_BYTES, MAX_FIXTURE_FRAME, OPEN_TEXT,
         SERVER, URI,
@@ -282,7 +286,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                     DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate)
                 );
             }
-            4..=10 => {
+            4..=15 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Ordinary)
@@ -302,15 +306,15 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.pending_count(), 0);
             }
-            11 => {
+            16 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Shutdown)
                 ));
-                let frame = fixture.frame(10);
+                let frame = fixture.frame(15);
                 let response = parse(&frame).unwrap();
                 assert!(
-                    matches!(&response,Message::Response{id:Id::Number(9),outcome:Outcome::Success(value)}if value.get()=="null")
+                    matches!(&response,Message::Response{id:Id::Number(14),outcome:Outcome::Success(value)}if value.get()=="null")
                 );
                 assert!(matches!(
                     tracker.observe(S, &response, None).unwrap(),
@@ -321,7 +325,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.phase(), Phase::AwaitExit);
             }
-            12 => assert!(
+            17 => assert!(
                 matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
             ),
             _ => panic!("unreachable fixture step"),
@@ -418,7 +422,7 @@ fn actual_fixed_stdio_through_owned_connection() {
     let mut connection = Connection::new(epoch());
     for (step, body) in CLIENT.into_iter().enumerate() {
         connection.advance(epoch(), step as u64).unwrap();
-        let deadline = matches!(step, 0 | 4..=11).then_some(100);
+        let deadline = matches!(step, 0 | 4..=16).then_some(100);
         let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
         match step {
             0 => {
@@ -779,10 +783,211 @@ fn actual_fixed_stdio_through_owned_connection() {
             }
             11 => {
                 assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(9),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::DocumentHighlights(items)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::DocumentHighlight);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(items.len(), 2);
+                        assert_eq!(items[0].kind, Some(DocumentHighlightKind::Read));
+                        assert_eq!(
+                            items[0].range.start,
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert_eq!(
+                            items[0].range.end,
+                            Position {
+                                line: 0,
+                                character: 2
+                            }
+                        );
+                        assert_eq!(items[1].kind, Some(DocumentHighlightKind::Write));
+                        assert_eq!(
+                            items[1].range.start,
+                            Position {
+                                line: 0,
+                                character: 3
+                            }
+                        );
+                        assert_eq!(
+                            items[1].range.end,
+                            Position {
+                                line: 1,
+                                character: 1
+                            }
+                        );
+                    }
+                    _ => panic!("missing exact typed documentHighlight result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            12 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(10),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                                DocumentDiagnosticReport::Full {
+                                    result_id,
+                                    item_count,
+                                },
+                            )),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::Diagnostic);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(context.target(), QueryTarget::WholeDocument);
+                        assert_eq!(context.position(), None);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(result_id.as_deref(), Some("rev-2"));
+                        assert_eq!(item_count, 2);
+                    }
+                    _ => panic!("missing exact typed pull diagnostic result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            13 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(11),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::CallHierarchyItems(items)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::PrepareCallHierarchy);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(
+                            context.position(),
+                            Some(Position {
+                                line: 0,
+                                character: 1,
+                            })
+                        );
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(items.len(), 2);
+                        assert_eq!(items[0].name, "fixture_fn");
+                        assert_eq!(items[0].kind, 12);
+                        assert_eq!(items[0].detail.as_deref(), Some("fn()"));
+                        assert!(items[0].tags.is_empty());
+                        assert_eq!(items[0].uri, URI);
+                        assert!(items[0].source_range_verified);
+                        assert_eq!(items[1].name, "remote_fn");
+                        assert_eq!(items[1].kind, 12);
+                        assert_eq!(items[1].tags, vec![SymbolTag::Deprecated]);
+                        assert_eq!(items[1].uri, "fixture:///caller.rs");
+                        assert!(!items[1].source_range_verified);
+                    }
+                    _ => panic!("missing exact typed prepareCallHierarchy result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            14 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(12),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::PrepareRename(
+                                PrepareRenameResult::RangeWithPlaceholder { range, placeholder },
+                            )),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::PrepareRename);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(
+                            context.position(),
+                            Some(Position {
+                                line: 0,
+                                character: 1,
+                            })
+                        );
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(
+                            range,
+                            Range {
+                                start: Position {
+                                    line: 0,
+                                    character: 1,
+                                },
+                                end: Position {
+                                    line: 0,
+                                    character: 2,
+                                },
+                            }
+                        );
+                        assert_eq!(placeholder, "界");
+                    }
+                    _ => panic!("missing exact typed prepareRename result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            15 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(13),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::FoldingRanges(ranges)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::FoldingRange);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(context.target(), QueryTarget::WholeDocument);
+                        assert_eq!(context.position(), None);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(
+                            ranges,
+                            vec![FoldingRange {
+                                start_line: 0,
+                                start_character: Some(1),
+                                end_line: 1,
+                                end_character: Some(1),
+                                kind: Some(FoldingRangeKind::Region),
+                                collapsed_text: Some("...".to_string()),
+                            }]
+                        );
+                    }
+                    _ => panic!("missing exact typed foldingRange result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            16 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
                 assert!(matches!(
                     receive_connection(&fixture, &mut connection),
                     Inbound::Response {
-                        id: Id::Number(9),
+                        id: Id::Number(14),
                         observation: Observation::Matched {
                             kind: RequestKind::Shutdown,
                             reply: Reply::Success
@@ -791,7 +996,7 @@ fn actual_fixed_stdio_through_owned_connection() {
                 ));
                 assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
             }
-            12 => {
+            17 => {
                 assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
                 assert_eq!(connection.admitted_phase(), Phase::Exited);
                 assert_eq!(connection.pending_request_count(), 0);

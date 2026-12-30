@@ -258,7 +258,12 @@ impl Connection {
                     | "textDocument/typeDefinition"
                     | "textDocument/implementation"
                     | "textDocument/references"
-                    | "textDocument/documentSymbol" => {
+                    | "textDocument/documentHighlight"
+                    | "textDocument/diagnostic"
+                    | "textDocument/documentSymbol"
+                    | "textDocument/prepareCallHierarchy"
+                    | "textDocument/prepareRename"
+                    | "textDocument/foldingRange" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
                         }
@@ -269,6 +274,11 @@ impl Connection {
                             "textDocument/typeDefinition" => QueryKind::TypeDefinition,
                             "textDocument/implementation" => QueryKind::Implementation,
                             "textDocument/references" => QueryKind::References,
+                            "textDocument/documentHighlight" => QueryKind::DocumentHighlight,
+                            "textDocument/diagnostic" => QueryKind::Diagnostic,
+                            "textDocument/prepareCallHierarchy" => QueryKind::PrepareCallHierarchy,
+                            "textDocument/prepareRename" => QueryKind::PrepareRename,
+                            "textDocument/foldingRange" => QueryKind::FoldingRange,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -2016,5 +2026,926 @@ mod tests {
             ));
             assert_eq!(c.pending_query_count(), 0);
         }
+    }
+    #[test]
+    fn document_highlight_requires_explicit_capability_and_strict_params() {
+        let mut omitted = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        assert_eq!(
+            prepare_nav(&mut omitted, "textDocument/documentHighlight", 2, 0, 1, 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut disabled = nav_ready(r#""documentHighlightProvider":false"#, "utf-16");
+        assert_eq!(
+            prepare_nav(&mut disabled, "textDocument/documentHighlight", 2, 0, 1, 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut options = nav_ready(r#""documentHighlightProvider":{}"#, "utf-16");
+        let frame =
+            prepare_nav(&mut options, "textDocument/documentHighlight", 2, 0, 1, 10).unwrap();
+        assert_eq!(
+            options.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+        assert_eq!(options.pending_query_count(), 1);
+
+        let mut c = nav_ready(r#""documentHighlightProvider":true"#, "utf-16");
+        let extra = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/documentHighlight",
+            "params": {
+                "textDocument": { "uri": URI },
+                "position": { "line": 0, "character": 1 },
+                "extra": true
+            }
+        })
+        .to_string();
+        assert!(matches!(
+            c.prepare_outgoing(e(1), &extra, Some(10)).err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        ));
+        assert!(matches!(
+            prepare_nav(&mut c, "textDocument/documentHighlight", 3, 0, 99, 10).err(),
+            Some(SessionError::Query(QueryError::Position(_)))
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    #[test]
+    fn document_highlight_validates_kinds_ranges_bounds_and_staleness() {
+        use crate::query::{DocumentHighlightKind, QueryResult, MAX_LOCATIONS};
+        let mut c = nav_ready(r#""documentHighlightProvider":true"#, "utf-16");
+        start_nav(&mut c, "textDocument/documentHighlight", 2, 10);
+        let null_batch = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_batch.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+                ..
+            }]
+        ));
+        start_nav(&mut c, "textDocument/documentHighlight", 3, 10);
+        let empty = query_reply(&mut c, "3", "[]");
+        assert!(matches!(
+            empty.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::DocumentHighlights(items)),
+                ..
+            }] if items.is_empty()
+        ));
+        start_nav(&mut c, "textDocument/documentHighlight", 4, 10);
+        let valid = query_reply(
+            &mut c,
+            "4",
+            r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":1},{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"kind":2},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"kind":3},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}}}]"#,
+        );
+        match valid.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(4),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::DocumentHighlights(items)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::DocumentHighlight);
+                assert_eq!(items.len(), 4);
+                assert_eq!(items[0].kind, Some(DocumentHighlightKind::Text));
+                assert_eq!(items[1].kind, Some(DocumentHighlightKind::Read));
+                assert_eq!(items[2].kind, Some(DocumentHighlightKind::Write));
+                assert_eq!(items[3].kind, None);
+            }
+            _ => panic!("expected fresh document highlights"),
+        }
+        // Bare object rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 5, 10);
+        let bare = query_reply(
+            &mut c,
+            "5",
+            r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":1}"#,
+        );
+        assert!(matches!(
+            bare.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Invalid kind values rejected.
+        for (idx, bad_kind) in ["0", "4", r#""read""#, "null", "1.0"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = 6 + idx as i32;
+            start_nav(&mut c, "textDocument/documentHighlight", id, 10);
+            let reply = format!(
+                r#"[{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":1}}}},"kind":{bad_kind}}}]"#
+            );
+            let batch = query_reply(&mut c, &id.to_string(), &reply);
+            assert!(matches!(
+                batch.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(actual),
+                    disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                    ..
+                }] if *actual == id
+            ));
+        }
+        // > MAX_LOCATIONS rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 12, 10);
+        let too_many = format!(
+            "[{}]",
+            vec![
+                r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+                MAX_LOCATIONS + 1
+            ]
+            .join(",")
+        );
+        let cap = query_reply(&mut c, "12", &too_many);
+        assert!(matches!(
+            cap.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(12),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Reversed range rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 13, 10);
+        let reversed = query_reply(
+            &mut c,
+            "13",
+            r#"[{"range":{"start":{"line":1,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            reversed.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(13),
+                disposition: QueryDisposition::InvalidResult(QueryError::ReversedRange),
+                ..
+            }]
+        ));
+        // Half-surrogate range rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 14, 10);
+        let half = query_reply(
+            &mut c,
+            "14",
+            r#"[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(14),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(_)),
+                ..
+            }]
+        ));
+        // Edit makes pending reply stale.
+        start_nav(&mut c, "textDocument/documentHighlight", 15, 10);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(
+            &mut c,
+            "15",
+            r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(15),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    fn prepare_diagnostic(
+        c: &mut Connection,
+        id: i32,
+        params: serde_json::Value,
+        deadline: u64,
+    ) -> Result<PreparedFrame, SessionError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/diagnostic",
+            "params": params
+        })
+        .to_string();
+        c.prepare_outgoing(e(1), &body, Some(deadline))
+    }
+    fn start_diagnostic(c: &mut Connection, id: i32, deadline: u64) {
+        let frame = prepare_diagnostic(
+            c,
+            id,
+            serde_json::json!({ "textDocument": { "uri": URI }, "identifier": "pull" }),
+            deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+    }
+    #[test]
+    fn pull_diagnostic_requires_explicit_capability_and_strict_params() {
+        let params = serde_json::json!({ "textDocument": { "uri": URI } });
+        let mut omitted = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        assert_eq!(
+            prepare_diagnostic(&mut omitted, 2, params.clone(), 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut disabled = nav_ready(r#""diagnosticProvider":false"#, "utf-16");
+        assert_eq!(
+            prepare_diagnostic(&mut disabled, 2, params.clone(), 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut options = nav_ready(r#""diagnosticProvider":{}"#, "utf-16");
+        let frame = prepare_diagnostic(&mut options, 2, params, 10).unwrap();
+        assert_eq!(
+            options.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+        assert_eq!(options.pending_query_count(), 1);
+
+        let mut c = nav_ready(r#""diagnosticProvider":true"#, "utf-16");
+        let frame = prepare_diagnostic(
+            &mut c,
+            2,
+            serde_json::json!({
+                "textDocument": { "uri": URI },
+                "identifier": "lint",
+                "previousResultId": "rev-1"
+            }),
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+        assert!(matches!(
+            prepare_diagnostic(
+                &mut c,
+                3,
+                serde_json::json!({ "textDocument": { "uri": URI }, "position": { "line": 0, "character": 0 } }),
+                10
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        ));
+        assert!(matches!(
+            prepare_diagnostic(
+                &mut c,
+                4,
+                serde_json::json!({ "textDocument": { "uri": URI }, "identifier": 123 }),
+                10
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::InvalidString
+            )))
+        ));
+        assert!(matches!(
+            prepare_diagnostic(
+                &mut c,
+                5,
+                serde_json::json!({ "textDocument": { "uri": URI }, "previousResultId": "x".repeat(257) }),
+                10
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(SchemaError::TooLarge)))
+        ));
+        assert_eq!(c.pending_query_count(), 1);
+    }
+    #[test]
+    fn pull_diagnostic_validates_full_unchanged_refuses_null_and_checks_ranges() {
+        use crate::query::{DocumentDiagnosticReport, QueryResult, QueryTarget};
+        let mut c = nav_ready(r#""diagnosticProvider":true"#, "utf-16");
+        // Full report with optional resultId and valid cross-CRLF ranges.
+        start_diagnostic(&mut c, 2, 10);
+        let full = query_reply(
+            &mut c,
+            "2",
+            r#"{"kind":"full","resultId":"rev-1","items":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"message":"emoji"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"message":"cross-crlf"}]}"#,
+        );
+        match full.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition:
+                    QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                        DocumentDiagnosticReport::Full {
+                            result_id,
+                            item_count,
+                        },
+                    )),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::Diagnostic);
+                assert_eq!(context.target(), QueryTarget::WholeDocument);
+                assert_eq!(context.position(), None);
+                assert_eq!(result_id.as_deref(), Some("rev-1"));
+                assert_eq!(*item_count, 2);
+            }
+            _ => panic!("expected fresh full diagnostic report"),
+        }
+        // Full report without resultId and empty items.
+        start_diagnostic(&mut c, 3, 10);
+        let empty = query_reply(&mut c, "3", r#"{"kind":"full","items":[]}"#);
+        assert!(matches!(
+            empty.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                    DocumentDiagnosticReport::Full {
+                        result_id: None,
+                        item_count: 0,
+                    }
+                )),
+                ..
+            }]
+        ));
+        // Unchanged report with non-empty resultId.
+        start_diagnostic(&mut c, 4, 10);
+        let unchanged = query_reply(&mut c, "4", r#"{"kind":"unchanged","resultId":"rev-1"}"#);
+        assert!(matches!(
+            unchanged.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                    DocumentDiagnosticReport::Unchanged { result_id }
+                )),
+                ..
+            }] if result_id == "rev-1"
+        ));
+        // null is invalid for LSP 3.17 textDocument/diagnostic.
+        start_diagnostic(&mut c, 5, 10);
+        let null_reply = query_reply(&mut c, "5", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Unknown kind rejected.
+        start_diagnostic(&mut c, 6, 10);
+        let unknown_kind = query_reply(&mut c, "6", r#"{"kind":"partial","items":[]}"#);
+        assert!(matches!(
+            unknown_kind.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Full report missing items rejected.
+        start_diagnostic(&mut c, 7, 10);
+        let missing_items = query_reply(&mut c, "7", r#"{"kind":"full","resultId":"r"}"#);
+        assert!(matches!(
+            missing_items.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::MissingField
+                )),
+                ..
+            }]
+        ));
+        // Unchanged report carrying items rejected.
+        start_diagnostic(&mut c, 8, 10);
+        let extra_items = query_reply(
+            &mut c,
+            "8",
+            r#"{"kind":"unchanged","resultId":"r","items":[]}"#,
+        );
+        assert!(matches!(
+            extra_items.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Empty resultId rejected.
+        start_diagnostic(&mut c, 9, 10);
+        let empty_id = query_reply(&mut c, "9", r#"{"kind":"unchanged","resultId":""}"#);
+        assert!(matches!(
+            empty_id.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Half-surrogate range rejected.
+        start_diagnostic(&mut c, 10, 10);
+        let half = query_reply(
+            &mut c,
+            "10",
+            r#"{"kind":"full","items":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"message":"bad"}]}"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(10),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::InvalidDiagnostics
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending pull diagnostic report stale.
+        start_diagnostic(&mut c, 11, 10);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "11", r#"{"kind":"full","items":[]}"#);
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(11),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn prepare_call_hierarchy_capability_validation_and_staleness() {
+        use crate::{
+            positions::EditError,
+            query::{QueryResult, SymbolTag},
+        };
+        let mut unsupported = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        let req = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/prepareCallHierarchy","params":{{"textDocument":{{"uri":"{URI}"}},"position":{{"line":0,"character":1}}}}}}"#
+            )
+        };
+        assert_eq!(
+            unsupported.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // Options object enables callHierarchyProvider.
+        let mut c = nav_ready(
+            r#""callHierarchyProvider":{"workDoneProgress":true}"#,
+            "utf-16",
+        );
+        let start = |conn: &mut Connection, id: u32| {
+            assert_eq!(write(conn, &req(id), Some(10)), WriteConfirmation::Recorded);
+        };
+        // Null result is valid (no call hierarchy item at position).
+        start(&mut c, 2);
+        let null_reply = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::PrepareCallHierarchy
+        ));
+        // Mixed same-source verified item + opaque foreign item.
+        start(&mut c, 3);
+        let ok = query_reply(
+            &mut c,
+            "3",
+            r#"[{"name":"a","kind":12,"detail":"fn a()","uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"data":{"k":1}},{"name":"b","kind":6,"tags":[1],"uri":"file:///other.rs","range":{"start":{"line":5,"character":0},"end":{"line":5,"character":4}},"selectionRange":{"start":{"line":5,"character":0},"end":{"line":5,"character":2}}}]"#,
+        );
+        match ok.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(3),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::CallHierarchyItems(items)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::PrepareCallHierarchy);
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].name, "a");
+                assert_eq!(items[0].kind, 12);
+                assert_eq!(items[0].detail.as_deref(), Some("fn a()"));
+                assert!(items[0].tags.is_empty());
+                assert!(items[0].source_range_verified);
+                assert_eq!(items[1].name, "b");
+                assert_eq!(items[1].kind, 6);
+                assert_eq!(items[1].tags, vec![SymbolTag::Deprecated]);
+                assert!(!items[1].source_range_verified);
+            }
+            _ => panic!("expected CallHierarchyItems"),
+        }
+        // Bare object (non-array) rejected.
+        start(&mut c, 4);
+        let bare = query_reply(
+            &mut c,
+            "4",
+            r#"{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#,
+        );
+        assert!(matches!(
+            bare.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // selectionRange outside range rejected.
+        start(&mut c, 5);
+        let outside = query_reply(
+            &mut c,
+            "5",
+            r#"[{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            outside.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::RangeOutsideContainer),
+                ..
+            }]
+        ));
+        // Out-of-range SymbolKind rejected.
+        start(&mut c, 6);
+        let bad_kind = query_reply(
+            &mut c,
+            "6",
+            r#"[{"name":"a","kind":27,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            bad_kind.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::UnsupportedResult),
+                ..
+            }]
+        ));
+        // Unknown field rejected.
+        start(&mut c, 7);
+        let extra = query_reply(
+            &mut c,
+            "7",
+            r#"[{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"extra":true}]"#,
+        );
+        assert!(matches!(
+            extra.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Half-surrogate same-source range rejected.
+        start(&mut c, 8);
+        let half = query_reply(
+            &mut c,
+            "8",
+            r#"[{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::SplitScalar
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending prepareCallHierarchy query stale.
+        start(&mut c, 9);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "9", "[]");
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn prepare_rename_capability_validation_and_staleness() {
+        use crate::{
+            positions::{EditError, Position, Range},
+            query::{PrepareRenameResult, QueryResult},
+        };
+        let req = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/prepareRename","params":{{"textDocument":{{"uri":"{URI}"}},"position":{{"line":0,"character":1}}}}}}"#
+            )
+        };
+        // Bare `renameProvider: true` does NOT advertise prepareRename per LSP 3.17.
+        let mut bare_rename = nav_ready(r#""renameProvider":true"#, "utf-16");
+        assert_eq!(
+            bare_rename.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // `prepareProvider: false` also refuses prepareRename.
+        let mut disabled = nav_ready(r#""renameProvider":{"prepareProvider":false}"#, "utf-16");
+        assert_eq!(
+            disabled.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // `prepareProvider: true` enables prepareRename.
+        let mut c = nav_ready(r#""renameProvider":{"prepareProvider":true}"#, "utf-16");
+        let start = |conn: &mut Connection, id: u32| {
+            assert_eq!(write(conn, &req(id), Some(10)), WriteConfirmation::Recorded);
+        };
+        // Null result is valid (position cannot be renamed).
+        start(&mut c, 2);
+        let null_reply = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::PrepareRename
+        ));
+        // Bare Range result verified against current source.
+        start(&mut c, 3);
+        let range_reply = query_reply(
+            &mut c,
+            "3",
+            r#"{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}"#,
+        );
+        assert!(matches!(
+            range_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::PrepareRename(
+                    PrepareRenameResult::Range(Range {
+                        start: Position {
+                            line: 0,
+                            character: 1
+                        },
+                        end: Position {
+                            line: 0,
+                            character: 3
+                        },
+                    })
+                )),
+                ..
+            }]
+        ));
+        // Range + placeholder result.
+        start(&mut c, 4);
+        let placeholder_reply = query_reply(
+            &mut c,
+            "4",
+            r#"{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"placeholder":"😀"}"#,
+        );
+        assert!(matches!(
+            placeholder_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::Fresh(QueryResult::PrepareRename(
+                    PrepareRenameResult::RangeWithPlaceholder { ref placeholder, .. }
+                )),
+                ..
+            }] if placeholder == "😀"
+        ));
+        // DefaultBehavior result.
+        start(&mut c, 5);
+        let default_reply = query_reply(&mut c, "5", r#"{"defaultBehavior":true}"#);
+        assert!(matches!(
+            default_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::Fresh(QueryResult::PrepareRename(
+                    PrepareRenameResult::DefaultBehavior(true)
+                )),
+                ..
+            }]
+        ));
+        // Empty placeholder rejected.
+        start(&mut c, 6);
+        let empty_ph = query_reply(
+            &mut c,
+            "6",
+            r#"{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"placeholder":""}"#,
+        );
+        assert!(matches!(
+            empty_ph.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Unknown field rejected.
+        start(&mut c, 7);
+        let extra = query_reply(&mut c, "7", r#"{"defaultBehavior":true,"extra":1}"#);
+        assert!(matches!(
+            extra.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Half-surrogate range rejected.
+        start(&mut c, 8);
+        let half = query_reply(
+            &mut c,
+            "8",
+            r#"{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::SplitScalar
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending prepareRename query stale.
+        start(&mut c, 9);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "9", r#"{"defaultBehavior":true}"#);
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn folding_range_capability_validation_and_staleness() {
+        use crate::{
+            positions::EditError,
+            query::{FoldingRange, FoldingRangeKind, QueryResult, QueryTarget},
+        };
+        let req = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/foldingRange","params":{{"textDocument":{{"uri":"{URI}"}}}}}}"#
+            )
+        };
+        // Refused without foldingRangeProvider capability.
+        let mut unsupported = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        assert_eq!(
+            unsupported.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // Enabled when foldingRangeProvider is advertised (boolean or options object).
+        let mut c = nav_ready(r#""foldingRangeProvider":{}"#, "utf-16");
+        let start = |conn: &mut Connection, id: u32| {
+            assert_eq!(write(conn, &req(id), Some(10)), WriteConfirmation::Recorded);
+        };
+        // Rejects extra position field in params.
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/foldingRange","params":{{"textDocument":{{"uri":"{URI}"}},"position":{{"line":0,"character":0}}}}}}"#
+                ),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        );
+        // Null result is valid (no folding ranges).
+        start(&mut c, 2);
+        let null_reply = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::FoldingRange
+                && context.target() == QueryTarget::WholeDocument
+                && context.position().is_none()
+        ));
+        // Valid array with optional kind, character endpoints, and collapsedText.
+        start(&mut c, 3);
+        let valid = query_reply(
+            &mut c,
+            "3",
+            r#"[{"startLine":0,"startCharacter":1,"endLine":1,"endCharacter":1,"kind":"region","collapsedText":"..."},{"startLine":0,"endLine":0,"kind":"comment"}]"#,
+        );
+        assert!(matches!(
+            valid.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::FoldingRanges(ref items)),
+                ..
+            }] if items.as_slice() == [
+                FoldingRange {
+                    start_line: 0,
+                    start_character: Some(1),
+                    end_line: 1,
+                    end_character: Some(1),
+                    kind: Some(FoldingRangeKind::Region),
+                    collapsed_text: Some("...".to_string()),
+                },
+                FoldingRange {
+                    start_line: 0,
+                    start_character: None,
+                    end_line: 0,
+                    end_character: None,
+                    kind: Some(FoldingRangeKind::Comment),
+                    collapsed_text: None,
+                },
+            ]
+        ));
+        // Bare object rejected.
+        start(&mut c, 4);
+        let bare = query_reply(&mut c, "4", r#"{"startLine":0,"endLine":1}"#);
+        assert!(matches!(
+            bare.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Reversed lines rejected.
+        start(&mut c, 5);
+        let rev = query_reply(&mut c, "5", r#"[{"startLine":1,"endLine":0}]"#);
+        assert!(matches!(
+            rev.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::ReversedRange),
+                ..
+            }]
+        ));
+        // Unknown kind rejected.
+        start(&mut c, 6);
+        let bad_kind = query_reply(
+            &mut c,
+            "6",
+            r#"[{"startLine":0,"endLine":1,"kind":"custom"}]"#,
+        );
+        assert!(matches!(
+            bad_kind.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::UnsupportedResult),
+                ..
+            }]
+        ));
+        // Half-surrogate character endpoint rejected.
+        start(&mut c, 7);
+        let split = query_reply(
+            &mut c,
+            "7",
+            r#"[{"startLine":0,"startCharacter":2,"endLine":1}]"#,
+        );
+        assert!(matches!(
+            split.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::SplitScalar
+                )),
+                ..
+            }]
+        ));
+        // Unknown field rejected.
+        start(&mut c, 8);
+        let extra = query_reply(&mut c, "8", r#"[{"startLine":0,"endLine":1,"extra":true}]"#);
+        assert!(matches!(
+            extra.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending foldingRange query stale.
+        start(&mut c, 9);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "9", r#"[{"startLine":0,"endLine":1}]"#);
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
     }
 }

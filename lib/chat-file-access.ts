@@ -1,6 +1,6 @@
 import { closeSync, mkdirSync, openSync, realpathSync, statSync, writeSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { splitAttachedFiles } from "./chat-attachments";
 import { userHome } from "./user-home";
 
@@ -100,7 +100,7 @@ export function isSensitivePath(realPath: string): boolean {
   const home = safeRealpath(userHome()) ?? userHome();
   if (SECRET_HOME_DIRS.some((dir) => isInside(join(home, dir), realPath))) return true;
   if (SECRET_FILE_NAMES.has(basename(realPath))) return true;
-  const agentDir = safeRealpath(getAgentDir()) ?? getAgentDir();
+  const agentDir = safeRealpath(defaultAgentDir()) ?? defaultAgentDir();
   // Pi's own settings, keys and tokens live as JSON beside the sessions folder.
   return isInside(agentDir, realPath)
     && !isInside(join(agentDir, "sessions"), realPath)

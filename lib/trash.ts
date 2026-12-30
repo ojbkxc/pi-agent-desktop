@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { userHome } from "./user-home";
 
 /**
@@ -34,7 +34,7 @@ export async function moveFolderToTrash(
   } catch {
     // Fall through to the app's own trash.
   }
-  return renameUnique(folder, join(options.agentDir ?? getAgentDir(), "chats-trash"), name);
+  return renameUnique(folder, join(options.agentDir ?? defaultAgentDir(), "chats-trash"), name);
 }
 
 async function renameUnique(from: string, toDir: string, name: string): Promise<string> {

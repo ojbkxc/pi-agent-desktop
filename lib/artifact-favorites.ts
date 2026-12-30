@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir.ts";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 
 // Artifacts and files the user starred on the Artifacts page. A file is one
@@ -13,7 +13,7 @@ export type FavoriteTarget =
   | { kind: "file"; path: string }
   | { kind: "artifact"; sessionId: string; identifier: string };
 
-export function getFavoritesPath(agentDir = getAgentDir()): string {
+export function getFavoritesPath(agentDir = defaultAgentDir()): string {
   return join(agentDir, "pi-web", "artifact-favorites.json");
 }
 

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { scanAutofixTasks } from "./resume";
 import {
   isKeepaliveStopped,
@@ -48,7 +48,7 @@ function isoOf(value: string | null | undefined): string | null {
 }
 
 export function buildKeepaliveStatus(options: BuildKeepaliveStatusOptions = {}): KeepaliveStatus {
-  const agentDir = options.agentDir ?? getAgentDir();
+  const agentDir = options.agentDir ?? defaultAgentDir();
   const now = (options.now ?? (() => new Date()))();
   const nowMs = now.getTime();
   const settings = readKeepaliveSettings(agentDir);

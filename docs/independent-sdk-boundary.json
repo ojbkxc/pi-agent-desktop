@@ -8,11 +8,6 @@
       "kind": "type"
     },
     {
-      "path": "app/api/custom-css/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "app/api/models-config/builtin-match/route.ts",
       "specifier": "@earendil-works/pi-ai/providers/all",
       "kind": "runtime"
@@ -26,16 +21,6 @@
       "path": "app/api/sessions/[id]/auto-name/route.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
-    },
-    {
-      "path": "app/api/skills/install/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "app/api/updates/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
     },
     {
       "path": "components/McpAddServer.tsx",
@@ -83,29 +68,9 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/artifact-favorites.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/artifact-file-roles.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/artifact-guide-extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
-    },
-    {
-      "path": "lib/artifact-index.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/autofix/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
     },
     {
       "path": "lib/background-jobs/extension.ts",
@@ -123,17 +88,7 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/campaign/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/chat-downloads-tool.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/chat-file-access.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
     },
@@ -146,11 +101,6 @@
       "path": "lib/chat-workspace-policy.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
-    },
-    {
-      "path": "lib/chat-workspace.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
     },
     {
       "path": "lib/codemode-settings.ts",
@@ -203,11 +153,6 @@
       "kind": "type"
     },
     {
-      "path": "lib/extension-ui-settings.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/extension-ui-theme.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -233,16 +178,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/keepalive/status.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/keepalive/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/local-rpc-session-starter.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -255,17 +190,17 @@
     {
       "path": "lib/mcp-config-read.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/mcp-entry-request.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/mcp-host.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/mcp-import-core.ts",
@@ -303,11 +238,6 @@
       "kind": "type"
     },
     {
-      "path": "lib/memory/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/model-catalog-refresh.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
@@ -334,11 +264,6 @@
     },
     {
       "path": "lib/model-scope.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/models-config-store.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
     },
@@ -403,11 +328,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/project-model-preferences-runtime.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/project-trust.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -428,11 +348,6 @@
       "kind": "type"
     },
     {
-      "path": "lib/provider-credential-store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/provider-listing-runtime.ts",
       "specifier": "@earendil-works/pi-ai/providers/all",
       "kind": "runtime"
@@ -441,11 +356,6 @@
       "path": "lib/provider-listing-runtime.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
-    },
-    {
-      "path": "lib/purge/active-model.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
     },
     {
       "path": "lib/purge/extension.ts",
@@ -474,11 +384,6 @@
     },
     {
       "path": "lib/session-fork.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/session-list-scanner.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
     },
@@ -533,11 +438,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/skill-market/install-service.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/skills-service.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -586,16 +486,6 @@
       "path": "lib/tool-approval/extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
-    },
-    {
-      "path": "lib/transcript-notices-server.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/trash.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
     },
     {
       "path": "lib/windows-bash-fallback.ts",
