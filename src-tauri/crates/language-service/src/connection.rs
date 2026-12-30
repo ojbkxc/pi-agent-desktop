@@ -259,6 +259,7 @@ impl Connection {
                     | "textDocument/implementation"
                     | "textDocument/references"
                     | "textDocument/documentHighlight"
+                    | "textDocument/diagnostic"
                     | "textDocument/documentSymbol" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
@@ -271,6 +272,7 @@ impl Connection {
                             "textDocument/implementation" => QueryKind::Implementation,
                             "textDocument/references" => QueryKind::References,
                             "textDocument/documentHighlight" => QueryKind::DocumentHighlight,
+                            "textDocument/diagnostic" => QueryKind::Diagnostic,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -2205,6 +2207,261 @@ mod tests {
             stale.events.as_slice(),
             [Inbound::Query {
                 id: Id::Number(15),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    fn prepare_diagnostic(
+        c: &mut Connection,
+        id: i32,
+        params: serde_json::Value,
+        deadline: u64,
+    ) -> Result<PreparedFrame, SessionError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/diagnostic",
+            "params": params
+        })
+        .to_string();
+        c.prepare_outgoing(e(1), &body, Some(deadline))
+    }
+    fn start_diagnostic(c: &mut Connection, id: i32, deadline: u64) {
+        let frame = prepare_diagnostic(
+            c,
+            id,
+            serde_json::json!({ "textDocument": { "uri": URI }, "identifier": "pull" }),
+            deadline,
+        )
+        .unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+    }
+    #[test]
+    fn pull_diagnostic_requires_explicit_capability_and_strict_params() {
+        let params = serde_json::json!({ "textDocument": { "uri": URI } });
+        let mut omitted = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        assert_eq!(
+            prepare_diagnostic(&mut omitted, 2, params.clone(), 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut disabled = nav_ready(r#""diagnosticProvider":false"#, "utf-16");
+        assert_eq!(
+            prepare_diagnostic(&mut disabled, 2, params.clone(), 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut options = nav_ready(r#""diagnosticProvider":{}"#, "utf-16");
+        let frame = prepare_diagnostic(&mut options, 2, params, 10).unwrap();
+        assert_eq!(
+            options.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+        assert_eq!(options.pending_query_count(), 1);
+
+        let mut c = nav_ready(r#""diagnosticProvider":true"#, "utf-16");
+        let frame = prepare_diagnostic(
+            &mut c,
+            2,
+            serde_json::json!({
+                "textDocument": { "uri": URI },
+                "identifier": "lint",
+                "previousResultId": "rev-1"
+            }),
+            10,
+        )
+        .unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+        assert!(matches!(
+            prepare_diagnostic(
+                &mut c,
+                3,
+                serde_json::json!({ "textDocument": { "uri": URI }, "position": { "line": 0, "character": 0 } }),
+                10
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        ));
+        assert!(matches!(
+            prepare_diagnostic(
+                &mut c,
+                4,
+                serde_json::json!({ "textDocument": { "uri": URI }, "identifier": 123 }),
+                10
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::InvalidString
+            )))
+        ));
+        assert!(matches!(
+            prepare_diagnostic(
+                &mut c,
+                5,
+                serde_json::json!({ "textDocument": { "uri": URI }, "previousResultId": "x".repeat(257) }),
+                10
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(SchemaError::TooLarge)))
+        ));
+        assert_eq!(c.pending_query_count(), 1);
+    }
+    #[test]
+    fn pull_diagnostic_validates_full_unchanged_refuses_null_and_checks_ranges() {
+        use crate::query::{DocumentDiagnosticReport, QueryResult, QueryTarget};
+        let mut c = nav_ready(r#""diagnosticProvider":true"#, "utf-16");
+        // Full report with optional resultId and valid cross-CRLF ranges.
+        start_diagnostic(&mut c, 2, 10);
+        let full = query_reply(
+            &mut c,
+            "2",
+            r#"{"kind":"full","resultId":"rev-1","items":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"message":"emoji"},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"message":"cross-crlf"}]}"#,
+        );
+        match full.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition:
+                    QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                        DocumentDiagnosticReport::Full {
+                            result_id,
+                            item_count,
+                        },
+                    )),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::Diagnostic);
+                assert_eq!(context.target(), QueryTarget::WholeDocument);
+                assert_eq!(context.position(), None);
+                assert_eq!(result_id.as_deref(), Some("rev-1"));
+                assert_eq!(*item_count, 2);
+            }
+            _ => panic!("expected fresh full diagnostic report"),
+        }
+        // Full report without resultId and empty items.
+        start_diagnostic(&mut c, 3, 10);
+        let empty = query_reply(&mut c, "3", r#"{"kind":"full","items":[]}"#);
+        assert!(matches!(
+            empty.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                    DocumentDiagnosticReport::Full {
+                        result_id: None,
+                        item_count: 0,
+                    }
+                )),
+                ..
+            }]
+        ));
+        // Unchanged report with non-empty resultId.
+        start_diagnostic(&mut c, 4, 10);
+        let unchanged = query_reply(&mut c, "4", r#"{"kind":"unchanged","resultId":"rev-1"}"#);
+        assert!(matches!(
+            unchanged.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                    DocumentDiagnosticReport::Unchanged { result_id }
+                )),
+                ..
+            }] if result_id == "rev-1"
+        ));
+        // null is invalid for LSP 3.17 textDocument/diagnostic.
+        start_diagnostic(&mut c, 5, 10);
+        let null_reply = query_reply(&mut c, "5", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Unknown kind rejected.
+        start_diagnostic(&mut c, 6, 10);
+        let unknown_kind = query_reply(&mut c, "6", r#"{"kind":"partial","items":[]}"#);
+        assert!(matches!(
+            unknown_kind.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Full report missing items rejected.
+        start_diagnostic(&mut c, 7, 10);
+        let missing_items = query_reply(&mut c, "7", r#"{"kind":"full","resultId":"r"}"#);
+        assert!(matches!(
+            missing_items.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::MissingField
+                )),
+                ..
+            }]
+        ));
+        // Unchanged report carrying items rejected.
+        start_diagnostic(&mut c, 8, 10);
+        let extra_items = query_reply(
+            &mut c,
+            "8",
+            r#"{"kind":"unchanged","resultId":"r","items":[]}"#,
+        );
+        assert!(matches!(
+            extra_items.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Empty resultId rejected.
+        start_diagnostic(&mut c, 9, 10);
+        let empty_id = query_reply(&mut c, "9", r#"{"kind":"unchanged","resultId":""}"#);
+        assert!(matches!(
+            empty_id.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Half-surrogate range rejected.
+        start_diagnostic(&mut c, 10, 10);
+        let half = query_reply(
+            &mut c,
+            "10",
+            r#"{"kind":"full","items":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"message":"bad"}]}"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(10),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::InvalidDiagnostics
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending pull diagnostic report stale.
+        start_diagnostic(&mut c, 11, 10);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "11", r#"{"kind":"full","items":[]}"#);
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(11),
                 disposition: QueryDisposition::Stale,
                 ..
             }]

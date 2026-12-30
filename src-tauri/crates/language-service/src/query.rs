@@ -1,7 +1,10 @@
 //! Original bounded read-only LSP query shapes. No navigation, filesystem,
 //! rendering, provider dispatch or permission authority.
 use crate::{
-    documents::{position, range, string, uri, Documents, Object, PositionEncoding, SchemaError},
+    documents::{
+        position, range, string, uri, verify_diagnostic_items, Documents, Object, PositionEncoding,
+        SchemaError,
+    },
     positions::{byte_offset, validate_positions, EditError, Position, Range},
 };
 use serde::de::{self, SeqAccess, Visitor};
@@ -15,6 +18,7 @@ pub const MAX_SYMBOLS: usize = 256;
 pub const MAX_SYMBOL_DEPTH: usize = 16;
 const MAX_SYMBOL_NAME_BYTES: usize = 1024;
 const MAX_SYMBOL_DETAIL_BYTES: usize = 4096;
+const MAX_DIAGNOSTIC_ID_BYTES: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryKind {
     Hover,
@@ -24,6 +28,7 @@ pub enum QueryKind {
     Implementation,
     References,
     DocumentHighlight,
+    Diagnostic,
     DocumentSymbol,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +55,7 @@ pub(crate) struct QueryCapabilities {
     implementation: bool,
     references: bool,
     document_highlight: bool,
+    diagnostic: bool,
     document_symbol: bool,
 }
 impl QueryCapabilities {
@@ -65,6 +71,7 @@ impl QueryCapabilities {
             implementation: provider(caps.field("implementationProvider"))?,
             references: provider(caps.field("referencesProvider"))?,
             document_highlight: provider(caps.field("documentHighlightProvider"))?,
+            diagnostic: provider(caps.field("diagnosticProvider"))?,
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
         })
     }
@@ -77,6 +84,7 @@ impl QueryCapabilities {
             QueryKind::Implementation => self.implementation,
             QueryKind::References => self.references,
             QueryKind::DocumentHighlight => self.document_highlight,
+            QueryKind::Diagnostic => self.diagnostic,
             QueryKind::DocumentSymbol => self.document_symbol,
         }
     }
@@ -171,6 +179,9 @@ pub(crate) fn admit(
     let params = Object::parse(params).map_err(QueryError::Schema)?;
     match kind {
         QueryKind::DocumentSymbol => params.only(&["textDocument"]).map_err(QueryError::Schema)?,
+        QueryKind::Diagnostic => params
+            .only(&["textDocument", "identifier", "previousResultId"])
+            .map_err(QueryError::Schema)?,
         QueryKind::References => params
             .only(&["textDocument", "position", "context"])
             .map_err(QueryError::Schema)?,
@@ -183,6 +194,13 @@ pub(crate) fn admit(
             .only(&["textDocument", "position"])
             .map_err(QueryError::Schema)?,
     }
+    if kind == QueryKind::Diagnostic {
+        for field in ["identifier", "previousResultId"] {
+            if let Some(raw_val) = params.field(field) {
+                string(raw_val, MAX_DIAGNOSTIC_ID_BYTES).map_err(QueryError::Schema)?;
+            }
+        }
+    }
     let doc = Object::parse(params.require("textDocument").map_err(QueryError::Schema)?)
         .map_err(QueryError::Schema)?;
     doc.only(&["uri"]).map_err(QueryError::Schema)?;
@@ -193,7 +211,7 @@ pub(crate) fn admit(
     let text = documents
         .text(epoch, &uri)
         .ok_or(QueryError::DocumentNotOpen)?;
-    let target = if kind == QueryKind::DocumentSymbol {
+    let target = if matches!(kind, QueryKind::DocumentSymbol | QueryKind::Diagnostic) {
         QueryTarget::WholeDocument
     } else {
         let position = position(params.require("position").map_err(QueryError::Schema)?)
@@ -271,6 +289,16 @@ pub struct DocumentHighlight {
     pub range: Range,
     pub kind: Option<DocumentHighlightKind>,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentDiagnosticReport {
+    Full {
+        result_id: Option<String>,
+        item_count: usize,
+    },
+    Unchanged {
+        result_id: String,
+    },
+}
 pub enum QueryResult {
     NoResult,
     Hover(HoverText),
@@ -280,6 +308,7 @@ pub enum QueryResult {
     Implementations(Vec<OpaqueLocation>),
     References(Vec<OpaqueLocation>),
     DocumentHighlights(Vec<DocumentHighlight>),
+    DiagnosticReport(DocumentDiagnosticReport),
     DocumentSymbols(Vec<DocumentSymbol>),
 }
 pub enum QueryDisposition {
@@ -605,6 +634,61 @@ fn document_highlight(
     };
     Ok(DocumentHighlight { range, kind })
 }
+fn diagnostic_report(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<QueryResult, QueryError> {
+    let value = Object::parse(raw).map_err(QueryError::Schema)?;
+    let kind = string(value.require("kind").map_err(QueryError::Schema)?, 32)
+        .map_err(QueryError::Schema)?;
+    match kind.as_str() {
+        "full" => {
+            value
+                .only(&["kind", "resultId", "items"])
+                .map_err(QueryError::Schema)?;
+            let result_id = value
+                .field("resultId")
+                .map(|raw| string(raw, MAX_DIAGNOSTIC_ID_BYTES).map_err(QueryError::Schema))
+                .transpose()?;
+            if result_id.as_deref() == Some("") {
+                return Err(QueryError::InvalidResult);
+            }
+            let text = documents
+                .text(context.epoch, &context.uri)
+                .ok_or(QueryError::StaleContext)?;
+            let item_count = verify_diagnostic_items(
+                value.require("items").map_err(QueryError::Schema)?,
+                text,
+                context.encoding,
+            )
+            .map_err(QueryError::Schema)?;
+            Ok(QueryResult::DiagnosticReport(
+                DocumentDiagnosticReport::Full {
+                    result_id,
+                    item_count,
+                },
+            ))
+        }
+        "unchanged" => {
+            value
+                .only(&["kind", "resultId"])
+                .map_err(QueryError::Schema)?;
+            let result_id = string(
+                value.require("resultId").map_err(QueryError::Schema)?,
+                MAX_DIAGNOSTIC_ID_BYTES,
+            )
+            .map_err(QueryError::Schema)?;
+            if result_id.is_empty() {
+                return Err(QueryError::InvalidResult);
+            }
+            Ok(QueryResult::DiagnosticReport(
+                DocumentDiagnosticReport::Unchanged { result_id },
+            ))
+        }
+        _ => Err(QueryError::InvalidResult),
+    }
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -617,11 +701,15 @@ pub(crate) fn validate_result(
         return Err(QueryError::TooLarge);
     }
     if raw.get() == "null" {
+        if context.kind == QueryKind::Diagnostic {
+            return Err(QueryError::InvalidResult);
+        }
         return Ok(QueryResult::NoResult);
     }
     match context.kind {
         QueryKind::Hover => hover(raw, context, documents),
         QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
+        QueryKind::Diagnostic => diagnostic_report(raw, context, documents),
         QueryKind::DocumentHighlight => {
             if !raw.get().starts_with('[') {
                 return Err(QueryError::InvalidResult);

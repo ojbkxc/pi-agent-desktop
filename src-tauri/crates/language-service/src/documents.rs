@@ -558,6 +558,19 @@ impl<'de> Deserialize<'de> for DiagnosticList {
         d.deserialize_seq(V)
     }
 }
+pub(crate) fn verify_diagnostic_items(
+    raw: &RawValue,
+    text: &str,
+    encoding: PositionEncoding,
+) -> Result<usize, SchemaError> {
+    if raw.get().len() > MAX_DIAGNOSTIC_BYTES {
+        return Err(SchemaError::DiagnosticTooLarge);
+    }
+    let DiagnosticList(endpoints) = serde_json::from_str::<DiagnosticList>(raw.get())
+        .map_err(|_| SchemaError::InvalidDiagnostics)?;
+    validate_positions(text, &endpoints, encoding).map_err(|_| SchemaError::InvalidDiagnostics)?;
+    Ok(endpoints.len() / 2)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

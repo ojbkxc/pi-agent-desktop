@@ -7,7 +7,8 @@ use language_service::{
     lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
     positions::Position,
     query::{
-        DocumentHighlightKind, HoverTextKind, QueryDisposition, QueryKind, QueryResult, QueryTarget,
+        DocumentDiagnosticReport, DocumentHighlightKind, HoverTextKind, QueryDisposition,
+        QueryKind, QueryResult, QueryTarget,
     },
     synthetic_stdio::{
         BAD_DIAGNOSTIC_INIT, CHANGED_TEXT, CLIENT, MAX_FIXTURE_BYTES, MAX_FIXTURE_FRAME, OPEN_TEXT,
@@ -284,7 +285,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                     DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate)
                 );
             }
-            4..=11 => {
+            4..=12 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Ordinary)
@@ -304,15 +305,15 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.pending_count(), 0);
             }
-            12 => {
+            13 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Shutdown)
                 ));
-                let frame = fixture.frame(11);
+                let frame = fixture.frame(12);
                 let response = parse(&frame).unwrap();
                 assert!(
-                    matches!(&response,Message::Response{id:Id::Number(10),outcome:Outcome::Success(value)}if value.get()=="null")
+                    matches!(&response,Message::Response{id:Id::Number(11),outcome:Outcome::Success(value)}if value.get()=="null")
                 );
                 assert!(matches!(
                     tracker.observe(S, &response, None).unwrap(),
@@ -323,7 +324,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.phase(), Phase::AwaitExit);
             }
-            13 => assert!(
+            14 => assert!(
                 matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
             ),
             _ => panic!("unreachable fixture step"),
@@ -420,7 +421,7 @@ fn actual_fixed_stdio_through_owned_connection() {
     let mut connection = Connection::new(epoch());
     for (step, body) in CLIENT.into_iter().enumerate() {
         connection.advance(epoch(), step as u64).unwrap();
-        let deadline = matches!(step, 0 | 4..=12).then_some(100);
+        let deadline = matches!(step, 0 | 4..=13).then_some(100);
         let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
         match step {
             0 => {
@@ -833,10 +834,41 @@ fn actual_fixed_stdio_through_owned_connection() {
             }
             12 => {
                 assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(10),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::DiagnosticReport(
+                                DocumentDiagnosticReport::Full {
+                                    result_id,
+                                    item_count,
+                                },
+                            )),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::Diagnostic);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(context.target(), QueryTarget::WholeDocument);
+                        assert_eq!(context.position(), None);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(result_id.as_deref(), Some("rev-2"));
+                        assert_eq!(item_count, 2);
+                    }
+                    _ => panic!("missing exact typed pull diagnostic result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            13 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
                 assert!(matches!(
                     receive_connection(&fixture, &mut connection),
                     Inbound::Response {
-                        id: Id::Number(10),
+                        id: Id::Number(11),
                         observation: Observation::Matched {
                             kind: RequestKind::Shutdown,
                             reply: Reply::Success
@@ -845,7 +877,7 @@ fn actual_fixed_stdio_through_owned_connection() {
                 ));
                 assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
             }
-            13 => {
+            14 => {
                 assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
                 assert_eq!(connection.admitted_phase(), Phase::Exited);
                 assert_eq!(connection.pending_request_count(), 0);

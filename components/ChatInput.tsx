@@ -2007,6 +2007,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     nextFiles: ChatTextAttachment[],
     cursor: "start" | "end",
   ) => {
+    const ta = textareaRef.current;
+    const draftKeyBefore = draftKeyRef.current;
     attachmentClearVersionRef.current += 1;
     valueRef.current = nextText;
     attachedImagesRef.current = nextImages;
@@ -2021,7 +2023,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setHashQuery(null);
     requestAnimationFrame(() => {
       const area = textareaRef.current;
-      if (!area) return;
+      if (!area || (ta && area !== ta) || !area.isConnected || area.value !== nextText || draftKeyRef.current !== draftKeyBefore) return;
       area.focus();
       const pos = cursor === "start" ? 0 : nextText.length;
       area.setSelectionRange(pos, pos);
@@ -2074,16 +2076,19 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     const nextValue = `/${command.name} `;
+    const ta = textareaRef.current;
+    const draftKeyBefore = draftKeyRef.current;
+    valueRef.current = nextValue;
     setValue(nextValue);
     setSlashMenuOpen(false);
     setSlashActiveIndex(0);
     requestAnimationFrame(() => {
-      const ta = textareaRef.current;
-      if (!ta) return;
-      ta.focus();
-      ta.setSelectionRange(nextValue.length, nextValue.length);
-      ta.style.height = "auto";
-      ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
+      const el = textareaRef.current;
+      if (!el || (ta && el !== ta) || !el.isConnected || el.value !== nextValue || draftKeyRef.current !== draftKeyBefore) return;
+      el.focus();
+      el.setSelectionRange(nextValue.length, nextValue.length);
+      el.style.height = "auto";
+      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     });
   }, []);
 
