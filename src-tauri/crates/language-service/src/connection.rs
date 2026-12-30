@@ -262,6 +262,8 @@ impl Connection {
                     | "textDocument/diagnostic"
                     | "textDocument/documentSymbol"
                     | "textDocument/prepareCallHierarchy"
+                    | "callHierarchy/incomingCalls"
+                    | "callHierarchy/outgoingCalls"
                     | "textDocument/prepareRename"
                     | "textDocument/foldingRange" => {
                         if self.tracker.phase() != Phase::Ready {
@@ -277,6 +279,8 @@ impl Connection {
                             "textDocument/documentHighlight" => QueryKind::DocumentHighlight,
                             "textDocument/diagnostic" => QueryKind::Diagnostic,
                             "textDocument/prepareCallHierarchy" => QueryKind::PrepareCallHierarchy,
+                            "callHierarchy/incomingCalls" => QueryKind::CallHierarchyIncomingCalls,
+                            "callHierarchy/outgoingCalls" => QueryKind::CallHierarchyOutgoingCalls,
                             "textDocument/prepareRename" => QueryKind::PrepareRename,
                             "textDocument/foldingRange" => QueryKind::FoldingRange,
                             _ => QueryKind::DocumentSymbol,
@@ -2942,6 +2946,297 @@ mod tests {
             stale.events.as_slice(),
             [Inbound::Query {
                 id: Id::Number(9),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn call_hierarchy_incoming_and_outgoing_calls_enforce_bounds_and_staleness() {
+        use crate::{positions::EditError, query::QueryResult};
+        let valid_item = r#"{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}}"#;
+        let incoming = |id: u32, params: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"callHierarchy/incomingCalls","params":{params}}}"#
+            )
+        };
+        let outgoing = |id: u32, params: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"callHierarchy/outgoingCalls","params":{params}}}"#
+            )
+        };
+
+        // Capability gating: false rejects both.
+        let mut disabled = nav_ready(r#""callHierarchyProvider":false"#, "utf-16");
+        assert_eq!(
+            disabled
+                .prepare_outgoing(
+                    e(1),
+                    &incoming(2, &format!(r#"{{"item":{valid_item}}}"#)),
+                    Some(10),
+                )
+                .err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        assert_eq!(
+            disabled
+                .prepare_outgoing(
+                    e(1),
+                    &outgoing(2, &format!(r#"{{"item":{valid_item}}}"#)),
+                    Some(10),
+                )
+                .err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+
+        let mut c = nav_ready(r#""callHierarchyProvider":true"#, "utf-16");
+        // Admission validation.
+        assert_eq!(
+            c.prepare_outgoing(e(1), &incoming(2, r#"{}"#), Some(10))
+                .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::MissingField
+            )))
+        );
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &incoming(2, &format!(r#"{{"item":{valid_item},"extra":true}}"#)),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        );
+        let foreign_item = r#"{"name":"f","kind":12,"uri":"fixture:///other.rs","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &incoming(2, &format!(r#"{{"item":{foreign_item}}}"#)),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::DocumentNotOpen))
+        );
+        let oob_item = r#"{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &outgoing(2, &format!(r#"{{"item":{oob_item}}}"#)),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::Position(
+                EditError::LineOutside
+            )))
+        );
+        let reversed_item = r#"{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":3},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":1}}}"#;
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &incoming(2, &format!(r#"{{"item":{reversed_item}}}"#)),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::ReversedRange))
+        );
+        let outside_sel_item = r#"{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}}"#;
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &incoming(2, &format!(r#"{{"item":{outside_sel_item}}}"#)),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::RangeOutsideContainer))
+        );
+        let bad_kind_item = r#"{"name":"a","kind":99,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+        assert_eq!(
+            c.prepare_outgoing(
+                e(1),
+                &incoming(2, &format!(r#"{{"item":{bad_kind_item}}}"#)),
+                Some(10),
+            )
+            .err(),
+            Some(SessionError::Query(QueryError::UnsupportedResult))
+        );
+
+        let params = format!(r#"{{"item":{valid_item}}}"#);
+        let start_in = |conn: &mut Connection, id: u32| {
+            assert_eq!(
+                write(conn, &incoming(id, &params), Some(10)),
+                WriteConfirmation::Recorded
+            );
+        };
+        let start_out = |conn: &mut Connection, id: u32| {
+            assert_eq!(
+                write(conn, &outgoing(id, &params), Some(10)),
+                WriteConfirmation::Recorded
+            );
+        };
+
+        // incomingCalls: null is valid.
+        start_in(&mut c, 2);
+        let null_in = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_in.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::CallHierarchyIncomingCalls
+        ));
+
+        // incomingCalls: local verified + foreign unverified.
+        start_in(&mut c, 3);
+        let ok_in = query_reply(
+            &mut c,
+            "3",
+            r#"[{"from":{"name":"local_caller","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":1,"character":1}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}},"fromRanges":[{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}]},{"from":{"name":"foreign_caller","kind":12,"uri":"fixture:///caller.rs","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":8}},"selectionRange":{"start":{"line":2,"character":0},"end":{"line":2,"character":6}}},"fromRanges":[{"start":{"line":99,"character":0},"end":{"line":99,"character":4}}]}]"#,
+        );
+        match ok_in.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(3),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::CallHierarchyIncomingCalls(calls)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::CallHierarchyIncomingCalls);
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[0].from.name, "local_caller");
+                assert!(calls[0].from_ranges_verified);
+                assert!(calls[0].from.source_range_verified);
+                assert_eq!(calls[1].from.name, "foreign_caller");
+                assert!(!calls[1].from_ranges_verified);
+                assert!(!calls[1].from.source_range_verified);
+            }
+            _ => panic!("expected fresh incomingCalls"),
+        }
+
+        // incomingCalls: out-of-bounds local fromRange rejected.
+        start_in(&mut c, 4);
+        let bad_local = query_reply(
+            &mut c,
+            "4",
+            r#"[{"from":{"name":"local_caller","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},"fromRanges":[{"start":{"line":5,"character":0},"end":{"line":5,"character":1}}]}]"#,
+        );
+        assert!(matches!(
+            bad_local.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::LineOutside
+                )),
+                ..
+            }]
+        ));
+
+        // incomingCalls: reversed foreign fromRange rejected.
+        start_in(&mut c, 5);
+        let rev_foreign = query_reply(
+            &mut c,
+            "5",
+            r#"[{"from":{"name":"foreign_caller","kind":12,"uri":"fixture:///caller.rs","range":{"start":{"line":2,"character":0},"end":{"line":2,"character":8}},"selectionRange":{"start":{"line":2,"character":0},"end":{"line":2,"character":6}}},"fromRanges":[{"start":{"line":3,"character":0},"end":{"line":2,"character":0}}]}]"#,
+        );
+        assert!(matches!(
+            rev_foreign.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::ReversedRange),
+                ..
+            }]
+        ));
+
+        // incomingCalls: unknown field rejected.
+        start_in(&mut c, 6);
+        let extra_in = query_reply(
+            &mut c,
+            "6",
+            r#"[{"from":{"name":"local_caller","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":4}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}},"fromRanges":[],"extra":1}]"#,
+        );
+        assert!(matches!(
+            extra_in.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+
+        // outgoingCalls: null is valid.
+        start_out(&mut c, 7);
+        let null_out = query_reply(&mut c, "7", "null");
+        assert!(matches!(
+            null_out.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::CallHierarchyOutgoingCalls
+        ));
+
+        // outgoingCalls: foreign callee accepted when caller fromRanges are verified on open doc.
+        start_out(&mut c, 8);
+        let ok_out = query_reply(
+            &mut c,
+            "8",
+            r#"[{"to":{"name":"callee","kind":12,"uri":"fixture:///callee.rs","range":{"start":{"line":10,"character":0},"end":{"line":10,"character":9}},"selectionRange":{"start":{"line":10,"character":0},"end":{"line":10,"character":6}}},"fromRanges":[{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}]}]"#,
+        );
+        match ok_out.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(8),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::CallHierarchyOutgoingCalls(calls)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::CallHierarchyOutgoingCalls);
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].to.name, "callee");
+                assert!(!calls[0].to.source_range_verified);
+                assert_eq!(calls[0].from_ranges.len(), 1);
+            }
+            _ => panic!("expected fresh outgoingCalls"),
+        }
+
+        // outgoingCalls: out-of-bounds fromRanges rejected even when `to` is foreign.
+        start_out(&mut c, 9);
+        let bad_out = query_reply(
+            &mut c,
+            "9",
+            r#"[{"to":{"name":"callee","kind":12,"uri":"fixture:///callee.rs","range":{"start":{"line":10,"character":0},"end":{"line":10,"character":9}},"selectionRange":{"start":{"line":10,"character":0},"end":{"line":10,"character":6}}},"fromRanges":[{"start":{"line":10,"character":0},"end":{"line":10,"character":1}}]}]"#,
+        );
+        assert!(matches!(
+            bad_out.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::LineOutside
+                )),
+                ..
+            }]
+        ));
+
+        // Edit makes pending incomingCalls and outgoingCalls stale.
+        start_in(&mut c, 10);
+        start_out(&mut c, 11);
+        write(&mut c, CHANGE, None);
+        let stale_in = query_reply(&mut c, "10", "[]");
+        let stale_out = query_reply(&mut c, "11", "[]");
+        assert!(matches!(
+            stale_in.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(10),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            stale_out.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(11),
                 disposition: QueryDisposition::Stale,
                 ..
             }]

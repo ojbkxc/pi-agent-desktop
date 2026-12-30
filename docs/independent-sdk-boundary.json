@@ -75,7 +75,7 @@
     {
       "path": "lib/background-jobs/extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/background-jobs/shell.ts",
@@ -90,7 +90,7 @@
     {
       "path": "lib/chat-downloads-tool.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/chat-unlock.ts",
@@ -130,7 +130,7 @@
     {
       "path": "lib/desktop-control/extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/enabled-models-runtime.ts",
@@ -323,11 +323,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/project-model-preferences-runtime.ts",
-      "specifier": "@earendil-works/pi-ai",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/project-trust.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -361,11 +356,6 @@
       "path": "lib/purge/extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"
-    },
-    {
-      "path": "lib/redteam-skills.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
     },
     {
       "path": "lib/rpc-manager.ts",
@@ -423,21 +413,6 @@
       "kind": "type"
     },
     {
-      "path": "lib/side-session.ts",
-      "specifier": "@earendil-works/pi-ai",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/skill-frontmatter.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/skill-market/clawhub-provider.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/skills-service.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -460,7 +435,7 @@
     {
       "path": "lib/subagent-skills.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/subagents.ts",

@@ -29,7 +29,7 @@
  *   and screenshot data are never logged or written to disk by this module.
  */
 import { Type } from "typebox";
-import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   MAX_SCROLL,
   type DesktopStep,
@@ -608,7 +608,7 @@ export function createDesktopControlExtension(
       h: Type.Number({ description: "Region height on the normalized 0..1000 grid (positive; y + h <= 1000)." }),
     });
 
-    pi.registerTool(defineTool({
+    pi.registerTool({
       name: "desktop_screenshot",
       label: "Desktop screenshot",
       description:
@@ -621,9 +621,9 @@ export function createDesktopControlExtension(
       async execute(_toolCallId, params, signal) {
         return runScreenshot({ region: (params as { region?: unknown }).region }, signal);
       },
-    }));
+    });
 
-    pi.registerTool(defineTool({
+    pi.registerTool({
       name: "desktop_click",
       label: "Desktop click",
       description:
@@ -660,9 +660,9 @@ export function createDesktopControlExtension(
           return toolError(errorMessage(error));
         }
       },
-    }));
+    });
 
-    pi.registerTool(defineTool({
+    pi.registerTool({
       name: "desktop_move",
       label: "Desktop move pointer",
       description:
@@ -683,9 +683,9 @@ export function createDesktopControlExtension(
           return toolError(errorMessage(error));
         }
       },
-    }));
+    });
 
-    pi.registerTool(defineTool({
+    pi.registerTool({
       name: "desktop_scroll",
       label: "Desktop scroll",
       description:
@@ -713,9 +713,9 @@ export function createDesktopControlExtension(
           return toolError(errorMessage(error));
         }
       },
-    }));
+    });
 
-    pi.registerTool(defineTool({
+    pi.registerTool({
       name: "desktop_type",
       label: "Desktop type text",
       description:
@@ -734,9 +734,9 @@ export function createDesktopControlExtension(
           return toolError(errorMessage(error));
         }
       },
-    }));
+    });
 
-    pi.registerTool(defineTool({
+    pi.registerTool({
       name: "desktop_key",
       label: "Desktop key chord",
       description:
@@ -755,7 +755,7 @@ export function createDesktopControlExtension(
           return toolError(errorMessage(error));
         }
       },
-    }));
+    });
   };
 }
 

@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { Type } from "typebox";
-import { defineTool, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import {
   chatDownloadsDir,
   checkDownloadName,
@@ -31,7 +31,7 @@ export function createChatDownloadsExtension(options: {
     name: CHAT_DOWNLOADS_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: SAVE_TO_DOWNLOADS_TOOL_NAME,
         label: "Save to Downloads",
         description: `Save a file to the user's Downloads folder, for example a document, a script or exported data they asked for. Give a file name only (no folders) and the content. An existing file is never replaced: a taken name gets " (1)" added. Programs and installers are refused. Up to ${DOWNLOAD_MAX_BYTES / (1024 * 1024)} MB.`,
@@ -62,7 +62,7 @@ export function createChatDownloadsExtension(options: {
             details,
           };
         },
-      }));
+      });
     },
   };
 }

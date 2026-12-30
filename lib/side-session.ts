@@ -8,9 +8,24 @@
  * mid-conversation updates keep the cached prefix.
  */
 
-import { getCurrentTools } from "@earendil-works/pi-ai";
 import { SIDE_BOUNDARY_MESSAGE_TYPE } from "./session-family";
 import type { SessionEntry } from "./types";
+
+export interface ToolDeltaSystemMessage {
+  role: string;
+  toolsAdded?: readonly { name: string }[];
+  toolsRemoved?: readonly { name: string }[];
+}
+
+function currentToolNames(messages: readonly ToolDeltaSystemMessage[]): string[] {
+  const tools = new Map<string, { name: string }>();
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+    for (const tool of message.toolsAdded ?? []) tools.set(tool.name, tool);
+  }
+  return [...tools.values()].map((tool) => tool.name);
+}
 
 export const SIDE_META_TYPE = "pi-web:side";
 
@@ -94,8 +109,8 @@ export function sideOwnEntries<T extends { timestamp?: string }>(entries: readon
  */
 export function sideToolNames(
   pinned: readonly string[] | undefined,
-  systemMessages: Parameters<typeof getCurrentTools>[0],
+  systemMessages: readonly ToolDeltaSystemMessage[],
 ): string[] {
-  const recorded = systemMessages.length > 0 ? getCurrentTools(systemMessages).map((tool) => tool.name) : undefined;
+  const recorded = systemMessages.length > 0 ? currentToolNames(systemMessages) : undefined;
   return (pinned ?? recorded ?? SIDE_FALLBACK_TOOLS).filter((name) => SIDE_TOOLS.includes(name));
 }
