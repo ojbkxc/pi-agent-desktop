@@ -19662,3 +19662,16 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 
 
 .agent-team-inline-last-known { color: var(--warning); overflow-wrap: anywhere; min-width: 0; }
+
+/* A goal's last-known evidence and error should never squeeze its objective
+   off-screen or move the only real action outside the conversation column. */
+.conversation-goal-strip { flex-wrap: wrap; }
+.conversation-goal-strip [data-active-goal-objective] { min-inline-size: 6rem; }
+.conversation-goal-strip [data-active-goal-toggle][aria-disabled="true"] { cursor: default; opacity: .65; }
+.conversation-goal-strip [data-active-goal-stale],
+.conversation-goal-strip [data-active-goal-awaiting],
+.conversation-goal-strip [data-active-goal-status-error] { flex: 1 0 100%; overflow-wrap: anywhere; color: var(--text-dim); }
+.conversation-goal-strip[data-compact] [data-active-goal-objective] { order: 1; flex-basis: 100%; }
+.conversation-goal-strip[data-compact] [data-active-goal-toggle] { min-block-size: 44px; }
+.conversation-goal-strip [data-active-goal-status-error] { order: 2; }
+.conversation-goal-awaiting { padding: 8px; color: var(--text-dim); font-size: var(--fs-caption); overflow-wrap: anywhere; }

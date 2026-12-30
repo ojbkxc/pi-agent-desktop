@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -170,4 +171,65 @@ test("内建引擎暂停：缺失宿主不创建空实例，strictStop 的真实
   assert.equal(view.status, "partial");
   assert.match(view.memberErrors["sess-impl"], /transport disconnected/);
   assert.equal(stopCalls, 1);
+});
+
+test("explicit scoped pause and resume reconcile only newer exact same-roster lifecycle evidence", {timeout:30000},async t=>{
+  const {dir}=await setup(t);
+  const configPath=join(dir,"config.json"),lifePath=join(dir,"lifecycle.json");
+  const config=JSON.parse(await readFile(configPath,"utf8"));
+  config.leadSessionId="sess-lead";config.members[0].sessionId="sess-lead";
+  await writeFile(configPath,JSON.stringify(config));
+  const incarnationId=createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId,config.createdAt])).digest("hex");
+  const planPath=join(dir,"plan.json"),plan=JSON.parse(await readFile(planPath,"utf8"));
+  plan.incarnationId=incarnationId;plan.sessionId="sess-lead";plan.state="running";
+  await writeFile(planPath,JSON.stringify(plan));
+  // Real route and lifecycle must share the same module instance for the
+  // private AsyncLocalStorage resume permit, as in the packaged server.
+  const cachedJiti=createJiti(import.meta.url,{alias:{"@":process.cwd()},interopDefault:true});
+  const scopedRoute=await cachedJiti.import("./[team]/runtime-control/route.ts");
+  const engine=await cachedJiti.import("@/lib/team-engine/index.ts");
+  const previousHost=engine.getInjectedHost(),previousSessions=globalThis.__piSessions;
+  const prevPersist=process.env.PI_TEAM_PERSIST_LIFECYCLE;
+  process.env.PI_TEAM_PERSIST_LIFECYCLE="1";
+  let alive=true,running=true;
+  const calls={stop:[],revive:[]};
+  globalThis.__piSessions=new Map([["sess-impl",{isAlive:()=>alive,isRunning:()=>running}]]);
+  const host=engine.createNoopHost();
+  host.stop=async sessionId=>{calls.stop.push(sessionId);alive=false;running=false;};
+  host.revive=async req=>{calls.revive.push(req.sessionId);alive=true;return {sessionId:req.sessionId,status:"idle",teamName:req.teamName,agentName:req.agentName};};
+  engine.setInjectedHost(host);
+  engine.dropLifecycle("demo");
+  t.after(()=>{engine.dropLifecycle("demo");engine.setInjectedHost(previousHost);globalThis.__piSessions=previousSessions;
+    if(prevPersist===undefined)delete process.env.PI_TEAM_PERSIST_LIFECYCLE;else process.env.PI_TEAM_PERSIST_LIFECYCLE=prevPersist;});
+  await writeFile(lifePath,JSON.stringify({version:1,members:{impl:{name:"impl",sessionId:"sess-impl",status:"running",generation:3,updatedAt:1}}}));
+  const lifecycle=engine.getLifecycle("demo",host);
+  await lifecycle.get("impl");
+  const advance=async()=>{
+    const next=JSON.parse(await readFile(lifePath,"utf8"));
+    next.members.impl.generation++;
+    next.members.impl.updatedAt++;
+    await writeFile(lifePath,JSON.stringify(next));
+    await assert.rejects(lifecycle.markIdle("impl"));
+    assert.equal(await lifecycle.hasReadFailure(),true);
+    return next.members.impl.generation;
+  };
+  const post=body=>scopedRoute.POST(new Request("http://localhost/api/teams/demo/runtime-control",{
+    method:"POST",headers:{"content-type":"application/json",host:"localhost"},
+    body:JSON.stringify({leadSessionId:"sess-lead",incarnationId,...body}),
+  }),params("demo"));
+  const beforePause=await advance();
+  const paused=await post({action:"pause",abortLead:true,expectedRevision:1});
+  assert.equal(paused.status,200,JSON.stringify(await paused.clone().json()));
+  const pausedView=await paused.json();
+  assert.equal(pausedView.status,"paused",JSON.stringify(pausedView));
+  assert.deepEqual(calls.stop,["sess-impl"]);
+  assert.equal((await lifecycle.get("impl")).generation,beforePause+1);
+  const beforeResume=await advance();
+  const resumed=await post({action:"resume",expectedRevision:pausedView.revision,requestId:"refresh-resume"});
+  assert.equal(resumed.status,200,JSON.stringify(await resumed.clone().json()));
+  const resumedView=await resumed.json();
+  assert.equal(resumedView.status,"running",JSON.stringify(resumedView));
+  assert.deepEqual(calls.revive,["sess-impl"]);
+  assert.equal(engine.peekLifecycle("demo"),lifecycle);
+  assert.equal((await lifecycle.get("impl")).generation,beforeResume+2);
 });

@@ -7,6 +7,7 @@ import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-non
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
 import {privateMaterializerSentinel,launcherManifest} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
+import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import {privateDebControl,privateDebIdentity,privateDebInventory,privateDebDataPath,privateDebVersion} from "./pixh-private-deb.mjs";
 import {mappedResourcePath,projectPixhHelperMetadata} from "./pixh-resource-stage.mjs";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
@@ -133,6 +134,14 @@ function fixture(){
     bytes:launcher.materializer.installedBytes,packageManifestSha256:launcher.packageManifestSha256,actualArchiveBuilt:true,rootOwnedArchiveEntriesVerified:true,
     noMaintainerScripts:true,exactExtractedBytesVerified:true,extractionConsumedByMaterializer:true,originalSourceMovedWithoutCopy:true,privateArchiveRemoved:true,
     systemInstallationPerformed:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
+  const bundleRows=privateTauriRows(mapped,physicalManifest),bundleBytes=bundleRows.reduce((n,r)=>n+r.bytes,0),
+    cliLock=createPrivateTauriCliLock(JSON.parse(readFileSync(new URL("../package-lock.json",import.meta.url)))).lock;
+  launcher.privateTauriBundle={schemaVersion:1,status:"verified-actual-private-tauri-deb-bundle",scope:"tauri-bundle-only-private-development-not-system-install",package:tauriPrivatePackage,product:tauriPrivateProduct,
+    version:tauriPrivateVersion,identifier:tauriPrivateIdentifier,architecture:"amd64",toolVersion:"2.12.1",cliLockSha256:sha(JSON.stringify(cliLock,null,2)+"\n"),cliSha256:"a".repeat(64),cliNativeSha256:"b".repeat(64),cliTree:{files:10,bytes:1000,sha256:"c".repeat(64)},
+    configSha256:sha(JSON.stringify(privateTauriConfig,null,2)+"\n"),archive:{bytes:1000,sha256:"c".repeat(64)},controlSha256:sha(privateTauriControl(bundleBytes)),
+    archiveRowsSha256:sha(JSON.stringify(bundleRows)),desktopSha256:sha(privateTauriDesktop),iconSha256:sha(privateTauriIcon),files:bundleRows.filter(r=>r.type==="file").length,bytes:bundleBytes,
+    packageManifestSha256:launcher.packageManifestSha256,actualTauriBundleBuilt:true,noNativeRebuild:true,noBinaryPatching:true,exactExtractedBytesVerified:true,archiveModeNormalizationVerified:true,
+    privateModesRestored:true,desktopNotRegistered:true,noMaintainerScripts:true,extractionConsumedByMaterializer:true,temporaryBundleRemoved:true,systemInstallationPerformed:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
   launcher.installedNpmProbe={schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:launcher.packageManifestSha256,
     npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,npmVersion:verifiedNpmRuntime.npmVersion,
     files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,
@@ -141,7 +150,7 @@ function fixture(){
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="package-lock.json")return readFileSync(new URL("../package-lock.json",import.meta.url));if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -196,6 +205,10 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-npm-runtime-proof-missing",f=>delete f.verifiedNpmRuntime],
     ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.packageInstallPerformed=true],
     ["actual-npm-runtime-proof-missing",f=>f.verifiedNpmRuntime.manifestSha256="0".repeat(64)],
+    ["actual-private-tauri-bundle-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.privateTauriBundle],
+    ["actual-private-tauri-bundle-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateTauriBundle.noBinaryPatching=false],
+    ["actual-private-tauri-bundle-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateTauriBundle.cliLockSha256="0".repeat(64)],
+    ["actual-private-tauri-bundle-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateTauriBundle.privateModesRestored=false],
     ["actual-private-deb-extraction-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb],
     ["actual-private-deb-extraction-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb.noMaintainerScripts=false],
     ["actual-private-deb-extraction-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb.systemInstallationPerformed=true],

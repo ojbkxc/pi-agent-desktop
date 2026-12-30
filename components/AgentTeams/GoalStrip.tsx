@@ -41,6 +41,7 @@ interface Props {
   statusPending?: boolean;
   /** 切换失败的原因；有值时显示在按钮旁，不静默吞掉。 */
   statusError?: string | null;
+  readError?: boolean;
 }
 
 /** 状态 → 状态点颜色（主题 token）。completed 正常不会渲染，保留以防万一。 */
@@ -100,7 +101,7 @@ const S: Record<string, CSSProperties> = {
   },
 };
 
-export function GoalStrip({ goal, isRunning = false, compact = false, now: injectedNow, onSetStatus, statusPending = false, statusError = null }: Props) {
+export function GoalStrip({ goal, isRunning = false, compact = false, now: injectedNow, onSetStatus, statusPending = false, statusError = null, readError = false }: Props) {
   const { t } = useI18n();
 
   // 渲染期不许调 Date.now（React 纯度规则，eslint 会判红），所以时间来自 effect 采样。
@@ -110,15 +111,14 @@ export function GoalStrip({ goal, isRunning = false, compact = false, now: injec
   const now = injectedNow !== undefined ? injectedNow : tickedNow;
 
   // 无目标 / 已完成 / 已清除 → 不渲染（用户拍板：completed 或没有目标都不占位）。
+  if (!goal && statusPending) return <div className="conversation-goal-awaiting" data-active-goal-awaiting role="status">{t("chat.activeGoal.pendingReceipt")}</div>;
   if (!goal || goal.status === "completed" || goal.status === "cleared") return null;
   const objective = goal.objective?.trim();
   if (!objective) return null;
 
-  const statusLabel = isRunning
-    ? tOr(t, "chat.activeGoal.running", "Loop running")
-    : goal.status === "paused"
-      ? tOr(t, "chat.activeGoal.paused", "Paused")
-      : tOr(t, "chat.activeGoal.active", "Active");
+  const statusLabel = goal.status === "paused"
+    ? tOr(t, "chat.activeGoal.paused", "Paused")
+    : isRunning ? tOr(t, "chat.activeGoal.running", "Loop running") : tOr(t, "chat.activeGoal.active", "Active");
 
   const meta: string[] = [];
   if (typeof goal.budget === "number" && goal.budget > 0) {
@@ -157,6 +157,8 @@ export function GoalStrip({ goal, isRunning = false, compact = false, now: injec
   return (
     <div
       data-testid="active-goal-strip"
+      className="conversation-goal-strip"
+      data-compact={compact || undefined}
       style={{ ...S.bar, ...(compact ? S.barCompact : null) }}
     >
       {/* 目标靶心图标：纯装饰，不使用彩色 emoji。 */}
@@ -171,6 +173,8 @@ export function GoalStrip({ goal, isRunning = false, compact = false, now: injec
       <span style={{ ...S.dot, background: statusToneColor(goal.status) }} aria-hidden="true" />
 
       <span data-active-goal-status style={S.status}>{statusLabel}</span>
+      {readError && <span data-active-goal-stale>{t("chat.activeGoal.lastKnown")}</span>}
+      {statusPending && <span data-active-goal-awaiting role="status">{t("chat.activeGoal.pendingReceipt")}</span>}
 
       <span data-active-goal-objective style={S.objective} title={objective}>{objective}</span>
 
@@ -186,20 +190,17 @@ export function GoalStrip({ goal, isRunning = false, compact = false, now: injec
           写的就是同一份 GoalState（`shouldContinueGoal` 第一条判据是 status !== active）。 */}
       {onSetStatus ? (
         <span style={S.control}>
-          {statusError ? (
-            <span data-active-goal-status-error style={{ color: "var(--danger)" }} role="alert">{statusError}</span>
-          ) : null}
-          <button
+                    <button
             type="button"
             data-active-goal-toggle
             data-goal-status={goal.status}
             style={S.controlButton}
-            disabled={statusPending}
+            aria-disabled={statusPending || readError || undefined}
             aria-busy={statusPending || undefined}
             title={goal.status === "paused"
               ? tOr(t, "chat.activeGoal.resumeHint", "Resume this goal")
               : tOr(t, "chat.activeGoal.pauseHint", "Pause this goal")}
-            onClick={() => onSetStatus(goal.status === "paused" ? "active" : "paused")}
+            onClick={() => { if (!statusPending && !readError) onSetStatus(goal.status === "paused" ? "active" : "paused"); }}
           >
             {goal.status === "paused"
               ? tOr(t, "chat.activeGoal.resume", "Resume")
@@ -207,6 +208,7 @@ export function GoalStrip({ goal, isRunning = false, compact = false, now: injec
           </button>
         </span>
       ) : null}
+      {statusError ? <span data-active-goal-status-error style={{ color: "var(--danger)" }} role="alert">{t("chat.activeGoal.pauseFailed")}</span> : null}
     </div>
   );
 }

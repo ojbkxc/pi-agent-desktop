@@ -1902,11 +1902,28 @@ mod persisted {
         }
         Ok(())
     }
-    fn replay(
+    /// The exact canonical bytes of each already verified event, bounded by
+    /// MAX_LOG and MAX_EVENTS. Kept only in this private writer's memory.
+    /// Every new transaction scans and compares every SQLite row. No header,
+    /// data_version, mtime, claimed digest, or disk checkpoint is trusted.
+    #[derive(PartialEq, Eq)]
+    struct VerifiedRow {
+        revision: i64,
+        request_id: String,
+        payload: String,
+        head: String,
+    }
+    struct VerifiedReplay {
+        state: QueueState,
+        rows: Vec<VerifiedRow>,
+        bytes: usize,
+    }
+    fn replay_verified(
         tx: &Transaction<'_>,
         scope: &Scope,
         initial_owner: &str,
-    ) -> Result<(QueueState, usize), QueueError> {
+        cached: Option<VerifiedReplay>,
+    ) -> Result<VerifiedReplay, QueueError> {
         format(tx)?;
         let mut stmt=sql(tx.prepare("SELECT singleton,CASE WHEN length(CAST(scope AS BLOB))<=1024 THEN scope END,CASE WHEN length(CAST(initial_owner AS BLOB))<=128 THEN initial_owner END,revision,CASE WHEN length(head)=64 THEN head END FROM queue_genesis LIMIT 2"))?;
         let mut rows = sql(stmt.query([]))?;
@@ -1927,42 +1944,88 @@ mod persisted {
         {
             return Err(QueueError::WrongScope);
         }
-        let mut state = QueueState::new(scope.clone(), initial_owner.into())?;
+        let mut verified = match cached {
+            Some(cache) => {
+                if cache.state.projection.scope != *scope
+                    || cache.state.projection.revision as usize != cache.rows.len()
+                    || cache.rows.len() > MAX_EVENTS as usize
+                    || cache.bytes > MAX_LOG
+                    || revision < cache.rows.len() as i64
+                {
+                    return Err(QueueError::Corrupt);
+                }
+                cache
+            }
+            None => VerifiedReplay {
+                state: QueueState::new(scope.clone(), initial_owner.into())?,
+                rows: Vec::new(),
+                bytes: 0,
+            },
+        };
+        let prefix_count = verified.rows.len();
         let mut q=sql(tx.prepare("SELECT revision,CASE WHEN length(request_id)<=128 THEN request_id END,CASE WHEN length(CAST(payload AS BLOB))<=?1 THEN payload END,CASE WHEN length(head)=64 THEN head END FROM queue_events ORDER BY revision LIMIT ?2"))?;
         let mut rows = sql(q.query(params![MAX_PAYLOAD as i64 + 1024, MAX_EVENTS as i64 + 1]))?;
         let mut bytes = 0usize;
+        let mut seen = 0usize;
         while let Some(r) = sql(rows.next())? {
-            let rev: i64 = sql(r.get(0))?;
-            let request: Option<String> = sql(r.get(1))?;
-            let payload = sql(r.get::<_, Option<String>>(2))?.ok_or(QueueError::Corrupt)?;
-            let stored_head: Option<String> = sql(r.get(3))?;
+            let raw = VerifiedRow {
+                revision: sql(r.get(0))?,
+                request_id: sql(r.get::<_, Option<String>>(1))?.ok_or(QueueError::Corrupt)?,
+                payload: sql(r.get::<_, Option<String>>(2))?.ok_or(QueueError::Corrupt)?,
+                head: sql(r.get::<_, Option<String>>(3))?.ok_or(QueueError::Corrupt)?,
+            };
             bytes = bytes
-                .checked_add(payload.len())
+                .checked_add(raw.payload.len())
                 .filter(|n| *n <= MAX_LOG)
                 .ok_or(QueueError::Corrupt)?;
-            let event: Event = serde_json::from_str(&payload).map_err(|_| QueueError::Corrupt)?;
-            if json(&event)? != payload
-                || request.as_deref() != Some(&event.envelope.request_id)
-                || rev != event.revision as i64
-                || event.revision != state.projection.revision + 1
+            if raw.revision != (seen + 1) as i64 || seen >= MAX_EVENTS as usize {
+                return Err(QueueError::Corrupt);
+            }
+            if seen < prefix_count {
+                // Exact byte equality against a previously fully reduced event
+                // (including stored hash), not a shortcut based on metadata.
+                if raw != verified.rows[seen] {
+                    return Err(QueueError::Corrupt);
+                }
+                seen += 1;
+                continue;
+            }
+            let event: Event =
+                serde_json::from_str(&raw.payload).map_err(|_| QueueError::Corrupt)?;
+            if json(&event)? != raw.payload
+                || raw.request_id != event.envelope.request_id
+                || raw.revision != event.revision as i64
+                || event.revision != verified.state.projection.revision + 1
             {
                 return Err(QueueError::Corrupt);
             }
-            let (_, actual) = state
+            let (_, actual) = verified
+                .state
                 .apply(event.envelope.clone())
                 .map_err(|_| QueueError::Corrupt)?;
-            if actual.as_ref() != Some(&event)
-                || stored_head.as_deref() != Some(&state.projection.head_sha256)
+            if actual.as_ref() != Some(&event) || raw.head != verified.state.projection.head_sha256
             {
                 return Err(QueueError::Corrupt);
             }
+            verified.rows.push(raw);
+            seen += 1;
         }
-        if revision != state.projection.revision as i64
-            || head.as_deref() != Some(&state.projection.head_sha256)
+        if seen != verified.rows.len()
+            || revision != verified.state.projection.revision as i64
+            || head.as_deref() != Some(&verified.state.projection.head_sha256)
         {
             return Err(QueueError::Corrupt);
         }
-        Ok((state, bytes))
+        verified.bytes = bytes;
+        Ok(verified)
+    }
+    fn replay(
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        initial_owner: &str,
+    ) -> Result<(QueueState, usize), QueueError> {
+        let verified = replay_verified(tx, scope, initial_owner, None)?;
+        Ok((verified.state, verified.bytes))
     }
     struct Store {
         connection: Option<Connection>,
@@ -1970,6 +2033,9 @@ mod persisted {
         initial_owner: String,
         path: PathBuf,
         original: Metadata,
+        verified: Option<VerifiedReplay>,
+        #[cfg(test)]
+        reuse_verified: bool,
     }
     impl Store {
         fn create(scratch: &Scratch, scope: Scope, owner: String) -> Result<Self, QueueError> {
@@ -1999,6 +2065,9 @@ mod persisted {
                 initial_owner: owner,
                 path,
                 original,
+                verified: None,
+                #[cfg(test)]
+                reuse_verified: true,
             };
             store.inspect()?;
             Ok(store)
@@ -2014,6 +2083,9 @@ mod persisted {
                 initial_owner: owner,
                 path,
                 original,
+                verified: None,
+                #[cfg(test)]
+                reuse_verified: true,
             };
             store.inspect()?;
             Ok(store)
@@ -2049,28 +2121,60 @@ mod persisted {
                 self.connection.take();
                 return Err(QueueError::Unknown);
             }
+            if result.as_ref().err() == Some(&QueueError::Corrupt) {
+                self.connection.take();
+            }
             result
         }
+        fn remember(&mut self, verified: VerifiedReplay) {
+            #[cfg(test)]
+            if !self.reuse_verified {
+                return;
+            }
+            self.verified = Some(verified);
+        }
         fn inspect(&mut self) -> Result<Projection, QueueError> {
-            self.checked(TransactionBehavior::Deferred, |tx, scope, owner| {
-                Ok(replay(tx, scope, owner)?.0.projection)
-            })
+            let cached = self.verified.take();
+            let verified = self.checked(TransactionBehavior::Deferred, |tx, scope, owner| {
+                replay_verified(tx, scope, owner, cached)
+            })?;
+            let projection = verified.state.projection();
+            self.remember(verified);
+            Ok(projection)
         }
         fn apply(&mut self, e: Envelope) -> Result<Receipt, QueueError> {
+            self.apply_with_projection(e).map(|(receipt, _)| receipt)
+        }
+        fn apply_with_projection(
+            &mut self,
+            e: Envelope,
+        ) -> Result<(Receipt, Projection), QueueError> {
             if json(&e)?.len() > MAX_PAYLOAD {
                 return Err(QueueError::Limit);
             }
-            self.checked(TransactionBehavior::Immediate,|tx,scope,owner|{
-                let(mut state,bytes)=replay(tx,scope,owner)?;
-                let (receipt,event)=state.apply(e)?;
+            let cached = self.verified.take();
+            let (receipt,verified)=self.checked(TransactionBehavior::Immediate,|tx,scope,owner|{
+                let mut verified=replay_verified(tx,scope,owner,cached)?;
+                let (receipt,event)=verified.state.apply(e)?;
                 if let Some(event)=event{
                     let payload=json(&event)?;
-                    if payload.len()>MAX_PAYLOAD+1024||bytes.checked_add(payload.len()).is_none_or(|n|n>MAX_LOG){return Err(QueueError::Limit);}
-                    sql(tx.execute("INSERT INTO queue_events VALUES(?1,?2,?3,?4)",params![event.revision as i64,event.envelope.request_id,payload,state.projection.head_sha256]))?;
-                    if sql(tx.execute("UPDATE queue_genesis SET revision=?1,head=?2 WHERE singleton=1 AND revision=?3",params![event.revision as i64,state.projection.head_sha256,(event.revision-1) as i64]))?!=1{return Err(QueueError::Corrupt);}
+                    let bytes=verified.bytes.checked_add(payload.len()).filter(|n|*n<=MAX_LOG).ok_or(QueueError::Limit)?;
+                    if payload.len()>MAX_PAYLOAD+1024 {return Err(QueueError::Limit);}
+                    let row=VerifiedRow {revision:event.revision as i64,request_id:event.envelope.request_id,payload,head:verified.state.projection.head_sha256.clone()};
+                    if sql(tx.execute("INSERT INTO queue_events VALUES(?1,?2,?3,?4)",params![row.revision,row.request_id,row.payload,row.head]))?!=1{return Err(QueueError::Corrupt);}
+                    if sql(tx.execute("UPDATE queue_genesis SET revision=?1,head=?2 WHERE singleton=1 AND revision=?3",params![row.revision,row.head,row.revision-1]))?!=1{return Err(QueueError::Corrupt);}
+                    verified.rows.push(row);
+                    verified.bytes=bytes;
                 }
-                Ok(receipt)
-            })
+                Ok((receipt,verified))
+            })?;
+            // A successful receipt and projection share the committing
+            // transaction's linearization point. checked() has committed,
+            // confirmed autocommit, and revalidated the exact inode. On
+            // failure the taken cache is dropped; never publish it.
+            let projection = verified.state.projection();
+            self.remember(verified);
+            Ok((receipt, projection))
         }
     }
     // The transport owns an exact generated DB inode throughout its lifetime.
@@ -2422,14 +2526,13 @@ mod persisted {
                 return Err(QueueError::Transition);
             }
             fixed_envelope(&e)?;
-            match self.store.as_mut().ok_or(QueueError::Unknown)?.apply(e) {
-                Ok(receipt) => match self.inspect() {
-                    Ok(p) => Ok((receipt, p)),
-                    Err(_) => {
-                        self.fault();
-                        Err(QueueError::Unknown)
-                    }
-                },
+            match self
+                .store
+                .as_mut()
+                .ok_or(QueueError::Unknown)?
+                .apply_with_projection(e)
+            {
+                Ok(result) => Ok(result),
                 Err(error @ QueueError::Unknown) | Err(error @ QueueError::Corrupt) => {
                     self.fault();
                     Err(error)
@@ -2616,6 +2719,281 @@ mod persisted {
     mod tests {
         use super::*;
         #[test]
+        fn verified_prefix_checks_every_raw_row_even_with_unchanged_genesis_head() {
+            for kind in ["request", "payload", "head", "truncate", "genesis"] {
+                let scratch = Scratch::create().unwrap();
+                let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+                let initial = store.inspect().unwrap();
+                let (_, p) = store
+                    .apply_with_projection(envelope(&initial, "begin1", begin(1)))
+                    .unwrap();
+                let (_, p) = store
+                    .apply_with_projection(envelope(&p, "enqueue1", enqueue(1)))
+                    .unwrap();
+                assert_eq!(store.verified.as_ref().unwrap().rows.len(), 2);
+                assert_eq!(store.inspect().unwrap(), p);
+                // A separate connection mutates owned fixture data only.
+                let foreign = connect(&scratch.path()).unwrap();
+                match kind {
+                    "request" => {
+                        foreign
+                            .execute(
+                                "UPDATE queue_events SET request_id='other' WHERE revision=1",
+                                [],
+                            )
+                            .unwrap();
+                    }
+                    "payload" => {
+                        foreign.execute("UPDATE queue_events SET payload=replace(payload,'begin1','beginX') WHERE revision=1",[]).unwrap();
+                    }
+                    "head" => {
+                        foreign
+                            .execute(
+                                "UPDATE queue_events SET head=?1 WHERE revision=1",
+                                params!["0".repeat(64)],
+                            )
+                            .unwrap();
+                    }
+                    "truncate" => {
+                        foreign
+                            .execute("DELETE FROM queue_events WHERE revision=1", [])
+                            .unwrap();
+                    }
+                    "genesis" => {
+                        foreign
+                            .execute("UPDATE queue_genesis SET revision=1", [])
+                            .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                drop(foreign);
+                assert_eq!(
+                    store.apply_with_projection(envelope(&p, "stop", Command::Stop {})),
+                    Err(QueueError::Corrupt),
+                    "{kind}"
+                );
+                assert!(store.verified.is_none());
+                assert!(store.connection.is_none());
+                assert!(matches!(
+                    Store::reopen(&scratch, scope(), "owner1".into()),
+                    Err(QueueError::Corrupt)
+                ));
+            }
+        }
+        #[test]
+        fn verified_prefix_external_valid_suffix_and_full_reopen_are_byte_identical() {
+            let scratch = Scratch::create().unwrap();
+            let mut a = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            let p = a.inspect().unwrap();
+            let (_, p) = a
+                .apply_with_projection(envelope(&p, "begin1", begin(1)))
+                .unwrap();
+            let mut b = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();
+            let (_, latest) = b
+                .apply_with_projection(envelope(&p, "enqueue1", enqueue(1)))
+                .unwrap();
+            // a still holds exactly one verified event; current transaction
+            // must scan and reduce the other connection's valid appended suffix.
+            assert_eq!(a.verified.as_ref().unwrap().rows.len(), 1);
+            assert_eq!(json(&a.inspect().unwrap()).unwrap(), json(&latest).unwrap());
+            assert_eq!(a.verified.as_ref().unwrap().rows.len(), 2);
+            let rejected = a.apply_with_projection(envelope(&p, "stale", Command::Stop {}));
+            assert!(rejected.is_err());
+            assert!(a.verified.is_none());
+            assert_eq!(a.inspect().unwrap(), latest);
+            let request = envelope(&latest, "stop", Command::Stop {});
+            let (receipt, committed) = a.apply_with_projection(request.clone()).unwrap();
+            assert!(!receipt.duplicate);
+            assert_eq!(receipt.revision, committed.revision);
+            assert!(a.apply_with_projection(request).unwrap().0.duplicate);
+            drop(a);
+            drop(b);
+            let mut reopened = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();
+            assert_eq!(
+                json(&reopened.inspect().unwrap()).unwrap(),
+                json(&committed).unwrap()
+            );
+        }
+
+        // Deliberately ignored benchmark: the exact same binary, journal,
+        // durability and deterministic synthetic commands across all modes.
+        // Run with --ignored --nocapture; not part of standard CI.
+        #[test]
+        #[ignore = "synthetic SQLite comparative benchmark; run explicitly"]
+        #[cfg(target_os = "linux")]
+        fn benchmark_verified_replay_rolling_workload() {
+            use std::time::Instant;
+            fn run(n: u8, mode: &str) -> String {
+                let scratch = Scratch::create().unwrap();
+                let mut store = Store::create(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+                store.reuse_verified = mode == "verified_once";
+                store.verified = None;
+                let mut p = store.inspect().unwrap();
+                let mut timings = Vec::new();
+                let start = Instant::now();
+                let mut seq = 0u32;
+                fn apply_bench(
+                    store: &mut Store,
+                    p: &mut Projection,
+                    mode: &str,
+                    seq: &mut u32,
+                    timings: &mut Vec<u128>,
+                    command: Command,
+                ) -> Effect {
+                    *seq += 1;
+                    let e = envelope(p, &format!("fixture-bench-{seq}"), command);
+                    let t = Instant::now();
+                    let (r, committed) = store.apply_with_projection(e).unwrap();
+                    let read = if mode == "full_twice" {
+                        Some(store.inspect().unwrap())
+                    } else {
+                        None
+                    };
+                    timings.push(t.elapsed().as_micros());
+                    if let Some(read) = read {
+                        assert_eq!(read, committed);
+                    }
+                    *p = committed;
+                    r.effect
+                }
+                let mut rows = Vec::new();
+                for i in 1..=n {
+                    let message_id = format!("fixture-message-{i}");
+                    let ticket_id = format!("fixture-ticket-{i}");
+                    let attempt_id = format!("fixture-attempt-{i}");
+                    let original = transport_input(i, false);
+                    let normalized = transport_input(i, true);
+                    let normalized_sha256 = normalized_sha256(&normalized).unwrap();
+                    apply_bench(
+                        &mut store,
+                        &mut p,
+                        mode,
+                        &mut seq,
+                        &mut timings,
+                        Command::Begin {
+                            message_id: message_id.clone(),
+                            ticket_id: ticket_id.clone(),
+                            mode: Mode::Steer,
+                            original,
+                        },
+                    );
+                    apply_bench(
+                        &mut store,
+                        &mut p,
+                        mode,
+                        &mut seq,
+                        &mut timings,
+                        Command::Enqueue {
+                            message_id: message_id.clone(),
+                            ticket_id: ticket_id.clone(),
+                            normalized,
+                        },
+                    );
+                    let Effect::HandoffProven { proof } = apply_bench(
+                        &mut store,
+                        &mut p,
+                        mode,
+                        &mut seq,
+                        &mut timings,
+                        Command::BeginProvenHandoff {
+                            message_id: message_id.clone(),
+                            ticket_id: ticket_id.clone(),
+                            attempt_id: attempt_id.clone(),
+                            normalized_sha256: normalized_sha256.clone(),
+                        },
+                    ) else {
+                        panic!()
+                    };
+                    let proof_sha256 = proof.proof_sha256;
+                    apply_bench(
+                        &mut store,
+                        &mut p,
+                        mode,
+                        &mut seq,
+                        &mut timings,
+                        Command::ObserveProven {
+                            message_id: message_id.clone(),
+                            ticket_id: ticket_id.clone(),
+                            attempt_id: attempt_id.clone(),
+                            proof_sha256: proof_sha256.clone(),
+                            evidence_id: format!("fixture-bench-ack-{i}"),
+                            observation: AdmissionObservation::Queued,
+                        },
+                    );
+                    rows.push(NativeQueueRow {
+                        queue_row_id: format!("fixture-bench-row-{i}"),
+                        message_id,
+                        ticket_id,
+                        attempt_id,
+                        proof_sha256,
+                        mode: Mode::Steer,
+                        normalized_sha256,
+                    });
+                }
+                for (batch, group) in rows.chunks(8).enumerate() {
+                    let source_revision = (batch + 1) as u64;
+                    let chunk = NativeRemovalLedgerChunk {
+                        schema_version: 1,
+                        scope: p.scope.clone(),
+                        owner_id: p.owner_id.clone(),
+                        generation: p.generation,
+                        source_epoch: "fixture-bench-epoch".into(),
+                        observed_revision: source_revision,
+                        previous_cursor: p.native_removal_cursor.clone(),
+                        legacy_prefix: None,
+                        rows: group
+                            .iter()
+                            .enumerate()
+                            .map(|(j, row)| NativeRemovalLedgerItem {
+                                removal: NativeRemovalRow {
+                                    receipt_id: format!("fixture-bench-remove-{batch}-{j}"),
+                                    previous_source_revision: source_revision - 1,
+                                    source_revision,
+                                    disposition: NativeRemovalDisposition::DequeuedForDelivery,
+                                    row: row.clone(),
+                                },
+                                timestamp: source_revision,
+                            })
+                            .collect(),
+                        recall_proof: None,
+                    };
+                    apply_bench(
+                        &mut store,
+                        &mut p,
+                        mode,
+                        &mut seq,
+                        &mut timings,
+                        Command::ObserveNativeRemovalLedgerChunk { chunk },
+                    );
+                }
+                let total_ms = start.elapsed().as_millis();
+                timings.sort_unstable();
+                let percentile = |p: usize| timings[(timings.len() * p).div_ceil(100) - 1];
+                let db_bytes = std::fs::metadata(scratch.path()).unwrap().len();
+                println!("BENCH mode={mode} rows={n} tx={} total_ms={total_ms} p50_us={} p95_us={} p99_us={} db_bytes={db_bytes}",timings.len(),percentile(50),percentile(95),percentile(99));
+                let expected = json(&p).unwrap();
+                drop(store);
+                let mut reopened =
+                    Store::reopen(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+                assert_eq!(json(&reopened.inspect().unwrap()).unwrap(), expected);
+                expected
+            }
+            for (n, modes) in [
+                (16, ["full_twice", "verified_once", "full_once"]),
+                (32, ["verified_once", "full_once", "full_twice"]),
+            ] {
+                let mut reference = None;
+                for mode in modes {
+                    let actual = run(n, mode);
+                    if let Some(old) = &reference {
+                        assert_eq!(&actual, old);
+                    } else {
+                        reference = Some(actual);
+                    }
+                }
+            }
+        }
+        #[test]
         fn real_durable_transfer_fences_old_tickets_preserves_exact_bytes() {
             let p = fixture().unwrap();
             assert_eq!(p.owner_id, "fixture-owner-2");
@@ -2789,6 +3167,7 @@ mod persisted {
             );
             assert_eq!(store.apply(request.clone()), Err(QueueError::Unknown));
             assert!(store.connection.is_none());
+            assert!(store.verified.is_none());
             assert_eq!(store.apply(request), Err(QueueError::Unknown));
             drop(store);
             let mut recovered = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();

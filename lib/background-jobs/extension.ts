@@ -14,7 +14,7 @@
  */
 import { Type } from "typebox";
 import { defineTool, type ExtensionAPI, type InlineExtension } from "@earendil-works/pi-coding-agent";
-import { getBackgroundJob, startJobFromTool, stopJobFromTool } from "./service";
+import { getBackgroundJob, startJobFromTool, stopJobFromTool, isJobActive } from "./service";
 import { BACKGROUND_JOB_MAX_TIMEOUT_SEC, type BackgroundJob } from "./types";
 
 /** InlineExtension 是「纯工厂 | 带名字的对象」的联合；本扩展恒为后者，导出精确类型。 */
@@ -25,6 +25,13 @@ export const BACKGROUND_JOBS_EXTENSION_NAME = "pi-background-jobs";
 /** 工具返回里统一出现的提醒：模型最容易犯的错是把这个结果当成命令输出。 */
 const NOT_OUTPUT_REMINDER =
   "This is NOT the command's output. The command is still running in the background. Its output will arrive later as a separate message in this conversation.";
+
+const UNCONFIRMED_REMINDER =
+  "The launch intent exists but durable process ownership is unconfirmed. This is not command output or proof of completion. Do not start a duplicate; use the same job id to inspect it.";
+
+function runningReminder(job: BackgroundJob): string {
+  return job.launchUnconfirmed ? UNCONFIRMED_REMINDER : NOT_OUTPUT_REMINDER;
+}
 
 function jobSummary(job: BackgroundJob): string {
   const parts = [`Job ${job.id}: ${job.status}`];
@@ -72,7 +79,7 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
               ...(params.timeout_seconds !== undefined ? { timeoutSec: params.timeout_seconds } : {}),
             });
             return {
-              content: [{ type: "text", text: `${jobSummary(job)}\n\n${NOT_OUTPUT_REMINDER}` }],
+              content: [{ type: "text", text: `${jobSummary(job)}\n\n${runningReminder(job)}` }],
               details: { kind: "pi-web-background-job", jobId: job.id, status: job.status, command: job.command, outputPath: job.outputPath },
             };
           } catch (error) {
@@ -100,7 +107,7 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
             }
             const tail = job.tail?.trim();
             const body = [`${jobSummary(job)}${tail ? `\n\nLast output:\n${tail}` : ""}`];
-            if (job.status === "running") body.push(`\n${NOT_OUTPUT_REMINDER}`);
+            if (job.status === "running") body.push(`\n${runningReminder(job)}`);
             return {
               content: [{ type: "text", text: body.join("\n") }],
               details: { kind: "pi-web-background-job", jobId: job.id, status: job.status, command: job.command, outputPath: job.outputPath },

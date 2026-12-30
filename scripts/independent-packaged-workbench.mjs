@@ -10,6 +10,7 @@ import {isDeepStrictEqual as equal} from "node:util";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
+import {rehearsePrivateTauriBundle} from "./pixh-private-tauri-bundle.mjs";
 import {rehearsePrivateDeb} from "./pixh-private-deb.mjs";
 import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
 import {seedCombinedSession,combinedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
@@ -181,7 +182,7 @@ async function assertDifferentFile(a,b){
   if(one.nlink!==1||two.nlink!==1||(one.dev===two.dev&&one.ino===two.ino))throw fail("materializer-file-alias");
 }
 
-export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof,npmSourceHandle}){
+export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,stagedResourceSource,expected,artifactBinary,proof,verifySource,verifyFiles,auditFiles,fileProof,npmSourceHandle,readCommitted}){
   if(process.platform!=="linux"||process.arch!=="x64"||!process.env.DISPLAY||!process.env.DBUS_SESSION_BUS_ADDRESS||
     expected.has(guardRel)||expected.has(binaryRel)||stagedResourceSource?.binding?.scope!=="physical-pixh-linux-stage-with-npm-and-notices")throw fail("scope");
   await stagedResourceSource.verifyStage();
@@ -215,7 +216,12 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,s
     // real isolated Debian archive, rather than the pre-archive directory.
     const privateDeb=await rehearsePrivateDeb({sourceParent,expected,manifest,verifyFiles});
     await verifySource();
-    console.log("PIXH actual private Debian archive built and extracted; exact bytes supplied to private native materializer (no system install)");
+    console.log("PIXH actual private Debian archive built and extracted; exact bytes verified (no system install)");
+    // Real Tauri bundle-only invocation consumes the already verified archive
+    // extraction, without any new native build or second native launch.
+    const privateTauriBundle=await rehearsePrivateTauriBundle({sourceParent,expected,manifest,verifyFiles,readCommitted});
+    await verifySource();
+    console.log("PIXH actual private Tauri Debian bundle generated without rebuilding/patching native binary; extracted bytes supplied to existing private native materializer");
     const manifestRow=await fileProof(join(sourcePkg,"manifest.json"));
     const installedFiles=expected.size+1,installedBytes=[...expected.values()].reduce((n,r)=>n+r.bytes,manifestRow.bytes);
     const verifyMaterializerSource=async()=>{await verifyFiles(sourcePkg,expected,manifest);await verifySource();};
@@ -302,7 +308,7 @@ export async function rehearseOwnedPackagedWorkbench({source,run,overlaySha256,s
       runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
     return {schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:independentIdentifier,port:independentPort,overlayLayoutSha256:overlaySha256,
       launcherManifestSha256:proof.manifestSha256,launcherBinarySha256:proof.binary.sha256,nodeSha256:expected.get("resources/node/node").sha256,packageManifestSha256:manifestSha256,
-      ...launchProof,resourceSource:stagedResourceSource.binding,installedNpmProbe,privateDeb,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
+      ...launchProof,resourceSource:stagedResourceSource.binding,installedNpmProbe,privateDeb,privateTauriBundle,materializer,byteAudit:audit,immutableSourceUnchanged:true,probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked"};
   }finally{
     // These are the two newly created CI-only scratch roots, not a product
     // uninstall, even when the strict native removal refused runtime outputs.

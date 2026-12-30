@@ -434,6 +434,9 @@ jobs:
         with:
           name: independent-packaged-launcher-native
           path: ${{ runner.temp }}/independent-candidate-evidence/packaged-launcher
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
       - name: Install Linux WebView and virtual display for real combined candidate
         run: |
           sudo apt-get update

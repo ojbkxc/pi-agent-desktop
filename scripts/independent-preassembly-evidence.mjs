@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { packagedCapabilities } from "./independent-packaged-native.mjs";
 import { privateMaterializerSentinel,launcherManifest } from "./independent-packaged-workbench.mjs";
+import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import { privateDebIdentity,privateDebVersion,privateDebDataPath,privateDebControl,privateDebInventory } from "./pixh-private-deb.mjs";
 import { verifyPixhStageReceipt } from "./pixh-resource-stage.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
@@ -253,6 +254,18 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       deb.controlSha256!==digest(privateDebControl(deb.bytes))||
       !["actualArchiveBuilt","rootOwnedArchiveEntriesVerified","noMaintainerScripts","exactExtractedBytesVerified","extractionConsumedByMaterializer","originalSourceMovedWithoutCopy","privateArchiveRemoved"].every(k=>deb[k]===true)||
       !["systemInstallationPerformed","publicIdentityActivated","signedVerified"].every(k=>deb[k]===false)||deb.releaseStatus!=="blocked")return invalid("actual-private-deb-extraction-proof-missing");
+    const bundle=launcher.privateTauriBundle,bundleRows=privateTauriRows(stagedRows,stagedManifest),
+      bundleBytes=bundleRows.reduce((n,r)=>n+r.bytes,0),cliLock=createPrivateTauriCliLock(JSON.parse(readCommitted("package-lock.json"))).lock;
+    if(bundle?.schemaVersion!==1||bundle.status!=="verified-actual-private-tauri-deb-bundle"||bundle.scope!=="tauri-bundle-only-private-development-not-system-install"||
+      bundle.package!==tauriPrivatePackage||bundle.product!==tauriPrivateProduct||bundle.version!==tauriPrivateVersion||bundle.identifier!==tauriPrivateIdentifier||
+      bundle.architecture!=="amd64"||bundle.toolVersion!=="2.12.1"||bundle.cliLockSha256!==digest(JSON.stringify(cliLock,null,2)+"\n")||
+      !sha.test(bundle.cliSha256)||!sha.test(bundle.cliNativeSha256)||!sha.test(bundle.cliTree?.sha256)||!Number.isSafeInteger(bundle.cliTree.files)||bundle.cliTree.files<2||bundle.cliTree.files>2000||!Number.isSafeInteger(bundle.cliTree.bytes)||bundle.cliTree.bytes<1||bundle.cliTree.bytes>128*1024*1024||bundle.configSha256!==digest(JSON.stringify(privateTauriConfig,null,2)+"\n")||
+      !sha.test(bundle.archive?.sha256)||!Number.isSafeInteger(bundle.archive?.bytes)||bundle.archive.bytes<1||bundle.archive.bytes>1696*1024*1024||
+      bundle.controlSha256!==digest(privateTauriControl(bundleBytes))||bundle.archiveRowsSha256!==digest(JSON.stringify(bundleRows))||
+      bundle.desktopSha256!==digest(privateTauriDesktop)||bundle.iconSha256!==digest(privateTauriIcon)||bundle.files!==bundleRows.filter(r=>r.type==="file").length||
+      bundle.bytes!==bundleBytes||bundle.packageManifestSha256!==launcher.packageManifestSha256||
+      !["actualTauriBundleBuilt","noNativeRebuild","noBinaryPatching","exactExtractedBytesVerified","archiveModeNormalizationVerified","privateModesRestored","desktopNotRegistered","noMaintainerScripts","extractionConsumedByMaterializer","temporaryBundleRemoved"].every(k=>bundle[k]===true)||
+      !["systemInstallationPerformed","publicIdentityActivated","signedVerified"].every(k=>bundle[k]===false)||bundle.releaseStatus!=="blocked")return invalid("actual-private-tauri-bundle-proof-missing");
     const installedNpmProbe={schemaVersion:1,scope:"actual-private-native-installed-npm-offline-cli",packageManifestSha256:launcher.packageManifestSha256,
       npmArtifactManifestSha256:verifiedNpmRuntime.manifestSha256,npmInventorySha256:verifiedNpmRuntime.inventorySha256,npmVersion:verifiedNpmRuntime.npmVersion,
       files:verifiedNpmRuntime.files,bytes:verifiedNpmRuntime.bytes,nodeSha256:verifiedNodeBinary.binary.sha256,installedBytesVerified:true,npmVersionExecuted:true,

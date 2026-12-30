@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GoalState } from "@/lib/goal/goal-types";
 
 /**
@@ -21,11 +21,24 @@ import type { GoalState } from "@/lib/goal/goal-types";
 /** 轮询节奏（活跃期）。 */
 export const GOAL_POLL_MS = 2000;
 
+// ChatWindow can remount while its previous explicit status write is still
+// pending. Retain only a transient, per-session in-flight lock (not a goal
+// cache); no old receipt is shared across mounted views or stored on disk.
+const pendingGoalWrites = new Set<string>();
+const pendingGoalListeners = new Set<(sessionId: string) => void>();
+function notifyPendingGoalWrites(sessionId: string) {
+  for (const notify of pendingGoalListeners) notify(sessionId);
+}
+
 export interface UseGoalStateResult {
   /** 当前目标；无目标时为 null。 */
   goal: GoalState | null;
   /** 拉取失败信息（网络 / 500）；成功或「无目标」时为 null。 */
   error: string | null;
+  /** Current session mutation, including a previous visit still awaiting a receipt. */
+  statusPending: boolean;
+  /** A failed mutation from this exact visit only. */
+  statusError: string | null;
   /** 主动补拉一次。 */
   refresh(): void;
   /**
@@ -39,54 +52,81 @@ export interface UseGoalStateResult {
 }
 
 export function useGoalState(sessionId: string | null, refreshKey: number = 0): UseGoalStateResult {
-  const [goal, setGoal] = useState<GoalState | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // 轮询外触发的一次性补拉计数（refresh）。
+  const visit = useMemo(() => ({ sessionId }), [sessionId]);
+  const readGeneration = useMemo(() => ({ visit, refreshKey }), [visit, refreshKey]);
+  const currentVisit = useRef(visit);
+  currentVisit.current = visit;
+  const currentRead = useRef(readGeneration);
+  currentRead.current = readGeneration;
+  const [result, setResult] = useState<{ visit: typeof visit; goal: GoalState | null; error: string | null } | null>(null);
+  const goal = result?.visit === visit ? result.goal : null;
+  const error = result?.visit === visit ? result.error : null;
+  const [mutationError, setMutationError] = useState<{ visit: typeof visit; message: string } | null>(null);
+  const [pendingSessions, setPendingSessions] = useState<ReadonlySet<string>>(() => new Set(pendingGoalWrites));
   const [tick, setTick] = useState(0);
-
-  // 换会话：清掉上一条目标的快照，避免把 A 会话的目标串到 B。
-  // 只依赖 sessionId：refreshKey 是消息计数，若也在这里清空，/goal 条会每发/收一条
-  // 消息就整体卸载再挂回（头部跳动）。refreshKey 只触发下面的补拉，旧快照保留到新响应落地。
+  const readEpoch = useRef(0);
   useEffect(() => {
-    setGoal(null);
-    setError(null);
-  }, [sessionId]);
+    const notify = (changedSession: string) => {
+      // Invalidate a read synchronously, even if React batches the pending
+      // lock's entry and exit into one render for a very fast write.
+      if (currentVisit.current.sessionId === changedSession) {
+        readEpoch.current++;
+        if (!pendingGoalWrites.has(changedSession)) setTick(value => value + 1);
+      }
+      setPendingSessions(new Set(pendingGoalWrites));
+    };
+    pendingGoalListeners.add(notify);
+    setPendingSessions(new Set(pendingGoalWrites));
+    return () => { pendingGoalListeners.delete(notify); };
+  }, []);
+  const statusPending = Boolean(sessionId && pendingSessions.has(sessionId));
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || statusPending) return;
 
     let stopped = false;
+    let loading = false;
+    let request: AbortController | null = null;
+    const epoch = readEpoch.current;
+    const active = () => !stopped && currentRead.current === readGeneration && readEpoch.current === epoch && !pendingGoalWrites.has(sessionId);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const url = `/api/goals/${encodeURIComponent(sessionId)}`;
     const doc = typeof document === "undefined" ? null : document;
 
     const schedule = (delay: number): void => {
-      if (stopped) return;
+      if (!active()) return;
       if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => { void load(); }, delay);
     };
 
     async function load(): Promise<void> {
-      if (stopped) return;
+      if (!active() || loading) return;
       if (doc && doc.visibilityState !== "visible") return; // 不可见：暂停
+      loading = true;
+      const controller = new AbortController();
+      request = controller;
+      const failure = (message: string) => setResult(previous => ({ visit, goal: previous?.visit === visit ? previous.goal : null, error: message }));
       try {
-        const response = await fetch(url, { cache: "no-store" });
-        if (stopped) return;
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        if (!active()) return;
         if (!response.ok) {
-          setError(`目标读取失败（HTTP ${response.status}）`);
+          failure(`HTTP ${response.status}`);
           schedule(GOAL_POLL_MS);
           return;
         }
         const data = (await response.json()) as { goal: GoalState | null };
-        if (stopped) return;
-        setGoal(data.goal);
-        setError(null);
+        if (!active()) return;
+        if (data.goal !== null && (!data.goal || data.goal.sessionId !== sessionId)) throw new Error("Invalid goal receipt");
+        setResult({ visit, goal: data.goal, error: null });
         // 仅 active 继续 2s 轮询；paused / completed / cleared / 无目标都停止（保留快照）。
         if (data.goal?.status === "active") schedule(GOAL_POLL_MS);
       } catch (err) {
-        if (stopped) return;
-        setError(err instanceof Error ? err.message : String(err));
+        if (!active()) return;
+        failure(err instanceof Error ? err.message : String(err));
         schedule(GOAL_POLL_MS);
+      } finally {
+        loading = false;
+        if (request === controller) request = null;
       }
     }
 
@@ -98,15 +138,21 @@ export function useGoalState(sessionId: string | null, refreshKey: number = 0): 
     void load();
     return () => {
       stopped = true;
+      request?.abort();
       if (timer !== undefined) clearTimeout(timer);
       doc?.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [sessionId, refreshKey, tick]);
+  }, [sessionId, visit, readGeneration, statusPending, tick]);
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
   const setStatus = useCallback(async (status: "active" | "paused") => {
-    if (!sessionId) return { ok: false as const, error: "no session" };
+    if (!sessionId || currentVisit.current !== visit || pendingGoalWrites.has(sessionId) || !goal || error || goal.status === status || (goal.status !== "active" && goal.status !== "paused")) {
+      return { ok: false as const, error: "Goal is not ready for this action" };
+    }
+    pendingGoalWrites.add(sessionId);
+    notifyPendingGoalWrites(sessionId);
+    setMutationError(null);
     try {
       const response = await fetch(`/api/goals/${encodeURIComponent(sessionId)}`, {
         method: "PATCH",
@@ -114,17 +160,24 @@ export function useGoalState(sessionId: string | null, refreshKey: number = 0): 
         body: JSON.stringify({ status }),
       });
       const data = (await response.json().catch(() => ({}))) as { goal?: GoalState | null; error?: string };
-      if (!response.ok) return { ok: false as const, error: data.error ?? `HTTP ${response.status}` };
-      // Adopt the server's value, then re-arm the poll loop for the new status: resuming
-      // must start following progress again, pausing must stop asking for it.
-      if (data.goal !== undefined) setGoal(data.goal);
-      setError(null);
-      setTick((value) => value + 1);
+      if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+      if (!data.goal || data.goal.sessionId !== sessionId || data.goal.status !== status || !Number.isFinite(data.goal.updatedAt)) throw new Error("Invalid goal receipt");
+      // A receipt from an old visit is not the view of the current session—even
+      // if the user has since reopened the same session. Re-read on return.
+      if (currentVisit.current === visit) setResult({ visit, goal: data.goal, error: null });
       return { ok: true as const };
     } catch (err) {
-      return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
+      const message = err instanceof Error ? err.message : String(err);
+      if (currentVisit.current === visit) {
+        setMutationError({ visit, message });
+        setResult(previous => previous?.visit === visit ? { ...previous, error: message } : previous);
+      }
+      return { ok: false as const, error: message };
+    } finally {
+      pendingGoalWrites.delete(sessionId);
+      notifyPendingGoalWrites(sessionId);
     }
-  }, [sessionId]);
+  }, [sessionId, visit, goal, error]);
 
-  return { goal, error, refresh, setStatus };
+  return { goal, error, refresh, setStatus, statusPending, statusError: mutationError?.visit === visit ? mutationError.message : null };
 }

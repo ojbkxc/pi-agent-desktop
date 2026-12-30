@@ -139,3 +139,9 @@ test("没有条件时不显示裁判行（旧口径的 goal 不该多出一行�
   const html = text(render(base));
   assert.doesNotMatch(html, /Verifier/);
 });
+
+test("a paused goal does not imply the current running turn has stopped or the goal loop is active", () => {
+  const html = text(render({ ...base, status: "paused" }, { isRunning: true }));
+  assert.ok(html.includes("Paused"));
+  assert.doesNotMatch(html, /Loop running/);
+});

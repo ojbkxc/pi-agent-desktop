@@ -110,6 +110,18 @@ export async function runScopedRevive(options: {
       initial.push(evidence);
     }
     registry = getLifecycle(rawName, resolveTeamHost());
+    // Explicit scoped POST may reconcile a newer same-roster snapshot before
+    // any host effect. Pin the exact readback; never retry a failed effect.
+    await registry.refreshScopedSnapshot(async()=>{
+      if(peekLifecycle(rawName)!==registry)throw Error(SCOPE_REASON);
+      for(const [index,target] of request.targets.entries()){
+        const before=initial[index],current=await read(target);
+        if(!sameTarget(before,current)||before.sessionId!==current.sessionId||
+          before.generation!==current.generation||before.status!==current.status||
+          before.lifecyclePresent!==current.lifecyclePresent)throw Error(SCOPE_REASON);
+      }
+      if(peekLifecycle(rawName)!==registry)throw Error(SCOPE_REASON);
+    });
     if (await registry.hasReadFailure()) throw Error(SCOPE_REASON);
     for (const [index, target] of request.targets.entries()) {
       const evidence = initial[index];

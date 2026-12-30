@@ -13,6 +13,7 @@ import { lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/pro
 import { constants } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { getTeamDir } from "./teamHelpers";
 import { assertTeamExecutionAllowed } from "./teamExecutionGate";
 import { getCircuitBreakerThreshold, getIdleTtlMs, isLifecyclePersisted } from "./constants";
@@ -175,6 +176,61 @@ function snapshotDigest(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+// Refresh is intentionally narrower than destructive/replacement recovery.
+// Bind the original team and roster identity, including plan-only targets,
+// without binding unrelated mutable configuration text.
+async function refreshRosterIdentity(directory: string, team: string): Promise<string | null> {
+  try {
+    const raw = await readLifecycleBytes(join(directory, "config.json"));
+    if (!raw) return null;
+    const config = JSON.parse(raw.toString("utf8"));
+    if (config?.name !== team || typeof config.createdAt !== "number" || !Number.isFinite(config.createdAt) ||
+        typeof config.leadSessionId !== "string" || !Array.isArray(config.members)) return null;
+    const members = config.members.map((row: Record<string, unknown>) => {
+      if (!row || typeof row.name !== "string" || !row.name || typeof row.agentId !== "string" || !row.agentId) throw Error();
+      return [row.name,row.agentId,row.joinedAt??null,row.sessionId??null];
+    }).sort((a: unknown[],b: unknown[]) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    const planRaw = await readLifecycleBytes(join(directory,"plan.json"));
+    let planIdentity:unknown = null;
+    if (planRaw) {
+      const plan = JSON.parse(planRaw.toString("utf8"));
+      if (typeof plan?.planId !== "string" || typeof plan.incarnationId !== "string" || !Array.isArray(plan.members)) return null;
+      const ids = plan.members.map((row: Record<string,unknown>) => {
+        if (!row || typeof row.name !== "string" || typeof row.id !== "string") throw Error();
+        return [row.name,row.id,plan.launch?.memberIds?.[row.name]??null];
+      }).sort((a:unknown[],b:unknown[])=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      const approved = plan.approvedSnapshot?.members;
+      if (approved!==undefined && !Array.isArray(approved)) return null;
+      const approvedIds = (approved??[]).map((row:Record<string,unknown>)=>{
+        if(!row||typeof row.name!=="string"||typeof row.id!=="string")throw Error();
+        return [row.name,row.id];
+      }).sort((a:unknown[],b:unknown[])=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      planIdentity=[plan.planId,plan.incarnationId,ids,approvedIds];
+    }
+    let lead=config.leadSessionId;
+    if(!lead||lead==="unknown-session"){
+      const markerRaw=await readLifecycleBytes(join(directory,"desktop-lead.json"));
+      if(!markerRaw)return null;
+      const marker=JSON.parse(markerRaw.toString("utf8"));
+      if(typeof marker?.leadSessionId!=="string"||!marker.leadSessionId||marker.leadSessionId==="unknown-session")return null;
+      lead=marker.leadSessionId;
+    }
+    return JSON.stringify([team,config.createdAt,config.leadSessionId,lead,members,planIdentity]);
+  } catch { return null; }
+}
+function refreshableEntry(name:string,entry:MemberLifecycleEntry):boolean {
+  return entry.name===name && Number.isSafeInteger(entry.generation) && entry.generation>=1 &&
+    Number.isSafeInteger(entry.updatedAt) && entry.updatedAt>=0 &&
+    ["idle","running","parked","aborted"].includes(entry.status) &&
+    (entry.sessionId===undefined||(typeof entry.sessionId==="string"&&!!entry.sessionId)) &&
+    (entry.sessionFile===undefined||(typeof entry.sessionFile==="string"&&!!entry.sessionFile)) &&
+    !entry.completionEvidenceInvalid && !entry.scopedReviveIntentInvalid;
+}
+function comparableEntry(entry: MemberLifecycleEntry): unknown {
+  // A normalized loaded row omits an explicit false circuitBroken flag.
+  return JSON.parse(JSON.stringify({...entry,circuitBroken:entry.circuitBroken||undefined}));
+}
+
 interface ReviveInFlight {
   promise: Promise<MemberLifecycleEntry>;
 }
@@ -190,6 +246,9 @@ export class TeamLifecycle {
   #disposed = false;
   #loading?: Promise<void>;
   #loadFailed = false;
+  #staleSnapshot = false;
+  #refreshRosterIdentity: string | null = null;
+  #hostEffects = 0;
   #directoryIdentity: string | null = null;
   #snapshotDigest: string | null = null;
   #mutations: Promise<unknown> = Promise.resolve();
@@ -209,8 +268,10 @@ export class TeamLifecycle {
       const directory = getTeamDir(this.#teamName);
       const identity = await directoryIdentity(directory);
       const raw = identity === null ? null : await readLifecycleBytes(lifecyclePath(this.#teamName));
+      const roster = identity === null ? null : await refreshRosterIdentity(directory,this.#teamName);
       if (await directoryIdentity(directory) !== identity) throw new Error("团队生命周期目录已变化。");
       this.#directoryIdentity = identity;
+      this.#refreshRosterIdentity = roster;
       this.#snapshotDigest = raw === null ? null : snapshotDigest(raw);
       if (raw === null) return;
       const parsed = JSON.parse(raw.toString("utf8")) as Partial<LifecycleFile>;
@@ -280,9 +341,67 @@ export class TeamLifecycle {
     } catch (error) {
       // Do not revive this registry just because an external writer later
       // restores matching bytes. Explicitly reopen the current evidence.
+      if (!this.#loadFailed && this.#directoryIdentity!==null) this.#staleSnapshot=true;
       this.#loadFailed = true;
       throw error;
     }
+  }
+
+  /**
+   * Explicitly scoped, pre-effect admission refresh, not a retry of a
+   * rejected or unknown host effect. Keep the live registry/listeners and
+   * only adopt independently persisted monotonic evidence for the exact
+   * original roster. Never silently clear a known pending intent/receipt.
+   */
+  refreshScopedSnapshot(assertScope: () => Promise<void>): Promise<void> {
+    const unavailable=()=>new ScopedReviveError("team_scope_changed","团队生命周期快照不可安全刷新，请人工核对。");
+    const operation=this.#mutations.then(async()=>{
+      await this.#ensureLoaded();
+      await assertScope();
+      if (this.#disposed) throw unavailable();
+      try {
+        await this.#assertDurableCurrent();
+        await assertScope();
+        return;
+      } catch (error) {
+        if (!this.#staleSnapshot) throw error;
+      }
+      if (this.#hostEffects || this.#revives.size || !this.#directoryIdentity ||
+          !this.#refreshRosterIdentity || !isLifecyclePersisted()) throw unavailable();
+      const observed = new TeamLifecycle(this.#teamName,this.#host);
+      await observed.#ensureLoaded();
+      if (observed.#loadFailed || observed.#directoryIdentity!==this.#directoryIdentity ||
+          observed.#refreshRosterIdentity!==this.#refreshRosterIdentity ||
+          !observed.#snapshotDigest || observed.#snapshotDigest===this.#snapshotDigest) throw unavailable();
+      let advanced=false;
+      for (const [name,next] of observed.#members) {
+        const previous=this.#members.get(name);
+        if(!previous || !refreshableEntry(name,previous) || !refreshableEntry(name,next))throw unavailable();
+        if(next.sessionId!==previous.sessionId || next.sessionFile!==previous.sessionFile ||
+           next.executionId!==previous.executionId || next.generation<previous.generation ||
+           previous.completionEvidenceInvalid || previous.scopedReviveIntentInvalid ||
+           (previous.scopedReviveIntent && !isDeepStrictEqual(next.scopedReviveIntent,previous.scopedReviveIntent)) ||
+           (previous.completionReceipt && !isDeepStrictEqual(next.completionReceipt,previous.completionReceipt))) throw unavailable();
+        if(next.generation===previous.generation) {
+          if(!isDeepStrictEqual(comparableEntry(next),comparableEntry(previous)))throw unavailable();
+        } else advanced=true;
+      }
+      if(!advanced || [...this.#members.keys()].some(name=>!observed.#members.has(name)))throw unavailable();
+      await assertScope();
+      await observed.#assertDurableCurrent();
+      if(await refreshRosterIdentity(getTeamDir(this.#teamName),this.#teamName)!==this.#refreshRosterIdentity ||
+          this.#disposed || this.#hostEffects || this.#revives.size)throw unavailable();
+      // No writes and no auto-revival; invalidate old timer/object captures.
+      for(const timer of this.#timers.values())clearTimeout(timer);
+      this.#timers.clear();
+      this.#members.clear();
+      for(const [name,entry] of observed.#members)this.#members.set(name,entry);
+      this.#snapshotDigest=observed.#snapshotDigest;
+      this.#loadFailed=false;
+      this.#staleSnapshot=false;
+    });
+    this.#mutations=operation.catch(()=>{});
+    return operation;
   }
 
   async #persist(name: string, next: MemberLifecycleEntry, beforeRename?: () => Promise<void>): Promise<void> {
@@ -423,6 +542,11 @@ export class TeamLifecycle {
   }
 
   async park(name: string): Promise<MemberLifecycleEntry> {
+    this.#hostEffects++;
+    try { return await this.#park(name); }
+    finally { this.#hostEffects--; }
+  }
+  async #park(name:string): Promise<MemberLifecycleEntry> {
     this.#clearTimer(name);
     const entry = await this.#apply(name, undefined, (current) =>
       current.status === "parked" ? current : { ...current, status: "parked", parkedAt: Date.now() },
@@ -455,6 +579,16 @@ export class TeamLifecycle {
       stillCurrent?: () => boolean;
     } = {},
   ): Promise<ReleaseResult> {
+    this.#hostEffects++;
+    try { return await this.#release(name,options); }
+    finally { this.#hostEffects--; }
+  }
+
+  async #release(
+    name:string,
+    options:{tombstone?:boolean;strictStop?:boolean;
+      expected?:{generation:number;sessionId?:string;executionId?:string};stillCurrent?:()=>boolean},
+  ):Promise<ReleaseResult> {
     await this.#ensureLoaded();
     const current = this.#members.get(name);
     const generation = current?.generation ?? 0;

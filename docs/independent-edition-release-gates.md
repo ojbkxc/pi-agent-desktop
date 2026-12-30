@@ -1272,3 +1272,48 @@ release-grade Tauri executable, public signature, updater, or
 cross-platform installation/coexistence. The independently approved public
 brand/version/signing/repository/feed and final legal/native/platform
 release gates remain blocked.
+
+### Actual private Tauri-generated Debian development bundle
+
+The existing private Debian extraction is now also the exact input to the
+real pinned Tauri CLI 2.12.1 **bundle-only** operation. It uses a newly
+owned scratch project, never the stable repository config/build output.
+The CI-only tool install is a minimal exact projection of the committed
+npm lock: the CLI and its Linux x64 glibc module as direct pinned
+dependencies, with original registry integrity metadata retained and
+other optional platform modules omitted. The install uses
+`npm ci --ignore-scripts --omit=optional --no-audit --no-fund`, distinct
+private empty user/global config files, no credentials, and independently
+read-back tool identity and file inventory. The local test uses the
+existing locked tool install, not an extra dependency download.
+
+The scratch Cargo project has a source that unconditionally fails
+compilation; the already verified exact native development binary is
+supplied at its compiler output path. Tauri is invoked only as
+`bundle --debug --bundles deb --no-sign --no-binary-patching --ci`
+with offline Cargo metadata and the isolated development identifier.
+The package is named `pixh-development-bundle-rehearsal` with the reserved
+private schema version 0.0.0, not an approved public version. No updater
+artifact or feed exists. Actual Tauri adds a fixed neutral development
+icon and desktop entry; neither is registered on the host. The
+Tauri-generated control archive contains exactly control and md5sums,
+no scripts, and fixed development metadata/dependency declarations.
+
+The actual Debian archive member list is verified before extraction,
+including Tauri's observed mode normalization (ordinary 0644, executable
+0755, directories 0755). The private extraction is independently checked
+against its full member set, legacy generated md5sums, exact SHA-256 of
+every admitted native/Node/npm/SDK/Next/notice byte, desktop and icon.
+Tauri's archive paths are reprojected into the existing private native
+materializer source and exact original admitted modes are restored.
+Any refusal restores the original source; the real private install,
+reinstall, installed CLI proof and one existing native/Next WebView launch
+then consume that exact Tauri-extracted source. The independent preassembly
+verifier reconstructs the tool lock projection, config, generated control,
+member inventory, desktop/icon bytes and original materializer manifest.
+Actual temporary archive bytes/digest are recorded and removed. The
+regular Linux system installer and public Tauri custom-protocol build
+remain forbidden; no registration, signature, public version/identity,
+repository, feed or public release is produced. Actual full-size CI still
+must pass. This development-only archive cannot be claimed as a
+release-grade standalone OS installer.

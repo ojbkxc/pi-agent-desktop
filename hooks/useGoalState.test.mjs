@@ -202,3 +202,14 @@ test("refreshKey（消息计数）变化只补拉，保留旧快照直到新响�
   await flush();
   assert.equal(h.current.goal.objective, "新目标");
 });
+
+test("foreign goal read is rejected rather than displayed under the current session", async (t) => {
+  const env = installEnv([{ ok: true, body: { goal: { ...GOAL, sessionId: "foreign" } } }]);
+  t.after(restoreEnv);
+  const h = mount(useGoalState, "s1", 0);
+  h.flush();
+  await flush();
+  assert.equal(h.current.goal, null);
+  assert.match(h.current.error, /Invalid goal receipt/);
+  assert.equal(env.calls.length, 1);
+});

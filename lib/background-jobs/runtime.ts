@@ -13,15 +13,17 @@
  * 3. **通知只在终态发一次**：`notifyOnTerminal` 由结束路径统一调用；stop 与超时
  *    也走同一条路，避免「stop 后还收到一条 completed」。
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { childProcessEnvironment } from "../project-command-env";
-import { resolveJobShell, SHELL_COMMAND_ENV_VAR, type JobShell } from "./shell";
+import { defaultAgentDir } from "../agent-dir";
+import { resolveJobShell, SHELL_COMMAND_ENV_VAR, type JobShell, type JobShellResolution } from "./shell";
 import {
   appendOutput,
   createOutputFile,
   forgetOutputBytes,
   isJobId,
+  jobRecordPath,
   jobOutputPath,
   jobsDir,
   newJobId,
@@ -29,9 +31,13 @@ import {
   readJob,
   readOutput,
   writeJob,
+  writeInitialJob,
+  validateJobLaunchIntent,
 } from "./store";
 import {
   BACKGROUND_JOB_TAIL_CHARS,
+  BACKGROUND_JOB_MAX_ERROR_CHARS,
+  BACKGROUND_JOB_MAX_SIGNAL_CHARS,
   backgroundJobNotificationText,
   clampTimeoutSec,
   jobTail,
@@ -54,6 +60,12 @@ interface ActiveJob {
    * 能杀进程——否则进程变孤儿，且句柄已被删除，之后 stop 永远返回 null。
    */
   pid?: number;
+  /** New entries pin their profile across callbacks; old hot-reload entries may omit it. */
+  agentDir?: string;
+  launchUnconfirmed?: boolean;
+  pendingTermination?: { status: BackgroundJob["status"]; details: FinishDetails };
+  killTree?: (pid: number) => void;
+  notifyTerminal?: (job: BackgroundJob) => void;
 }
 
 // globalThis：Next.js 热重载会重建模块作用域，模块级 Map 会丢句柄——
@@ -149,55 +161,29 @@ export function jobSpawnSpec(shell: JobShell, command: string): { args: string[]
   return { args: [...shell.args, command], env: childProcessEnvironment() };
 }
 
-export function startBackgroundJob(request: StartJobRequest): StartJobResult {
+/** Narrow launch seam for deterministic local fixtures. Production uses the
+ * real shell resolver, spawn and durable record writer, not caller options. */
+export interface BackgroundJobLaunchPort {
+  makeId?: () => string;
+  resolveShell?: () => JobShellResolution;
+  spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
+  persistPid?: (job: BackgroundJob, agentDir: string) => void;
+  killTree?: (pid: number) => void;
+  notifyTerminal?: (job: BackgroundJob) => void;
+}
+
+export function startBackgroundJob(request: StartJobRequest, port: BackgroundJobLaunchPort = {}): StartJobResult {
   const command = request.command?.trim();
   if (!command) throw new BackgroundJobError("validation", "command must not be empty");
   if (!request.cwd || !existsSync(request.cwd)) {
     throw new BackgroundJobError("validation", `Working directory does not exist: ${request.cwd}`);
   }
   const timeoutSec = clampTimeoutSec(request.timeoutSec);
-  const id = newJobId();
-  const outputPath = createOutputFile(id);
-  const startedAt = new Date().toISOString();
-  // 解析失败不在这里抛：拿不到 bash 的机器（干净的 Windows）要退到 PowerShell 才走得下去，
-  // 否则后台任务这一整块功能在本机就是死的。降级会打一行 warn，不静默。
-  const shell = resolveJobShell();
-  if (shell.degraded) warnShellFallbackOnce(shell.reason ?? "no bash shell");
-
-  let child: ChildProcess;
-  try {
-    // env / argv / stdin 三种命令传输都在这里展开（见 jobSpawnSpec）。
-    const spawnSpec = jobSpawnSpec(shell, command);
-    child = spawn(shell.shell, spawnSpec.args, {
-      cwd: request.cwd,
-      // 进程组：stop 时能连子孙一起杀（与 SDK 前台 bash 同策略）。
-      detached: process.platform !== "win32",
-      // stdin 保留管道：旧版 WSL 的 bash.exe 用 `-s` 从标准输入读脚本（SDK 的
-      // `commandTransport: "stdin"`），忽略它会让这类环境里的 job 起来就空等。
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      // 剥离宿主运行时变量（PI_WEB_PASSWORD / PI_DESKTOP_API_TOKEN / NEXT_* 等，
-      // 清单在 project-command-env.ts 的 isHostRuntimeVariable）：job 的输出会落盘
-      // 并可被会话与浏览器读回，desktop token 任何一个 `env` 就等于把
-      // `/api/desktop/save` 的任意路径写权交出去。与 worktree / file-index / export
-      // 三处子进程同一口径。
-      env: spawnSpec.env,
-    });
-  } catch (error) {
-    // 输出文件已经建好，删掉它，别留孤儿文件。只清内存计数是不够的：这条路径上
-    // 没有写 job 记录，pruneJobs() 永远扫不到这个 id，空的 `.log` 会一直留在
-    // jobs/ 里。触发条件是 spawn 同步抛（例如命令里带 NUL，Node 直接
-    // ERR_INVALID_ARG_VALUE），异步的 'error' 事件不走这里。
-    forgetOutputBytes(id);
-    try {
-      unlinkSync(outputPath);
-    } catch {
-      // 已被外部删除：没什么可清理的。
-    }
-    throw new BackgroundJobError("spawn", error instanceof Error ? error.message : String(error));
-  }
-
-  const job: BackgroundJob = {
+  const id = (port.makeId ?? newJobId)();
+  if (activeJobs().has(id)) throw new BackgroundJobError("validation", "Background job ID is already active");
+  const agentDir = defaultAgentDir();
+  const outputPath = jobOutputPath(id, agentDir);
+  const intent: BackgroundJob = {
     version: 1,
     id,
     sessionId: request.sessionId,
@@ -206,52 +192,88 @@ export function startBackgroundJob(request: StartJobRequest): StartJobResult {
     cwd: request.cwd,
     label: request.label || command.slice(0, 80),
     status: "running",
-    startedAt,
+    startedAt: new Date().toISOString(),
     outputPath,
     outputTruncated: false,
     timeoutSec,
-    ...(child.pid === undefined ? {} : { pid: child.pid }),
+    launchUnconfirmed: true,
+    error: "Launch intent persisted; child ownership is not yet confirmed. Do not retry automatically.",
   };
-  writeJob(job);
+  try {
+    validateJobLaunchIntent(intent);
+  } catch (error) {
+    throw new BackgroundJobError("validation", error instanceof Error ? error.message : String(error));
+  }
+  const shell = (port.resolveShell ?? resolveJobShell)();
+  if (shell.degraded) warnShellFallbackOnce(shell.reason ?? "no bash shell");
+  const spawnSpec = jobSpawnSpec(shell, command);
+  let outputCreated = false;
+  let intentCreated = false;
+  const cleanUnlaunched = () => {
+    if (intentCreated) try { unlinkSync(jobRecordPath(id, agentDir)); } catch { /* retain unresolved intent */ }
+    if (outputCreated) try { unlinkSync(outputPath); } catch { /* best effort */ }
+    forgetOutputBytes(id);
+  };
 
+  // No child may start before both its output and durable identity exist.
+  try {
+    createOutputFile(id, agentDir);
+    outputCreated = true;
+    writeInitialJob(intent, agentDir);
+    intentCreated = true;
+  } catch {
+    cleanUnlaunched();
+    throw new BackgroundJobError("spawn", "Background job was not launched: could not persist its initial record");
+  }
+
+  let child: ChildProcess;
+  try {
+    child = (port.spawn ?? spawn)(shell.shell, spawnSpec.args, {
+      cwd: request.cwd,
+      detached: process.platform !== "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: spawnSpec.env,
+    });
+  } catch (error) {
+    cleanUnlaunched();
+    throw new BackgroundJobError("spawn", error instanceof Error ? error.message : String(error));
+  }
+
+  // Ownership exists immediately after spawn, before the PID receipt write.
+  // If that write fails, maintain the stoppable handle and durable intent;
+  // throwing a generic start failure would invite duplicate execution.
   const entry: ActiveJob = {
     child,
     timer: null,
     settled: false,
     outputTruncated: false,
     sessionId: request.sessionId,
-    ...(child.pid === undefined ? {} : { pid: child.pid }),
+    agentDir,
+    launchUnconfirmed: true,
+    ...(typeof child.pid === "number" && Number.isSafeInteger(child.pid) && child.pid > 0 ? { pid: child.pid } : {}),
+    ...(port.killTree ? { killTree: port.killTree } : {}),
+    ...(port.notifyTerminal ? { notifyTerminal: port.notifyTerminal } : {}),
   };
   activeJobs().set(id, entry);
 
   const onData = (chunk: Buffer): void => {
-    if (appendOutput(id, chunk.toString("utf8"))) entry.outputTruncated = true;
+    if (appendOutput(id, chunk.toString("utf8"), agentDir)) entry.outputTruncated = true;
   };
   child.stdout?.on("data", onData);
   child.stderr?.on("data", onData);
-  if (shell.commandTransport === "stdin" && child.stdin) {
-    // `-s` 的 shell 从标准输入读脚本；写不进去（EPIPE）说明进程已经退了，
-    // 终态交给 'exit'/'error' 结算，这里再抛一次只会变成 unhandled 'error'。
-    child.stdin.on("error", () => { /* 忽略：由 exit 结算 */ });
-    child.stdin.end(`${command}\n`);
-  }
-
-  if (timeoutSec > 0) {
-    entry.timer = setTimeout(() => {
-      finish(id, "timedout", { exitCode: null, signal: null, error: `超时（${timeoutSec}s）` });
-    }, timeoutSec * 1000);
-    entry.timer.unref?.();
-  }
-
-  child.once("error", (error) => {
-    finish(id, "failed", { exitCode: null, signal: null, error: error.message });
+  child.on("error", (error) => {
+    if (entry.settled) return;
+    // An error of an already-launched child is not proof of exit when
+    // ownership persistence is uncertain. Keep the handle until exit.
+    if (entry.launchUnconfirmed && entry.pid !== undefined) {
+      console.error(`[pi-web] Background job ${id} reported an error while launch ownership is unconfirmed`);
+      return;
+    }
+    finish(id, "failed", { exitCode: null, signal: null, error: error.message }, true);
   });
   child.once("exit", (exitCode, signal) => {
-    // `exit` 可能在 stdio 还没读干净时就触发（Linux 管道在并发负载下实测：命令
-    // 输出落盘为空、通知 tail 也会丢尾）。先等 `close`（stdout/stderr 全部关闭）
-    // 再结算；若后台子孙进程继承了管道让 `close` 迟迟不来，用短宽限兜底，保持
-    // 「命令已退出就结算」的原语义。
-    const settle = () => finish(id, statusFromExit(exitCode, signal), { exitCode, signal });
+    const settle = () => finish(id, statusFromExit(exitCode, signal), { exitCode, signal }, true);
     const onClose = () => settle();
     const grace = setTimeout(() => {
       child.off("close", onClose);
@@ -263,6 +285,42 @@ export function startBackgroundJob(request: StartJobRequest): StartJobResult {
       onClose();
     });
   });
+
+  let job = intent;
+  if (entry.pid !== undefined) {
+    const confirmed: BackgroundJob = { ...intent, pid: entry.pid };
+    delete confirmed.launchUnconfirmed;
+    delete confirmed.error;
+    try {
+      (port.persistPid ?? writeJob)(confirmed, agentDir);
+      job = confirmed;
+      entry.launchUnconfirmed = false;
+    } catch {
+      // The launch actually happened: report uncertainty, not a failed start.
+      // The initial persisted receipt remains explicitly unresolved after restart.
+      job = { ...intent, error: "Child launched; durable PID update failed. It remains tracked in this process. Do not retry." };
+      console.error(`[pi-web] Background job ${id} launched but durable PID update failed`);
+    }
+  }
+  if (shell.commandTransport === "stdin" && child.stdin) {
+    child.stdin.on("error", () => { /* wait for exit */ });
+    try {
+      child.stdin.end(`${command}\n`);
+    } catch {
+      // This child is already launched and tracked, so an ambiguous stdin
+      // transport failure is not a retryable start failure.
+      job = { ...job, error: "Child was launched, but stdin delivery could not be confirmed. Do not retry." };
+      if (!entry.launchUnconfirmed) {
+        try { writeJob(job, agentDir); } catch { /* retain the durable PID receipt */ }
+      }
+    }
+  }
+  if (timeoutSec > 0) {
+    entry.timer = setTimeout(() => {
+      finish(id, "timedout", { exitCode: null, signal: null, error: `超时（${timeoutSec}s）` });
+    }, timeoutSec * 1000);
+    entry.timer.unref?.();
+  }
 
   return { job };
 }
@@ -277,9 +335,21 @@ interface FinishDetails {
  * 终态收敛 + 通知。三路（exit / timeout / stop）都可能先到，先到者赢；
  * 后到者只看不改。终态消息**总是**写盘后发一条，且只发一条。
  */
-function finish(id: string, status: BackgroundJob["status"], details: FinishDetails): void {
+function finish(id: string, status: BackgroundJob["status"], details: FinishDetails, observedExit = false): void {
   const entry = activeJobs().get(id);
   if (!entry || entry.settled) return;
+  // Unconfirmed launch custody must not be discarded just because a stop
+  // signal was requested. Preserve its map entry until an observed exit.
+  if (entry.launchUnconfirmed && !observedExit) {
+    if (!entry.pendingTermination && (status === "timedout" || status === "stopped")) {
+      entry.pendingTermination = { status, details };
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.pid !== undefined) (entry.killTree ?? killProcessTree)(entry.pid);
+    }
+    return;
+  }
+  const pending = entry.pendingTermination;
+  if (pending) ({ status, details } = pending);
   entry.settled = true;
   if (entry.timer) clearTimeout(entry.timer);
   activeJobs().delete(id);
@@ -291,13 +361,13 @@ function finish(id: string, status: BackgroundJob["status"], details: FinishDeta
   // 之后 stopBackgroundJob 永远返回 null —— 进程永久孤儿。
   // pid 优先取内存副本（entry.pid），不依赖落盘记录。
   const pid = entry.pid;
-  if ((status === "timedout" || status === "stopped") && pid !== undefined) {
-    killProcessTree(pid);
+  if (!pending && (status === "timedout" || status === "stopped") && pid !== undefined) {
+    (entry.killTree ?? killProcessTree)(pid);
   }
 
   let current: BackgroundJob;
   try {
-    current = readJob(id) ?? (() => { throw new Error(`job ${id} record missing`); })();
+    current = readJob(id, entry.agentDir) ?? (() => { throw new Error(`job ${id} record missing`); })();
   } catch (error) {
     console.error("[pi-web] 后台 job 记录读取失败:", error instanceof Error ? error.message : error);
     forgetOutputBytes(id);
@@ -310,23 +380,32 @@ function finish(id: string, status: BackgroundJob["status"], details: FinishDeta
     status,
     finishedAt,
     exitCode: details.exitCode,
-    signal: details.signal,
+    signal: details.signal === null ? null : details.signal.slice(0, BACKGROUND_JOB_MAX_SIGNAL_CHARS),
     outputTruncated: entry.outputTruncated,
-    ...(details.error ? { error: details.error } : {}),
+    sessionId: entry.sessionId,
   };
+  if (current.launchUnconfirmed) delete done.error;
+  delete done.launchUnconfirmed;
+  if (details.error) done.error = details.error.slice(0, BACKGROUND_JOB_MAX_ERROR_CHARS);
   try {
-    done.tail = jobTail(readOutput(id), BACKGROUND_JOB_TAIL_CHARS);
+    done.tail = jobTail(readOutput(id, entry.agentDir), BACKGROUND_JOB_TAIL_CHARS);
   } catch {
     done.tail = "";
   }
+  let persisted = false;
   try {
-    writeJob(done);
+    writeJob(done, entry.agentDir);
+    persisted = true;
   } catch (error) {
     console.error("[pi-web] 后台 job 结果写盘失败:", error instanceof Error ? error.message : error);
   }
   forgetOutputBytes(id);
-  void notifyJobDone(done);
-  try { pruneJobs(); } catch { /* 保留策略失败不影响本次 */ }
+  // For an unconfirmed launch, a failed terminal commit must not be reported
+  // as a durable resolution. Preserve the intent for manual reconciliation.
+  if (entry.launchUnconfirmed && !persisted) return;
+  if (entry.notifyTerminal) entry.notifyTerminal(done);
+  else void notifyJobDone(done);
+  try { pruneJobs(entry.agentDir); } catch { /* 保留策略失败不影响本次 */ }
 }
 
 /**
@@ -366,10 +445,12 @@ async function notifyJobDone(job: BackgroundJob): Promise<void> {
  * completed 的记录谎称「已停止」。
  */
 export function stopBackgroundJob(id: string): BackgroundJob | null {
-  if (!isJobId(id) || !activeJobs().has(id)) return null;
+  if (!isJobId(id)) return null;
+  const entry = activeJobs().get(id);
+  if (!entry) return null;
   finish(id, "stopped", { exitCode: null, signal: null, error: "用户停止" });
   try {
-    const job = readJob(id);
+    const job = readJob(id, entry.agentDir);
     return job?.status === "stopped" ? job : null;
   } catch {
     return null;
@@ -392,7 +473,6 @@ export function stopAllBackgroundJobs(): void {
     // finish 的 stopped 分支会调 killProcessTree；先到者赢，已结算的不会再动。
     finish(id, "stopped", { exitCode: null, signal: null, error: "服务关闭" });
   }
-  activeJobs().clear();
 }
 
 export { jobOutputPath, jobsDir };

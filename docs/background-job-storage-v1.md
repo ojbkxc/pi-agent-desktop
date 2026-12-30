@@ -36,14 +36,11 @@ skips the partial leading character. No read changes the log or record.
 Normal directory aliases work; this is not an adversarial filesystem
 sandbox.
 
-A separate metadata-size cap is intentionally not introduced: the
-existing runtime persists its first record after a child has been
-spawned. A new writer rejection without coordinated start admission and
-failure cleanup could strand the process; a reader-only cap could hide a
-previously valid large command record. Record regular-file/identity
-checks are added here; a byte cap for records awaits that lifecycle
-boundary. Existing command/output conversion and process stop/settlement
-behavior are not changed.
+Metadata is now bounded through the coordinated [launch admission
+protocol](background-job-launch-admission-v1.md). The initial record is
+admitted and flushed before any child, with terminal-field headroom; a
+reader and writer share the same 1 MiB UTF-8 limit. An oversized legacy
+record is left untouched and skipped, not rewritten or pruned.
 
 Actual route and store tests use synthetic records and bytes (no
 background job execution or model calls). They cover wrong IDs, exact

@@ -1354,18 +1354,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   const teamCardDefaultModelRef = displayModelValue
     ? `${displayModelValue.provider}/${displayModelValue.modelId}`
     : "";
-  // Pause / resume from the strip. Kept next to the hook so both the button state and
-  // the poll loop read one source; a failure is surfaced on the strip, never swallowed.
-  const [goalStatusPending, setGoalStatusPending] = useState(false);
-  const [goalStatusError, setGoalStatusError] = useState<string | null>(null);
-  const handleGoalStatus = useCallback(async (next: "active" | "paused") => {
-    setGoalStatusPending(true);
-    setGoalStatusError(null);
-    const result = await goalState.setStatus(next);
-    if (!result.ok) setGoalStatusError(result.error ?? t("chat.activeGoal.pauseFailed"));
-    setGoalStatusPending(false);
-  }, [goalState, t]);
-
   // A draft can have a cwd and all the model controls without a real runtime
   // session. Only a matching loaded snapshot admits a manual compact command;
   // an already running compaction retains its Stop while history refreshes,
@@ -1608,9 +1596,10 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               goal={goalState.goal}
               isRunning={sessionRunning}
               compact={isMobile}
-              onSetStatus={(next) => void handleGoalStatus(next)}
-              statusPending={goalStatusPending}
-              statusError={goalStatusError}
+              onSetStatus={(next) => void goalState.setStatus(next)}
+              statusPending={goalState.statusPending}
+              statusError={goalState.statusError}
+              readError={Boolean(goalState.error)}
             />
             {teamStrip}
             <OutageBanner sessionId={session?.id ?? null} />

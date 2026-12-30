@@ -62,7 +62,7 @@ export function parsePrivateDebListing(stdout){
   }
   return rows.sort((a,b)=>compare(a.path,b.path));
 }
-async function archiveProof(path){
+export async function privateDebArchiveProof(path){
   const before=await lstat(path);
   if(!before.isFile()||before.nlink!==1||before.uid!==process.getuid()||(before.mode&0o777)!==0o600||before.size<1||before.size>maxBytes+maxManifest+128*1024*1024||await realpath(path)!==path)throw fail("archive-bound");
   let bytes=0;const h=createHash("sha256");
@@ -71,7 +71,7 @@ async function archiveProof(path){
   if(bytes!==before.size||after.size!==before.size||after.ino!==before.ino||after.dev!==before.dev||after.mode!==before.mode||after.nlink!==1)throw fail("archive-changed");
   return {bytes,sha256:h.digest("hex")};
 }
-function command(args,{timeout=180000,maxBuffer=32*1024*1024}={}){
+export function privateDebCommand(args,{timeout=180000,maxBuffer=32*1024*1024}={}){
   const result=spawnSync(dpkg,args,{env:{PATH:"/usr/bin:/bin",LANG:"C",LC_ALL:"C",TZ:"UTC",SOURCE_DATE_EPOCH:"0"},encoding:"utf8",timeout,maxBuffer,killSignal:"SIGKILL"});
   if(result.error||result.signal!==null||result.status!==0||result.stderr!=="")throw fail("dpkg-command");
   return result.stdout;
@@ -120,7 +120,7 @@ export async function rehearsePrivateDeb({sourceParent,expected,manifest,verifyF
   // current-user-owned or writable executable, symlink or ancestor.
   if(await realpath(dpkg)!==dpkg||!tool.isFile()||![0,65534].includes(tool.uid)||tool.uid===process.getuid()||(tool.mode&0o022)!==0)throw fail("tool");
   for(const dir of ["/usr","/usr/bin"]){const meta=await lstat(dir);if(await realpath(dir)!==dir||!meta.isDirectory()||meta.uid!==tool.uid||(meta.mode&0o022)!==0)throw fail("tool");}
-  const toolVersion=/^Debian 'dpkg-deb' package archive backend version ([0-9.]+) \(amd64\)\./.exec(command(["--version"],{maxBuffer:65536}))?.[1];
+  const toolVersion=/^Debian 'dpkg-deb' package archive backend version ([0-9.]+) \(amd64\)\./.exec(privateDebCommand(["--version"],{maxBuffer:65536}))?.[1];
   if(!toolVersion)throw fail("tool-version");
   const scratch=await mkdtemp(join(dirname(sourceParent),"pixh-private-deb-")),owned=await privateDirectory(scratch);
   const tree=join(scratch,"archive-root"),archive=join(scratch,"private.deb"),staged=join(tree,privateDebDataPath),extracted=join(scratch,"extracted"),controlRoot=join(scratch,"control");
@@ -136,22 +136,22 @@ export async function rehearsePrivateDeb({sourceParent,expected,manifest,verifyF
     await writeFile(join(tree,"DEBIAN/control"),control,{flag:"wx",mode:0o644});await chmod(join(tree,"DEBIAN/control"),0o644);
     if(!equal(await readdir(join(tree,"DEBIAN")),["control"]))throw fail("control-files");
     await verifyFiles(staged,expected,manifest);
-    command(["--root-owner-group","-Zgzip","-z1","--build",tree,archive]);
-    await chmod(archive,0o600);const proof=await archiveProof(archive);
-    if(!equal(parsePrivateDebListing(command(["--contents",archive])),inventory))throw fail("archive-list-mismatch");
+    privateDebCommand(["--root-owner-group","-Zgzip","-z1","--build",tree,archive]);
+    await chmod(archive,0o600);const proof=await privateDebArchiveProof(archive);
+    if(!equal(parsePrivateDebListing(privateDebCommand(["--contents",archive])),inventory))throw fail("archive-list-mismatch");
     // Control extraction never executes script hooks. It must contain only
     // the exact original control bytes and NO maintainer scripts.
-    command(["--control",archive,controlRoot]);
+    privateDebCommand(["--control",archive,controlRoot]);
     if(!equal(await readdir(controlRoot),["control"])||await realpath(join(controlRoot,"control"))!==join(controlRoot,"control")||
       !equal(await readFile(join(controlRoot,"control")),control))throw fail("control-readback");
     const controlInfo=await lstat(join(controlRoot,"control"));
     if(!controlInfo.isFile()||controlInfo.nlink!==1||(controlInfo.mode&0o777)!==0o644)throw fail("control-mode");
     // The bounded actual member inventory was verified before extraction.
-    command(["--extract",archive,extracted]);
+    privateDebCommand(["--extract",archive,extracted]);
     await verifyExtractedRoot(extracted,inventory);
     const admitted=join(extracted,privateDebDataPath);
     await verifyFiles(admitted,expected,manifest);await verifyFiles(staged,expected,manifest);
-    if(!equal(await archiveProof(archive),proof))throw fail("archive-mutation");
+    if(!equal(await privateDebArchiveProof(archive),proof))throw fail("archive-mutation");
     const admittedInfo=await privateDirectory(admitted);
     if(admittedInfo.dev===movedInfo.dev&&admittedInfo.ino===movedInfo.ino)throw fail("extraction-alias");
     await assertAbsent(source);await rename(admitted,source);restored=true;

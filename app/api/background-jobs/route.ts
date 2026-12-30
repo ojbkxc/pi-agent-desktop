@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { listBackgroundJobs, getBackgroundJob, stopJobFromTool } from "@/lib/background-jobs/service";
+import { listBackgroundJobs, getBackgroundJob, stopJobFromTool, isJobActive } from "@/lib/background-jobs/service";
 import { jobOutputPath, readOutput } from "@/lib/background-jobs/store";
 
 export const dynamic = "force-dynamic";
@@ -39,7 +39,13 @@ export async function POST(request: Request) {
   if (!id) return NextResponse.json({ error: "id is required" }, { status: 400 });
   try {
     const job = stopJobFromTool(id);
-    if (!job) return NextResponse.json({ error: "no running job with that id" }, { status: 409 });
+    if (!job) {
+      const observed = getBackgroundJob(id);
+      const error = isJobActive(id) || observed?.launchUnconfirmed
+        ? "Stop outcome is unconfirmed; do not restart this job. Check the same job ID."
+        : "no running job with that id";
+      return NextResponse.json({ error }, { status: 409 });
+    }
     return NextResponse.json({ job }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return NextResponse.json(

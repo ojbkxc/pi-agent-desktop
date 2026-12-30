@@ -385,7 +385,7 @@ export async function rehearseDevelopmentPackage(args){
 // Separate disposable package with a genuine app-owned launcher. No probe
 // binary, signature or installer admitted; the immutable source and the
 // original execution overlay remain unchanged.
-export async function rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory,stagedResourceSource,npmSourceHandle}){
+export async function rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory,stagedResourceSource,npmSourceHandle,readCommitted}){
   const issued=issuedOverlays.get(overlay),execution=resolve(executionDirectory),artifact=resolve(packagedDirectory);
   if(!issued||issued.directory!==execution||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256||
     !isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-packaged-scope");
@@ -401,7 +401,7 @@ export async function rehearsePackagedLauncher({assemblyInput,overlay,executionD
   const stage=admitPixhRuntimeSource(stagedResourceSource,expected);
   await stage.verifyStage();
   return rehearseOwnedPackagedWorkbench({source:assemblyInput.source,run:assemblyInput.run,overlaySha256:issued.evidence.overlayLayoutSha256,
-    stagedResourceSource:stage,expected:stage.rows,artifactBinary,proof,npmSourceHandle,
+    stagedResourceSource:stage,expected:stage.rows,artifactBinary,proof,npmSourceHandle,readCommitted,
     verifySource:async()=>{await stage.verifyStage();await verifyExactRows(execution,issued.expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||
       !same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||(await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-packaged-source-mutation");},
     verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof});
@@ -424,7 +424,7 @@ export async function rehearsePixhResources({assemblyInput,overlay,executionDire
   const pixhResourceStage=await rehearsePixhResourceStage({execution,expected,overlaySha256:issued.evidence.overlayLayoutSha256,source:assemblyInput.source,run:assemblyInput.run,
     attributionDirectory,verifiedAttribution,readCommitted,verifySource,npmSourceHandle,
     consumeRuntime:async stagedResourceSource=>{
-      packagedLauncher=await rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory,stagedResourceSource,npmSourceHandle});
+      packagedLauncher=await rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory,stagedResourceSource,npmSourceHandle,readCommitted});
     }});
   if(!packagedLauncher)throw new Error("development-assembly-pixh-stage-consumption");
   return {pixhResourceStage,packagedLauncher};

@@ -265,3 +265,88 @@ test("unscoped legacy revival remains available",async t=>{
   assert.equal(result.results[0].status,"revived");assert.equal(result.results[0].sessionId,"s-qa");
   assert.equal(f.host.calls.revive.length,1);
 });
+
+test("explicit scoped revive safely opens newer same-roster sibling evidence in a stale registry",async t=>{
+  const f=await fixture(t);
+  const registry=engine.getLifecycle(team,f.host);
+  await registry.get("qa");
+  const external=await readLife(f.dir);
+  external.members.carol={...external.members.carol,generation:8,status:"parked",updatedAt:2};
+  await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(external));
+  await assert.rejects(registry.markRunning("qa"));
+  assert.equal(await registry.hasReadFailure(),true);
+  const response=await post(request(f.identity,[qa]));
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).results[0].status,"revived");
+  assert.equal(engine.peekLifecycle(team),registry); // no detached host listener
+  assert.equal(await registry.hasReadFailure(),false);
+  assert.deepEqual(f.host.calls.revive.map(r=>r.sessionId),["s-qa"]);
+  assert.deepEqual((await readLife(f.dir)).members.carol,external.members.carol);
+});
+
+test("scoped refresh never adopts an external writer's erased unknown intent",async t=>{
+  const host=setupHost();
+  host.revive=async r=>{host.calls.revive.push(r);throw Error("host outcome unknown");};
+  const f=await fixture(t,host);
+  const first=await post(request(f.identity));
+  assert.equal(first.status,409);
+  assert.equal((await first.json()).code,"revive_outcome_uncertain");
+  const registry=engine.peekLifecycle(team);
+  const external=await readLife(f.dir);
+  assert.ok(external.members.qa.scopedReviveIntent);
+  delete external.members.qa.scopedReviveIntent;
+  external.members.qa.generation++;
+  await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(external));
+  const bytes=await readFile(join(f.dir,"lifecycle.json"));
+  const second=await post(request(f.identity));
+  assert.equal(second.status,409);
+  assert.notEqual((await second.json()).results[0].status,"revived");
+  assert.deepEqual(host.calls.revive.map(r=>r.sessionId),["s-qa"]);
+  assert.deepEqual(await readFile(join(f.dir,"lifecycle.json")),bytes);
+  assert.ok((await registry.get("qa")).scopedReviveIntent);
+});
+
+test("same-directory roster replacement and generation rollback cannot reopen stale admission",async t=>{
+  const f=await fixture(t);
+  const registry=engine.getLifecycle(team,f.host);
+  await registry.get("qa");
+  const external=await readLife(f.dir);
+  external.members.carol.generation=6;
+  await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(external));
+  const rolledBack=await post(request(f.identity));
+  assert.equal(rolledBack.status,409);
+  external.members.carol.generation=8;
+  await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(external));
+  f.config.members[1].agentId="replaced-id";
+  await writeFile(join(f.dir,"config.json"),JSON.stringify(f.config));
+  const replaced=await post(request(f.identity,[{...qa,memberId:"replaced-id"}]));
+  assert.equal(replaced.status,409);
+  assert.deepEqual(f.host.calls.revive,[]);
+});
+
+test("explicit refresh cannot reopen stale admission while an old stop effect is in flight",{timeout:15000},async t=>{
+  const host=setupHost();
+  let entered,finish;
+  const seen=new Promise(resolve=>{entered=resolve;});
+  const held=new Promise(resolve=>{finish=resolve;});
+  host.stop=async()=>{entered();await held;};
+  const f=await fixture(t,host);
+  const registry=engine.getLifecycle(team,host);
+  const original=await registry.get("qa");
+  const stop=registry.release("qa",{expected:{generation:original.generation,sessionId:original.sessionId}})
+    .then(()=>false,()=>true);
+  try{
+    await seen;
+    const external=await readLife(f.dir);
+    external.members.carol.generation++;
+    await writeFile(join(f.dir,"lifecycle.json"),JSON.stringify(external));
+    const bytes=await readFile(join(f.dir,"lifecycle.json"));
+    const result=await post(request(f.identity));
+    assert.equal(result.status,409);
+    assert.deepEqual(host.calls.revive,[]);
+    assert.deepEqual(await readFile(join(f.dir,"lifecycle.json")),bytes);
+  }finally{finish();await stop;}
+  assert.equal(await stop,true);
+  // No automatic reissue on the stop path; the old registry remains stale.
+  assert.equal(await registry.hasReadFailure(),true);
+});

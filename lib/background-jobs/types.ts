@@ -35,6 +35,13 @@ export const BACKGROUND_JOB_NOTIFICATION_PREFIX =
 export const BACKGROUND_JOB_TAIL_CHARS = 4_000;
 /** 输出文件滚动上限：超过后停止写入并标记截断（不让一条 yes 命令写满磁盘）。 */
 export const BACKGROUND_JOB_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+/** The v1 metadata reader and every writer share this exact UTF-8 bound. */
+export const BACKGROUND_JOB_MAX_RECORD_BYTES = 1024 * 1024;
+/** Headroom for PID, terminal timestamps, error, signal and tail (including
+ * worst-case JSON control-character escaping). Applied before launching. */
+export const BACKGROUND_JOB_TERMINAL_RESERVE_BYTES = 64 * 1024;
+export const BACKGROUND_JOB_MAX_ERROR_CHARS = 4096;
+export const BACKGROUND_JOB_MAX_SIGNAL_CHARS = 128;
 /** 默认超时（秒）：两小时。和 SDK bash 一样默认不设限是危险的，这里给一个明确的顶。 */
 export const BACKGROUND_JOB_DEFAULT_TIMEOUT_SEC = 7_200;
 export const BACKGROUND_JOB_MAX_TIMEOUT_SEC = 86_400;
@@ -84,6 +91,9 @@ export interface BackgroundJob {
   timeoutSec: number;
   /** 进程 pid（诊断用；重启后无意义）。 */
   pid?: number;
+  /** Durable intent exists, but no durable launch/PID acknowledgment. Do not
+   * infer failure or restart/replay from this state after a process restart. */
+  launchUnconfirmed?: true;
   /** 失败/中断的原因（不是命令输出）。 */
   error?: string;
 }
@@ -145,7 +155,7 @@ export function backgroundJobNotificationText(job: BackgroundJob): string {
  * 就说明上一个进程带着它一起死了。返回 null 表示无需改动（已是终态）。
  */
 export function settleOrphanedJob(job: BackgroundJob, now: string): BackgroundJob | null {
-  if (isTerminalJobStatus(job.status)) return null;
+  if (isTerminalJobStatus(job.status) || job.launchUnconfirmed === true) return null;
   return {
     ...job,
     status: "interrupted",

@@ -878,3 +878,62 @@ bytes. Its queue-only subprocess has 192 total request frames, 8 KiB
 per request and 64 KiB maximum reply to fit retained projections. The
 ordinary run transport keeps its original 64-frame/16-KiB-reply limits.
 No production endpoint, storage or user/provider data is enabled.
+
+### Verified in-memory replay prefix (synthetic queue writer)
+
+Every transaction still checks format, exact schema/genesis scope/owner,
+event count, byte bounds and stored head. The private writer can retain
+the last completely verified domain state together with the exact raw
+SQLite row values (revision, request ID, canonical payload bytes, stored
+event hash). Every subsequent transaction scans **all** raw event rows and
+compares the entire known prefix byte-for-byte. Only a valid appended
+suffix needs canonical parsing, hash-chain verification and deterministic
+reduction again. The in-memory prefix is bounded by the existing
+512-event/4-MiB payload limits (plus bounded IDs/heads and parsed state);
+there is no new database checkpoint, format, table or startup trust.
+A modified or truncated prefix, inconsistent genesis/head or corruption
+fails closed. Any transaction error discards the taken cache; unknown
+commit or identity failure closes the owner. A reopened writer and the
+stopped/faulted read-only query both fully replay the journal. This is not
+a filesystem-integrity sandbox or protection against arbitrary same-UID
+raw disk writes outside SQLite's consistency protocol.
+
+Apply returns its projection from the same verified committing
+transaction. The acknowledgement is released only after successful
+SQLite FULL commit, autocommit confirmation and pinned inode check.
+There is no second post-commit full replay, nor any cached projection
+returned after a failed/unknown commit. The projection describes that
+commit's linearization point, not an assertion that no other authorized
+connection can commit later. Explicit subsequent inspection verifies the
+complete current raw journal again. All event/receipt wire formats and
+durability settings are unchanged.
+
+Reproducible comparative benchmark (Linux, synthetic fixtures only):
+`cargo test --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked --offline benchmark_verified_replay_rolling_workload -- --ignored --nocapture`.
+In one binary it compares full replay twice (apply + separate read),
+full replay once, and verified prefix once using identical fixed 69-byte
+PNG input, 16/32 rows, ordered durable handoff and rolling chunk commands,
+fresh private SQLite databases, identical final projection bytes and
+explicit full reopen verification. The ignored benchmark is not part of
+the normal test suite; do not interpret shared-cloud debug measurements
+as production throughput.
+
+One measured run (2026-12-30, cloud Linux, Rust stable 1.101.0,
+unoptimized debug, shared concurrent workload; one run per mode, not
+release-mode or controlled throughput):
+
+| Rows / command tx | Mode | Wall ms | p50 ms | p95 ms | p99 ms | DB bytes |
+|---|---|---:|---:|---:|---:|---:|
+| 16 / 66 | full twice | 16,978 | 147.899 | 900.668 | 1,373.156 | 94,208 |
+| 16 / 66 | full once | 8,761 | 130.051 | 338.302 | 465.120 | 94,208 |
+| 16 / 66 | verified once | 293 | 3.794 | 7.184 | 38.814 | 94,208 |
+| 32 / 132 | full twice | 89,799 | 331.064 | 2,880.570 | 4,219.812 | 167,936 |
+| 32 / 132 | full once | 53,771 | 202.083 | 1,396.204 | 1,657.123 | 167,936 |
+| 32 / 132 | verified once | 792 | 5.262 | 13.092 | 17.861 | 167,936 |
+
+All modes returned byte-identical final projections and passed full
+reopen checks. The baseline modes use the same binary with cache reuse
+disabled, not an independently compiled older executable; this measures
+algorithmic differences under shared-cloud variation. No conclusion
+about production latency, concurrency, hardware sizing or comparison
+with another product follows from this single sample.

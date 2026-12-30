@@ -14,7 +14,7 @@
  * 原子替换要整份重写。记录文件很小，仍走原子写。
  */
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultAgentDir } from "../agent-dir";
 import { readRegularFileText } from "../regular-file";
@@ -22,6 +22,8 @@ import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   BACKGROUND_JOB_MAX_KEPT,
   BACKGROUND_JOB_MAX_OUTPUT_BYTES,
+  BACKGROUND_JOB_MAX_RECORD_BYTES,
+  BACKGROUND_JOB_TERMINAL_RESERVE_BYTES,
   BACKGROUND_JOB_VERSION,
   settleOrphanedJob,
   selectJobsToPrune,
@@ -95,6 +97,10 @@ export function asBackgroundJob(value: unknown, source = "job"): BackgroundJob {
   if (pid !== undefined && typeof pid !== "number") {
     throw new Error(`Invalid background job ${source}: pid malformed`);
   }
+  if (value.launchUnconfirmed !== undefined
+      && (value.launchUnconfirmed !== true || value.status !== "running" || pid !== undefined)) {
+    throw new Error(`Invalid background job ${source}: launch confirmation malformed`);
+  }
   return {
     version: BACKGROUND_JOB_VERSION,
     id: value.id as string,
@@ -113,6 +119,7 @@ export function asBackgroundJob(value: unknown, source = "job"): BackgroundJob {
     ...(optionalString("tail") === undefined ? {} : { tail: optionalString("tail") }),
     timeoutSec: value.timeoutSec as number,
     ...(pid === undefined ? {} : { pid: pid as number }),
+    ...(value.launchUnconfirmed === true ? { launchUnconfirmed: true as const } : {}),
     ...(optionalString("error") === undefined ? {} : { error: optionalString("error") }),
   };
 }
@@ -127,7 +134,7 @@ export function readJob(id: string, agentDir = defaultAgentDir()): BackgroundJob
     // A job record is named by its own identifier. A corrupt or misfiled
     // record must not become another job's status, prune target or result.
     if (!lstatSync(filePath).isFile()) throw new Error("Background job record is not a regular file");
-    const text = readRegularFileText(filePath);
+    const text = readRegularFileText(filePath, BACKGROUND_JOB_MAX_RECORD_BYTES);
     if (text === undefined) return null;
     const job = asBackgroundJob(JSON.parse(text), filePath);
     if (job.id !== id) throw new Error("Background job record identity mismatch");
@@ -140,10 +147,52 @@ export function readJob(id: string, agentDir = defaultAgentDir()): BackgroundJob
   }
 }
 
+export class BackgroundJobRecordTooLargeError extends Error {
+  constructor() { super("Background job metadata exceeds its storage limit"); }
+}
+
+function serializeJob(job: BackgroundJob, limit = BACKGROUND_JOB_MAX_RECORD_BYTES): string {
+  // All persisted bytes must be readable, including JSON escaping.
+  asBackgroundJob(job);
+  const text = JSON.stringify(job, null, 2);
+  if (Buffer.byteLength(text, "utf8") > limit) throw new BackgroundJobRecordTooLargeError();
+  return text;
+}
+
+/** Validate the exact initial candidate and reserve bounded terminal fields
+ * BEFORE creating any files or handing the command to a child process. */
+export function validateJobLaunchIntent(job: BackgroundJob): string {
+  if (!isJobId(job.id) || job.status !== "running" || job.launchUnconfirmed !== true) {
+    throw new Error("Invalid background job launch intent");
+  }
+  return serializeJob(job, BACKGROUND_JOB_MAX_RECORD_BYTES - BACKGROUND_JOB_TERMINAL_RESERVE_BYTES);
+}
+
+/** Exclusive first receipt; no previous UUID may be overwritten. The file
+ * is flushed before spawn, so a partial failed write cannot admit a child. */
+export function writeInitialJob(job: BackgroundJob, agentDir = defaultAgentDir()): void {
+  const text = validateJobLaunchIntent(job);
+  const path = jobRecordPath(job.id, agentDir);
+  mkdirSync(jobsDir(agentDir), { recursive: true });
+  const fd = openSync(path, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, text, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    try { unlinkSync(path); } catch { /* partial reservation, no spawn */ }
+    throw error;
+  }
+}
+
 export function writeJob(job: BackgroundJob, agentDir = defaultAgentDir()): void {
-  const dir = jobsDir(agentDir);
-  mkdirSync(dir, { recursive: true });
-  writePrivateFileAtomicSync(jobRecordPath(job.id, agentDir), JSON.stringify(job, null, 2));
+  const path = jobRecordPath(job.id, agentDir);
+  const text = serializeJob(job);
+  mkdirSync(jobsDir(agentDir), { recursive: true });
+  writePrivateFileAtomicSync(path, text);
 }
 
 /** 列出全部 job（按 startedAt 倒序）。坏记录跳过并告警，不阻断列表。 */
@@ -366,8 +415,14 @@ export function settleOrphanedJobs(agentDir = defaultAgentDir()): BackgroundJob[
     }
     const next = settleOrphanedJob(job, now);
     if (!next) continue;
-    writeJob(next, agentDir);
-    settled.push(next);
+    try {
+      writeJob(next, agentDir);
+      settled.push(next);
+    } catch {
+      // A legacy record may fill the new bound or storage may be unavailable.
+      // Never claim it was settled or block recovery of unrelated records.
+      console.warn(`[pi-web] 后台 job ${job.id} 的终态未能落盘`);
+    }
   }
   return settled;
 }
