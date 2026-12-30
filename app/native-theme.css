@@ -20315,7 +20315,6 @@ button.message-tool-disclosure:focus-visible,
   button[role="menuitemradio"],
   button[role="option"]
 ) {
-  border-radius: 8px;
   transition:
     background-color var(--dur-fast) var(--ease-native),
     color var(--dur-fast) var(--ease-native);
@@ -20326,7 +20325,6 @@ button.message-tool-disclosure:focus-visible,
 }
 
 .settings-section-tab {
-  border-radius: 10px;
   transition:
     background-color var(--dur-fast) var(--ease-native),
     color var(--dur-fast) var(--ease-native);
