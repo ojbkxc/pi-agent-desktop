@@ -1,0 +1,92 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import {mkdir,mkdtemp,chmod,writeFile,readFile,rm,symlink,unlink,link,lstat} from "node:fs/promises";
+import {join} from "node:path";
+import {tmpdir} from "node:os";
+import {readFileSync} from "node:fs";
+import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
+import {rehearsePixhResourceStage,mappedResourcePath,projectPixhHelperMetadata,verifyPixhStageReceipt} from "./pixh-resource-stage.mjs";
+const hash=b=>createHash("sha256").update(b).digest("hex");
+const readCommitted=path=>readFileSync(new URL("../"+path,import.meta.url));
+const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
+async function fixture(t){
+  const parent=await mkdtemp(join(tmpdir(),"independent-standalone-byte-readback-"));
+  t.after(()=>rm(parent,{recursive:true,force:true,maxRetries:5}));
+  const execution=join(parent,"disposable-runtime"),attributionDirectory=join(parent,"attribution");
+  await mkdir(execution,{mode:0o700});
+  await mkdir(join(attributionDirectory,"texts"),{recursive:true,mode:0o700});
+  const expected=new Map(),actual=new Map();
+  // Tiny synthetic file bytes only; not a real Node executable. The real
+  // candidate caller admits the separately verified ELF and full SDK/Next.
+  const put=async(path,bytes,mode)=>{
+    const full=join(execution,path);
+    await mkdir(join(full,".."),{recursive:true,mode:0o700});
+    await writeFile(full,bytes,{flag:"wx",mode});
+    await chmod(full,mode);
+    expected.set(path,{bytes:bytes.length,sha256:hash(bytes),mode});actual.set(path,bytes);
+  };
+  await put("resources/server/server.js",Buffer.from("synthetic server bytes\n"),0o600);
+  await put("resources/server/node_modules/sdk/index.js",Buffer.from("synthetic locked SDK bytes\n"),0o644);
+  await put("resources/node/node",Buffer.from("synthetic Node byte fixture, not executable program"),0o700);
+  const notice=Buffer.from("synthetic original public notice text\n"),noticeSha=hash(notice),noticePath=`texts/${noticeSha}.txt`;
+  await writeFile(join(attributionDirectory,noticePath),notice,{flag:"wx",mode:0o600});
+  const manifest={schemaVersion:1,scope:"candidate-original-attribution-texts-not-built-payload",sourceAudit:{source},candidateRun:run,licenseStatus:"unverified",releaseStatus:"blocked",
+    files:[{path:noticePath,bytes:notice.length,sha256:noticeSha}]};
+  const manifestBytes=Buffer.from(JSON.stringify(manifest)+"\n");
+  await writeFile(join(attributionDirectory,"manifest.json"),manifestBytes,{flag:"wx",mode:0o600});
+  const verifiedAttribution={artifactStatus:"verified-source-candidate",source,manifestSha256:hash(manifestBytes),textFiles:1,totalBytes:notice.length,licenseStatus:"unverified",releaseStatus:"blocked"};
+  const verifySource=async()=>{for(const [path,data] of actual){assert.deepEqual(await readFile(join(execution,path)),data);assert.equal((await lstat(join(execution,path))).mode&0o777,expected.get(path).mode);}};
+  return {execution,expected,overlaySha256:"d".repeat(64),source,run,attributionDirectory,verifiedAttribution,readCommitted,verifySource,manifest,manifestBytes,actual};
+}
+
+test("real private staging reads back synthetic ordinary Linux bytes and real committed helper plist metadata",{skip:process.platform!=="linux"},async t=>{
+  const f=await fixture(t),result=await rehearsePixhResourceStage(f);
+  assert.equal(result.status,"verified-actual-pixh-private-resource-stage");
+  assert.equal(result.resourceFiles,f.expected.size+2);
+  assert.equal(result.runtimeFiles,f.expected.size);
+  assert.equal(result.actualNodeSha256,f.expected.get("resources/node/node").sha256);
+  assert.equal(result.linuxLayoutSha256,pixhResourceLayoutSha256("linux"));
+  assert.equal(result.macLayoutSha256,pixhResourceLayoutSha256("macos"));
+  assert.equal(result.macHelperMetadata.identifier,"com.ojbkxc.pixh");
+  assert.equal(result.macHelperMetadata.actualPlistParsed,true);
+  assert.equal(result.macHelperMetadata.executablePresent,false);
+  assert.equal(result.compatibleComponentEvidence.publicComponentManifestProduced,false);
+  assert.ok(result.inventory.every(row=>row.stagePath.startsWith("linux-x64/resources/pixh-candidate/")&&row.stagedMode===0o600));
+  assert.equal(result.temporaryStageRemoved,true);assert.equal(result.installerVerified,false);assert.equal(result.publicVersionSelected,false);
+  await f.verifySource();
+  const nativeProbe={binary:{bytes:123}},verifiedNode={binary:f.expected.get("resources/node/node")};
+  const overlay={overlayLayoutSha256:f.overlaySha256,files:f.expected.size+1,bytes:[...f.expected.values()].reduce((n,r)=>n+r.bytes,123)};
+  const runtime={files:[{path:"resources/node/node",staged:verifiedNode.binary}]},trace={files:[{path:"server.js",...f.expected.get("resources/server/server.js")}]};
+  const verify=stage=>verifyPixhStageReceipt({stage,source,run,overlay,nativeProbe,verifiedNode,attribution:f.manifest,verifiedAttribution:f.verifiedAttribution,runtime,trace,readCommitted});
+  assert.equal(verify(result),true);
+  for(const mutate of [
+    s=>s.inventory[0].stagedMode=0o700,s=>s.inventory[0].sha256="0".repeat(64),
+    s=>s.macHelperMetadata.identifier="com.abcwyc.pi-agent",s=>s.macHelperMetadata.executablePresent=true,
+    s=>s.compatibleComponentEvidence.publicComponentManifestProduced=true,s=>s.npmRuntimeStaged=true,
+    s=>s.publicVersionSelected=true,s=>s.linuxLayoutSha256="0".repeat(64),
+  ]){const changed=structuredClone(result);mutate(changed);assert.equal(verify(changed),false);}
+});
+test("reject unadmitted path, source links and attribution mutation without touching original source",{skip:process.platform!=="linux"},async t=>{
+  const f=await fixture(t),node=join(f.execution,"resources/node/node"),server=join(f.execution,"resources/server/server.js");
+  await assert.rejects(rehearsePixhResourceStage({...f,expected:new Map([...f.expected,["resources/native-probe",f.expected.get("resources/node/node")]])}),/runtime-inventory/);
+  await link(node,join(f.execution,"node-alias"));
+  await assert.rejects(rehearsePixhResourceStage(f),/ordinary-file/);
+  await unlink(join(f.execution,"node-alias"));
+  await unlink(server);await symlink(node,server);
+  await assert.rejects(rehearsePixhResourceStage({...f,verifySource:async()=>{}}),/redirected-source/);
+  await unlink(server);await writeFile(server,f.actual.get("resources/server/server.js"),{mode:0o600});
+  const textPath=join(f.attributionDirectory,f.manifest.files[0].path);
+  await writeFile(textPath,"changed");
+  await assert.rejects(rehearsePixhResourceStage(f),/source-row/);
+  await f.verifySource();
+});
+test("maps only exact projected destinations and parses the committed helper template without any Mac executable",()=>{
+  assert.equal(mappedResourcePath("resources/server/server.js",pixhPlatformResources("linux")),"linux-x64/resources/pixh-candidate/server/server.js");
+  for(const path of ["resources/server/../other","resources/pixh-candidate/server.js","resources/Pi Agent Server.app/node","resources/node/node.exe/../../outside"])assert.throws(()=>mappedResourcePath(path,pixhPlatformResources("linux")),/destination/);
+  const template=readCommitted("desktop/server-helper-Info.plist");
+  const plist=projectPixhHelperMetadata(template).toString("utf8");
+  assert.match(plist,/com\.ojbkxc\.pixh/);assert.match(plist,/PIXH Server/);
+  assert.doesNotMatch(plist,/com\.abcwyc\.pi-agent|Pi Agent Server/);
+  assert.throws(()=>projectPixhHelperMetadata(Buffer.from(template.toString("utf8").replaceAll("com.abcwyc.pi-agent","example.wrong"))),/helper-plist/);
+});

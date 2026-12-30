@@ -115,7 +115,11 @@ test("reuses the ChatInput model selector with scoped models", () => {
   assert.match(chatInputSource, /<ModelSelector[\s\S]*?options=\{modelOptions\}/);
   assert.match(modelSelectorSource, /filterModelOptions\(sortedOptions, filter\)/);
   assert.match(modelSelectorSource, /modelsByProvider\.map/);
-  assert.match(modelSelectorSource, /event\.key !== "Escape" \|\| !open[\s\S]*?event\.preventDefault\(\)[\s\S]*?event\.stopPropagation\(\)/);
+  // A closed picker and an unfinished IME do not claim Escape; an open
+  // picker consumes Escape locally before the app's global abort shortcut.
+  const keys = modelSelectorSource.slice(modelSelectorSource.indexOf("const handleKeys="), modelSelectorSource.indexOf("const handleKeys=") + 3000);
+  assert.match(keys, /if\(event\.defaultPrevented\|\|isImeComposing\(event\)\)return;/);
+  assert.match(keys, /if\(!open\)\{[\s\S]*?return;\s*\}\s*if\(event\.key==="Escape"\)\{\s*event\.preventDefault\(\);event\.stopPropagation\(\);close\(true\);return;/);
   assert.match(source, /agents\.modelUnavailable/);
   assert.doesNotMatch(source, /placeholder="provider\/modelId"/);
 });

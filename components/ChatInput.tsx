@@ -1829,7 +1829,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // 主按钮就变成「排队发送」，**停止入口直接消失**——用户看到的就是「停止对话失灵」，
   // 尤其是启动团队后成员还在跑、他一边打字一边想停的时候。停止是不可替代的紧急动作，
   // 排队不是：Enter 在流式期间本来就调 `sendQueued`（见下面的 keydown 分支），
-  // 排队这条路没断。
+  // 排队也有独立的次级操作，触屏键盘不必提供 Ctrl/Meta+Enter。
   const showStop = isStreaming;
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
@@ -3086,6 +3086,26 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             compact={Boolean(compact)}
             bashMode={bashMode}
             mobile={isMobile}
+            leadingAction={showStop && canQueueStreamingMessage && (onFollowUp || onSteer) ? (
+              <div className="composer-queue-action">
+                <button
+                  type="button"
+                  className="composer-queue-button"
+                  disabled={!canSend}
+                  title={t(onFollowUp ? "chat.followUpTitle" : "chat.steerTitle")}
+                  onClick={event => {
+                    // A mobile IME may still be finalizing its composition when
+                    // the button is tapped; never submit that unfinished input.
+                    if (isComposingRef.current || Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS) return;
+                    if (event.detail === 0) textareaRef.current?.focus({ preventScroll: true });
+                    void sendQueued(onFollowUp ? "followup" : "steer");
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 5v7a3 3 0 0 0 3 3h12M14 10l5 5-5 5" /></svg>
+                  {t(onFollowUp ? "chat.queueMessage" : "chat.steerDraftNow")}
+                </button>
+              </div>
+            ) : undefined}
           >
           {/* Attaching is a content action, so it lives in the card with the
               text it goes with; the row below holds only session context. */}

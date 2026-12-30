@@ -1,3 +1,4 @@
+import { observeAssignmentCustody } from "@/lib/team-engine/assignmentCustodyScope";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import {
@@ -126,6 +127,12 @@ export async function POST(
       teamDir,
       scope: guard.record,
       assertScope: guard.assertCurrent,
+      observeCustody: async () => {
+        await guard.assertCurrent("effect");
+        const custody=await observeAssignmentCustody(rawTeamName,toMember);
+        await guard.assertCurrent("effect");
+        return custody;
+      },
       rawTeamName,
       // route 时刻快照（回退用）；真实判定在票锁内经 roster() 重读（lead 复核）。
       memberNames: config.members.map((member) => member.name),

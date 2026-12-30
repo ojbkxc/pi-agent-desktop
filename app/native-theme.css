@@ -19501,3 +19501,41 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 .agent-teams-task-locator-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .agent-teams-task-locator-more { align-self: center; margin: 4px; }
 @media (max-width: 640px) { .agent-teams-task-locator-field > input, .agent-teams-task-locator-clear, .agent-teams-task-locator-result, .agent-teams-task-locator-more { min-height: 44px; } }
+
+
+/* A queued draft is a secondary, explicitly named action, not a replacement
+   for the circular emergency Stop. Its own row saves editor width on phones. */
+.composer-queue-action {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 0 4px;
+  min-width: 0;
+}
+.composer-queue-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.composer-queue-button svg { flex: 0 0 auto; }
+.composer-queue-button:hover:not(:disabled) { background: var(--bg-hover); }
+.composer-queue-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.composer-queue-button:disabled { opacity: 0.5; cursor: default; }
+@media (pointer: coarse) { .composer-queue-button { min-height: 44px; } }
+
+/* Keep the native keyboard from zooming the model filter on mobile without
+   adding an inline literal size to the shared picker. */
+.model-selector-filter-input { font-size: var(--fs-micro); }
+@media (max-width: 640px) { .model-selector-filter-input { font-size: 16px; } }

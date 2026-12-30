@@ -594,11 +594,6 @@
     },
     {
       "path": "lib/subagents.ts",
-      "specifier": "@earendil-works/pi-agent-core",
-      "kind": "type"
-    },
-    {
-      "path": "lib/subagents.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
     },

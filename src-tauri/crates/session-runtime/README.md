@@ -575,3 +575,104 @@ The raw Node protocol test independently reconstructs the normalized SHA,
 admission binding/proof SHA, event chain and custody digest across writer
 stop/reopen and explicit stale reconciliation. This does not claim that
 the existing SDK's native steer/follow_up race is fixed in production.
+
+### Complete native queue inventory retirement contract (synthetic v1)
+
+A legacy `retire` command is strictly an app-owned ledger transfer. It
+does **not** establish what the SDK's native queue contains, was consumed,
+or was extracted. The new explicit two-phase native-inventory retirement
+requires separate complete source receipt evidence. The current fixtures
+construct synthetic source receipts for verifier tests; the actual SDK
+does not yet provide this complete capture/extraction API. No production
+capture, deletion, authorization, or migration is enabled.
+
+Each mapped source row is
+`{queueRowId,messageId,ticketId,attemptId,proofSha256,mode,normalizedSha256}`.
+The stable native queue row ID must be supplied by the eventual actual SDK
+source capture; it is not fabricated from text identity. Only proven
+steer/follow_up rows with matching admission binding, exact retained
+normalized Input (ordered text/attachment bytes, IDs, MIME, lengths and
+digests) and original host owner are accepted. The app custody SHA binds
+the entire ordered app inventory, including original and normalized
+content, held rows, uncertainty and proof/receipt digests. Native source
+normalized SHA must be computed from actual captured bytes by the future
+trusted adapter; SDK capture is not assumed to have original pre-hook
+bytes. No unknown native row is treated as an empty queue.
+
+* `observe_native_consumed {receipt}` records a separate affirmative
+  source drain/consumption receipt for an exact proven accepted row,
+  containing schemaVersion, scope, ownerId, generation, sourceEpoch,
+  sourceRevision, evidenceId and row. A consumed mark is compactly pinned
+  to SHA-256 of domain `pi-independent-native-queue-consumption-v1\0`
+  and canonical receipt JSON. It does not settle provider execution.
+  A source revision and epoch cannot rewind or silently change owner;
+  neither row absence nor partial peek confirms consumption.
+* `prepare_native_retirement {nextOwnerId,capture,captureSha256}` requires
+  schemaVersion, exact scope/ownerId/generation, durableRevision,
+  durableHeadSha256/custodySha256, sourceEpoch/sourceRevision/captureId;
+  complete, dispatchFenced, consumerIdle must all be true;
+  opaqueCount and pendingBlockerCount must be zero. Separate ordered
+  steering/followUp arrays must exactly match all still-unconsumed
+  proven accepted rows in their mode order. Missing, reordered, extra,
+  duplicate, mismatched attachment/proof or opaque rows, stale source
+  identity/revision or durable checkpoint, unresolved handoffs and
+  legacy unproven accepted entries are refused. No hidden pending
+  custom/next-turn/deferred/async work is assumed empty: the future
+  source adapter must establish completeness and quiescence for these
+  too. SHA-256 domain `pi-independent-native-queue-capture-v1\0`
+  binds canonical capture JSON in declared field order. The committed
+  retirement proof is SHA-256 of domain
+  `pi-independent-native-queue-retirement-v1\0` followed by canonical
+  JSON array [captureSha256, durableRequestId, nextOwnerId].
+  This pins the whole source and app checkpoint. Its compact projection
+  state is prepared; ordinary queue mutations are fenced.
+* `complete_native_retirement {proofSha256,extraction,extractionSha256}`
+  needs the same exact prepared capture. The extraction receipt carries
+  schemaVersion, scope/ownerId/generation, sourceEpoch/captureId/captureSha256,
+  previousSourceRevision, advanced sourceRevision, unique receiptId,
+  complete/dispatchFenced/consumerIdle, exact extracted steering/followUp
+  arrays, and zero remainingSteering/remainingFollowUp/remainingOpaque/
+  remainingPendingBlockers. SHA domain
+  `pi-independent-native-queue-extraction-v1\0` binds canonical receipt.
+  Every extracted row must equal its full ordered captured row; recheck
+  its app proof before any mutation. This is a contract for a genuinely
+  atomic SDK compare-and-extract operation, not implementation of it.
+  Only then does the durable owner/generation roll over, native rows
+  become held_extracted (historical append followed by returned custody,
+  **not** an assertion of not_queued), consumed rows stay accepted and
+  explicitly marked consumed, unrelated app pending/queued inputs remain
+  held with full retained bytes. Explicit review_extracted creates a
+  fresh ticket only for a held extracted item; an old native proof cannot
+  authorize a new attempt.
+* `mark_native_retirement_unknown {proofSha256,evidenceId}` persists an
+  unresolved prepared extraction (e.g. lost receipt/possible side effect),
+  keeps all retained bytes and the durable mutation fence across restart,
+  and denies ordinary automatic completion. Only explicit
+  `reconcile_native_retirement` in current owner/revision scope with the
+  same exact extraction receipt/proof may resolve it. No guessed empty
+  source, automatic resend, or rollback into a live queue. An unknown
+  retirement must not prevent independent capability revocation; this
+  synthetic writer does not itself grant/revoke capability or stop SDK.
+  There is intentionally no generic force-unlock/abort path: a future
+  authenticated no-extraction receipt must be designed before supporting
+  one.
+
+Legacy and R34 proven admission histories preserve exact JSON/hash shapes
+unless these new source commands are used. Compact native marks and
+retirement state appear only after corresponding durable events, while
+full capture/extraction receipts remain in the journal. Synthetic source
+authenticity cannot follow from SHA alone: the future SDK bridge must
+capture both complete per-mode queues under a real dispatch/consumer
+fence, map every row, observe all relevant pending channels, authenticate
+the exact extraction/drain receipts, and recover uncertainty before
+claiming real native ownership. No user data, SDK call or model is touched
+by these Rust retirement tests.
+
+Actual SQLite tests include full-capture mismatch variants, explicit
+consumption instead of missing row, old/partial/reordered/opaque/pending
+source rejection, uncertain fence across reopen, extraction/reconciliation
+and retained bytes. The raw native subprocess test independently verifies
+capture, retirement proof, extraction, event and custody SHA across
+read-only writer checkpoint reopen and explicit reconciliation. This is
+synthetic retirement-verifier evidence, not actual SDK capture/extraction
+success.

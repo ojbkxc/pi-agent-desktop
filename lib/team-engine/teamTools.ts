@@ -1,3 +1,5 @@
+import { assignmentCustody } from "./assignmentCustody";
+import { observeAssignmentCustody, type ObservedAssignmentCustody } from "./assignmentCustodyScope";
 /**
  * 团队编排工具集（内部引擎 lib/team-engine）。
  *
@@ -386,7 +388,7 @@ async function captureTicketActor(runtime: TeamRuntime, teamName: string, self: 
       }
     };
     await guard();
-    return guard;
+    return {guard, custody:undefined};
   }
   if (runtime.teamName !== teamName || !(await readMergedMemberNames(teamName)).includes(self)) {
     throw new Error("成员归属未确认。");
@@ -406,7 +408,7 @@ async function captureTicketActor(runtime: TeamRuntime, teamName: string, self: 
     }
   };
   await guard();
-  return guard;
+  return {guard,custody:assignmentCustody(scope,original)};
 }
 
 function formatReceipt(receipt: {
@@ -1372,7 +1374,8 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         const self = resolveAgentName(runtime.agentName) || TEAM_LEAD_NAME;
         const readOnly = params.operation === "list" || params.operation === "show" || params.operation === "unacked";
         const isLead = self === TEAM_LEAD_NAME;
-        const guard = !readOnly ? await captureTicketActor(runtime, name, self, ctx as CompatToolContext) : undefined;
+        const actor = !readOnly ? await captureTicketActor(runtime, name, self, ctx as CompatToolContext) : undefined;
+        const guard = actor?.guard;
         if (guard && !isLead) {
           const control = ["assign", "end", "depend", "undepend", "mandate"].includes(params.operation);
           if (control) return toolErrorResult("此工单管理操作仅限当前团队负责人。");
@@ -1385,6 +1388,19 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           const currentMembers = await readMergedMemberNames(name);
           if (names.some(member => !currentMembers.includes(member))) throw new Error("派活目标不属于当前团队。");
         };
+        const withTarget = async (member: string): Promise<ObservedAssignmentCustody> => {
+          await validateAssignees([member]);
+          if (!isLead) {
+            if (!actor?.custody || member !== self) throw new Error("成员原执行归属未确认。");
+            return {custody:actor.custody,assertCurrent:actor.guard};
+          }
+          return observeAssignmentCustody(name,member);
+        };
+        const combine = (targets: ObservedAssignmentCustody[]) => async () => {
+          await guard?.();
+          for (const target of targets) await target.assertCurrent();
+        };
+        const unbound = "（所属执行尚未确认，须由负责人明确重新分配后成员才可推进）";
         const ticketId = params.ticket_id?.trim();
         const needTicket = (): string => {
           if (!ticketId) throw new Error(`${params.operation} 需要 ticket_id。`);
@@ -1394,9 +1410,9 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         switch (params.operation) {
           case "create": {
             if (!params.subject?.trim()) return toolErrorResult("create 需要 subject。");
-            await validateAssignees(params.assignees ?? []);
+            const targets = await Promise.all((params.assignees ?? []).map(async assignee=>({assignee,...await withTarget(assignee)})));
             const ticket = await tickets.createTicket({
-              guard,
+              guard:combine(targets),
               teamName: name,
               subject: params.subject,
               ...(params.description ? { description: params.description } : {}),
@@ -1404,11 +1420,11 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
               ...(params.mandate ? { mandateStatement: params.mandate } : {}),
               ...(params.depends_on ? { dependsOn: params.depends_on } : {}),
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
-              assignees: (params.assignees ?? []).map((assignee) => ({ assignee })),
+              assignees: targets.map(({assignee,custody})=>({assignee,custody})),
             });
             return toolTextResult(
               `工单已创建：${ticket.id}\n标题：${ticket.subject}\n`
-              + `mandates ${ticket.mandates.length} 条，assignments ${ticket.assignments.length} 个，依赖 ${ticket.dependsOn.length} 个。`,
+              + `mandates ${ticket.mandates.length} 条，assignments ${ticket.assignments.length} 个，依赖 ${ticket.dependsOn.length} 个。` + (targets.some(target=>!target.custody)?unbound:""),
             );
           }
 
@@ -1435,15 +1451,16 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "claim": {
             const claimant = params.assignee?.trim() || self;
-            await validateAssignees([claimant]);
+            const target = await withTarget(claimant);
             const res = await tickets.claimTicket(name, needTicket(), claimant, {
-              guard,
+              guard:combine([target]), custody:target.custody, requireCustody:!isLead,
               ...(params.mark_in_progress !== undefined ? { markInProgress: params.mark_in_progress } : {}),
               ...(params.allow_busy !== undefined ? { allowBusy: params.allow_busy } : {}),
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
             });
             if (!res.ok) {
-              const detail = res.blockingIds?.length ? `（未完成依赖：${res.blockingIds.join(", ")}）` : "";
+              const detail = res.reason==="ownership_unconfirmed" ? unbound :
+                res.blockingIds?.length ? `（未完成依赖：${res.blockingIds.join(", ")}）` : "";
               return toolErrorResult(`领取失败：${res.reason}${detail}`, res);
             }
             return toolTextResult(
@@ -1490,12 +1507,12 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           case "assign": {
             if (!params.assignee?.trim()) return toolErrorResult("assign 需要 assignee。");
-            await validateAssignees([params.assignee]);
+            const target = await withTarget(params.assignee);
             const { ticket, assignment } = await tickets.addAssignment(name, needTicket(), {
-              guard, assignee: params.assignee,
+              guard:combine([target]), assignee: params.assignee, custody:target.custody,
               ...(params.expected_revision !== undefined ? { expectedRevision: params.expected_revision } : {}),
             });
-            return toolTextResult(`已派活：${assignment.id} → ${assignment.assignee}（pending）。工单现有 ${ticket.assignments.length} 个 assignment。`);
+            return toolTextResult(`已派活：${assignment.id} → ${assignment.assignee}（pending）。工单现有 ${ticket.assignments.length} 个 assignment。` + (!target.custody?unbound:""));
           }
 
           case "progress": {
@@ -1507,7 +1524,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
               return toolErrorResult("outcome 必须是 completed / failed / cancelled。");
             }
             const { assignment } = await tickets.setAssignmentStatus(name, needTicket(), params.assignment_id, {
-              guard, ...(!isLead ? { expectedAssignee: self } : {}),
+              guard, ...(!isLead ? { expectedAssignee: self,actorCustody:actor?.custody } : {}),
               status,
               ...(params.result !== undefined ? { result: params.result } : {}),
               ...(outcome ? { outcome: outcome as "completed" | "failed" | "cancelled" } : {}),

@@ -32,3 +32,13 @@ test("the button wiring still aborts on click when stopping", () => {
   assert.match(source, /onClick=\{showStop \? onAbort :/, "clicking Stop still calls onAbort");
   assert.match(source, /data-action=\{showStop \? "stop"/, "and the DOM still says it is a stop action");
 });
+
+test("a nonempty streaming draft exposes a separate real queue action without replacing Stop", () => {
+  assert.match(source, /leadingAction=\{showStop && canQueueStreamingMessage && \(onFollowUp \|\| onSteer\)/);
+  const action = source.slice(source.indexOf('className="composer-queue-button"'), source.indexOf('className="composer-queue-button"') + 2000);
+  assert.match(action, /disabled=\{!canSend\}/);
+  assert.match(action, /isComposingRef\.current \|\| Date\.now\(\) - lastCompositionEndAtRef\.current < COMPOSITION_END_ENTER_GRACE_MS/);
+  assert.match(action, /sendQueued\(onFollowUp \? "followup" : "steer"\)/);
+  assert.match(action, /t\(onFollowUp \? "chat.queueMessage" : "chat.steerDraftNow"\)/);
+  assert.doesNotMatch(action.split('</button>')[0], /onAbort\(/);
+});

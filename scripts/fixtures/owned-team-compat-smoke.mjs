@@ -4,6 +4,7 @@
 // Faux: TeamHost launch/connectivity and deliberate worker/reviewer actions.
 // This is not a live provider test, full desktop runtime or new writer.
 import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -25,6 +26,7 @@ const { createTeamRuntime, registerTeamTools } = await jiti.import("../../lib/te
 const { asCompatApi } = await jiti.import("../../lib/team-engine/compat.ts");
 const { readMailbox, readUnreadMessages } = await jiti.import("../../lib/team-engine/teammateMailbox.ts");
 const { dispatchAssignment, dispatchViaBus } = await jiti.import("../../lib/agent-teams-assignments.ts");
+const {observeAssignmentCustody}=await jiti.import("../../lib/team-engine/assignmentCustodyScope.ts");
 const { projectLegacyTeamEvidence } = await jiti.import("../../lib/team-contract/legacy-projection.ts");
 
 const teamName = "owned-compat-smoke";
@@ -62,6 +64,7 @@ function successful(result) { assert.notEqual(result.isError,true,text(result));
 const calls = {start:0,revive:0,wake:0,prompts:0};
 let connected = false;
 let handle = null;
+const executionId=randomUUID();
 const firstWake = Promise.withResolvers();
 const host = {
   kind:"subagent",
@@ -69,7 +72,7 @@ const host = {
     calls.start++;
     assert.equal(request.model,`${model.provider}/${model.id}`);
     assert.equal(request.agentName,"alice");
-    return {sessionId:worker.sessionId,sessionFile:worker.sessionFile,status:"idle"};
+    return {sessionId:worker.sessionId,sessionFile:worker.sessionFile,executionId,status:"idle"};
   },
   async revive() {calls.revive++; throw Error("Reconnection must not start another execution");},
   async get(sessionId) {
@@ -110,6 +113,7 @@ try {
   const request = {action:"assign",clientRequestId:"stable-smoke-command",ticketId:ticket.id,toMember:"alice"};
   const deps = {
     teamDir:engine.getTeamDir(teamName),rawTeamName:teamName,memberNames:["alice"],
+    observeCustody:()=>observeAssignmentCustody(teamName,"alice"),
     now:()=>Date.now(),uuid:()=>"smoke-assignment",
     send:(to,body,summary)=>dispatchViaBus(teamName,teamName,to,body,summary),
   };
@@ -127,7 +131,7 @@ try {
   const persisted = JSON.parse(await readFile(join(engine.getTeamDir(teamName),"tickets",`${ticket.id}.dispatch.json`),"utf8"));
   assert.equal(persisted.records[0].outcome,"buffered");
   assert.equal(persisted.records[0].assignmentId,dispatched.assignment.id);
-  assert.match(text(successful(await leadTool("team_result",{member:"alice"}))),/暂无运行记录/);
+  assert.match(text(successful(await leadTool("team_result",{member:"alice"}))),/完成回执未确认/);
 
   // A delivery receipt means mailbox persistence, not acknowledgement,
   // execution, host exit, or acceptance. Retrying the same admission does
@@ -176,7 +180,7 @@ try {
   await worker.prompt(received.body);
   assert.equal(worker.getLastAssistantText(),output);
   assert.equal(calls.prompts,1);
-  handle = {sessionId:worker.sessionId,sessionFile:worker.sessionFile,status:"completed",result:worker.getLastAssistantText()};
+  handle = {sessionId:worker.sessionId,sessionFile:worker.sessionFile,executionId,status:"completed",result:worker.getLastAssistantText()};
   await reconnect.handleFinish(teamName,handle,["team-lead"]);
   successful(await workerTool("team_ticket",{
     operation:"progress",ticket_id:ticket.id,assignment_id:assignment.id,

@@ -12,6 +12,7 @@ import {isDeepStrictEqual as equal} from "node:util";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
 import {inspectIndependentRelease} from "./independent-release-preflight.mjs";
+import {pixhPlatformResources,pixhHelperIdentity,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 const require=createRequire(import.meta.url);
 const read=path=>readFileSync(new URL("../"+path,import.meta.url));
 const json=path=>JSON.parse(read(path));
@@ -91,18 +92,6 @@ function exactPublicPlan(plan){
   if(plan.version==="0.0.0")issues.push({field:"version",status:"invalid",code:"reserved-schema-placeholder-version"});
   return {status:issues.some(i=>i.status==="invalid")?"invalid":issues.length?"missing":"ready",issues};
 }
-function platformResources(platform){
-  // The PUBLIC stage is deliberately distinct and unbuilt; Tauri's resource
-  // map preserves the intended destination layout without reading or writing
-  // either stable resources or the current development overlay.
-  const prefix="resources/pixh-candidate/";
-  return {
-    [prefix+"server/"]:"resources/server/",
-    ...(platform==="macos"?{[prefix+"PIXH Server.app/"]:"resources/PIXH Server.app/"}:{[prefix+"node/"]:"resources/node/"}),
-    [prefix+"component-versions.json"]:"resources/component-versions.json",
-    [prefix+"notices/"]:"resources/notices/",
-  };
-}
 /** Construct non-executable in-memory *projections* for validation. The
  * version 0.0.0 is only a schema placeholder, never a release or selected
  * version; no Tauri config is written or handed to the build CLI. */
@@ -126,7 +115,7 @@ function projectionFor(row,version){
       bundle:{
         active:false,targets:[...row.bundles],createUpdaterArtifacts:false,category:current.bundle.category,
         shortDescription:"PIXH independent execution harness",longDescription:"PIXH independent execution harness",
-        copyright:current.bundle.copyright,license:"MIT",icon:[],resources:platformResources(row.platform),
+        copyright:current.bundle.copyright,license:"MIT",icon:[],resources:pixhPlatformResources(row.platform),
         ...(row.platform==="windows"?{windows:{allowDowngrades:false,webviewInstallMode:{type:"downloadBootstrapper"},
           nsis:{installMode:"currentUser",startMenuFolder:"PIXH"}}}:{}),
         ...(row.platform==="linux"?{linux:{deb:{depends:[...current.bundle.linux.deb.depends]}}}:{}),
@@ -136,7 +125,7 @@ function projectionFor(row,version){
     };
     return {...row,config,versionIsPlaceholder:version==="0.0.0",
       expectedPackageName:fixedBrand.packageName,expectedNativeProcess:row.binary,
-      helper:row.platform==="macos"?{bundleName:"PIXH Server",identifier:fixedBrand.appIdentifier,executable:"node",backgroundOnly:true}:null};
+      helper:row.platform==="macos"?{...pixhHelperIdentity}:null};
 }
 
 
@@ -178,7 +167,7 @@ export function assertBlockedPixhProjection(row,validator=lockedValidator()){
   return {platform:expected.platform,architecture:expected.architecture,target:expected.triple,targets:expected.bundles,
     packageName:row.expectedPackageName,nativeExecutable:row.expectedNativeProcess,nodePath:row.nodePath,npmPath:row.npmPath,
     resourceDestinations:Object.values(config.bundle.resources),helper:row.helper,
-    configurationSha256:hash(Buffer.from(JSON.stringify(config))),schemaValidated:true,bundleActive:false,updaterConfigured:false,buildInvoked:false};
+    configurationSha256:hash(Buffer.from(JSON.stringify(config))),resourceLayoutSha256:pixhResourceLayoutSha256(expected.platform),schemaValidated:true,bundleActive:false,updaterConfigured:false,buildInvoked:false};
 }
 
 export function inspectPixhPackaging(plan=draft){

@@ -186,8 +186,8 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/queue-transport-sdk.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/session-runtime-queue-transport.test.mjs lib/owned-input-custody-bridge.test.mjs | tee "$report"
-          grep -Fx '# tests 7' "$report"
-          grep -Fx '# pass 7' "$report"
+          grep -Fx '# tests 12' "$report"
+          grep -Fx '# pass 12' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

@@ -7,9 +7,14 @@ import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-non
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
 import {privateMaterializerSentinel} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
+import {mappedResourcePath,projectPixhHelperMetadata} from "./pixh-resource-stage.mjs";
+import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 const file=b=>({bytes:b.length,sha256:sha(b)});
+const helperTemplate=readFileSync(new URL("../desktop/server-helper-Info.plist",import.meta.url));
+const helperProjection=projectPixhHelperMetadata(helperTemplate);
+const componentEvidence=readFileSync(new URL("../src-tauri/resources/component-versions.json",import.meta.url));
 function fixture(){
   const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"2"};
   const common={source,candidateRun:{runId:"123",attempt:"1"},licenseStatus:"unverified",releaseStatus:"blocked"};
@@ -23,8 +28,8 @@ function fixture(){
   const verifiedSdkPackages={status:"verified-actual-sdk-runtime-package-byte-readback",...common,...runtime.sdkPackagePayload,
     platform:"linux",architecture:"x64",packages:2,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
     mergedIntoExecutableAssembly:false,payloadVerified:false};
-  const trace={...common,bytes:58,standalonePayload:{manifestSha256:"5".repeat(64),traceInventorySha256:"4".repeat(64)},webAssets:{buildId:"fixture",manifestSha256:"7".repeat(64),files:3,bytes:30},files:[{path:"server.js",sourcePath:null,origin:"next-generated-standalone-entry",...digest},{path:sdk,sourcePath:sdk,origin:"locked-local-package-copy",...digest},{path:jiti,sourcePath:jiti,origin:"locked-local-package-copy",...digest},{path:"package.json",sourcePath:"package.json",origin:"tracked-project-source-copy",...file(committed)}]};
-  const attribution={...common,runtime:runtimeMetadata,files:[{path:"texts/a.txt",...digest}]};
+  const trace={...common,bytes:3*digest.bytes+committed.length,standalonePayload:{manifestSha256:"5".repeat(64),traceInventorySha256:"4".repeat(64)},webAssets:{buildId:"fixture",manifestSha256:"7".repeat(64),files:3,bytes:30},files:[{path:"server.js",sourcePath:null,origin:"next-generated-standalone-entry",...digest},{path:sdk,sourcePath:sdk,origin:"locked-local-package-copy",...digest},{path:jiti,sourcePath:jiti,origin:"locked-local-package-copy",...digest},{path:"package.json",sourcePath:"package.json",origin:"tracked-project-source-copy",...file(committed)}]};
+  const attribution={...common,runtime:runtimeMetadata,files:[{path:`texts/${digest.sha256}.txt`,...digest}]};
   const candidate={evidenceStatus:"verified-same-run-development-receipts",source,runId:run.runId,platform:"linux",architecture:"x64",producerAttempts:[],nativeBinarySha256:native.binarySha256,licenseStatus:"unverified",releaseStatus:"blocked"};
   const verifiedAttribution={artifactStatus:"verified-source-candidate",source,manifestSha256:receipts.attribution,textFiles:1,totalBytes:digest.bytes};
   const verifiedAssets={status:"verified-actual-static-public-byte-readback",source,candidateRun:trace.candidateRun,manifestSha256:trace.webAssets.manifestSha256,buildId:"fixture",static:{files:2,bytes:20},public:{files:1,bytes:10},partialAssetPayloadVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
@@ -75,10 +80,32 @@ function fixture(){
     runtimeTranscriptEvolution:"sdk-initial-thinking-metadata-appended",runtimeTranscriptAddedRecords:1,originalTranscriptPrefixPreserved:true,syntheticProfilePreservedBeforeLaunch:true,syntheticProfilePreservedAfterLaunch:true,
     postLaunchRemoval:"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,sourceUnchanged:true,scratchCleanupIsNotInstaller:true,
     actualPrivateDevelopmentMaterializationVerified:true,systemInstallationPerformed:false};
+  const resources=pixhPlatformResources("linux"),stagedRuntime=new Map(runtime.files.map(row=>[row.path,row.staged]));
+  const inventory=trace.files.map(row=>{
+    const path="resources/server/"+row.path;
+    return {category:"verified-runtime",sourcePath:path,stagePath:mappedResourcePath(path,resources),destinationPath:path,
+      ...(stagedRuntime.get(path)??{bytes:row.bytes,sha256:row.sha256}),sourceMode:0o600,stagedMode:0o600};
+  });
+  inventory.push({category:"verified-runtime",sourcePath:"resources/node/node",stagePath:mappedResourcePath("resources/node/node",resources),destinationPath:"resources/node/node",...digest,sourceMode:0o700,stagedMode:0o600});
+  inventory.push({category:"verified-attribution",sourcePath:"attribution/manifest.json",stagePath:mappedResourcePath("resources/notices/source-attribution-manifest.json",resources),destinationPath:"resources/notices/source-attribution-manifest.json",
+    bytes:93,sha256:verifiedAttribution.manifestSha256,sourceMode:0o600,stagedMode:0o600});
+  inventory.push({category:"verified-attribution",sourcePath:`attribution/texts/${digest.sha256}.txt`,stagePath:mappedResourcePath(`resources/notices/texts/${digest.sha256}.txt`,resources),destinationPath:`resources/notices/texts/${digest.sha256}.txt`,...digest,sourceMode:0o600,stagedMode:0o600});
+  inventory.sort((a,b)=>a.stagePath<b.stagePath?-1:a.stagePath>b.stagePath?1:0);
+  const inventoryBytes=Buffer.from(JSON.stringify(inventory)+"\n");
+  developmentAssembly.pixhResourceStage={schemaVersion:1,status:"verified-actual-pixh-private-resource-stage",scope:"linux-x64-resources-and-macos-plist-only-not-installer",
+    source,readbackRun:run,overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,linuxLayoutSha256:pixhResourceLayoutSha256("linux"),macLayoutSha256:pixhResourceLayoutSha256("macos"),
+    resourceInventorySha256:sha(inventoryBytes),resourceInventoryBytes:inventoryBytes.length,inventory,resourceFiles:inventory.length,resourceBytes:inventory.reduce((n,r)=>n+r.bytes,0),
+    runtimeFiles:developmentAssembly.runtimeOverlay.files-1,runtimeBytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes,actualNodeSha256:digest.sha256,
+    attributionManifestSha256:verifiedAttribution.manifestSha256,attributionManifestBytes:93,attributionTextFiles:1,attributionTextBytes:digest.bytes,
+    compatibleComponentEvidence:{path:"rehearsal-evidence/compatible-component-versions.json",...file(componentEvidence),mode:0o600,sourcePath:"src-tauri/resources/component-versions.json",sourceSha256:sha(componentEvidence),publicComponentManifestProduced:false},
+    macHelperMetadata:{path:"macos-metadata-only/resources/pixh-candidate/PIXH Server.app/Contents/Info.plist",...file(helperProjection),mode:0o600,templatePath:"desktop/server-helper-Info.plist",templateSha256:sha(helperTemplate),identifier:"com.ojbkxc.pixh",bundleName:"PIXH Server",executableField:"node",versionPlaceholder:"0.0.0",actualPlistParsed:true,executablePresent:false,npmPresent:false},
+    stagedNonExecutable:true,ownershipVerified:true,privateDirectoryModesVerified:true,noAliasedFiles:true,exactStageReadbackVerified:true,runtimeResourceScanVerified:true,immutableSourceUnchanged:true,
+    attributionArtifactUnchanged:true,temporaryStageRemoved:true,nativePublicBinaryPresent:false,npmRuntimeStaged:false,publicVersionSelected:false,windowsPayloadStaged:false,macosPayloadStaged:false,
+    publicPayloadVerified:false,installerVerified:false,signedVerified:false,updateFeedConfigured:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -130,6 +157,10 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeOutputDeletedToPass=true],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.originalTranscriptPrefixPreserved=false],
     ["actual-private-materializer-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.materializer.runtimeTranscriptAddedRecords=2],
+    ["actual-pixh-resource-stage-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.pixhResourceStage],
+    ["actual-pixh-resource-stage-proof-missing",f=>f.verifiedStandalone.developmentAssembly.pixhResourceStage.inventory[0].sha256="0".repeat(64)],
+    ["actual-pixh-resource-stage-proof-missing",f=>f.verifiedStandalone.developmentAssembly.pixhResourceStage.macHelperMetadata.executablePresent=true],
+    ["actual-pixh-resource-stage-proof-missing",f=>f.verifiedStandalone.developmentAssembly.pixhResourceStage.nativePublicBinaryPresent=true],
     ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],

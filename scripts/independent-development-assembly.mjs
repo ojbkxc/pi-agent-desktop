@@ -7,6 +7,7 @@ import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFil
 import { basename,dirname,join,resolve,sep } from "node:path";
 import { tmpdir } from "node:os";
 import { rehearseOwnedPackagedWorkbench } from "./independent-packaged-workbench.mjs";
+import { rehearsePixhResourceStage } from "./pixh-resource-stage.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities,rehearseRelocatedNonprobe } from "./independent-native-nonprobe.mjs";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
@@ -402,4 +403,21 @@ export async function rehearsePackagedLauncher({assemblyInput,overlay,executionD
     verifySource:async()=>{await verifyExactRows(execution,issued.expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||
       !same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||(await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-packaged-source-mutation");},
     verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof});
+}
+
+// The public resource rehearsal consumes only the already-admitted physical
+// overlay (no probe/native binary) and independently verified attribution.
+export async function rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted}){
+  const issued=issuedOverlays.get(overlay),execution=resolve(executionDirectory);
+  if(!issued||issued.directory!==execution||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256)
+    throw new Error("development-assembly-pixh-stage-overlay-custody");
+  const verifySource=async()=>{
+    await verifyExactRows(execution,issued.expected);
+    if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-pixh-stage-source-mutation");
+  };
+  await verifySource();
+  const expected=new Map([...issued.expected].filter(([path])=>path.startsWith("resources/")));
+  if(expected.size!==issued.expected.size-1||!issued.expected.has(developmentLayout.native))throw new Error("development-assembly-pixh-stage-resource-closure");
+  return rehearsePixhResourceStage({execution,expected,overlaySha256:issued.evidence.overlayLayoutSha256,source:assemblyInput.source,run:assemblyInput.run,
+    attributionDirectory,verifiedAttribution,readCommitted,verifySource});
 }

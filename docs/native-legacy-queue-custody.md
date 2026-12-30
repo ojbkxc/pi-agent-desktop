@@ -110,3 +110,39 @@ guard and explicit reconciliation, stable IDs for complete queue retirement
 including custom rows, and production owner/cutover/packaging remain open.
 The overlay is not an active SDK replacement, production import or live
 model path, and stable/compatible behavior is unchanged.
+
+## Proven native enqueue through the owned SDK experiment
+
+The actual fixed Rust child now commits an admission proof before a disposable
+SDK queue attempt. The real test independently recomputes the binding, event
+and custody hashes, then authorizes the final synchronous SDK append only
+when the current scope, generation, revision/head/custody, exact ticket,
+attempt, delivery kind, proof, normalized text and canonical PNG bytes
+match. A historical actual queued receipt commits an explicit current
+observation; a separate explicit faux prompt demonstrates consumption,
+not model success. A revoked late input-hook attempt returns an actual
+not_queued receipt; stale and legacy observations are rejected, and only
+an explicit old-proof review moves it to held unsent. Actual altered text
+and different valid PNG are separately rejected before append. No automatic
+replay or real provider is used.
+
+The disposable test loader remains confined to fixed repository-pinned
+SDK modules and private scratch, with the original and output hashes and
+observed license notice. This is further integration evidence, **not** the
+default production SDK or a proof of a complete native queue transfer.
+
+### Remaining native custody design
+
+The source SDK must provide per-enqueue stable row IDs (not message-text or
+object identity), one monotonic native queue revision covering enqueue,
+drain, clear, reset and mode changes, and complete ordered per-mode queue
+snapshots. Track raw custom/aside/next-turn/deferred messages and async
+admissions; block a capture when any untracked/opaque item or active
+consumer is present. A removal/consume event needs exact row identity:
+absence alone is not evidence of consumption. A full transfer first fences
+the source, verifies a complete versioned capture and prepares durable
+custody, then atomically compare-extracts exact rows and commits the
+extraction receipt while the old writer is still fenced. Stale, partial,
+reordered or unknown extraction must never replay; permission revocation
+cannot be delayed by an unresolved draft. This source API and production
+integration remain to be implemented and tested.

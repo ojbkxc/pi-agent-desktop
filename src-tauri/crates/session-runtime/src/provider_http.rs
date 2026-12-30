@@ -499,6 +499,19 @@ mod tests {
     use super::*;
     use crate::provider_stream::{FinishReason, StreamError, Termination};
     type FixtureFn = Box<dyn FnOnce(StdTcpStream) -> std::io::Result<()> + Send>;
+    // A local cancellation drops an unfinished response. TCP may terminate
+    // with FIN or RST (notably if unread chunk bytes remain). Both prove
+    // socket teardown, neither proves provider cancellation or success.
+    // A timeout, unrelated error, or any subsequent request byte fails.
+    fn expect_client_teardown(stream: &mut StdTcpStream) -> std::io::Result<()> {
+        let mut byte = [0u8; 1];
+        match stream.read(&mut byte) {
+            Ok(0) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(std::io::Error::other("unexpected subsequent request byte")),
+        }
+    }
     fn exchange(server: FixtureFn, limits: Limits, cancel_on_delta: bool) -> (Report, Vec<Delta>) {
         let rt = runtime().unwrap();
         let (endpoint, listener) = FixtureEndpoint::bind().unwrap();
@@ -650,9 +663,7 @@ mod tests {
                     FIXTURE_SSE.strip_suffix(b"data: [DONE]\n\n").unwrap(),
                 )?;
                 // Actual peer waits for client close, not a synthetic success.
-                let mut byte = [0; 1];
-                assert_eq!(s.read(&mut byte)?, 0);
-                Ok(())
+                expect_client_teardown(&mut s)
             }),
             Limits::FIXTURE,
             true,
@@ -672,6 +683,9 @@ mod tests {
             ),
             "{report:?}"
         );
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Delta::TextDelta { .. } | Delta::ThinkingDelta { .. })));
         assert!(!events
             .iter()
             .any(|e| matches!(e, Delta::ToolcallEnd { .. })));
@@ -707,9 +721,7 @@ mod tests {
                         write_chunked_header(&mut s)?;
                         write_chunk(&mut s, &FIXTURE_SSE[..256])?;
                     }
-                    let mut byte = [0; 1];
-                    assert_eq!(s.read(&mut byte)?, 0);
-                    Ok(())
+                    expect_client_teardown(&mut s)
                 }),
                 limits,
                 false,

@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import {spawnSync} from "node:child_process";
 import {resolve} from "node:path";
 import {inspectPixhPackaging,createBlockedPixhProjections,assertBlockedPixhProjection} from "./pixh-packaging-preflight.mjs";
+import {pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
 const draft=JSON.parse(read("scripts/fixtures/pixh-release-public-plan.draft.json"));
 function key(a,b){
@@ -25,6 +26,7 @@ test("actual locked Tauri schema verifies the four inactive PIXH platform projec
   assert.deepEqual(report.matrix.map(r=>r.target),["x86_64-pc-windows-msvc","x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-apple-darwin"]);
   for(const row of report.matrix){
     assert.equal(row.schemaValidated,true);assert.equal(row.bundleActive,false);assert.equal(row.updaterConfigured,false);
+    assert.equal(row.resourceLayoutSha256,pixhResourceLayoutSha256(row.platform));
     assert.equal(row.packageName,"pixh");
     assert.ok(row.resourceDestinations.includes("resources/server/"));
     assert.ok(row.resourceDestinations.includes("resources/notices/"));

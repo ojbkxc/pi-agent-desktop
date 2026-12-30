@@ -503,3 +503,21 @@ test("a true guarded wake acknowledgement after durable pause is not confirmed b
    assert.equal(host.calls.wake.length,1);
  }finally{release.resolve();await flight.catch(()=>{});}
 });
+
+test("scoped desktop assign persists original tracked custody, never binds replay to a replacement",async t=>{
+  const host=fakeHost(),root=await setup(t,host);
+  const f=await create(root,teams[0]);
+  const lifecycle=engine.getLifecycle(f.team,host);
+  const executionId="b3e0f8b5-7cf0-4564-adf6-5b62ec968bd4";
+  await lifecycle.adopt("alice",{sessionId:f.target.expectedSessionId,executionId});
+  const response=await post(f);
+  assert.equal(response.status,200);
+  const original=(await readTicket(f)).assignments[0];
+  assert.equal(original.custody.sessionId,f.target.expectedSessionId);
+  assert.equal(original.custody.executionId,executionId);
+  assert.deepEqual((await readSidecar(f)).records[0].custody,original.custody);
+  await lifecycle.adopt("alice",{sessionId:"replacement",executionId:"66f46cfb-3a10-4b5d-947c-10e355f44081"});
+  assert.equal((await post(f,{target:{...f.target,expectedSessionId:"replacement"}})).status,409);
+  assert.deepEqual((await readTicket(f)).assignments[0],original);
+  assert.equal(host.calls.wake.length,1);
+});

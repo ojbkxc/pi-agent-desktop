@@ -13,7 +13,7 @@ import { verifyRuntimePackagePayload } from "./independent-runtime-package-paylo
 import { verifyOverlayDynamicModules } from "./independent-runtime-module-probe.mjs";
 import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePackagedLauncher } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePackagedLauncher,rehearsePixhResources } from "./independent-development-assembly.mjs";
 
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -211,7 +211,7 @@ export function corroborateStandaloneRuntimeInputs(runtime,trace,source,run){
   if(!shared)throw new Error("standalone-payload-runtime-shared-source-missing");
   return shared;
 }
-export async function verifyStandalonePayloadReadback({directory,assetsDirectory,trace,source,run,lock,runtimeReceipt,verifiedAssets,verifiedNode,verifiedNative,nativeDirectory,executable,verifiedSdkPackages,sdkDirectory,verifiedNonprobeNative,nonprobeDirectory,verifiedPackagedNative,packagedDirectory}){
+export async function verifyStandalonePayloadReadback({directory,assetsDirectory,trace,source,run,lock,runtimeReceipt,verifiedAssets,verifiedNode,verifiedNative,nativeDirectory,executable,verifiedSdkPackages,sdkDirectory,verifiedNonprobeNative,nonprobeDirectory,verifiedPackagedNative,packagedDirectory,attributionDirectory,verifiedAttribution,readCommitted}){
   let scratch;
   try{
     const tmp=await realpath(tmpdir()),relative=resolve(executable).slice(tmp.length+1);
@@ -236,6 +236,9 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     console.log("Independent actual development directory verified and relocated nonprobe native ACL refused; resources returned without copy");
     const packagedLauncher=await rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory});
     console.log("Independent actual dedicated launcher started its own verified Node/Next WebView; child reaped and byte boundaries verified");
+    const pixhResourceStage=await rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted});
+    console.log("PIXH actual private Linux resource bytes staged and verified; separate macOS helper plist metadata only, public packaging blocked");
+
 
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});
     console.log("Independent exact SDK/runtime overlay module imports verified; starting production Next workbench");
@@ -251,7 +254,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     if(probe.identity!=="verified-own-child"||probe.compiledIndependentUpdate!=="denied-stable-feed"||probe.servedAssets?.length!==2)throw new Error("standalone-payload-loopback-proof");
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
-      ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage,packagedLauncher},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
+      ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage,packagedLauncher,pixhResourceStage},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
       actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){

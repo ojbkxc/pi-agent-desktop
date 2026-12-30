@@ -1,14 +1,16 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { CHAT_THINKING_LEVELS, type ChatThinkingLevel } from "./chat-settings-shared";
 import { DefaultPackageManager, getAgentDir, type LoadExtensionsResult, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { dump as stringifyYaml } from "js-yaml";
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "fs";
+import { isDeepStrictEqual } from "node:util";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync } from "fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { parseFrontmatter } from "./frontmatter";
 import { parseNpmSource } from "./npm-source";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { isExistingPathWithinRoots } from "./path-security";
 import { getProjectTrustStatus } from "./project-trust";
-import { disabledBuiltInSubagents } from "./subagent-settings";
+import { disabledBuiltInSubagents, writeDisabledBuiltInSubagent } from "./subagent-settings";
+import { editProfileActivation, ProfileActivationError } from "./subagent-profile-activation";
 import { PRESET_READ_ONLY } from "./tool-presets";
 import type { SessionEntry, SubagentSessionStatus } from "./types";
 
@@ -62,7 +64,7 @@ export interface SubagentProfile {
   /** Whether its children connect the servers in `mcp.json`. Omitted profiles do not. */
   mcp?: SubagentMcp;
   model?: string;
-  thinking?: ThinkingLevel;
+  thinking?: ChatThinkingLevel;
   maxTurns?: number;
   inheritContext: boolean;
   runInBackground: boolean;
@@ -192,7 +194,7 @@ function isSnapshotMcpTool(item: string): boolean {
 }
 const SUBAGENT_CONTROL_TOOLS = new Set<string>(SUBAGENT_CONTROL_TOOL_NAMES);
 const TEAM_LIFECYCLE_TOOLS = new Set<string>(TEAM_LIFECYCLE_TOOL_NAMES);
-const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const THINKING_LEVELS = new Set<ChatThinkingLevel>(CHAT_THINKING_LEVELS);
 
 /**
  * Frontmatter keys the web UI owns. Everything else in a profile file belongs to
@@ -426,13 +428,13 @@ function syncFlagAlias(
     || (typeof storedValue === "string" && OWNED_ALIAS_VALUES.has(storedValue.trim().toLowerCase()));
   if (owned) frontmatter[alias] = flag;
 }
-function parseProfileFile(filePath: string, scope: SubagentScope): SubagentProfile | null {
+function parseProfileFile(filePath: string, scope: SubagentScope, sourceText?: string): SubagentProfile | null {
   try {
-    const source = readFileSync(filePath, "utf8");
+    const source = sourceText ?? readFileSync(filePath, "utf8");
     const { data, rest } = parseFrontmatter(source);
     const name = stringValue(data?.name) ?? basename(filePath, ".md");
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return null;
-    const thinkingValue = stringValue(data?.thinking) as ThinkingLevel | undefined;
+    const thinkingValue = stringValue(data?.thinking) as ChatThinkingLevel | undefined;
     const maxTurnsValue = typeof data?.max_turns === "number" ? Math.floor(data.max_turns) : undefined;
     const tools = parseTools(data?.tools, DEFAULT_TOOLS);
     const codemode = parseCodemode(data?.codemode);
@@ -676,6 +678,57 @@ export function saveSubagentProfile(
     scope,
     filePath,
   };
+}
+
+/** Resolve the catalogue's actual source, not a filename reconstructed from its logical name.
+ * A toggle never saves or rewrites a profile. No caller-supplied path is accepted. */
+export function setSubagentProfileEnabled(
+  cwd: string,
+  scope: SubagentWritableScope | "builtin",
+  name: string,
+  enabled: boolean,
+): SubagentProfile {
+  const matches = listSubagentProfileSources(cwd).filter((item) =>
+    item.scope === scope && item.name.toLowerCase() === name.toLowerCase());
+  if (!matches.length) throw new ProfileActivationError("Agent profile not found", 404);
+  if (matches.length !== 1) throw new ProfileActivationError("Agent profile name is ambiguous");
+  const source = matches[0];
+  if (scope === "builtin") {
+    writeDisabledBuiltInSubagent(source.name, !enabled);
+    return { ...source, enabled };
+  }
+  const dir = assertWritableProfileDirectory(cwd, scope);
+  const file = source.filePath;
+  if (!file || dirname(resolve(file)) !== resolve(dir)) {
+    throw new ProfileActivationError("Agent profile source changed");
+  }
+  const realDir = realpathSync(dir);
+  const target = realpathSync(file);
+  const initial = lstatSync(file, { bigint: true });
+  if (!initial.isFile() || dirname(target) !== realDir
+      || (scope === "project" && !isProjectProfilePathAllowed(cwd, target))) {
+    throw new ProfileActivationError("Agent profile source changed");
+  }
+  if (initial.size > BigInt(1_048_576)) throw new ProfileActivationError("Agent profile is too large", 400);
+  const bytes = readFileSync(target);
+  if (bytes.length > 1_048_576) throw new ProfileActivationError("Agent profile is too large", 400);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) throw new ProfileActivationError("Agent profile is not valid UTF-8", 400);
+  const current = parseProfileFile(file, scope, text);
+  if (!current || !isDeepStrictEqual(current, source)) throw new ProfileActivationError("Agent profile source changed");
+  const next = editProfileActivation(text, enabled);
+  const updated = parseProfileFile(file, scope, next);
+  if (!updated || updated.name !== source.name || updated.enabled !== enabled) {
+    throw new ProfileActivationError("Agent profile activation could not be verified");
+  }
+  const latest = lstatSync(file, { bigint: true });
+  if (!latest.isFile() || realpathSync(dir) !== realDir || realpathSync(file) !== target
+      || latest.dev !== initial.dev || latest.ino !== initial.ino || latest.size !== initial.size
+      || latest.mtimeNs !== initial.mtimeNs || latest.ctimeNs !== initial.ctimeNs) {
+    throw new ProfileActivationError("Agent profile source changed");
+  }
+  if (next !== text) writePrivateFileAtomicSync(target, next);
+  return updated;
 }
 
 export function deleteSubagentProfile(cwd: string, scope: SubagentWritableScope, name: string): void {

@@ -417,6 +417,7 @@ export function ModelSelector({
               <div style={{ flexShrink: 0, padding: "6px 8px", borderBottom: "var(--hairline) solid var(--border)" }}>
                 <input
                   ref={filterRef}
+                  className="model-selector-filter-input"
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
                   placeholder={t("chat.filterModels")}
@@ -438,7 +439,6 @@ export function ModelSelector({
                     background: "var(--bg)",
                     color: "var(--text)",
                     fontFamily: "var(--font-mono)",
-                    fontSize: isMobile ? 16 : "var(--fs-micro)",
                   }}
                 />
               </div>

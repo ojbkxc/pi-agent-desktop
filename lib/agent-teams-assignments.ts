@@ -1,3 +1,5 @@
+import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./team-engine/assignmentCustody";
+import type { ObservedAssignmentCustody } from "./team-engine/assignmentCustodyScope";
 /**
  * 工单首次分配 / 改派编排（#54，服务端可测核心）。
  *
@@ -119,6 +121,7 @@ export class AssignmentNotFoundError extends Error {
 export interface DispatchRecord {
   clientRequestId: string;
   scope?: AssignmentScopeRecord;
+  custody?: AssignmentCustody;
   action: "assign" | "reassign";
   ticketId: string;
   assignmentId: string;
@@ -204,7 +207,8 @@ export function parseDispatchSidecar(decoded: unknown,ticketId:string): Dispatch
           !(r.action === "assign" ? r.prepared.replacedAt === null : Number.isFinite(r.prepared.replacedAt)))) ||
         (r.outcome !== "prepared" && r.prepared !== undefined) ||
         (r.error !== undefined && typeof r.error !== "string") ||
-        (r.scope !== undefined && !validScopeRecord(r.scope))) throw invalid();
+        (r.scope !== undefined && !validScopeRecord(r.scope)) ||
+        (r.custody !== undefined && !validAssignmentCustody(r.custody))) throw invalid();
     ids.add(r.clientRequestId);
   }
   if (data.records.filter((r) => r.outcome === "prepared").length > 1) throw invalid();
@@ -267,6 +271,8 @@ export interface DispatchAssignmentDeps {
   /** Optional HTTP admission guard; bare legacy library callers remain compatible. */
   scope?: AssignmentScopeRecord;
   assertScope?(phase: "effect" | "receipt"): Promise<void>;
+  /** Only observe original actual target while preparing a new record. */
+  observeCustody?(): Promise<ObservedAssignmentCustody>;
   /**
    * config 名册成员名。⚠️ 这只是 route 调用时刻的快照；队列/票锁可能让它过期。
    * 判定 toMember 是否在名册时**优先用 `roster()` 在票锁内重读**（lead 复核），
@@ -355,6 +361,7 @@ function applyPrepared(ticket: Record<string, unknown>, record: DispatchRecord, 
   ticket.updatedAt = assignedAt;
   ticket.assignments = [...(ticket.assignments as unknown[]), {
     id: record.assignmentId, assignee: record.toMember, status: "pending", createdAt: assignedAt, updatedAt: assignedAt,
+    ...(record.custody ? {custody:record.custody} : {}),
   }];
 }
 
@@ -514,17 +521,26 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
           `clientRequestId "${clientRequestId}" 已用于同票的另一次调度（参数不同）。请换一个新的 clientRequestId。`,
         );
       }
+      const originalCustodyGuard = async () => {
+        await effectGuard?.();
+        if (mine.custody) {
+          const observed=await deps.observeCustody?.();
+          if (!matchesAssignmentCustody(mine.custody,observed?.custody)) throw new AssignmentScopeConflict();
+          await observed?.assertCurrent();
+        }
+      };
       if (mine.outcome === "prepared") {
-        if (effectGuard) await effectGuard();
+        await originalCustodyGuard();
         await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
-        const existing = await finishPrepared(paths, ticket, sidecar, mine, effectGuard);
+        const existing = await finishPrepared(paths, ticket, sidecar, mine, originalCustodyGuard);
         return {
-          kind: "dispatch" as const, subject: ticketSubject(ticket),
+          kind: "dispatch" as const, assertCustody:originalCustodyGuard,custodyBound:!!mine.custody, subject: ticketSubject(ticket),
           assignment: { id: existing.id, assignee: existing.assignee, status: existing.status, updatedAt: existing.updatedAt },
         };
       }
       const existing = assignmentViews(ticket).find((view) => view.id === mine.assignmentId);
-      if (!existing || existing.assignee !== mine.toMember) {
+      if (!existing || existing.assignee !== mine.toMember ||
+          (mine.custody !== undefined && JSON.stringify(existing.raw.custody)!==JSON.stringify(mine.custody))) {
         throw new AssignmentConflictError("调度记录与工单归属不一致，请人工核对。");
       }
       if (mine.outcome === "pending-send") throw uncertain();
@@ -550,7 +566,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         throw new AssignmentConflictError(`该派活已结束（${existing.status}），无需重发`);
       }
       // 在释放票锁之前为本次重试占位；其他进程不能同时消费同一失败回执。
-      if (effectGuard) await effectGuard();
+      await originalCustodyGuard();
       await verifyDispatchEligibility(deps.teamDir, ticket, toMember);
       mine.outcome = "pending-send";
       delete mine.error;
@@ -592,16 +608,19 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
           `工单还有其它未结束的派活（${otherActive.map((view) => view.id).join("、")}），先处理它们再改派，避免多主。`,
         );
       }
+      const observed = await deps.observeCustody?.();
+      const custodyGuard = observed ? async()=>{ await effectGuard?.(); await observed.assertCurrent(); } : effectGuard;
       const replacedAt = deps.now();
       const assignmentId = `assign-${deps.uuid()}`;
       const now = deps.now();
       await stagePrepared(paths, ticket, sidecar, {
-        clientRequestId, scope: deps.scope, action: "reassign", ticketId: input.ticketId,
+        clientRequestId, scope: deps.scope, custody:observed?.custody, action: "reassign", ticketId: input.ticketId,
         assignmentId, toMember, replacedAssignmentId: target.id, note,
         expectedUpdatedAt: input.expectedUpdatedAt ?? null, outcome: "prepared",
-      }, now, replacedAt, effectGuard);
+      }, now, replacedAt, custodyGuard);
       return {
         kind: "dispatch" as const,
+        custodyBound:!!observed?.custody,assertCustody:custodyGuard,
         subject: ticketSubject(ticket),
         assignment: { id: assignmentId, assignee: toMember, status: "pending", updatedAt: now },
       };
@@ -615,15 +634,18 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
         `工单已有未结束的派活（${active.map((view) => view.id).join("、")}）。如需换人请走改派（提供 assignmentId）。`,
       );
     }
+    const observed = await deps.observeCustody?.();
+    const custodyGuard = observed ? async()=>{ await effectGuard?.(); await observed.assertCurrent(); } : effectGuard;
     const assignmentId = `assign-${deps.uuid()}`;
     const now = deps.now();
     await stagePrepared(paths, ticket, sidecar, {
-      clientRequestId, scope: deps.scope, action: "assign", ticketId: input.ticketId,
+      clientRequestId, scope: deps.scope, custody:observed?.custody, action: "assign", ticketId: input.ticketId,
       assignmentId, toMember, replacedAssignmentId: "", note,
       expectedUpdatedAt: null, outcome: "prepared",
-    }, now, null, effectGuard);
+    }, now, null, custodyGuard);
     return {
       kind: "dispatch" as const,
+      custodyBound:!!observed?.custody,assertCustody:custodyGuard,
       subject: ticketSubject(ticket),
       assignment: { id: assignmentId, assignee: toMember, status: "pending", updatedAt: now },
     };
@@ -648,6 +670,7 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   let delivery: { outcome: string; error?: string };
   try {
     if (effectGuard) await effectGuard();
+    if ("assertCustody" in staged) await staged.assertCustody?.();
     delivery = await deps.send(toMember, body, subject);
   } catch {
     // A thrown send may have persisted the message. Keep the durable pending marker.
@@ -662,6 +685,10 @@ async function dispatchAssignmentLocked(deps: DispatchAssignmentDeps, input: Dis
   // Revived means ensureLive ran, not that the new session consumed this message.
   if (outcome === "buffered") {
     warnings.push("邮件已落盘，等待成员恢复后读取；未确认即时执行。");
+  }
+
+  if (deps.observeCustody && "custodyBound" in staged && !staged.custodyBound) {
+    warnings.push("已记录归属，所属执行未确认；成员需负责人明确重新分配后才可推进。");
   }
 
   // 段二：短票锁回写 outcome. Any scope loss after potential delivery

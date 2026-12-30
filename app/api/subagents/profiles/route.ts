@@ -6,10 +6,11 @@ import {
   deleteSubagentProfile,
   listSubagentProfileSources,
   saveSubagentProfile,
+  setSubagentProfileEnabled,
   type SubagentProfile,
   type SubagentWritableScope,
 } from "@/lib/subagents";
-import { writeDisabledBuiltInSubagent } from "@/lib/subagent-settings";
+import { ProfileActivationError } from "@/lib/subagent-profile-activation";
 
 export const dynamic = "force-dynamic";
 
@@ -79,42 +80,9 @@ export async function PATCH(req: Request) {
     const scope = validateToggleScope(body.scope);
     if (typeof body.name !== "string") return NextResponse.json({ error: "name required" }, { status: 400 });
     if (typeof body.enabled !== "boolean") return NextResponse.json({ error: "enabled required" }, { status: 400 });
-    const name = body.name;
-    const source = listSubagentProfileSources(cwd).find((profile) =>
-      profile.scope === scope && profile.name.toLowerCase() === name.toLowerCase()
-    );
-    if (!source) return NextResponse.json({ error: "Agent profile not found" }, { status: 404 });
-    if (scope === "builtin") {
-      writeDisabledBuiltInSubagent(source.name, !body.enabled);
-      return NextResponse.json({ profile: { ...source, enabled: body.enabled } });
-    }
-    const profile: Omit<SubagentProfile, "scope" | "filePath"> = {
-      name: source.name,
-      displayName: source.displayName,
-      description: source.description,
-      systemPrompt: source.systemPrompt,
-      tools: source.tools,
-      ...(source.extensionTools !== undefined ? { extensionTools: [...source.extensionTools] } : {}),
-      ...(source.disallowedExtensionTools !== undefined ? { disallowedExtensionTools: [...source.disallowedExtensionTools] } : {}),
-      loadSkills: source.loadSkills,
-      ...(source.skills !== undefined ? { skills: [...source.skills] } : {}),
-      loadExtensions: source.loadExtensions,
-      ...(source.extensions !== undefined ? { extensions: [...source.extensions] } : {}),
-      codemode: source.codemode,
-      mcp: source.mcp,
-      promptMode: source.promptMode,
-      model: source.model,
-      thinking: source.thinking,
-      maxTurns: source.maxTurns,
-      inheritContext: source.inheritContext,
-      runInBackground: source.runInBackground,
-      color: source.color,
-      isolation: source.isolation,
-      persistSession: source.persistSession,
-      enabled: source.enabled,
-    };
-    return NextResponse.json({ profile: saveSubagentProfile(cwd, scope, { ...profile, enabled: body.enabled }) });
+    return NextResponse.json({ profile: setSubagentProfileEnabled(cwd, scope, body.name, body.enabled) });
   } catch (error) {
+    if (error instanceof ProfileActivationError) return NextResponse.json({ error: error.message }, { status: error.status });
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: message === "Access denied" ? 403 : 400 });
   }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { createJiti } from "jiti";
+import { linkDirectory } from "../../../../scripts/test-platform.mjs";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-subagent-route-global-"));
@@ -165,14 +166,14 @@ test("profile PATCH retains codemode when toggling global and project profiles",
           assert.equal(saved.codemode, expected);
           assert.equal(saved.enabled, enabled);
           const { data, rest } = parseFrontmatter(await readFile(file, "utf8"));
-          assert.equal(data.codemode, expected);
+          assert.equal(data.codemode, authored);
           assert.equal(data.enabled, enabled);
           assert.equal(data.foreign, "retain-me");
           assert.equal(data.isolation, "worktree");
           assert.equal(data.color, "teal");
           assert.equal(data.persist_session, true);
           assert.ok(String(data.tools).includes("ext:codegraph/search"));
-          assert.equal(data.extensions, true);
+          assert.equal(data.extensions, "all");
           assert.equal(rest.trim(), "Original prompt");
 
           const listed = await GET(new Request(`http://localhost/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`));
@@ -390,4 +391,99 @@ test("profiles route rejects missing paths, malformed profiles, and unsafe names
   response = await PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "api-test-agent" }));
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "enabled required" });
+});
+
+test("profile activation edits only the unique catalogue source, not its logical name's filename", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-source-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "custom-file.md");
+  const unrelated = join(dir, "reviewer.md");
+  const authored = "\uFEFF---\r\nname: reviewer\r\nenabled: true # toggle\r\ntools: [read, write, 'ext:reviewer']\r\ndisallowed_tools: [write]\r\nforeign: {enabled: true, policy: preserve}\r\n---\r\n\r\n  Exact authored body.  \r\n";
+  const other = "---\nname: another-profile\ntools: none\n---\nOTHER PROFILE\n";
+  await writeFile(file, authored);
+  await writeFile(unrelated, other);
+  const result = await PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "reviewer", enabled: false }));
+  assert.equal(result.status, 200);
+  const saved = (await result.json()).profile;
+  assert.equal(saved.filePath, file);
+  assert.equal(saved.enabled, false);
+  assert.deepEqual(saved.tools, ["read"]);
+  assert.equal(await readFile(file, "utf8"), authored.replace("enabled: true # toggle", "enabled: false # toggle"));
+  assert.equal(await readFile(unrelated, "utf8"), other);
+  const noop = await PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "reviewer", enabled: false }));
+  assert.equal(noop.status, 200);
+  assert.equal(await readFile(file, "utf8"), authored.replace("enabled: true # toggle", "enabled: false # toggle"));
+  const { resolveSubagentProfile } = await jiti.import("../../../../lib/subagents.ts");
+  const { trustProject } = await jiti.import("../../../../lib/project-trust.ts");
+  trustProject(cwd, testAgentDir);
+  assert.equal(resolveSubagentProfile(cwd, "reviewer"), undefined);
+  const enabled = await PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "reviewer", enabled: true }));
+  assert.equal(enabled.status, 200);
+  assert.equal(await readFile(file, "utf8"), authored);
+  assert.deepEqual(resolveSubagentProfile(cwd, "reviewer").tools, ["read"]);
+  assert.equal(resolveSubagentProfile(cwd, "reviewer").systemPrompt, "Exact authored body.");
+});
+
+test("profile activation refuses ambiguous same-scope names without changing either source", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-duplicate-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const a = join(dir, "a.md"), b = join(dir, "b.md");
+  const one = "---\nname: duplicate\nenabled: true\n---\nONE";
+  const two = "---\nname: DUPLICATE\nenabled: false\n---\nTWO";
+  await writeFile(a, one); await writeFile(b, two);
+  const result = await PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "duplicate", enabled: false }));
+  assert.equal(result.status, 409);
+  assert.equal(await readFile(a, "utf8"), one);
+  assert.equal(await readFile(b, "utf8"), two);
+  assert.equal(existsSync(join(dir, "duplicate.md")), false);
+});
+
+test("profile activation preserves plain Markdown and refuses malformed or ambiguous YAML", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-format-"));
+  allowFileRoot(cwd);
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "plain.md");
+  const body = "  Keep whitespace.  \r\n";
+  await writeFile(file, body);
+  const toggle = (enabled) => PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "plain", enabled }));
+  assert.equal((await toggle(true)).status, 200);
+  assert.equal(await readFile(file, "utf8"), body);
+  assert.equal((await toggle(false)).status, 200);
+  assert.equal(await readFile(file, "utf8"), "---\r\nenabled: false\r\n---\r\n" + body);
+  for (const [text, status] of [
+    ["---\nname: plain\nenabled: [invalid\n---\nORIGINAL", 400],
+    ["---\nname: plain\n nested: [invalid\n---\nORIGINAL", 400],
+    ["---\n{name: plain, enabled: true}\n---\nORIGINAL", 409],
+    ["---\nname: plain\nenabled: 'true'\n---\nORIGINAL", 409],
+  ]) {
+    await writeFile(file, text);
+    assert.equal((await toggle(false)).status, status, text);
+    assert.equal(await readFile(file, "utf8"), text);
+  }
+});
+
+test("profile activation cannot follow a project directory into an outside profile root", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "profile-allowed-"));
+  const outside = await mkdtemp(join(tmpdir(), "profile-outside-"));
+  allowFileRoot(cwd);
+  t.after(() => Promise.all([rm(cwd, { recursive: true, force: true }), rm(outside, { recursive: true, force: true })]));
+  const file = join(outside, "foreign.md");
+  const source = "---\nname: foreign\nenabled: true\n---\nOUTSIDE";
+  await writeFile(file, source);
+  await mkdir(join(cwd, ".pi"), { recursive: true });
+  await linkDirectory(outside, join(cwd, ".pi", "agents"));
+  const result = await PATCH(jsonRequest("PATCH", { cwd, scope: "project", name: "foreign", enabled: false }));
+  assert.equal(result.status, 404);
+  assert.equal(await readFile(file, "utf8"), source);
+  const unapproved = await PATCH(jsonRequest("PATCH", { cwd: outside, scope: "project", name: "foreign", enabled: false }));
+  assert.notEqual(unapproved.status, 200);
+  assert.equal(await readFile(file, "utf8"), source);
 });

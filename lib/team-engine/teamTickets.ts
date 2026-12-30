@@ -7,6 +7,7 @@
  *       全局锁序固定：**列表锁 → 票锁**（绝不在票锁内再拿列表锁）。
  * - U4: `tickets/.lifecycle.json` 记录 deleted 终局；删除后迟到写入抛 410，绝不 mkdir 幽灵复活。
  */
+import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./assignmentCustody";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -41,6 +42,7 @@ export interface Assignment {
   updatedAt: number;
   result?: string;
   outcome?: "completed" | "failed" | "cancelled";
+  custody?: AssignmentCustody;
 }
 
 export interface TicketThreadPost {
@@ -86,7 +88,8 @@ export type ClaimRejectReason =
   | "already_ended"
   | "blocked"
   | "already_claimed"
-  | "agent_busy";
+  | "agent_busy"
+  | "ownership_unconfirmed";
 
 export type ClaimTicketResult =
   | { ok: true; ticket: Ticket; assignment: Assignment; revision: number; alreadyMine: boolean }
@@ -484,7 +487,7 @@ export async function createTicket(params: {
   description?: string;
   createdBy: string;
   mandateStatement?: string;
-  assignees?: Array<{ assignee: string }>;
+  assignees?: Array<{ assignee: string; custody?: AssignmentCustody }>;
   dependsOn?: string[];
   expectedRevision?: number;
   guard?: TicketWriteGuard;
@@ -519,6 +522,7 @@ export async function createTicket(params: {
       assignments: (params.assignees ?? []).map((entry) => ({
         id: `assign-${randomUUID()}`,
         assignee: entry.assignee,
+        ...(entry.custody ? { custody: entry.custody } : {}),
         status: "pending" as const,
         createdAt: now,
         updatedAt: now,
@@ -635,7 +639,7 @@ export async function claimTicket(
   teamName: string,
   ticketId: string,
   assignee: string,
-  options: { markInProgress?: boolean; allowBusy?: boolean; expectedRevision?: number; guard?: TicketWriteGuard } = {},
+  options: { markInProgress?: boolean; allowBusy?: boolean; expectedRevision?: number; guard?: TicketWriteGuard; custody?: AssignmentCustody; requireCustody?: boolean } = {},
 ): Promise<ClaimTicketResult> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -652,6 +656,9 @@ export async function claimTicket(
       (a) => a.assignee === assignee && (a.status === "pending" || a.status === "running"),
     );
     if (ownActive) {
+      if (options.requireCustody && !matchesAssignmentCustody(ownActive.custody, options.custody)) {
+        return { ok: false, reason: "ownership_unconfirmed", revision: rev };
+      }
       return { ok: true, ticket, assignment: ownActive, revision: rev, alreadyMine: true };
     }
 
@@ -680,10 +687,12 @@ export async function claimTicket(
       if (busy) return { ok: false, reason: "agent_busy", revision: rev };
     }
 
+    if (options.requireCustody && !validAssignmentCustody(options.custody)) return { ok:false,reason:"ownership_unconfirmed",revision:rev };
     const now = Date.now();
     const assignment: Assignment = {
       id: `assign-${randomUUID()}`,
       assignee,
+      ...(options.custody ? { custody: options.custody } : {}),
       status: options.markInProgress === false ? "pending" : "running",
       createdAt: now,
       updatedAt: now,
@@ -746,7 +755,7 @@ export async function updateMandate(): Promise<never> {
 export async function addAssignment(
   teamName: string,
   ticketId: string,
-  params: { assignee: string; expectedRevision?: number; guard?: TicketWriteGuard },
+  params: { assignee: string; expectedRevision?: number; guard?: TicketWriteGuard; custody?: AssignmentCustody },
 ): Promise<{ ticket: Ticket; assignment: Assignment }> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -760,6 +769,7 @@ export async function addAssignment(
       const assignment: Assignment = {
         id: `assign-${randomUUID()}`,
         assignee: params.assignee,
+        ...(params.custody ? { custody: params.custody } : {}),
         status: "pending",
         createdAt: now,
         updatedAt: now,
@@ -775,7 +785,7 @@ export async function setAssignmentStatus(
   teamName: string,
   ticketId: string,
   assignmentId: string,
-  params: { status: Assignment["status"]; result?: string; outcome?: Assignment["outcome"]; expectedRevision?: number; guard?: TicketWriteGuard; expectedAssignee?: string },
+  params: { status: Assignment["status"]; result?: string; outcome?: Assignment["outcome"]; expectedRevision?: number; guard?: TicketWriteGuard; expectedAssignee?: string; actorCustody?: AssignmentCustody },
 ): Promise<{ ticket: Ticket; assignment: Assignment }> {
   return withTicketsListLock(teamName, async () => {
     const rev = await readTicketsRevision(teamName);
@@ -788,6 +798,9 @@ export async function setAssignmentStatus(
       if (!current) throw new TeamTicketError(`Assignment ${assignmentId} 不存在`, 404);
       if (params.expectedAssignee !== undefined && current.assignee !== params.expectedAssignee) {
         throw new TeamTicketError("仅派活所属成员或当前负责人可更新进度", 403);
+      }
+      if (params.expectedAssignee !== undefined && !matchesAssignmentCustody(current.custody, params.actorCustody)) {
+        throw new TeamTicketError("原派活所属会话或执行未确认，请由负责人明确重新分配后再执行。", 409);
       }
       if (current.status === "ended") throw new TeamTicketError(`Assignment ${assignmentId} 已结束`, 409);
       const now = Date.now();

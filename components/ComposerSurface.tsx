@@ -28,11 +28,12 @@ export function ComposerSupportRail({compact,criticalNotice,children}:{
 
 /** Entire editor surface. The controller supplies existing input and actions
  * as siblings so focus, textarea measurement and pointer geometry stay stable. */
-export function ComposerEditorSurface({compact,bashMode,mobile,children,ref}:{
-  compact:boolean;bashMode:boolean;mobile:boolean;children:ReactNode;ref:Ref<HTMLDivElement>;
+export function ComposerEditorSurface({compact,bashMode,mobile,leadingAction,children,ref}:{
+  compact:boolean;bashMode:boolean;mobile:boolean;leadingAction?:ReactNode;children:ReactNode;ref:Ref<HTMLDivElement>;
 }) {
   return (
     <div ref={ref} className="chat-composer" data-state={compact?undefined:bashMode?"bash":undefined}>
+      {leadingAction}
       <div className="chat-composer-editor" data-compact={compact || undefined} data-mobile={mobile || undefined}>
         {children}
       </div>

@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { packagedCapabilities } from "./independent-packaged-native.mjs";
 import { privateMaterializerSentinel } from "./independent-packaged-workbench.mjs";
+import { verifyPixhStageReceipt } from "./pixh-resource-stage.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
@@ -210,6 +211,8 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       !((materializer.runtimeTranscriptEvolution==="unchanged"&&materializer.runtimeTranscriptAddedRecords===0&&materializer.syntheticTranscriptBeforeSha256===materializer.syntheticTranscriptAfterSha256)||
         (materializer.runtimeTranscriptEvolution==="sdk-initial-thinking-metadata-appended"&&materializer.runtimeTranscriptAddedRecords===1&&materializer.syntheticTranscriptBeforeSha256!==materializer.syntheticTranscriptAfterSha256))||
       materializer.postLaunchRemoval!==(launcherAudit.generatedFiles===0?"verified-exact-removal":"refused-unadmitted-runtime-output"))return invalid("actual-private-materializer-proof-missing");
+    if(!verifyPixhStageReceipt({stage:assembly.pixhResourceStage,source:candidate.source,run,overlay,nativeProbe:verifiedNativeBinary,verifiedNode:verifiedNodeBinary,
+      attribution,verifiedAttribution,runtime,trace,readCommitted}))return invalid("actual-pixh-resource-stage-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{

@@ -83,6 +83,7 @@ pub enum Phase {
     HandoffPending,
     HeldUnsent,
     HeldUncertain,
+    HeldExtracted,
     Accepted,
     DiscardedUnsent,
 }
@@ -160,6 +161,126 @@ impl AdmissionProof {
     }
 }
 
+// Complete source inventory is an independent, explicitly synthetic receipt
+// contract. It cannot be inferred from app queue history, partial SDK peeks,
+// or absence. Source authenticity is the future bridge's obligation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeQueueRow {
+    pub queue_row_id: String,
+    pub message_id: String,
+    pub ticket_id: String,
+    pub attempt_id: String,
+    pub proof_sha256: String,
+    pub mode: Mode,
+    pub normalized_sha256: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeInventoryCapture {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub durable_revision: u64,
+    pub durable_head_sha256: String,
+    pub custody_sha256: String,
+    pub source_epoch: String,
+    pub source_revision: u64,
+    pub capture_id: String,
+    pub complete: bool,
+    pub dispatch_fenced: bool,
+    pub consumer_idle: bool,
+    pub opaque_count: usize,
+    pub pending_blocker_count: usize,
+    pub steering: Vec<NativeQueueRow>,
+    pub follow_up: Vec<NativeQueueRow>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeExtractionReceipt {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub source_epoch: String,
+    pub capture_id: String,
+    pub capture_sha256: String,
+    pub previous_source_revision: u64,
+    pub source_revision: u64,
+    pub receipt_id: String,
+    pub complete: bool,
+    pub dispatch_fenced: bool,
+    pub consumer_idle: bool,
+    pub steering: Vec<NativeQueueRow>,
+    pub follow_up: Vec<NativeQueueRow>,
+    pub remaining_steering: usize,
+    pub remaining_follow_up: usize,
+    pub remaining_opaque: usize,
+    pub remaining_pending_blockers: usize,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeConsumptionReceipt {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub source_epoch: String,
+    pub source_revision: u64,
+    pub evidence_id: String,
+    pub row: NativeQueueRow,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeQueueMarkKind {
+    Consumed,
+    Extracted,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeQueueMark {
+    pub kind: NativeQueueMarkKind,
+    pub source_receipt_sha256: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetirementState {
+    Prepared,
+    Uncertain,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRetirementProjection {
+    pub capture_sha256: String,
+    pub proof_sha256: String,
+    pub next_owner_id: String,
+    pub state: RetirementState,
+}
+struct PendingRetirement {
+    capture: NativeInventoryCapture,
+    proof: NativeRetirementProjection,
+}
+pub fn native_capture_sha256(capture: &NativeInventoryCapture) -> Result<String, QueueError> {
+    Ok(hash(
+        b"pi-independent-native-queue-capture-v1\0",
+        &[json(capture)?.as_bytes()],
+    ))
+}
+pub fn native_extraction_sha256(receipt: &NativeExtractionReceipt) -> Result<String, QueueError> {
+    Ok(hash(
+        b"pi-independent-native-queue-extraction-v1\0",
+        &[json(receipt)?.as_bytes()],
+    ))
+}
+fn native_consumption_sha256(receipt: &NativeConsumptionReceipt) -> Result<String, QueueError> {
+    Ok(hash(
+        b"pi-independent-native-queue-consumption-v1\0",
+        &[json(receipt)?.as_bytes()],
+    ))
+}
+const MAX_SOURCE_REV: u64 = 9_007_199_254_740_991;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Entry {
@@ -175,6 +296,8 @@ pub struct Entry {
     // Preserve exact legacy custody wire hashes when no proof is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_proof_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_queue_mark: Option<NativeQueueMark>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -257,6 +380,33 @@ pub enum Command {
         next_owner_id: String,
         custody_sha256: String,
     },
+    ObserveNativeConsumed {
+        receipt: NativeConsumptionReceipt,
+    },
+    PrepareNativeRetirement {
+        next_owner_id: String,
+        capture: NativeInventoryCapture,
+        capture_sha256: String,
+    },
+    MarkNativeRetirementUnknown {
+        proof_sha256: String,
+        evidence_id: String,
+    },
+    CompleteNativeRetirement {
+        proof_sha256: String,
+        extraction: NativeExtractionReceipt,
+        extraction_sha256: String,
+    },
+    ReconcileNativeRetirement {
+        proof_sha256: String,
+        extraction: NativeExtractionReceipt,
+        extraction_sha256: String,
+    },
+    ReviewExtracted {
+        message_id: String,
+        ticket_id: String,
+        new_ticket_id: String,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -281,9 +431,16 @@ pub struct Projection {
     pub custody_sha256: String,
     pub entries: Vec<Entry>,
     pub execution_authorized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_retirement: Option<NativeRetirementProjection>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum Effect {
     Prepared,
     /// Accepted means insertion into the owned queue only, not model execution.
@@ -306,6 +463,20 @@ pub enum Effect {
     Reviewed,
     Discarded,
     Transferred,
+    NativeConsumed {
+        source_receipt_sha256: String,
+    },
+    NativeRetirementPrepared {
+        proof: NativeRetirementProjection,
+    },
+    NativeRetirementUnknown {
+        proof_sha256: String,
+    },
+    NativeInventoryTransferred {
+        proof_sha256: String,
+        extraction_sha256: String,
+    },
+    ExtractedReviewed,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,6 +504,11 @@ pub struct QueueState {
     admission_proofs: BTreeMap<String, AdmissionProof>,
     evidence: BTreeSet<String>,
     owners: BTreeSet<String>,
+    native_source_owners: BTreeMap<String, String>,
+    native_source_revisions: BTreeMap<String, u64>,
+    native_source_ids: BTreeSet<String>,
+    consumed_or_extracted_rows: BTreeSet<(String, String)>,
+    pending_retirement: Option<PendingRetirement>,
 }
 fn json<T: Serialize>(value: &T) -> Result<String, QueueError> {
     canonical(value).map_err(|_| QueueError::Invalid)
@@ -357,7 +533,7 @@ fn hold(e: &mut Entry) -> Option<Disposition> {
         }
         Phase::HeldUnsent => Some(Disposition::ConfirmedUnsent),
         Phase::HeldUncertain => Some(Disposition::Uncertain),
-        Phase::Accepted | Phase::DiscardedUnsent => None,
+        Phase::Accepted | Phase::DiscardedUnsent | Phase::HeldExtracted => None,
     }
 }
 impl QueueState {
@@ -379,6 +555,7 @@ impl QueueState {
             custody_sha256: String::new(),
             entries: Vec::new(),
             execution_authorized: false,
+            native_retirement: None,
         };
         projection.custody_sha256 = custody(&projection)?;
         Ok(Self {
@@ -389,6 +566,11 @@ impl QueueState {
             admission_proofs: BTreeMap::new(),
             evidence: BTreeSet::new(),
             owners: BTreeSet::from([owner_id]),
+            native_source_owners: BTreeMap::new(),
+            native_source_revisions: BTreeMap::new(),
+            native_source_ids: BTreeSet::new(),
+            consumed_or_extracted_rows: BTreeSet::new(),
+            pending_retirement: None,
         })
     }
     pub fn projection(&self) -> Projection {
@@ -400,6 +582,218 @@ impl QueueState {
             .iter()
             .position(|e| e.message_id == message_id && e.ticket_id == ticket_id)
             .ok_or(QueueError::Missing)
+    }
+    fn source_scope_ok(&self, epoch: &str, owner: &str, revision: u64) -> bool {
+        valid_id(epoch)
+            && revision <= MAX_SOURCE_REV
+            && self
+                .native_source_owners
+                .get(epoch)
+                .is_none_or(|known| known == owner)
+            && self
+                .native_source_revisions
+                .get(epoch)
+                .is_none_or(|old| revision >= *old)
+    }
+    fn record_source(&mut self, epoch: &str, owner: &str, revision: u64, id: &str) {
+        self.native_source_owners.insert(epoch.into(), owner.into());
+        self.native_source_revisions.insert(epoch.into(), revision);
+        self.native_source_ids.insert(id.into());
+    }
+    fn row_matches(
+        &self,
+        row: &NativeQueueRow,
+        entry: &Entry,
+        owner: &str,
+    ) -> Result<(), QueueError> {
+        if !valid_id(&row.queue_row_id)
+            || entry.phase != Phase::Accepted
+            || entry.native_queue_mark.is_some()
+            || !matches!(entry.mode, Mode::Steer | Mode::FollowUp)
+            || entry.mode != row.mode
+            || entry.message_id != row.message_id
+            || entry.ticket_id != row.ticket_id
+            || entry.attempt_id.as_ref() != Some(&row.attempt_id)
+            || entry.admission_proof_sha256.as_ref() != Some(&row.proof_sha256)
+        {
+            return Err(QueueError::Conflict);
+        }
+        let proof = self
+            .admission_proofs
+            .get(&row.attempt_id)
+            .ok_or(QueueError::Conflict)?;
+        let binding = &proof.binding;
+        if proof.proof_sha256 != row.proof_sha256
+            || binding.owner_id != owner
+            || binding.scope != self.projection.scope
+            || binding.message_id != entry.message_id
+            || binding.ticket_id != entry.ticket_id
+            || binding.attempt_id != row.attempt_id
+            || binding.generation != entry.ticket_generation
+            || binding.mode != entry.mode
+            || binding.normalized_sha256 != row.normalized_sha256
+            || normalized_sha256(entry.normalized.as_ref().ok_or(QueueError::Corrupt)?)?
+                != row.normalized_sha256
+        {
+            return Err(QueueError::Conflict);
+        }
+        Ok(())
+    }
+    fn check_capture(&self, c: &NativeInventoryCapture) -> Result<(), QueueError> {
+        let p = &self.projection;
+        if c.schema_version != 1
+            || c.scope != p.scope
+            || c.owner_id != p.owner_id
+            || c.generation != p.generation
+            || c.durable_revision != p.revision
+            || c.durable_head_sha256 != p.head_sha256
+            || c.custody_sha256 != p.custody_sha256
+        {
+            return Err(QueueError::Conflict);
+        }
+        if !c.complete
+            || !c.dispatch_fenced
+            || !c.consumer_idle
+            || c.opaque_count != 0
+            || c.pending_blocker_count != 0
+            || !valid_id(&c.capture_id)
+            || self.native_source_ids.contains(&c.capture_id)
+            || !self.source_scope_ok(&c.source_epoch, &c.owner_id, c.source_revision)
+            || c.steering.len() + c.follow_up.len() > MAX_ITEMS
+        {
+            return Err(QueueError::Transition);
+        }
+        // Pending/unknown attempts could have escaped app custody. Absence
+        // from even a complete source capture never proves they were consumed.
+        if p.entries
+            .iter()
+            .any(|entry| matches!(entry.phase, Phase::HandoffPending | Phase::HeldUncertain))
+        {
+            return Err(QueueError::Transition);
+        }
+        let mut steering = c.steering.iter();
+        let mut follow_up = c.follow_up.iter();
+        let mut row_ids = BTreeSet::new();
+        // Stable order within each SDK native queue (not a combined peek).
+        for entry in &p.entries {
+            if entry.phase != Phase::Accepted
+                || entry
+                    .native_queue_mark
+                    .as_ref()
+                    .is_some_and(|m| m.kind == NativeQueueMarkKind::Consumed)
+            {
+                continue;
+            }
+            let row = match entry.mode {
+                Mode::Steer => steering.next(),
+                Mode::FollowUp => follow_up.next(),
+                _ => None,
+            }
+            .ok_or(QueueError::Conflict)?;
+            self.row_matches(row, entry, &c.owner_id)?;
+            if !row_ids.insert(&row.queue_row_id)
+                || self
+                    .consumed_or_extracted_rows
+                    .contains(&(c.source_epoch.clone(), row.queue_row_id.clone()))
+            {
+                return Err(QueueError::Conflict);
+            }
+        }
+        if steering.next().is_some() || follow_up.next().is_some() {
+            return Err(QueueError::Conflict);
+        }
+        Ok(())
+    }
+    fn finish_native_retirement(
+        &mut self,
+        proof_sha256: &str,
+        extraction: &NativeExtractionReceipt,
+        extraction_sha256: &str,
+        reconcile: bool,
+    ) -> Result<Effect, QueueError> {
+        let pending = self
+            .pending_retirement
+            .as_ref()
+            .ok_or(QueueError::Transition)?;
+        let proof = &pending.proof;
+        let c = &pending.capture;
+        if proof.proof_sha256 != proof_sha256
+            || proof.state
+                != (if reconcile {
+                    RetirementState::Uncertain
+                } else {
+                    RetirementState::Prepared
+                })
+        {
+            return Err(QueueError::Transition);
+        }
+        if extraction.schema_version != 1
+            || extraction.scope != c.scope
+            || extraction.owner_id != c.owner_id
+            || extraction.generation != c.generation
+            || extraction.source_epoch != c.source_epoch
+            || extraction.capture_id != c.capture_id
+            || extraction.capture_sha256 != proof.capture_sha256
+            || extraction.previous_source_revision != c.source_revision
+            || extraction.source_revision <= c.source_revision
+            || !self.source_scope_ok(
+                &extraction.source_epoch,
+                &extraction.owner_id,
+                extraction.source_revision,
+            )
+            || !valid_id(&extraction.receipt_id)
+            || self.native_source_ids.contains(&extraction.receipt_id)
+            || !extraction.complete
+            || !extraction.dispatch_fenced
+            || !extraction.consumer_idle
+            || extraction.remaining_steering != 0
+            || extraction.remaining_follow_up != 0
+            || extraction.remaining_opaque != 0
+            || extraction.remaining_pending_blockers != 0
+            || extraction.steering != c.steering
+            || extraction.follow_up != c.follow_up
+            || native_extraction_sha256(extraction)? != extraction_sha256
+        {
+            return Err(QueueError::Conflict);
+        }
+        // Verify every extracted row against the still-fenced durable entries
+        // before mutating any one; source receipt is not SDK authentication.
+        let mut indices = Vec::new();
+        for row in extraction.steering.iter().chain(&extraction.follow_up) {
+            let index = self.entry(&row.message_id, &row.ticket_id)?;
+            self.row_matches(row, &self.projection.entries[index], &c.owner_id)?;
+            indices.push((index, row.queue_row_id.clone()));
+        }
+        let next_owner = proof.next_owner_id.clone();
+        let proof_sha = proof.proof_sha256.clone();
+        self.record_source(
+            &extraction.source_epoch,
+            &extraction.owner_id,
+            extraction.source_revision,
+            &extraction.receipt_id,
+        );
+        for (index, row_id) in indices {
+            let entry = &mut self.projection.entries[index];
+            entry.phase = Phase::HeldExtracted;
+            entry.native_queue_mark = Some(NativeQueueMark {
+                kind: NativeQueueMarkKind::Extracted,
+                source_receipt_sha256: extraction_sha256.into(),
+            });
+            self.consumed_or_extracted_rows
+                .insert((extraction.source_epoch.clone(), row_id));
+        }
+        self.owners.insert(next_owner.clone());
+        self.projection.owner_id = next_owner;
+        self.projection.generation += 1;
+        for entry in &mut self.projection.entries {
+            hold(entry);
+        }
+        self.pending_retirement = None;
+        self.projection.native_retirement = None;
+        Ok(Effect::NativeInventoryTransferred {
+            proof_sha256: proof_sha,
+            extraction_sha256: extraction_sha256.into(),
+        })
     }
     /// Pure mutation admission; actual durable queue callers must use a single
     /// transaction/owner. On any rejection the original reducer is unchanged.
@@ -437,6 +831,16 @@ impl QueueState {
         if self.projection.revision >= MAX_EVENTS {
             return Err(QueueError::Limit);
         }
+        if self.pending_retirement.is_some()
+            && !matches!(
+                e.command,
+                Command::MarkNativeRetirementUnknown { .. }
+                    | Command::CompleteNativeRetirement { .. }
+                    | Command::ReconcileNativeRetirement { .. }
+            )
+        {
+            return Err(QueueError::Transition);
+        }
         let effect = match &e.command {
             Command::Begin {
                 message_id,
@@ -471,6 +875,7 @@ impl QueueState {
                     attempt_id: None,
                     evidence_id: None,
                     admission_proof_sha256: None,
+                    native_queue_mark: None,
                 });
                 Effect::Prepared
             }
@@ -726,6 +1131,7 @@ impl QueueState {
                 entry.attempt_id = None;
                 entry.evidence_id = None;
                 entry.admission_proof_sha256 = None;
+                entry.native_queue_mark = None;
                 entry.phase = if entry.normalized.is_some() {
                     Phase::Queued
                 } else {
@@ -744,6 +1150,152 @@ impl QueueState {
                 }
                 entry.phase = Phase::DiscardedUnsent;
                 Effect::Discarded
+            }
+            Command::ObserveNativeConsumed { receipt } => {
+                if receipt.schema_version != 1
+                    || receipt.scope != e.scope
+                    || receipt.owner_id != e.owner_id
+                    || receipt.generation != e.generation
+                    || !valid_id(&receipt.evidence_id)
+                    || self.native_source_ids.contains(&receipt.evidence_id)
+                    || !self.source_scope_ok(
+                        &receipt.source_epoch,
+                        &receipt.owner_id,
+                        receipt.source_revision,
+                    )
+                    || self
+                        .native_source_revisions
+                        .get(&receipt.source_epoch)
+                        .is_some_and(|old| receipt.source_revision <= *old)
+                    || self.consumed_or_extracted_rows.contains(&(
+                        receipt.source_epoch.clone(),
+                        receipt.row.queue_row_id.clone(),
+                    ))
+                {
+                    return Err(QueueError::Conflict);
+                }
+                let index = self.entry(&receipt.row.message_id, &receipt.row.ticket_id)?;
+                self.row_matches(&receipt.row, &self.projection.entries[index], &e.owner_id)?;
+                let source_receipt_sha256 = native_consumption_sha256(receipt)?;
+                self.record_source(
+                    &receipt.source_epoch,
+                    &receipt.owner_id,
+                    receipt.source_revision,
+                    &receipt.evidence_id,
+                );
+                self.consumed_or_extracted_rows.insert((
+                    receipt.source_epoch.clone(),
+                    receipt.row.queue_row_id.clone(),
+                ));
+                self.projection.entries[index].native_queue_mark = Some(NativeQueueMark {
+                    kind: NativeQueueMarkKind::Consumed,
+                    source_receipt_sha256: source_receipt_sha256.clone(),
+                });
+                Effect::NativeConsumed {
+                    source_receipt_sha256,
+                }
+            }
+            Command::PrepareNativeRetirement {
+                next_owner_id,
+                capture,
+                capture_sha256,
+            } => {
+                if !valid_id(next_owner_id) || self.owners.contains(next_owner_id) {
+                    return Err(QueueError::Invalid);
+                }
+                self.check_capture(capture)?;
+                if native_capture_sha256(capture)? != *capture_sha256 {
+                    return Err(QueueError::Conflict);
+                }
+                // Fixed ordered binding to this exact durable request, capture,
+                // next owner, and prior head (already included in capture).
+                let proof_sha256 = hash(
+                    b"pi-independent-native-queue-retirement-v1\0",
+                    &[json(&(capture_sha256, &e.request_id, next_owner_id))?.as_bytes()],
+                );
+                let proof = NativeRetirementProjection {
+                    capture_sha256: capture_sha256.clone(),
+                    proof_sha256,
+                    next_owner_id: next_owner_id.clone(),
+                    state: RetirementState::Prepared,
+                };
+                self.record_source(
+                    &capture.source_epoch,
+                    &capture.owner_id,
+                    capture.source_revision,
+                    &capture.capture_id,
+                );
+                self.pending_retirement = Some(PendingRetirement {
+                    capture: capture.clone(),
+                    proof: proof.clone(),
+                });
+                self.projection.native_retirement = Some(proof.clone());
+                Effect::NativeRetirementPrepared { proof }
+            }
+            Command::MarkNativeRetirementUnknown {
+                proof_sha256,
+                evidence_id,
+            } => {
+                if !valid_id(evidence_id) || self.native_source_ids.contains(evidence_id) {
+                    return Err(QueueError::Invalid);
+                }
+                let pending = self
+                    .pending_retirement
+                    .as_mut()
+                    .ok_or(QueueError::Transition)?;
+                if pending.proof.proof_sha256 != *proof_sha256
+                    || pending.proof.state != RetirementState::Prepared
+                {
+                    return Err(QueueError::Transition);
+                }
+                pending.proof.state = RetirementState::Uncertain;
+                self.projection.native_retirement = Some(pending.proof.clone());
+                self.native_source_ids.insert(evidence_id.clone());
+                Effect::NativeRetirementUnknown {
+                    proof_sha256: proof_sha256.clone(),
+                }
+            }
+            Command::CompleteNativeRetirement {
+                proof_sha256,
+                extraction,
+                extraction_sha256,
+            }
+            | Command::ReconcileNativeRetirement {
+                proof_sha256,
+                extraction,
+                extraction_sha256,
+            } => self.finish_native_retirement(
+                proof_sha256,
+                extraction,
+                extraction_sha256,
+                matches!(e.command, Command::ReconcileNativeRetirement { .. }),
+            )?,
+            Command::ReviewExtracted {
+                message_id,
+                ticket_id,
+                new_ticket_id,
+            } => {
+                if !valid_id(new_ticket_id) || self.tickets.contains(new_ticket_id) {
+                    return Err(QueueError::Invalid);
+                }
+                let index = self.entry(message_id, ticket_id)?;
+                let entry = &mut self.projection.entries[index];
+                if entry.phase != Phase::HeldExtracted
+                    || entry.native_queue_mark.as_ref().map(|m| m.kind)
+                        != Some(NativeQueueMarkKind::Extracted)
+                    || entry.normalized.is_none()
+                {
+                    return Err(QueueError::Transition);
+                }
+                self.tickets.insert(new_ticket_id.clone());
+                entry.ticket_id = new_ticket_id.clone();
+                entry.ticket_generation = e.generation;
+                entry.attempt_id = None;
+                entry.evidence_id = None;
+                entry.admission_proof_sha256 = None;
+                entry.native_queue_mark = None;
+                entry.phase = Phase::Queued;
+                Effect::ExtractedReviewed
             }
             Command::Retire {
                 next_owner_id,
@@ -1107,6 +1659,13 @@ mod persisted {
         let message_and_ticket = |message: &str, ticket: &str| {
             message_number(message).is_some() && is_fixture_id(ticket)
         };
+        let row_valid = |row: &NativeQueueRow| {
+            message_and_ticket(&row.message_id, &row.ticket_id)
+                && is_fixture_id(&row.queue_row_id)
+                && is_fixture_id(&row.attempt_id)
+                && digest(&row.proof_sha256)
+                && digest(&row.normalized_sha256)
+        };
         let valid = match &e.command {
             Command::Begin {
                 message_id,
@@ -1198,6 +1757,59 @@ mod persisted {
                 next_owner_id,
                 custody_sha256,
             } => is_fixture_id(next_owner_id) && digest(custody_sha256),
+            Command::ObserveNativeConsumed { receipt } => {
+                is_fixture_id(&receipt.owner_id)
+                    && is_fixture_id(&receipt.source_epoch)
+                    && is_fixture_id(&receipt.evidence_id)
+                    && row_valid(&receipt.row)
+            }
+            Command::PrepareNativeRetirement {
+                next_owner_id,
+                capture,
+                capture_sha256,
+            } => {
+                is_fixture_id(next_owner_id)
+                    && is_fixture_id(&capture.owner_id)
+                    && is_fixture_id(&capture.source_epoch)
+                    && is_fixture_id(&capture.capture_id)
+                    && digest(capture_sha256)
+                    && capture
+                        .steering
+                        .iter()
+                        .chain(&capture.follow_up)
+                        .all(row_valid)
+            }
+            Command::MarkNativeRetirementUnknown {
+                proof_sha256,
+                evidence_id,
+            } => digest(proof_sha256) && is_fixture_id(evidence_id),
+            Command::CompleteNativeRetirement {
+                proof_sha256,
+                extraction,
+                extraction_sha256,
+            }
+            | Command::ReconcileNativeRetirement {
+                proof_sha256,
+                extraction,
+                extraction_sha256,
+            } => {
+                digest(proof_sha256)
+                    && digest(extraction_sha256)
+                    && is_fixture_id(&extraction.owner_id)
+                    && is_fixture_id(&extraction.source_epoch)
+                    && is_fixture_id(&extraction.capture_id)
+                    && is_fixture_id(&extraction.receipt_id)
+                    && extraction
+                        .steering
+                        .iter()
+                        .chain(&extraction.follow_up)
+                        .all(row_valid)
+            }
+            Command::ReviewExtracted {
+                message_id,
+                ticket_id,
+                new_ticket_id,
+            } => message_and_ticket(message_id, ticket_id) && is_fixture_id(new_ticket_id),
             Command::Stop {} => true,
         };
         if !valid {
@@ -2118,6 +2730,435 @@ mod persisted {
             assert_ne!(first, normalized_sha256(&two).unwrap());
             two.attachments[0].bytes[0] ^= 1;
             assert_eq!(normalized_sha256(&two), Err(QueueError::Invalid));
+        }
+        // Independently composed synthetic native source receipts. No SDK
+        // capture API exists here: these test the durable verifier only.
+        fn proven_queued_row(store: &mut Store, n: u8, mode: Mode) -> NativeQueueRow {
+            let message_id = format!("fixture-message-{n}");
+            let ticket_id = format!("fixture-ticket-{n}");
+            let attempt_id = format!("fixture-attempt-{n}");
+            let mut normalized = input(n);
+            normalized.text.push_str(" normalized");
+            normalized.text_sha256 = hash(b"", &[normalized.text.as_bytes()]);
+            let digest = normalized_sha256(&normalized).unwrap();
+            apply(
+                store,
+                &format!("begin-{n}"),
+                Command::Begin {
+                    message_id: message_id.clone(),
+                    ticket_id: ticket_id.clone(),
+                    mode,
+                    original: input(n),
+                },
+            )
+            .unwrap();
+            apply(
+                store,
+                &format!("enqueue-{n}"),
+                Command::Enqueue {
+                    message_id: message_id.clone(),
+                    ticket_id: ticket_id.clone(),
+                    normalized,
+                },
+            )
+            .unwrap();
+            let Effect::HandoffProven { proof } = apply(
+                store,
+                &format!("proof-{n}"),
+                Command::BeginProvenHandoff {
+                    message_id: message_id.clone(),
+                    ticket_id: ticket_id.clone(),
+                    attempt_id: attempt_id.clone(),
+                    normalized_sha256: digest.clone(),
+                },
+            )
+            .unwrap()
+            .effect
+            else {
+                panic!()
+            };
+            apply(
+                store,
+                &format!("ack-{n}"),
+                Command::ObserveProven {
+                    message_id: message_id.clone(),
+                    ticket_id: ticket_id.clone(),
+                    attempt_id: attempt_id.clone(),
+                    proof_sha256: proof.proof_sha256.clone(),
+                    evidence_id: format!("fixture-ack-{n}"),
+                    observation: AdmissionObservation::Queued,
+                },
+            )
+            .unwrap();
+            NativeQueueRow {
+                queue_row_id: format!("fixture-source-row-{n}"),
+                message_id,
+                ticket_id,
+                attempt_id,
+                proof_sha256: proof.proof_sha256,
+                mode,
+                normalized_sha256: digest,
+            }
+        }
+        fn capture(
+            p: &Projection,
+            steering: Vec<NativeQueueRow>,
+            follow_up: Vec<NativeQueueRow>,
+        ) -> NativeInventoryCapture {
+            NativeInventoryCapture {
+                schema_version: 1,
+                scope: p.scope.clone(),
+                owner_id: p.owner_id.clone(),
+                generation: p.generation,
+                durable_revision: p.revision,
+                durable_head_sha256: p.head_sha256.clone(),
+                custody_sha256: p.custody_sha256.clone(),
+                source_epoch: "fixture-source-epoch".into(),
+                source_revision: 20,
+                capture_id: "fixture-capture".into(),
+                complete: true,
+                dispatch_fenced: true,
+                consumer_idle: true,
+                opaque_count: 0,
+                pending_blocker_count: 0,
+                steering,
+                follow_up,
+            }
+        }
+        fn extraction(c: &NativeInventoryCapture) -> NativeExtractionReceipt {
+            NativeExtractionReceipt {
+                schema_version: 1,
+                scope: c.scope.clone(),
+                owner_id: c.owner_id.clone(),
+                generation: c.generation,
+                source_epoch: c.source_epoch.clone(),
+                capture_id: c.capture_id.clone(),
+                capture_sha256: native_capture_sha256(c).unwrap(),
+                previous_source_revision: c.source_revision,
+                source_revision: c.source_revision + 1,
+                receipt_id: "fixture-extracted-all".into(),
+                complete: true,
+                dispatch_fenced: true,
+                consumer_idle: true,
+                steering: c.steering.clone(),
+                follow_up: c.follow_up.clone(),
+                remaining_steering: 0,
+                remaining_follow_up: 0,
+                remaining_opaque: 0,
+                remaining_pending_blockers: 0,
+            }
+        }
+        fn prepare(
+            store: &mut Store,
+            id: &str,
+            c: NativeInventoryCapture,
+        ) -> Result<Receipt, QueueError> {
+            let digest = native_capture_sha256(&c)?;
+            apply(
+                store,
+                id,
+                Command::PrepareNativeRetirement {
+                    next_owner_id: "fixture-owner-2".into(),
+                    capture: c,
+                    capture_sha256: digest,
+                },
+            )
+        }
+        #[test]
+        fn exact_full_native_capture_rejects_partial_reordered_extra_and_unmapped_rows() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            let a = proven_queued_row(&mut store, 1, Mode::Steer);
+            let b = proven_queued_row(&mut store, 2, Mode::Steer);
+            let c = proven_queued_row(&mut store, 3, Mode::FollowUp);
+            let p = store.inspect().unwrap();
+            let full = capture(&p, vec![a.clone(), b.clone()], vec![c.clone()]);
+            let mut bad = Vec::new();
+            let mut t = full.clone();
+            t.steering.pop();
+            bad.push(t);
+            let mut t = full.clone();
+            t.steering.reverse();
+            bad.push(t);
+            let mut t = full.clone();
+            t.follow_up.push(c.clone());
+            bad.push(t);
+            let mut t = full.clone();
+            t.steering[1].queue_row_id = a.queue_row_id.clone();
+            bad.push(t);
+            let mut t = full.clone();
+            t.follow_up[0].proof_sha256 = "0".repeat(64);
+            bad.push(t);
+            let mut t = full.clone();
+            t.follow_up[0].normalized_sha256 = "0".repeat(64);
+            bad.push(t);
+            let mut t = full.clone();
+            t.follow_up[0].mode = Mode::Steer;
+            bad.push(t);
+            let mut t = full.clone();
+            t.generation += 1;
+            bad.push(t);
+            let mut t = full.clone();
+            t.durable_revision -= 1;
+            bad.push(t);
+            let mut t = full.clone();
+            t.durable_head_sha256 = "0".repeat(64);
+            bad.push(t);
+            let mut t = full.clone();
+            t.custody_sha256 = "0".repeat(64);
+            bad.push(t);
+            let mut t = full.clone();
+            t.scope.incarnation_id = "other".into();
+            bad.push(t);
+            let mut t = full.clone();
+            t.complete = false;
+            bad.push(t);
+            let mut t = full.clone();
+            t.dispatch_fenced = false;
+            bad.push(t);
+            let mut t = full.clone();
+            t.consumer_idle = false;
+            bad.push(t);
+            let mut t = full.clone();
+            t.opaque_count = 1;
+            bad.push(t);
+            let mut t = full.clone();
+            t.pending_blocker_count = 1;
+            bad.push(t);
+            for (i, bad) in bad.into_iter().enumerate() {
+                assert!(prepare(&mut store, &format!("invalid-{i}"), bad).is_err());
+                assert_eq!(store.inspect().unwrap(), p);
+            }
+            let Effect::NativeRetirementPrepared { proof } =
+                prepare(&mut store, "prepare", full.clone()).unwrap().effect
+            else {
+                panic!()
+            };
+            assert_eq!(proof.state, RetirementState::Prepared);
+            // Exact source proof fences every new queue mutation.
+            assert_eq!(
+                apply(&mut store, "mutate", Command::Stop {}),
+                Err(QueueError::Transition)
+            );
+            let prepared = store.inspect().unwrap();
+            let mut wrong = extraction(&full);
+            wrong.steering.reverse();
+            let wrong_sha = native_extraction_sha256(&wrong).unwrap();
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "wrong-extract",
+                    Command::CompleteNativeRetirement {
+                        proof_sha256: proof.proof_sha256.clone(),
+                        extraction: wrong,
+                        extraction_sha256: wrong_sha
+                    }
+                ),
+                Err(QueueError::Conflict)
+            );
+            let mut wrong = extraction(&full);
+            wrong.remaining_pending_blockers = 1;
+            let wrong_sha = native_extraction_sha256(&wrong).unwrap();
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "wrong-remain",
+                    Command::CompleteNativeRetirement {
+                        proof_sha256: proof.proof_sha256.clone(),
+                        extraction: wrong,
+                        extraction_sha256: wrong_sha
+                    }
+                ),
+                Err(QueueError::Conflict)
+            );
+            assert_eq!(store.inspect().unwrap(), prepared);
+        }
+        #[test]
+        fn complete_source_retirement_reopen_unknown_and_extract_exact_rows_preserves_bytes() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            let a = proven_queued_row(&mut store, 1, Mode::Steer);
+            let b = proven_queued_row(&mut store, 2, Mode::FollowUp);
+            let c = proven_queued_row(&mut store, 3, Mode::FollowUp);
+            let before = store.inspect().unwrap();
+            // Native source row 3 is explicitly consumed. Its absence alone
+            // must first fail (not inferred consumption).
+            assert_eq!(
+                prepare(
+                    &mut store,
+                    "missing-consumed",
+                    capture(&before, vec![a.clone()], vec![b.clone()])
+                ),
+                Err(QueueError::Conflict)
+            );
+            let consumed = NativeConsumptionReceipt {
+                schema_version: 1,
+                scope: before.scope.clone(),
+                owner_id: before.owner_id.clone(),
+                generation: before.generation,
+                source_epoch: "fixture-source-epoch".into(),
+                source_revision: 19,
+                evidence_id: "fixture-explicit-drain".into(),
+                row: c,
+            };
+            apply(
+                &mut store,
+                "consume",
+                Command::ObserveNativeConsumed { receipt: consumed },
+            )
+            .unwrap();
+            apply(&mut store, "begin-unrelated", begin(4)).unwrap();
+            apply(&mut store, "enqueue-unrelated", enqueue(4)).unwrap();
+            let before = store.inspect().unwrap();
+            let mut stale = capture(&before, vec![a.clone()], vec![b.clone()]);
+            stale.source_revision = 18;
+            assert!(prepare(&mut store, "stale-source", stale).is_err());
+            let full = capture(&before, vec![a], vec![b]);
+            let Effect::NativeRetirementPrepared { proof } =
+                prepare(&mut store, "prepare", full.clone()).unwrap().effect
+            else {
+                panic!()
+            };
+            let prepared = store.inspect().unwrap();
+            drop(store);
+            let mut store = Store::reopen(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+            assert_eq!(store.inspect().unwrap(), prepared);
+            apply(
+                &mut store,
+                "unknown",
+                Command::MarkNativeRetirementUnknown {
+                    proof_sha256: proof.proof_sha256.clone(),
+                    evidence_id: "fixture-lost-extract-reply".into(),
+                },
+            )
+            .unwrap();
+            let uncertain = store.inspect().unwrap();
+            assert_eq!(
+                uncertain.native_retirement.as_ref().unwrap().state,
+                RetirementState::Uncertain
+            );
+            assert_eq!(
+                apply(&mut store, "stop-after-unknown", Command::Stop {}),
+                Err(QueueError::Transition)
+            );
+            let receipt = extraction(&full);
+            let digest = native_extraction_sha256(&receipt).unwrap();
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "stale-auto-extract",
+                    Command::CompleteNativeRetirement {
+                        proof_sha256: proof.proof_sha256.clone(),
+                        extraction: receipt.clone(),
+                        extraction_sha256: digest.clone()
+                    }
+                ),
+                Err(QueueError::Transition)
+            );
+            assert_eq!(store.inspect().unwrap(), uncertain);
+            let effect = apply(
+                &mut store,
+                "manual-extract",
+                Command::ReconcileNativeRetirement {
+                    proof_sha256: proof.proof_sha256.clone(),
+                    extraction: receipt,
+                    extraction_sha256: digest.clone(),
+                },
+            )
+            .unwrap()
+            .effect;
+            assert_eq!(
+                effect,
+                Effect::NativeInventoryTransferred {
+                    proof_sha256: proof.proof_sha256,
+                    extraction_sha256: digest.clone()
+                }
+            );
+            let after = store.inspect().unwrap();
+            assert_eq!(after.owner_id, "fixture-owner-2");
+            assert_eq!(after.generation, 2);
+            assert_eq!(after.entries[0].phase, Phase::HeldExtracted);
+            assert_eq!(after.entries[1].phase, Phase::HeldExtracted);
+            assert_eq!(
+                after.entries[0].native_queue_mark,
+                Some(NativeQueueMark {
+                    kind: NativeQueueMarkKind::Extracted,
+                    source_receipt_sha256: digest
+                })
+            );
+            assert_eq!(after.entries[2].phase, Phase::Accepted);
+            assert_eq!(
+                after.entries[2].native_queue_mark.as_ref().unwrap().kind,
+                NativeQueueMarkKind::Consumed
+            );
+            assert_eq!(after.entries[3].phase, Phase::HeldUnsent);
+            assert!(after.native_retirement.is_none());
+            for (old, new) in before.entries.iter().zip(&after.entries) {
+                assert_eq!(old.original, new.original);
+                assert_eq!(old.normalized, new.normalized);
+            }
+            let wrong = Command::ReviewUnsent {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                new_ticket_id: "fixture-new".into(),
+            };
+            assert_eq!(
+                apply(&mut store, "wrong-review", wrong),
+                Err(QueueError::Transition)
+            );
+            apply(
+                &mut store,
+                "explicit-review",
+                Command::ReviewExtracted {
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                    new_ticket_id: "fixture-new".into(),
+                },
+            )
+            .unwrap();
+            let reviewed = store.inspect().unwrap();
+            assert_eq!(reviewed.entries[0].phase, Phase::Queued);
+            assert_eq!(reviewed.entries[0].original, before.entries[0].original);
+            assert!(reviewed.entries[0].admission_proof_sha256.is_none());
+            assert_eq!(reviewed.entries[1].phase, Phase::HeldExtracted);
+        }
+        #[test]
+        fn unresolved_or_legacy_native_acceptance_never_allows_empty_capture() {
+            for unresolved in [false, true] {
+                let scratch = Scratch::create().unwrap();
+                let mut store = Store::create(&scratch, scope(), "fixture-owner-1".into()).unwrap();
+                apply(&mut store, "begin", begin(1)).unwrap();
+                apply(&mut store, "enqueue", enqueue(1)).unwrap();
+                apply(
+                    &mut store,
+                    "handoff",
+                    Command::BeginHandoff {
+                        message_id: "fixture-message-1".into(),
+                        ticket_id: "fixture-ticket-1".into(),
+                        attempt_id: "fixture-attempt-1".into(),
+                    },
+                )
+                .unwrap();
+                apply(
+                    &mut store,
+                    "observe",
+                    Command::Observe {
+                        message_id: "fixture-message-1".into(),
+                        ticket_id: "fixture-ticket-1".into(),
+                        attempt_id: "fixture-attempt-1".into(),
+                        evidence_id: "fixture-observe".into(),
+                        disposition: if unresolved {
+                            Disposition::Uncertain
+                        } else {
+                            Disposition::Accepted
+                        },
+                    },
+                )
+                .unwrap();
+                let p = store.inspect().unwrap();
+                assert!(prepare(&mut store, "empty", capture(&p, vec![], vec![])).is_err());
+                assert_eq!(store.inspect().unwrap(), p);
+            }
         }
         #[test]
         fn wrong_scope_tamper_attachment_reuse_and_stale_transfer_refused() {

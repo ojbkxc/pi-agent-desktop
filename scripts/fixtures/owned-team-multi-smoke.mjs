@@ -21,6 +21,7 @@ const { createTeamRuntime, registerTeamTools } = await jiti.import("../../lib/te
 const { asCompatApi } = await jiti.import("../../lib/team-engine/compat.ts");
 const { readMailbox, readUnreadMessages } = await jiti.import("../../lib/team-engine/teammateMailbox.ts");
 const { dispatchAssignment, dispatchViaBus } = await jiti.import("../../lib/agent-teams-assignments.ts");
+const {observeAssignmentCustody}=await jiti.import("../../lib/team-engine/assignmentCustodyScope.ts");
 const { projectLegacyTeamEvidence } = await jiti.import("../../lib/team-contract/legacy-projection.ts");
 
 const modelRuntime = await ModelRuntime.create({
@@ -99,7 +100,7 @@ try {
         services,sessionManager:SessionManager.create(cwd,join(agentDir,"sessions")),model,
       });
       const worker = {team,name,key,marker,output,faux,session,modelKey:model.provider+"/"+model.id,prompts:0,
-        handle:{sessionId:session.sessionId,sessionFile:session.sessionFile,status:"idle"},
+        handle:{sessionId:session.sessionId,sessionFile:session.sessionFile,executionId:randomUUID(),status:"idle"},
         tool:tools(runtime(team,name,session.sessionId,cwd,model),team)};
       workers.push(worker);
       bySession.set(session.sessionId,worker);
@@ -126,6 +127,7 @@ try {
     assert.ok(w.ticket);
     w.input={action:"assign",clientRequestId:"same-admission-key",ticketId:w.ticket.id,toMember:w.name};
     w.deps={teamDir:engine.getTeamDir(w.team),rawTeamName:w.team,memberNames:names,now:()=>Date.now(),uuid:randomUUID,
+      observeCustody:()=>observeAssignmentCustody(w.team,w.name),
       send:(to,body,summary)=>dispatchViaBus(w.team,w.team,to,body,summary)};
   }
 

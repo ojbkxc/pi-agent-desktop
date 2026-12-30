@@ -1110,3 +1110,55 @@ brand assets, source/notice and native closure audit, real installers,
 coexistence/upgrade/rollback and independently signed feed publication
 remain mandatory gates. Only an explicit authorized public release
 implementation can remove the public identity refusal.
+
+### Actual private PIXH resource-staging rehearsal
+
+The target-resource map is now a pure shared source
+(`scripts/pixh-resource-layout.mjs`). The locked Tauri JSON-schema
+preflight validates that same map for each inactive platform projection.
+The existing independent candidate readback also binds the map's SHA-256,
+without installing Node dependencies a second time or mistaking a
+schema check for actual resource bytes.
+
+Only after the app-owned development materializer/workbench rehearsal
+succeeds, the same-run accepted physical SDK/Next/static/Node overlay
+is copied into a newly owned mode-0700 scratch
+`linux-x64/resources/pixh-candidate/{server,node,notices}` layout.
+The separate verified original attribution manifest/text byte artifact
+is copied into the projected notices destinations. Every ordinary file
+has its original byte length/digest, recorded source mode and
+non-executable stage mode 0600 verified; source/stage files must be
+separate inodes, directories private and owned, no redirect or alias,
+no unexpected paths. The stage's exact inventory and mapped destination
+set are independently read back, including the actual pinned Linux Node
+bytes. Runtime resources are scanned; the original attribution bytes
+and immutable assembled inputs are reverified before removing the
+exact owned scratch directory. The preassembly receipt records the
+actual rows/digest, counts, source/run/layout relationships, ownership
+and cleanup results. Its relationship gate checks known trace/SDK/Node
+and attribution rows against the actual admitted input facts.
+
+PIXH's public version remains unset. The exact committed compatible
+component-versions bytes are retained only as separate rehearsal source
+evidence, deliberately **not** a public
+`resources/pixh-candidate/component-versions.json`. The actual
+committed compatible helper Info.plist is parsed using Python's
+standard-library plist parser in isolated mode, transformed into an
+actual separate plist-only file under
+`macos-metadata-only/resources/pixh-candidate/PIXH Server.app/Contents/Info.plist`,
+and parsed again from staged bytes. Its identifier is the PIXH parent ID,
+its executable field is `node`, it is background-only, and its
+schema-rehearsal version is the reserved placeholder 0.0.0. The macOS
+helper has **no executable or npm tree**; no Linux binary has been
+relabeled as a macOS or Windows binary. The preassembly verifier
+independently regenerates the helper metadata from the exact committed
+template and verifies its digest.
+
+This is physical Linux x64 staging of previously proven **development**
+resource bytes, not a public PIXH compiled runtime or installer.
+No product-native binary, full npm payload, public component version,
+brand assets, Windows/macOS payload, complete legal/native closure,
+signature, updater or active bundle is claimed. The public identity
+guard remains mandatory. The candidate uses Python3 only for this
+bounded plist metadata transformation/verify step; no package
+installation, actual macOS tools, or network activity are needed.
