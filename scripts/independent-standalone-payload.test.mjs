@@ -196,7 +196,7 @@ test("Windows native standalone diagnostics expose only fixed phases and u32 exi
 
 test("Windows startup diagnostics expose only fixed markers and bounded identity error counts",()=>{
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from("preload-start\nlisten-called\nexpected-loopback-listening\n")),{status:"observed",stages:["preload-start","listen-called","expected-loopback-listening"]});
- const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit","instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end","instrumentation-register-return"];
+ const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-immediate","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit","instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end","instrumentation-register-return","after-register-microtask","background-jobs-import-begin","background-jobs-import-end","network-proxy-done"];
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\n")),{status:"observed",stages:all});
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\nprivate-header\n")),{status:"invalid"});
  for(const value of ["secret path\n","preload-start\nlisten-called","preload-start\npreload-start\n","preload-start\nhttp://127.0.0.1/private\n", "x".repeat(1025)])assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(value)),{status:"invalid"});
@@ -222,8 +222,8 @@ test("Windows marker scope rejects foreign roots/binary/argv and actual syntheti
  assert.equal(installWindowsInstrumentationMarker(()=>{throw Error('must not replace');},target),false);
  const descriptor=Object.getOwnPropertyDescriptor(target,key);
  assert.equal(descriptor.enumerable,false);assert.equal(descriptor.writable,false);assert.equal(descriptor.configurable,false);
- for(const phase of ['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','instrumentation-register-return','private path',{secret:'hidden'}])target[key](phase);
- assert.deepEqual(phases,['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','instrumentation-register-return']);
+ for(const phase of ['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','instrumentation-register-return','after-register-microtask','background-jobs-import-begin','background-jobs-import-end','network-proxy-done','private path',{secret:'hidden'}])target[key](phase);
+ assert.deepEqual(phases,['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','instrumentation-register-return','after-register-microtask','background-jobs-import-begin','background-jobs-import-end','network-proxy-done']);
  // Actual synthetic loopback listener, no marker file or external network.
  const http=require('node:http');
  const first=net.createServer(); first.listen(0,'127.0.0.1',()=>{
@@ -234,7 +234,8 @@ test("Windows marker scope rejects foreign roots/binary/argv and actual syntheti
      assert.equal(second.listen(port,'127.0.0.1',()=>{
        http.get({host:'127.0.0.1',port,path:'/'},res=>{res.resume();res.on('end',()=>{second.close(()=>{
          assert.deepEqual(timers.map(x=>x.ms),[1000,10000]);assert.equal(unrefs,2);for(const timer of timers)timer.callback();
-         assert.deepEqual(stages,['listen-called','expected-loopback-listening','connection-accepted','request-received','response-finished','event-loop-tick-1s','event-loop-tick-10s']);
+         assert.ok(stages.includes('event-loop-immediate'));
+         assert.deepEqual(stages.filter(x=>x!=='event-loop-immediate'),['listen-called','expected-loopback-listening','connection-accepted','request-received','response-finished','event-loop-tick-1s','event-loop-tick-10s']);
          const before=stages.length,other=http.createServer((_req,out)=>out.end('synthetic'));
          other.listen(0,'127.0.0.1',()=>{http.get({host:'127.0.0.1',port:other.address().port,path:'/'},response=>{response.resume();response.on('end',()=>{other.close(()=>{
            assert.deepEqual(stages.slice(before),['listen-called','different-listener']);assert.equal(timers.length,2);

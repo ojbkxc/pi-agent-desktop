@@ -73,14 +73,16 @@ function observeWindowsStartup(record,expectedPort,schedule=setTimeout){
       if(!matches(this)){mark("different-listener");return;}
       mark("expected-loopback-listening");
       try{observe(this);}catch{/* diagnostic only */}
-      if(!ticks){ticks=true;for(const [ms,stage] of [[1000,"event-loop-tick-1s"],[10000,"event-loop-tick-10s"]]){
+      if(!ticks){ticks=true;
+        try{if(typeof setImmediate==="function")setImmediate(()=>mark("event-loop-immediate")).unref?.();}catch{/* diagnostic only */}
+        for(const [ms,stage] of [[1000,"event-loop-tick-1s"],[10000,"event-loop-tick-10s"]]){
         try{schedule(()=>mark(stage),ms).unref?.();}catch{/* diagnostic only */}
       }}
     });
     return listen.apply(this,args);
   };
 }
-const instrumentationStages=new Set(["instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end","instrumentation-register-return"]);
+const instrumentationStages=new Set(["instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end","instrumentation-register-return","after-register-microtask","background-jobs-import-begin","background-jobs-import-end","network-proxy-done"]);
 function installWindowsInstrumentationMarker(record,target=globalThis){
   const key=Symbol.for("pixh.private.windows-standalone-startup");
   if(Object.hasOwn(target,key))return false;
@@ -97,7 +99,7 @@ function startWindowsStartupEvidence(){
     if(!root||!Number.isInteger(expectedPort)||expectedPort<1||expectedPort>65535)return;
     fd=fs.openSync(path.join(root,evidenceName),"wx",0o600);
     const seen=new Set();
-    const record=stage=>{if(seen.has(stage)||seen.size>=16)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
+    const record=stage=>{if(seen.has(stage)||seen.size>=21)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
     record("preload-start");
     installWindowsInstrumentationMarker(record);
     observeWindowsStartup(record,expectedPort);

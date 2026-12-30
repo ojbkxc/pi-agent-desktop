@@ -66,9 +66,9 @@ try{
      assert.ok((await name.textContent()).includes(toolName),"full tool identity remains in accessible DOM text");
      const geometry=await measure(header);assert.ok(geometry.children.every(({rect})=>rect.x>=geometry.header.x-1&&rect.right<=geometry.header.right+1),"real status/chevron must fit: "+JSON.stringify(geometry));
      if(width<=640)assert.ok(geometry.header.height>=44);
-     if(kind==="pending"||kind==="cancelled")assert.equal(await header.getByText(copy[kind],{exact:true}).count(),1);
-     if(kind==="orphan")assert.equal(await header.getByText(copy.failed,{exact:true}).count(),1);
-     if(kind==="completed")assert.equal(await header.getByText("3s",{exact:true}).count(),1,"preserve the real recorded duration");
+     if(kind==="pending"||kind==="cancelled"){await header.getByText(copy[kind],{exact:true}).waitFor();assert.equal(await header.getByText(copy[kind],{exact:true}).count(),1);}
+     if(kind==="orphan"){await header.getByText(copy.failed,{exact:true}).waitFor();assert.equal(await header.getByText(copy.failed,{exact:true}).count(),1);}
+     if(kind==="completed"){await header.getByText("3s",{exact:true}).waitFor();assert.equal(await header.getByText("3s",{exact:true}).count(),1,"preserve the real recorded duration");}
      assert.equal(await header.getAttribute("aria-expanded"),"false");
      await header.focus();await header.press("Enter");assert.equal(await header.getAttribute("aria-expanded"),"true");
      if(kind==="completed"||kind==="orphan"){
@@ -79,7 +79,7 @@ try{
      if(width<=640){await header.tap();assert.equal(await header.getAttribute("aria-expanded"),"true");await header.tap();assert.equal(await header.getAttribute("aria-expanded"),"false");}
     }
     const empty=page.getByTestId("empty"),emptyHeader=empty.locator(".message-tool-disclosure");await emptyHeader.waitFor();assert.equal(await emptyHeader.evaluate(el=>el.tagName),"DIV");assert.equal(await empty.getByRole("button").count(),0);
-    assert.equal(await emptyHeader.getByText(copy.failed,{exact:true}).count(),1);
+    await emptyHeader.getByText(copy.failed,{exact:true}).waitFor();assert.equal(await emptyHeader.getByText(copy.failed,{exact:true}).count(),1);
     const open=page.getByTestId("completed").getByRole("button",{name:copy.open,exact:true});await open.waitFor();
     const box=await open.boundingBox(),headerBox=await page.getByTestId("completed").locator(".message-tool-disclosure").boundingBox();assert.ok(box.x>=headerBox.x+headerBox.width-1&&box.x+box.width<=width+1);if(width<=640)assert.ok(box.width>=44&&box.height>=44);
     await open.focus();await open.press("Enter");assert.equal((await page.evaluate(()=>window.opened)).at(-1),"fixture-subagent");

@@ -64,6 +64,12 @@ export function registerNodeInstrumentation(): void {
   // 代理重装 dispatcher 时用的是 env 口径的默认超时，会盖掉上面那个 settings 口径的
   // `httpIdleTimeoutMs`；所以代理落定后再 force 装一次，把 settings 的超时装回去（启动期
   // 还没有任何请求，重装是安全的）。
+  const privateStartupMarker = process.env.PIXH_NATIVE_CUSTODY_FIXTURE === "1" && process.env.PIXH_WINDOWS_STANDALONE_CUSTODY === "1"
+    ? Reflect.get(globalThis, Symbol.for("pixh.private.windows-standalone-startup")) : undefined;
+  const markPrivateStartup = (stage: "background-jobs-import-begin" | "background-jobs-import-end" | "network-proxy-done") => {
+    if (typeof privateStartupMarker === "function") try { privateStartupMarker(stage); } catch { /* diagnostic only */ }
+  };
+
   timedAsync("network-proxy", () =>
     applyNetworkProxy()
       .then(() => {
@@ -74,6 +80,9 @@ export function registerNodeInstrumentation(): void {
           "[network-proxy] could not apply the saved setting:",
           error instanceof Error ? error.message : error,
         );
+      })
+      .finally(() => {
+        markPrivateStartup("network-proxy-done");
       }));
 
   // Provider 中断自愈：扫描 ~/.pi/agent/pi-web/outages/ 里的挂起记录，按退避探测并在
@@ -121,12 +130,15 @@ export function registerNodeInstrumentation(): void {
   // 与调度开关族无关（即使调度静默也要结算，否则状态是错的）。
   // 惰性 import：service → runtime → pi-coding-agent（getShellConfig），
   // 顶层引入会把整个 SDK 拖进 register()，而它必须返回得快（下方就有一条预热 import 的注释）。
+  markPrivateStartup("background-jobs-import-begin");
   void import("@/lib/background-jobs/service")
     .then(({ initBackgroundJobs }) => {
+      markPrivateStartup("background-jobs-import-end");
       const settled = initBackgroundJobs();
       if (settled.length > 0) console.log(`[pi-web] 结算了 ${settled.length} 条遗留的后台命令记录`);
     })
     .catch((error) => {
+      markPrivateStartup("background-jobs-import-end");
       console.error("[pi-web] 后台命令记录结算失败:", error instanceof Error ? error.message : error);
     });
 

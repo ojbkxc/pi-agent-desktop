@@ -24,8 +24,9 @@
  * registry 与磁盘），因此可以纯单测。
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import * as lockfile from "proper-lockfile";
 import { isRuntimeRecord } from "./team-engine/runtimeControlRecord";
 import { drainTeamExecutionReservations } from "./team-engine/teamExecutionReservations";
@@ -862,6 +863,51 @@ async function updateMemberRuntimeInQueue(
       else delete member.effortLevel;
       return { value: undefined, next: config };
     }, "config.json 在保存成员运行时不可读，未写盘",verifyEdit);
+
+    // B5：若同一团队目录存在运行中的 plan.json 且包含该成员，同步更新 plan.members 与
+    // approvedSnapshot.members（标记 runtimeSource: "human"），防止重启/复活回滚旧模型。
+    const planFile = join(teamDir, "plan.json");
+    if (existsSync(planFile)) {
+      let rawPlan: { planId?: unknown; state?: unknown } | null = null;
+      try { rawPlan = JSON.parse(await readFile(planFile, "utf8")) as { planId?: unknown; state?: unknown }; }
+      catch { rawPlan = null; }
+      if (rawPlan && typeof rawPlan.planId === "string" && rawPlan.state === "running") {
+        const { getTeamDir, readTeamPlan, setRunningMemberRuntime } = await import("./team-engine");
+        if (resolve(teamDir) === resolve(getTeamDir(state.rawName))) {
+          const plan = await readTeamPlan(state.rawName);
+          if (plan?.state === "running" && plan.incarnationId === identity.incarnationId && plan.sessionId === identity.leadSessionId) {
+            const byIdOrName = (m: { id: string; name: string }) => m.id === options.agentId || m.name === target.name;
+            const planMatches = plan.members.filter(byIdOrName);
+            const snapMatches = plan.approvedSnapshot?.members.filter(byIdOrName) ?? [];
+            if (
+              planMatches.length === 1
+              && snapMatches.length === 1
+              && planMatches[0].name === target.name
+              && snapMatches[0].id === planMatches[0].id
+              && snapMatches[0].name === target.name
+            ) {
+              await setRunningMemberRuntime(
+                state.rawName,
+                plan.planId,
+                planMatches[0].id,
+                {
+                  providerId: options.providerId,
+                  modelId: options.modelId,
+                  ...(options.effortLevel ? { effortLevel: options.effortLevel } : {}),
+                },
+                undefined,
+                {
+                  incarnationId: identity.incarnationId,
+                  sessionId: identity.leadSessionId,
+                  memberName: target.name,
+                  verify: verifyEdit,
+                },
+              );
+            }
+          }
+        }
+      }
+    }
 
     const now = Date.now();
     const nextRecord: RuntimeControlRecord = {

@@ -254,6 +254,7 @@ impl Connection {
                     }
                     "textDocument/hover"
                     | "textDocument/definition"
+                    | "textDocument/references"
                     | "textDocument/documentSymbol" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
@@ -261,6 +262,7 @@ impl Connection {
                         let kind = match method.as_str() {
                             "textDocument/hover" => QueryKind::Hover,
                             "textDocument/definition" => QueryKind::Definition,
+                            "textDocument/references" => QueryKind::References,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -1580,5 +1582,192 @@ mod tests {
         assert!(!terminal.closure.after_protocol_exit);
         assert!(c.is_closed());
         assert_eq!(c.document_text(e(1), URI), None);
+    }
+    fn references_ready(advertised: bool) -> Connection {
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let reply = if advertised {
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","referencesProvider":true}}}"#
+        } else {
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","referencesProvider":false}}}"#
+        };
+        let batch = feed(&mut c, reply);
+        assert!(batch.terminal.is_none());
+        write(&mut c, INITIALIZED, None);
+        write(&mut c, OPEN, None);
+        c
+    }
+    fn prepare_references(
+        c: &mut Connection,
+        id: i32,
+        include_decl: serde_json::Value,
+        deadline: u64,
+    ) -> Result<PreparedFrame, SessionError> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "textDocument/references",
+            "params": {
+                "textDocument": { "uri": URI },
+                "position": { "line": 0, "character": 1 },
+                "context": { "includeDeclaration": include_decl }
+            }
+        })
+        .to_string();
+        c.prepare_outgoing(e(1), &body, Some(deadline))
+    }
+    fn start_references(c: &mut Connection, id: i32, include_decl: bool, deadline: u64) {
+        let frame = prepare_references(c, id, serde_json::json!(include_decl), deadline).unwrap();
+        assert_eq!(
+            c.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+    }
+    #[test]
+    fn references_requires_advertised_capability_and_strict_boolean_context() {
+        let mut unadvertised = references_ready(false);
+        assert_eq!(
+            prepare_references(&mut unadvertised, 2, serde_json::json!(true), 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut c = references_ready(true);
+        assert!(matches!(
+            prepare_references(&mut c, 2, serde_json::json!("true"), 10).err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::InvalidObject
+            )))
+        ));
+        let missing_ctx = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"fixture:///a"},"position":{"line":0,"character":1}}}"#;
+        assert!(matches!(
+            c.prepare_outgoing(e(1), missing_ctx, Some(10)).err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::MissingField
+            )))
+        ));
+        let extra_ctx = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"fixture:///a"},"position":{"line":0,"character":1},"context":{"includeDeclaration":false,"extra":1}}}"#;
+        assert!(matches!(
+            c.prepare_outgoing(e(1), extra_ctx, Some(10)).err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    #[test]
+    fn references_validates_array_results_null_and_source_ranges() {
+        use crate::query::{QueryResult, MAX_LOCATIONS};
+        let mut c = references_ready(true);
+        start_references(&mut c, 2, true, 10);
+        let batch = query_reply(
+            &mut c,
+            "2",
+            r#"[{"uri":"fixture:///a","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}},{"uri":"fixture:///other","range":{"start":{"line":10,"character":0},"end":{"line":10,"character":4}}}]"#,
+        );
+        assert!(batch.terminal.is_none());
+        match batch.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::References(locs)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::References);
+                assert_eq!(context.include_declaration(), Some(true));
+                assert_eq!(locs.len(), 2);
+                assert!(locs[0].source_range_verified);
+                assert!(!locs[1].source_range_verified);
+                assert!(c.query_is_current(e(1), context));
+            }
+            _ => panic!("expected fresh references array"),
+        }
+        start_references(&mut c, 3, false, 10);
+        let null_batch = query_reply(&mut c, "3", "null");
+        assert!(matches!(
+            null_batch.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.include_declaration() == Some(false)
+        ));
+        // Bare object is invalid for LSP 3.17 references (Location[] | null).
+        start_references(&mut c, 4, true, 10);
+        let obj_batch = query_reply(
+            &mut c,
+            "4",
+            r#"{"uri":"fixture:///a","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}}}"#,
+        );
+        assert!(matches!(
+            obj_batch.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // > MAX_LOCATIONS rejected.
+        start_references(&mut c, 5, true, 10);
+        let too_many = format!(
+            "[{}]",
+            vec![
+                r#"{"uri":"fixture:///other","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+                MAX_LOCATIONS + 1
+            ]
+            .join(",")
+        );
+        let cap_batch = query_reply(&mut c, "5", &too_many);
+        assert!(matches!(
+            cap_batch.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Reversed and out-of-bounds same-source ranges rejected.
+        start_references(&mut c, 6, true, 10);
+        let bad_range = query_reply(
+            &mut c,
+            "6",
+            r#"[{"uri":"fixture:///a","range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            bad_range.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(_)),
+                ..
+            }]
+        ));
+        start_references(&mut c, 7, true, 10);
+        let reversed = query_reply(
+            &mut c,
+            "7",
+            r#"[{"uri":"fixture:///other","range":{"start":{"line":1,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            reversed.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::ReversedRange),
+                ..
+            }]
+        ));
+        // Edit makes pending references reply stale.
+        start_references(&mut c, 8, true, 10);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(
+            &mut c,
+            "8",
+            r#"[{"uri":"fixture:///a","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":2}}}]"#,
+        );
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
     }
 }

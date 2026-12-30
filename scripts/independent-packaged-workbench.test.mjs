@@ -150,6 +150,9 @@ test("owned observer refuses malformed, active, wrong and late fixed session evi
  assert.equal(expectedPackagedVariant(1,1,["owned"],true),true);assert.equal(expectedPackagedVariant(1,1,["compatible"],false),true);
  for(const markers of [[],["compatible"],["owned","owned"],["owned\n"],["bogus"]])assert.equal(expectedPackagedVariant(1,1,markers,true),false);
  assert.equal(expectedPackagedVariant(0,1,["owned"],true),false);
+ const fullObserver=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
+ assert.match(fullObserver,/Object\.keys\(live\)\.length===1&&live\.running===false/);
+ assert.match(fullObserver,/if\(await identity\(\)!==instance\|\|!stillSelected\(location\.href,session,row\)\)\{checkpoint\("session-state-rejected"\);return;\}\s*await pause\(\);\s*continue;/);
 });
 
 test("packaged diagnostic phases include only their two additional fixed state checks",async()=>{

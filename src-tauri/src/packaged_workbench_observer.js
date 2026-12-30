@@ -16,6 +16,7 @@
   const pause = () => new Promise(resolve => setTimeout(resolve, 200));
   let selected = false;
   let readyRow = null;
+  let prereqsVerified = null;
   const phases = new Set();
   const checkpoint = phase => {
     const invoke = window.__TAURI_INTERNALS__?.invoke;
@@ -66,20 +67,24 @@
         readyRow = actionable ? row : null;
       }
       if (selected && selectedUrl && rowSelected && nativeMarker && productionAssets && visible(sidebar) && composer && userHistory && assistantHistory) {
-        const token = await invoke("get_desktop_api_token");
-        if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) { checkpoint("token-rejected"); return; }
-        checkpoint("token-verified");
-        const headers = {"x-pi-desktop-token":token};
-        const sessions = await fetch("/api/sessions", {headers,redirect:"error"});
-        if (!sessions.ok) { checkpoint("session-http-rejected"); return; }
-        checkpoint("session-http-ok");
-        const body = await sessions.json();
-        if (!Array.isArray(body.sessions) || body.sessions.length !== 1 || body.sessions[0]?.id !== session ||
-            !Array.isArray(body.runningSessionIds) || body.runningSessionIds.length !== 0) { checkpoint("session-list-rejected"); return; }
-        checkpoint("session-list-verified");
-        const update = await fetch("/api/updates?refresh=1", {headers,redirect:"error"});
-        if (update.status !== 403 || (await update.json()).error !== "Independent development has no configured release feed") { checkpoint("update-rejected"); return; }
-        checkpoint("update-denied");
+        if (!prereqsVerified) {
+          const token = await invoke("get_desktop_api_token");
+          if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) { checkpoint("token-rejected"); return; }
+          checkpoint("token-verified");
+          const headers = {"x-pi-desktop-token":token};
+          const sessions = await fetch("/api/sessions", {headers,redirect:"error"});
+          if (!sessions.ok) { checkpoint("session-http-rejected"); return; }
+          checkpoint("session-http-ok");
+          const body = await sessions.json();
+          if (!Array.isArray(body.sessions) || body.sessions.length !== 1 || body.sessions[0]?.id !== session ||
+              !Array.isArray(body.runningSessionIds) || body.runningSessionIds.length !== 0) { checkpoint("session-list-rejected"); return; }
+          checkpoint("session-list-verified");
+          const update = await fetch("/api/updates?refresh=1", {headers,redirect:"error"});
+          if (update.status !== 403 || (await update.json()).error !== "Independent development has no configured release feed") { checkpoint("update-rejected"); return; }
+          checkpoint("update-denied");
+          prereqsVerified = { headers };
+        }
+        const { headers } = prereqsVerified;
         // Only the ACTUAL selected, idle fixed session. GET never creates or
         // resumes it; a missing wrapper/response is not compatible evidence.
         const identity = async () => {
@@ -95,6 +100,14 @@
         finally{reader.releaseLock();}
         const buffer=new Uint8Array(bytes);let offset=0;for(const part of chunks){buffer.set(part,offset);offset+=part.byteLength;}
         let live;try{live=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(buffer));}catch{checkpoint("session-state-rejected");return;}
+        // History renders before the parallel SSE stream finishes initializing
+        // the idle wrapper. Wait briefly only for strictly absent wrapper state;
+        // reject malformed, queued, active, wrong-session or changed-instance replies.
+        if(live&&typeof live==="object"&&!Array.isArray(live)&&Object.keys(live).length===1&&live.running===false){
+          if(await identity()!==instance||!stillSelected(location.href,session,row)){checkpoint("session-state-rejected");return;}
+          await pause();
+          continue;
+        }
         const ownedSdkRuntimeObserved=fixedIdleState(live,session);
         if(typeof ownedSdkRuntimeObserved!=="boolean"||await identity()!==instance||!stillSelected(location.href,session,row)){
           checkpoint("session-state-rejected");return;

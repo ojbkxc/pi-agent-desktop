@@ -19,6 +19,7 @@ const MAX_SYMBOL_DETAIL_BYTES: usize = 4096;
 pub enum QueryKind {
     Hover,
     Definition,
+    References,
     DocumentSymbol,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub enum QueryError {
 pub(crate) struct QueryCapabilities {
     hover: bool,
     definition: bool,
+    references: bool,
     document_symbol: bool,
 }
 impl QueryCapabilities {
@@ -50,6 +52,7 @@ impl QueryCapabilities {
         Ok(Self {
             hover: provider(caps.field("hoverProvider"))?,
             definition: provider(caps.field("definitionProvider"))?,
+            references: provider(caps.field("referencesProvider"))?,
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
         })
     }
@@ -57,6 +60,7 @@ impl QueryCapabilities {
         match kind {
             QueryKind::Hover => self.hover,
             QueryKind::Definition => self.definition,
+            QueryKind::References => self.references,
             QueryKind::DocumentSymbol => self.document_symbol,
         }
     }
@@ -106,6 +110,7 @@ pub struct QueryContext {
     uri: String,
     revision: i32,
     target: QueryTarget,
+    include_declaration: Option<bool>,
     encoding: PositionEncoding,
 }
 impl QueryContext {
@@ -130,6 +135,9 @@ impl QueryContext {
             QueryTarget::WholeDocument => None,
         }
     }
+    pub fn include_declaration(&self) -> Option<bool> {
+        self.include_declaration
+    }
     pub fn encoding(&self) -> PositionEncoding {
         self.encoding
     }
@@ -145,12 +153,14 @@ pub(crate) fn admit(
     params: &RawValue,
 ) -> Result<QueryContext, QueryError> {
     let params = Object::parse(params).map_err(QueryError::Schema)?;
-    if kind == QueryKind::DocumentSymbol {
-        params.only(&["textDocument"]).map_err(QueryError::Schema)?;
-    } else {
-        params
+    match kind {
+        QueryKind::DocumentSymbol => params.only(&["textDocument"]).map_err(QueryError::Schema)?,
+        QueryKind::References => params
+            .only(&["textDocument", "position", "context"])
+            .map_err(QueryError::Schema)?,
+        QueryKind::Hover | QueryKind::Definition => params
             .only(&["textDocument", "position"])
-            .map_err(QueryError::Schema)?;
+            .map_err(QueryError::Schema)?,
     }
     let doc = Object::parse(params.require("textDocument").map_err(QueryError::Schema)?)
         .map_err(QueryError::Schema)?;
@@ -170,12 +180,28 @@ pub(crate) fn admit(
         byte_offset(text, position, encoding).map_err(QueryError::Position)?;
         QueryTarget::Position(position)
     };
+    let include_declaration = if kind == QueryKind::References {
+        let ctx = Object::parse(params.require("context").map_err(QueryError::Schema)?)
+            .map_err(QueryError::Schema)?;
+        ctx.only(&["includeDeclaration"])
+            .map_err(QueryError::Schema)?;
+        let raw_flag = ctx
+            .require("includeDeclaration")
+            .map_err(QueryError::Schema)?;
+        Some(
+            serde_json::from_str::<bool>(raw_flag.get())
+                .map_err(|_| QueryError::Schema(SchemaError::InvalidObject))?,
+        )
+    } else {
+        None
+    };
     Ok(QueryContext {
         kind,
         epoch,
         uri,
         revision,
         target,
+        include_declaration,
         encoding,
     })
 }
@@ -217,6 +243,7 @@ pub enum QueryResult {
     NoResult,
     Hover(HoverText),
     Definitions(Vec<OpaqueLocation>),
+    References(Vec<OpaqueLocation>),
     DocumentSymbols(Vec<DocumentSymbol>),
 }
 pub enum QueryDisposition {
@@ -520,6 +547,18 @@ pub(crate) fn validate_result(
     match context.kind {
         QueryKind::Hover => hover(raw, context, documents),
         QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
+        QueryKind::References => {
+            if !raw.get().starts_with('[') {
+                return Err(QueryError::InvalidResult);
+            }
+            let LocationList(values) =
+                serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+            values
+                .into_iter()
+                .map(|raw| location(raw, context, documents))
+                .collect::<Result<Vec<_>, _>>()
+                .map(QueryResult::References)
+        }
         QueryKind::Definition => {
             let locations = if raw.get().starts_with('[') {
                 let LocationList(values) =
