@@ -233,11 +233,6 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/keepalive/resume.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/keepalive/status.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
@@ -348,23 +343,8 @@
       "kind": "runtime"
     },
     {
-      "path": "lib/outage/live.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "lib/outage/probe.ts",
       "specifier": "@earendil-works/pi-ai/compat",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/outage/retry-policy-store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
-      "path": "lib/outage/store.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
       "kind": "runtime"
     },
     {
