@@ -86,6 +86,7 @@ jobs:
           toolchain: ${{ matrix.toolchain }}
           components: rustfmt
       - run: cargo fmt --manifest-path src-tauri/crates/language-service/Cargo.toml -- --check
+      - run: cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked
       - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked
 
   session-runtime:

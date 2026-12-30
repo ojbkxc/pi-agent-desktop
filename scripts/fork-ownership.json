@@ -1979,6 +1979,7 @@
     "e2e/independent-code-reading-controls.mjs",
     "e2e/independent-math-reading-controls.mjs",
     "e2e/independent-diagram-viewer-focus.mjs",
+    "e2e/independent-attachment-history.mjs",
     "e2e/independent-project-session-start.mjs",
     "e2e/independent-session-identity.mjs",
     "components/SidebarSectionAction.tsx",

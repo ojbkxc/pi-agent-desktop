@@ -1,6 +1,8 @@
-//! Bounded LSP 3.17 base protocol framing; no JSON-RPC, process or workspace access.
+//! Bounded LSP 3.17 framing and JSON-RPC envelopes; no process or workspace access.
 //! Source contract: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 //! A malformed stream is terminal: never scan ahead for a new header on the same connection.
+
+pub mod jsonrpc;
 
 /// Local PIXH admission policy; not a protocol-mandated limit.
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;

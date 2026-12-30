@@ -1087,6 +1087,9 @@ export function AppShell() {
   // A delayed detail/continue response must not override a newer navigation,
   // including direct sidebar selections, blank conversations or workbenches.
   const openSessionRequestRef = useRef(0);
+  // A detail request may be pending before its target becomes selected. A
+  // deletion of that exact target must fence the stale response as well.
+  const pendingOpenSessionRef = useRef<{ sessionId: string; requestId: number } | null>(null);
   // Cold cwd validation is a mount-time restore, not a user navigation.
   // Its response cannot take over after an explicit conversation/project pick.
   const initialCwdRestoreAbandonedRef = useRef(false);
@@ -1619,6 +1622,7 @@ export function AppShell() {
   const handleOpenSession = useCallback(async (sessionId: string, entryId?: string) => {
     // d5-8：每次打开都使之前的在途 detail fetch 失效（含下面的同步目录命中路径）。
     const requestId = ++openSessionRequestRef.current;
+    pendingOpenSessionRef.current = null;
     // Prefer the catalogue the sidebar already delivered: selecting from it
     // avoids a full detail round trip just to obtain the SessionInfo.
     const catalogued = sessionCatalog.find((s) => s.id === sessionId);
@@ -1626,6 +1630,7 @@ export function AppShell() {
       handleSelectSession(catalogued, false, entryId);
       return;
     }
+    pendingOpenSessionRef.current = { sessionId, requestId };
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
       const data = await response.json() as { info?: SessionInfo; error?: string };
@@ -1634,6 +1639,9 @@ export function AppShell() {
       handleSelectSession(data.info, false, entryId);
     } catch (error) {
       console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
+    } finally {
+      // An older request settling may never clear its newer replacement.
+      if (pendingOpenSessionRef.current?.requestId === requestId) pendingOpenSessionRef.current = null;
     }
   }, [handleSelectSession, sessionCatalog]);
 
@@ -1965,6 +1973,11 @@ export function AppShell() {
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
     setRefreshKey((k) => k + 1);
+    const pendingOpen = pendingOpenSessionRef.current;
+    if (pendingOpen?.sessionId === sessionId && pendingOpen.requestId === openSessionRequestRef.current) {
+      openSessionRequestRef.current += 1;
+      pendingOpenSessionRef.current = null;
+    }
     const current = selectedSessionForDeleteRef.current;
     // The same delete can settle while a newer workspace restore is pending.
     // Only its own target can invalidate that restore.

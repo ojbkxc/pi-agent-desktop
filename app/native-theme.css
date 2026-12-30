@@ -11085,6 +11085,38 @@ html.native-desktop :is(
   color: var(--text-dim);
 }
 
+/* A historical attachment's full identity matters, including a suffix that
+   distinguishes two files. Expanded rows wrap the name, and touch users can
+   distinguish names before choosing which text to open. */
+.message-attached-file.is-open .message-attached-file-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.message-attached-file-head > svg {
+  flex: 0 0 auto;
+}
+.message-attached-file-chevron {
+  transition: transform var(--dur-base) var(--ease-native);
+}
+.message-attached-file-head[aria-expanded="true"] .message-attached-file-chevron {
+  transform: rotate(90deg);
+}
+.message-attached-file-head:focus-visible,
+.message-attached-file > .message-attached-file-body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (max-width: 640px), (hover: none) {
+  .message-attached-file-head {
+    min-height: 44px;
+  }
+  .message-attached-file-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+
 .message-attached-file-body {
   max-height: 260px;
   margin: 0;

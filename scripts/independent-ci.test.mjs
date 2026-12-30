@@ -140,6 +140,7 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
     "node scripts/independent-attribution-stage.mjs",
@@ -465,6 +466,7 @@ test("original language-service framing is tested offline on MSRV and stable, wi
   assert.deepEqual(job.strategy.matrix.toolchain,["1.85.0","stable"]);
   assert.deepEqual(commandList(job),[
     "cargo fmt --manifest-path src-tauri/crates/language-service/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked",
     "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked",
   ]);
 });

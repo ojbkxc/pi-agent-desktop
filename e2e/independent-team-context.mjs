@@ -51,12 +51,12 @@ createRoot(document.getElementById("root")).render(<I18nProvider><Fixture/></I18
 const bundle=await build({stdin:{contents:source,resolveDir:process.cwd(),loader:"jsx"},bundle:true,platform:"browser",format:"iife",write:false,jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'}});
 const css=(await Promise.all(["app/globals.css","app/settings.css","app/native-theme.css"].map(p=>readFile(p,"utf8")))).map(s=>s.replace(/^@import[^;]*;/gm,"")).join("\n");
 const createdAt=1700000000000;
-const snapshot=(incarnationId="alpha-1",attention=true,leadSessionId="one")=>projectTeamWorkbench({
+const snapshot=(incarnationId="alpha-1",attention=true,leadSessionId="one",completedEvidence=true)=>projectTeamWorkbench({
  teamName:"alpha",generatedAt:new Date().toISOString(),team:{name:"Alpha team: migration and long-running review",createdAt,leadAgentId:"lead",leadSessionId,
  members:[{agentId:"lead",name:"Lead",cwd:"",joinedAt:createdAt},...Array.from({length:5},(_,i)=>({agentId:"worker-"+i,name:"Worker "+i,cwd:"",joinedAt:createdAt}))]},
  plan:{incarnationId},
  lifecycle:{"Worker 0":attention?{name:"Worker 0",status:"aborted",circuitBroken:true,lastError:"Fixture circuit break",consecutiveFailures:3,sessionId:"worker-session"}:{name:"Worker 0",status:"running",sessionId:"worker-session"}},
- runtimeTickets:[{id:"1",subject:"Done",status:"ended",createdAt,updatedAt:createdAt,assignments:[]},
+ runtimeTickets:[{id:"1",subject:"Done",status:"ended",createdAt,updatedAt:createdAt,assignments:completedEvidence?[{id:"done-assignment",assignee:"Worker 1",status:"ended",outcome:"completed",createdAt,updatedAt:createdAt}]:[]},
  {id:"2",subject:"In progress",status:"open",createdAt,updatedAt:createdAt,assignments:[]},
  {id:"3",subject:"Blocked",status:"open",dependsOn:["2"],createdAt,updatedAt:createdAt,assignments:[]}]
 });
@@ -84,16 +84,16 @@ try {
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const errors=[],writes=[];
-  let fail=false,workbenchReplacement=false,headerMode="current",attentionResolved=false,headerReads=0,resumeRead=null;
+  let fail=false,workbenchReplacement=false,headerMode="current",attentionResolved=false,headerReads=0,resumeRead=null,completedEvidence=true;
   page.on("pageerror",e=>errors.push(e.message));
   await page.route("**/*",async route=>{
    const request=route.request(),url=request.url();
    if(!url.startsWith(base))return route.abort();
    if(request.method()!=="GET"){writes.push(url);return route.abort();}
-   if(url.endsWith("/api/teams/session/one/workbench")){headerReads++;if(resumeRead){const gate=resumeRead;resumeRead=null;gate.entered.resolve();await gate.release.promise;}return route.fulfill({status:fail?503:200,json:fail?{}:headerMode==="foreign"?snapshot("alpha-1",true,"foreign"):snapshot()});}
+   if(url.endsWith("/api/teams/session/one/workbench")){headerReads++;if(resumeRead){const gate=resumeRead;resumeRead=null;gate.entered.resolve();await gate.release.promise;}return route.fulfill({status:fail?503:200,json:fail?{}:headerMode==="foreign"?snapshot("alpha-1",true,"foreign"):snapshot("alpha-1",true,"one",completedEvidence)});}
    if(url.endsWith("/api/teams/session/two/workbench"))return route.fulfill({status:503,json:{}});
    if(new URL(url).pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"alpha",displayName:"Alpha team: migration and long-running review",createdAt:new Date(createdAt).toISOString(),memberCount:6}]}});
-   if(new URL(url).pathname==="/api/teams/alpha/workbench")return route.fulfill({json:workbenchReplacement?snapshot("replacement"):snapshot("alpha-1",!attentionResolved)});
+   if(new URL(url).pathname==="/api/teams/alpha/workbench")return route.fulfill({json:workbenchReplacement?snapshot("replacement"):snapshot("alpha-1",!attentionResolved,"one",completedEvidence)});
    if(new URL(url).pathname.startsWith("/api/"))return route.fulfill({status:503,json:{}});
    return route.continue();
   });
@@ -106,6 +106,14 @@ try {
    assert.ok(await strip.locator(".agent-team-strip-phase-label").isVisible());
    assert.equal(await strip.locator(".agent-team-strip-progress").textContent(),"1/3 tasks");
    assert.equal(await strip.locator(".agent-team-strip-blocked").textContent(),"1 blocked");
+   // An ended legacy runtime ticket without assignment outcome evidence is
+   // closed but unverified, not a successful completion. Exercise actual
+   // header revalidation for both snapshots instead of assuming "ended" means done.
+   completedEvidence=false;await page.evaluate(()=>window.refreshTeam());
+   await strip.locator(".agent-team-strip-progress").getByText("0/3 tasks",{exact:true}).waitFor();
+   assert.equal(await strip.locator(".agent-team-strip-blocked").textContent(),"1 blocked");
+   completedEvidence=true;await page.evaluate(()=>window.refreshTeam());
+   await strip.locator(".agent-team-strip-progress").getByText("1/3 tasks",{exact:true}).waitFor();
    await strip.getByText("Needs you: 1",{exact:true}).waitFor();
    assert.ok(await strip.locator(".agent-team-strip-attention--high").isVisible());
    for(const [locale,text]of Object.entries(words)){
@@ -176,7 +184,7 @@ try {
    assert.ok(events.opened.every(item=>item.identity.teamId==="alpha"&&item.identity.incarnationId==="alpha-1"&&item.identity.leadSessionId==="one"));
    assert.equal(events.sends,0);assert.equal(events.aborts,0);
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
-   console.log(`PASS: team context ${width}px ${colorScheme}: actual Needs You count/focus, zero covered reads across two workbench polls, one delayed return revalidation, exact identity, draft/Stop/focus return, stale/mismatch/session scope, three locales`);
+   console.log(`PASS: team context ${width}px ${colorScheme}: confirmed vs unverified completion count, actual Needs You count/focus, zero covered reads across two workbench polls, one delayed return revalidation, exact identity, draft/Stop/focus return, stale/mismatch/session scope, three locales`);
   }finally{await page.close()}
  }
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}

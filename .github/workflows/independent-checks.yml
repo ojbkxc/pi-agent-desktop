@@ -319,6 +319,7 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked
+      - run: cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked
       - name: Record locked dependency source-license and attribution evidence (not packaging)
         run: node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"

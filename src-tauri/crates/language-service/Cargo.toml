@@ -5,3 +5,7 @@ edition = "2021"
 rust-version = "1.85.0"
 description = "Independent language-server protocol transport primitives"
 publish = false
+
+[dependencies]
+serde = "=1.0.230"
+serde_json = { version = "=1.0.157", features = ["raw_value"] }

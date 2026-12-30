@@ -33,6 +33,7 @@
         "e2e/independent-code-reading-controls.mjs",
         "e2e/independent-math-reading-controls.mjs",
         "e2e/independent-diagram-viewer-focus.mjs",
+        "e2e/independent-attachment-history.mjs",
         "e2e/composer-support-shelf.mjs",
         "e2e/independent-composer-disclosure.mjs",
         "e2e/independent-compaction-scope.mjs",

@@ -115,6 +115,7 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
         workspaceRestoreTokenRef: { current: 0 },
         workspaceRestoreTargetRef: { current: null },
         openSessionRequestRef: { current: 0 },
+        pendingOpenSessionRef: { current: null },
         abandonInitialCwdRestore() {},
         selectedSessionIdRef: { current: null },
         selectedSessionForDeleteRef: { current: null },
@@ -516,6 +517,36 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       await commit();
       assert.equal(context.selectedSession,null,"exact deleted candidate cannot resurrect from an in-flight catalogue");
       assert.equal(context.activeNewSessionDraftKeyRef.current,pendingDraftKey);
+      // An uncatalogued detail can be in flight without having become the
+      // selected session yet. Deleting exactly that target must fence the
+      // old GET before it adopts a now-deleted session.
+      const deletedDetail={id:"deleted-detail",cwd:"/deleted-detail-project",projectKey:"deleted-detail-project"};
+      const finishDeletedDetail=startDelayedOpen(deletedDetail);
+      draftStore.setDraft(pendingDraftKey,projectDraft);
+      setTabOpenNewSession(cwd,tabStorage,"pending-fresh");
+      const pendingDetailUrl=urls.at(-1);
+      const finishDetailDelete=captureDelete();
+      finishDetailDelete(deletedDetail.id);
+      await finishDeletedDetail();
+      assert.equal(context.selectedSession,null,"deleted detail target cannot resurrect via an older GET");
+      assert.equal(context.activeNewSessionDraftKeyRef.current,pendingDraftKey);
+      assert.deepEqual(draftStore.getDraft(pendingDraftKey),projectDraft);
+      assert.equal(getTabOpen(tabStorage).draftId,"pending-fresh");
+      assert.equal(urls.at(-1),pendingDetailUrl);
+      // Deleting something else must not invalidate the current detail.
+      const liveDetail={id:"live-detail",cwd:"/live-project",projectKey:"live-project"};
+      const finishLiveDetail=startDelayedOpen(liveDetail);
+      finishDetailDelete("unrelated-deleted-detail");
+      await finishLiveDetail();
+      assert.equal(context.selectedSession.id,liveDetail.id);
+      const finishObsoleteDetail=startDelayedOpen(deletedDetail);
+      const laterDetail={id:"latest-surviving-detail",cwd:"/latest-project",projectKey:"latest-project"};
+      const finishLaterDetail=startDelayedOpen(laterDetail);
+      finishDetailDelete(deletedDetail.id);
+      await finishLaterDetail();
+      await finishObsoleteDetail();
+      assert.equal(context.selectedSession.id,laterDetail.id,"deleting an obsolete request target does not cancel a newer detail");
+      draftStore.clearDraft(pendingDraftKey);
       draftStore.clearDraft(afterDeleteKey);
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
       for (const id of ["late-fork", "old-same-source", "old-team-fork", "side-child", "old-before-detail", "normal-child"]) draftStore.clearDraft(id);

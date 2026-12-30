@@ -34,7 +34,7 @@ test("source inventory is deterministic, hashes fixed inputs and retains ownersh
   assert.ok(report.declaredProjectLicenses.filter(row=>row!==language).every(({ declaration }) => declaration === "MIT"));
   assert.equal(report.dependencyEvidence.cargo.length, 7);
   const languageLock=report.dependencyEvidence.cargo.find(row=>row.path==="src-tauri/crates/language-service/Cargo.lock");
-  assert.equal(languageLock.lockedEntries,1);assert.equal(languageLock.localEntries,1);
+  assert.equal(languageLock.lockedEntries,12);assert.equal(languageLock.localEntries,1);assert.equal(languageLock.registryChecksums,11);
   assert.ok(report.dependencyEvidence.cargo.every(({ licenseMetadata }) => licenseMetadata === "not-in-lockfile"));
   assert.ok(report.dependencyEvidence.npm.lockedEntries > 0);
   assert.ok(report.dependencyEvidence.npm.entriesWithLicenseMetadata <= report.dependencyEvidence.npm.lockedEntries);
