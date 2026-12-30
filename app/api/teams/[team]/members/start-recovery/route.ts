@@ -1,0 +1,21 @@
+import {NextResponse} from "next/server";
+import {isApiRequestAllowed} from "@/lib/request-security";
+import {validStartRecoveryRequest} from "@/lib/team-contract/member-start-recovery";
+import {readStartRecoveryObservation} from "@/lib/team-contract/read-member-start-recovery";
+import {ScopedTeamObservationChanged} from "@/lib/team-contract/scoped-team-observation";
+
+export const dynamic="force-dynamic";
+const headers={"Cache-Control":"no-store"};
+/** Explicit read-only check. No start, unlock, or reconciliation mutation. */
+export async function GET(request:Request,{params}:{params:Promise<{team:string}>}){
+  if(!isApiRequestAllowed(request))return NextResponse.json({error:"Untrusted API request"},{status:403,headers});
+  const {team}=await params,query=new URL(request.url).searchParams;
+  if(["incarnationId","leadSessionId"].some(key=>query.getAll(key).length!==1))return NextResponse.json({code:"start_recovery_invalid_query"},{status:400,headers});
+  const input={team,identity:{incarnationId:query.get("incarnationId"),leadSessionId:query.get("leadSessionId")}};
+  if(!validStartRecoveryRequest(input))return NextResponse.json({code:"start_recovery_invalid_query"},{status:400,headers});
+  try{return NextResponse.json(await readStartRecoveryObservation(input),{headers});}
+  catch(error){
+    if(error instanceof ScopedTeamObservationChanged)return NextResponse.json({code:"start_recovery_scope_changed"},{status:409,headers});
+    return NextResponse.json({code:"start_recovery_observation_unavailable"},{status:503,headers});
+  }
+}

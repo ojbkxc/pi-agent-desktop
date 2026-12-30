@@ -70,3 +70,29 @@ external concurrent replacement after validation is not prevented. Once the proc
 restarts, a deleted receipt cannot be reconstructed. The surviving original unresolved
 intent, if present, remains the only durable uncertainty evidence. No automatic
 resubmission, kill by stale PID, or scan of other profiles is introduced.
+
+### Retention and startup ownership
+
+Terminal-history retention asks the owning runtime for its current profile's
+live UUIDs before planning deletion. Those UUIDs are excluded from both the
+terminal count and deletion even if a damaged/replaced receipt says "completed".
+The production startup sweep likewise excludes locally held UUIDs before it
+considers orphan settlement. Surviving unresolved launch intents are not
+terminal history and are never retention candidates.
+
+Housekeeping scans directory entries and bounded record descriptors one at a
+time. The retention plan stores only UUID, bounded timestamps and an exact
+raw-byte SHA-256 fingerprint including descriptor identity and metadata. Records
+with overlong legacy timestamps are preserved rather than truncated into an
+arbitrary order. Normal terminal retention remains newest first (finishedAt,
+then startedAt; IDs break exact ties). Before removal the same terminal
+fingerprint must still be present. Only a successful metadata unlink counts as
+a pruned ID and permits log removal; if unlink is refused, the log is retained.
+A failed log unlink may leave an orphan log and is not proof of full deletion.
+There is no automatic destructive orphan-log sweep.
+
+These are application-process ownership checks and bounded pre-delete
+revalidation, not native filesystem transactions or a cross-process CAS.
+Directory scanning still takes time proportional to the number of records;
+the full historical GET response is unchanged. No process is launched or
+recovered by retention.

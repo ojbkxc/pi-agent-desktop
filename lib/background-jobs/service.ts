@@ -48,7 +48,7 @@ export function listBackgroundJobs(): BackgroundJob[] {
  */
 export function initBackgroundJobs(): BackgroundJob[] {
   ensureJobsDir();
-  return settleOrphanedJobs();
+  return settleOrphanedJobs(undefined, new Set(activeBackgroundJobIds()));
 }
 
 export { isJobActive, stopAllBackgroundJobs };

@@ -969,3 +969,35 @@ valid [DONE]/finish and all tool validation plus the last control check.
 End notifications for that genuine terminal evidence do not authorize
 execution or whole-agent completion. No real provider or production
 execution path is enabled.
+
+### Retained run journal identity across stopped/faulted recovery
+
+The run transport now retains the actual admitted fixture SQLite inode
+(device, inode, regular single-link file) for its entire generated scratch
+lifetime, including when its writer is stopped/faulted. The previous
+stopped inspector established a fresh file identity. Consequently, a
+byte-identical copy at the same path could satisfy the old revision/head
+and be inspected or reopened as if it were the original owner. The real
+SQLite regression reproduced this; the raw child test exercises the
+actual stop→inspect→resume protocol and verifies the replacement is not
+deleted.
+
+The stopped/faulted read-only inspector validates the retained identity,
+checks the header from an opened matching file (Linux no-follow), uses
+connection-local FULL synchronous verification, and fully replays the
+journal. Resume opens only that same pinned identity and still requires
+the exact reviewed revision/head and equal before/after projection.
+An observed replacement returns outcome unknown and faults the owner;
+confirmed corrupt journal data also faults it. No duplicate command is
+automatically resent. Cleanup requires the original pinned file and the
+original generated directory; it refuses an unverified replacement
+instead of unlinking it or claiming successful cleanup. The opt-in pin
+applies only to the run transport; other existing scratch callers retain
+their prior behavior.
+
+This is identity checking in the isolated, trusted synthetic scratch
+filesystem, not an adversarial same-UID race-proof production sandbox:
+path/identity checks and pathname cleanup do not provide an atomic
+fd-relative unlink capability against concurrent hostile substitution.
+The test modifies only the generated child-specific directory, waits for
+the child to exit, and removes only its verified fixture files.

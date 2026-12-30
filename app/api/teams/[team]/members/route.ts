@@ -182,6 +182,7 @@ function buildMembersDeps(teamDirName: string, teamDir: string, rawTeamName: str
   return {
     teamDir,
     rawTeamName,
+    leadSessionIdOfRequest,
     quotaPerTeamLimit,
     now: () => Date.now(),
     uuid: () => randomUUID(),

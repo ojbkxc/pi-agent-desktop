@@ -7,6 +7,7 @@ import {
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
 import { createAgentSessionFromServices, createAgentSessionServices } from "./app-session-factory";
+import { bindAppSessionFactory, type AppSessionProvider } from "./app-session-factory-contract";
 import type { AgentSessionLike } from "./pi-types";
 import { withWindowsBashFallback } from "./windows-bash-fallback";
 import { createScheduledCachePolicy, type ScheduledCachePolicy } from "./team-engine/scheduledCachePolicy";
@@ -79,6 +80,8 @@ interface HostSession {
 }
 
 export interface SubagentRuntimeDependencies {
+  /** Optional explicit instance-local provider. Supplied providers never fall back to stable reopen. */
+  sessionProvider?: AppSessionProvider;
   getSession(sessionId: string): HostSession | undefined;
   registerSession(
     inner: AgentSessionLike,
@@ -655,6 +658,22 @@ function childModelRuntime(parent: HostSession): ModelRuntime {
 export function createSubagentController(
   dependencies: SubagentRuntimeDependencies,
 ): SubagentController {
+  const injected = Object.hasOwn(dependencies, "sessionProvider");
+  const provided = dependencies.sessionProvider;
+  if (injected && (!provided || typeof provided.createAgentSessionServices !== "function" || typeof provided.createAgentSessionFromServices !== "function")) {
+    throw new Error("invalid subagent session provider");
+  }
+  const factory = injected ? bindAppSessionFactory(provided!) : { createAgentSessionServices, createAgentSessionFromServices };
+  const ownedChildren = new Map<string, AgentSessionLike>();
+  const ownedParents = new Map<string, { sessionId: string; inner: AgentSessionLike }>();
+  const requireOwnedChild = (sessionId: string, wrapper = dependencies.getSession(sessionId)) => {
+    if (injected && (!wrapper?.isAlive() || ownedChildren.get(sessionId) !== wrapper.inner)) throw new Error("subagent session does not belong to this provider");
+  };
+  const requireOwnedParent = (run: SubagentRunInfo, wrapper = dependencies.getSession(run.parentSessionId)) => {
+    if (!injected) return;
+    const expected = ownedParents.get(run.sessionId);
+    if (!expected || expected.sessionId !== run.parentSessionId || !wrapper?.isAlive() || expected.inner !== wrapper.inner) throw new Error("subagent parent does not belong to this provider");
+  };
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
     const enabled = dependencies.isBuiltInSubagentsEnabled ?? isBuiltInSubagentsEnabled;
     if (!enabled()) throw new Error("Pi Web built-in sub-agents are disabled");
@@ -829,7 +848,7 @@ export function createSubagentController(
         ? createCompactionSettingsManager(withWindowsBashFallback(baseSettingsManager))
         : withWindowsBashFallback(baseSettingsManager));
       const settingsManager = scheduledCachePolicy.settingsManager;
-      const services = await createAgentSessionServices({
+      const services = await factory.createAgentSessionServices({
         cwd: childCwd,
         agentDir,
         modelRuntime: parentModelRuntime,
@@ -952,7 +971,7 @@ export function createSubagentController(
         throw new Error(`Invalid subagent thinking level: ${thinking}`);
       }
       const parentModel = parent.inner.model as ReturnType<ModelRuntime["getModel"]>;
-      const { session: inner } = await createAgentSessionFromServices({
+      const { session: inner } = await factory.createAgentSessionFromServices({
         services,
         sessionManager,
         model: (callModel ?? profileModel)?.model ?? parentModel,
@@ -971,6 +990,21 @@ export function createSubagentController(
           ? { mcpHost: (memberBuiltins?.mcpHost ?? mcp?.mcpHost)! }
           : {}),
       });
+
+      if (injected) {
+        const currentParent = dependencies.getSession(parentSessionId);
+        if (!currentParent?.isAlive() || currentParent.inner !== parent.inner) {
+          inner.dispose();
+          throw new Error("subagent parent does not belong to this provider");
+        }
+        const registered = dependencies.getSession(inner.sessionId);
+        if (!registered?.isAlive() || registered.inner !== inner || (childSession && childSession.inner !== inner)) {
+          inner.dispose();
+          throw new Error("subagent session registration does not belong to this provider");
+        }
+        ownedChildren.set(inner.sessionId, inner);
+        ownedParents.set(inner.sessionId, { sessionId: parentSessionId, inner: parent.inner });
+      }
 
       const initialRun: SubagentRunInfo = {
         sessionId: inner.sessionId,
@@ -1160,6 +1194,7 @@ export function createSubagentController(
   }
 
   async function resume(request: ResumeSubagentRequest): Promise<SubagentExecution> {
+    requireOwnedChild(request.sessionId);
     const enabled = dependencies.isBuiltInSubagentsEnabled ?? isBuiltInSubagentsEnabled;
     if (!enabled()) throw new Error("Pi Web built-in sub-agents are disabled");
     const parentSessionId = request.parentContext.sessionManager.getSessionId();
@@ -1178,6 +1213,7 @@ export function createSubagentController(
     // "already running".
     const staleRun = getSubagentRuns().get(request.sessionId);
     const wrapperBefore = dependencies.getSession(request.sessionId);
+    requireOwnedChild(request.sessionId, wrapperBefore);
     const genuinelyRunning = Boolean(wrapperBefore?.isAlive() && wrapperBefore.isRunning());
     if ((existing.status === "running" || existing.status === "queued") && genuinelyRunning) {
       throw new Error("Subagent is already running");
@@ -1192,9 +1228,11 @@ export function createSubagentController(
     }
     const parent = dependencies.getSession(parentSessionId);
     if (!parent?.isAlive()) throw new Error("Parent session is no longer available");
+    requireOwnedParent(existing, parent);
     const sessionPath = existing.sessionPath || await dependencies.resolveSessionPath(request.sessionId);
     if (!sessionPath) throw new Error(`Subagent session file not found: ${request.sessionId}`);
     let wrapper = dependencies.getSession(request.sessionId);
+    requireOwnedChild(request.sessionId, wrapper);
     if (!wrapper?.isAlive()) {
       wrapper = await dependencies.reopenSession(request.sessionId, sessionPath, { parentModelRuntime: childModelRuntime(parent) });
     }
@@ -1370,6 +1408,7 @@ export function createSubagentController(
   }
 
   async function get(sessionId: string): Promise<SubagentRunInfo | null> {
+    requireOwnedChild(sessionId);
     const stored = getSubagentRuns().get(sessionId);
     if (stored) {
       // D3-1：生命周期代码已退出（active=false）却仍在表里 ⇒ 清理被异常路径跳过的僵尸条目。
@@ -1387,6 +1426,7 @@ export function createSubagentController(
       if (run && wrapper.isRunning()) return { ...run, status: "running" };
       if (run) return settleOrphanedRun(run);
     }
+    if (injected) return null;
     const sessionPath = await dependencies.resolveSessionPath(sessionId);
     if (!sessionPath) return null;
     const manager = SessionManager.open(sessionPath);
@@ -1396,6 +1436,7 @@ export function createSubagentController(
 
   async function steer(sessionId: string, message: string): Promise<void> {
     const wrapper = dependencies.getSession(sessionId);
+    requireOwnedChild(sessionId, wrapper);
     if (!wrapper?.isAlive() || !wrapper.isRunning()) throw new Error("Subagent is not running");
     if (getSubagentRuns().get(sessionId)?.turnLimitReached) throw new Error("Subagent reached its turn limit and is stopping; resume it to continue");
     if (!message.trim()) throw new Error("Steering message is required");
@@ -1403,6 +1444,8 @@ export function createSubagentController(
   }
 
   async function notifyParent(run: SubagentRunInfo): Promise<void> {
+    requireOwnedChild(run.sessionId);
+    requireOwnedParent(run);
     const pending = { sessionId: run.sessionId, parentSessionId: run.parentSessionId, completedAt: run.completedAt, since: Date.now() };
     const notifications = getParentNotifications();
     notifications.add(pending);
@@ -1416,12 +1459,14 @@ export function createSubagentController(
   async function deliverParentNotification(run: SubagentRunInfo, onTurnStarted: () => void): Promise<void> {
     if (takeResultConsumed(run)) return;
     let parent = dependencies.getSession(run.parentSessionId);
+    requireOwnedParent(run, parent);
     if (!parent?.isAlive()) {
       const sessionFile = await dependencies.resolveSessionPath(run.parentSessionId);
       if (!sessionFile) throw new Error(`Parent session not found: ${run.parentSessionId}`);
       parent = await dependencies.reopenSession(run.parentSessionId, sessionFile);
     }
     await parent.waitUntilReady();
+    requireOwnedParent(run, dependencies.getSession(run.parentSessionId));
     // A running parent takes the report into its current run (`steerIntoRun()`); one whose run
     // ends before the report got in is woken below once idle, as an idle parent is at once.
     while (parent.isAlive() && parent.isRunning()) {
@@ -1480,6 +1525,7 @@ export function createSubagentController(
 
   async function abort(sessionId: string): Promise<void> {
     const wrapper = dependencies.getSession(sessionId);
+    requireOwnedChild(sessionId, wrapper);
     const stored = getSubagentRuns().get(sessionId);
     if (stored?.run.status === "queued") {
       stored.abortRequested = true;
@@ -1510,6 +1556,7 @@ export function createSubagentController(
   }
 
   function settleDirectTurn(sessionId: string, aborted: boolean): void {
+    requireOwnedChild(sessionId);
     // A run in the map records its own result, and a settled run keeps its report.
     if (getSubagentRuns().has(sessionId)) return;
     const wrapper = dependencies.getSession(sessionId);
@@ -1530,7 +1577,7 @@ export function createSubagentController(
   }
 
   return {
-    extensionRuntime: { start, resume, get, steer, notifyParent, markResultConsumed },
+    extensionRuntime: { start, resume, get, steer, notifyParent, markResultConsumed: (run) => { requireOwnedChild(run.sessionId); markResultConsumed(run); } },
     get,
     steer,
     abort,

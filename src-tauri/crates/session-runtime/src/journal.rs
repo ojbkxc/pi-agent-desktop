@@ -10,7 +10,7 @@ mod unix {
     use super::super::*;
     use rusqlite::{params, Connection, OpenFlags, Transaction, TransactionBehavior};
     use std::{
-        fs::{self, DirBuilder, File, Metadata, OpenOptions},
+        fs::{self, DirBuilder, Metadata, OpenOptions},
         io::Read,
         os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
         path::{Path, PathBuf},
@@ -44,7 +44,21 @@ mod unix {
     }
     fn check_header(path: &Path, original: &Metadata) -> Result<(), Error> {
         let mut bytes = [0u8; 100];
-        io(File::open(path))?
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "linux")]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut opened = io(options.open(path))?;
+        let actual = io(opened.metadata())?;
+        if !actual.is_file()
+            || actual.nlink() != 1
+            || actual.dev() != original.dev()
+            || actual.ino() != original.ino()
+            || actual.len() > MAX_DB as u64
+        {
+            return Err(Error::StoreUnavailable);
+        }
+        opened
             .read_exact(&mut bytes)
             .map_err(|_| Error::CorruptStore)?;
         if &bytes[..16] != b"SQLite format 3\0"
@@ -239,9 +253,15 @@ mod unix {
         fn open(path: &Path, scope: Scope) -> Result<Self, Error> {
             validate_scope(&scope)?;
             let original = metadata(path)?;
-            check_header(path, &original)?;
+            Self::open_pinned(path, scope, &original)
+        }
+        fn open_pinned(path: &Path, scope: Scope, expected: &Metadata) -> Result<Self, Error> {
+            validate_scope(&scope)?;
+            same_identity(path, expected).map_err(|_| Error::OutcomeUnknown)?;
+            check_header(path, expected)?;
             let connection = connect(path)?;
-            same_identity(path, &original)?;
+            same_identity(path, expected).map_err(|_| Error::OutcomeUnknown)?;
+            let original = expected.clone();
             let mut store = Self {
                 connection: Some(connection),
                 scope,
@@ -301,6 +321,9 @@ mod unix {
                 self.connection.take();
                 return Err(Error::OutcomeUnknown);
             }
+            if result.as_ref().err() == Some(&Error::CorruptStore) {
+                self.connection.take();
+            }
             result
         }
         fn inspect(&mut self) -> Result<Projection, Error> {
@@ -327,23 +350,29 @@ mod unix {
     }
 
     #[cfg(target_os = "linux")]
-    fn inspect_existing(path: &Path, scope: &Scope) -> Result<Projection, Error> {
-        let original = metadata(path)?;
-        check_header(path, &original)?;
+    fn inspect_existing(
+        path: &Path,
+        scope: &Scope,
+        original: &Metadata,
+    ) -> Result<Projection, Error> {
+        same_identity(path, original).map_err(|_| Error::OutcomeUnknown)?;
+        check_header(path, original)?;
         let mut connection = sql(Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         ))?;
         sql(connection.busy_timeout(Duration::from_secs(2)))?;
         sql(connection.pragma_update(None, "trusted_schema", false))?;
-        same_identity(path, &original)?;
+        // Connection-local setting, never writes the read-only database.
+        sql(connection.pragma_update(None, "synchronous", "FULL"))?;
+        same_identity(path, original).map_err(|_| Error::OutcomeUnknown)?;
         let tx = sql(connection.transaction_with_behavior(TransactionBehavior::Deferred))?;
         let result = replay(&tx, scope).map(|(state, _)| state.projection);
         match tx.finish() {
             Ok(()) => {}
             Err(_) => return Err(Error::StoreUnavailable),
         }
-        same_identity(path, &original)?;
+        same_identity(path, original).map_err(|_| Error::OutcomeUnknown)?;
         result
     }
 
@@ -375,22 +404,36 @@ mod unix {
             if self.phase != "fresh" {
                 return Err(Error::InvalidTransition);
             }
-            let scratch = Scratch::create()?;
+            let mut scratch = Scratch::create()?;
             let path = scratch.path();
+            scratch.require_database_pin = true;
             self.scratch = Some(scratch);
             match Store::create(&path, fixture_scope()) {
-                Ok(mut store) => match store.inspect() {
-                    Ok(p) => {
-                        self.store = Some(store);
-                        self.phase = "open";
-                        Ok(p)
-                    }
-                    Err(_) => {
+                Ok(mut store) => {
+                    if self
+                        .scratch
+                        .as_mut()
+                        .ok_or(Error::OutcomeUnknown)?
+                        .pin_database(&store.original)
+                        .is_err()
+                    {
                         drop(store);
                         self.fault();
-                        Err(Error::OutcomeUnknown)
+                        return Err(Error::OutcomeUnknown);
                     }
-                },
+                    match store.inspect() {
+                        Ok(p) => {
+                            self.store = Some(store);
+                            self.phase = "open";
+                            Ok(p)
+                        }
+                        Err(_) => {
+                            drop(store);
+                            self.fault();
+                            Err(Error::OutcomeUnknown)
+                        }
+                    }
+                }
                 Err(e) => {
                     self.fault();
                     Err(e)
@@ -410,29 +453,31 @@ mod unix {
                         Err(Error::OutcomeUnknown)
                     }
                 },
-                Err(Error::OutcomeUnknown) => {
+                Err(e @ (Error::OutcomeUnknown | Error::CorruptStore)) => {
                     self.fault();
-                    Err(Error::OutcomeUnknown)
+                    Err(e)
                 }
                 Err(e) => Err(e),
             }
         }
         pub(crate) fn inspect(&mut self) -> Result<Projection, Error> {
-            match self.phase {
-                "open" => match self.store.as_mut().ok_or(Error::OutcomeUnknown)?.inspect() {
-                    Ok(p) => Ok(p),
-                    Err(Error::OutcomeUnknown) => {
-                        self.fault();
-                        Err(Error::OutcomeUnknown)
+            let result = match self.phase {
+                "open" => self.store.as_mut().ok_or(Error::OutcomeUnknown)?.inspect(),
+                "stopped" | "faulted" => {
+                    let scratch = self.scratch.as_ref().ok_or(Error::StoreUnavailable)?;
+                    match scratch.pinned_database.as_ref() {
+                        Some(original) => {
+                            inspect_existing(&scratch.path(), &fixture_scope(), original)
+                        }
+                        None => Err(Error::OutcomeUnknown),
                     }
-                    Err(e) => Err(e),
-                },
-                "stopped" | "faulted" => inspect_existing(
-                    &self.scratch.as_ref().ok_or(Error::StoreUnavailable)?.path(),
-                    &fixture_scope(),
-                ),
+                }
                 _ => Err(Error::InvalidTransition),
+            };
+            if matches!(result, Err(Error::OutcomeUnknown | Error::CorruptStore)) {
+                self.fault();
             }
+            result
         }
         pub(crate) fn stop(&mut self) -> Result<Projection, Error> {
             if self.phase != "open" {
@@ -454,11 +499,27 @@ mod unix {
             if before.revision != revision || before.head_sha256 != head {
                 return Err(Error::RevisionConflict);
             }
-            let mut store = Store::open(
-                &self.scratch.as_ref().ok_or(Error::StoreUnavailable)?.path(),
-                fixture_scope(),
-            )?;
-            let after = store.inspect()?;
+            let scratch = self.scratch.as_ref().ok_or(Error::StoreUnavailable)?;
+            let expected = scratch
+                .pinned_database
+                .as_ref()
+                .ok_or(Error::OutcomeUnknown)?;
+            let mut store = match Store::open_pinned(&scratch.path(), fixture_scope(), expected) {
+                Ok(store) => store,
+                Err(e @ (Error::OutcomeUnknown | Error::CorruptStore)) => {
+                    self.fault();
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
+            let after = match store.inspect() {
+                Ok(p) => p,
+                Err(e @ (Error::OutcomeUnknown | Error::CorruptStore)) => {
+                    self.fault();
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
             if before != after {
                 return Err(Error::RevisionConflict);
             }
@@ -489,6 +550,10 @@ mod unix {
         root: PathBuf,
         identity: Metadata,
         cleaned: bool,
+        // Opt-in for the run transport. A successful owner admission pins
+        // its exact file for the lifetime of this generated directory.
+        require_database_pin: bool,
+        pinned_database: Option<Metadata>,
     }
     impl Scratch {
         pub(crate) fn create() -> Result<Self, Error> {
@@ -512,10 +577,21 @@ mod unix {
                 root,
                 identity,
                 cleaned: false,
+                require_database_pin: false,
+                pinned_database: None,
             })
         }
         pub(crate) fn path(&self) -> PathBuf {
             self.root.join("runs.sqlite")
+        }
+        #[cfg(target_os = "linux")]
+        fn pin_database(&mut self, expected: &Metadata) -> Result<(), Error> {
+            if !self.require_database_pin || self.pinned_database.is_some() {
+                return Err(Error::OutcomeUnknown);
+            }
+            same_identity(&self.path(), expected).map_err(|_| Error::OutcomeUnknown)?;
+            self.pinned_database = Some(expected.clone());
+            Ok(())
         }
         pub(crate) fn cleanup(&mut self) -> Result<(), Error> {
             if self.cleaned {
@@ -525,6 +601,21 @@ mod unix {
             if !now.is_dir() || now.dev() != self.identity.dev() || now.ino() != self.identity.ino()
             {
                 return Err(Error::CleanupFailed);
+            }
+            // Run transport must never unlink a replacement or claim cleanup
+            // of an unverified admission. If no DB ever appeared, the empty
+            // directory can still be removed. Scratch's preexisting callers
+            // retain their current cleanup behavior.
+            if self.require_database_pin {
+                match &self.pinned_database {
+                    Some(original) => {
+                        same_identity(&self.path(), original).map_err(|_| Error::CleanupFailed)?
+                    }
+                    None => match fs::symlink_metadata(self.path()) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        _ => return Err(Error::CleanupFailed),
+                    },
+                }
             }
             // Only known generated DB, never recursive or arbitrary cleanup.
             match fs::remove_file(self.path()) {
@@ -933,6 +1024,75 @@ mod unix {
                 }
             }
             rusqlite::ffi::SQLITE_OK
+        }
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn stopped_transport_cannot_adopt_byte_identical_replacement_database() {
+            let mut session = SyntheticSession::new();
+            session.open().unwrap();
+            let (_, p) = session
+                .apply(e(&fixture_scope(), 0, "admit", admit()))
+                .unwrap();
+            assert_eq!(session.stop().unwrap(), p);
+            let path = session.scratch.as_ref().unwrap().path();
+            let original = metadata(&path).unwrap();
+            let parked = path.with_extension("sqlite.fixture-original");
+            fs::rename(&path, &parked).unwrap();
+            fs::copy(&parked, &path).unwrap();
+            assert!(same_identity(&path, &original).is_err());
+            let inspected = session.inspect();
+            let resumed = session.resume(p.revision, &p.head_sha256);
+            let refused_cleanup = session.shutdown();
+            assert_eq!(refused_cleanup, Err(Error::CleanupFailed));
+            assert!(path.exists() && parked.exists());
+            assert_eq!(session.phase(), "faulted");
+            // Restore only our isolated generated fixture before asserting
+            // baseline failure, so cleanup never touches unrelated paths.
+            session.store.take();
+            fs::remove_file(&path).unwrap();
+            fs::rename(&parked, &path).unwrap();
+            session.shutdown().unwrap();
+            assert_eq!(inspected, Err(Error::OutcomeUnknown));
+            assert_eq!(resumed, Err(Error::OutcomeUnknown));
+        }
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn run_transport_confirmed_corruption_faults_owner_without_replay() {
+            let mut session = SyntheticSession::new();
+            session.open().unwrap();
+            let (_, p) = session
+                .apply(e(&fixture_scope(), 0, "admit", admit()))
+                .unwrap();
+            let path = session.scratch.as_ref().unwrap().path();
+            let foreign = connect(&path).unwrap();
+            foreign
+                .execute(
+                    "UPDATE run_events SET head=?1 WHERE revision=1",
+                    params!["0".repeat(64)],
+                )
+                .unwrap();
+            drop(foreign);
+            assert_eq!(
+                session.apply(e(
+                    &fixture_scope(),
+                    p.revision,
+                    "cancel",
+                    Command::RequestCancel {}
+                )),
+                Err(Error::CorruptStore)
+            );
+            assert_eq!(session.phase(), "faulted");
+            assert!(session.store.is_none());
+            assert_eq!(session.inspect(), Err(Error::CorruptStore));
+            assert_eq!(
+                session.resume(p.revision, &p.head_sha256),
+                Err(Error::CorruptStore)
+            );
+            assert_eq!(session.phase(), "faulted");
+            // The corrupt file is still the admitted fixture inode, so the
+            // private owner may clean it up without claiming a run outcome.
+            session.shutdown().unwrap();
+            assert_eq!(session.phase(), "closed");
         }
         #[cfg(target_os = "linux")]
         #[test]

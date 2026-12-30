@@ -1368,3 +1368,65 @@ and SDK/dynamic runtime bytes, a Windows app-owned launcher and
 release-grade installer/updater/signing/coexistence verification are
 distinct unfinished gates. No existing stable profile, public identity,
 repository, feed or signing material is used.
+
+### Actual macOS Intel-target private app preassembly gate
+
+The compatible Intel release uses the macOS 26 SDK on the macos-26 host,
+with x64 Node and the x86_64-apple-darwin Rust target. The separate
+independent macOS gate follows that real architecture: it requires
+setup-node 22.19.0 reporting darwin/x64, the actual macOS SDK 26, and
+records Rosetta translation status without claiming physical Intel
+hardware. A runner that is unavailable, cancelled, wrong architecture
+or wrong SDK does not produce success. No ARM release/backfill is
+triggered.
+
+On that host the exact locked Cargo graph compiles the independent
+nonprobe development native executable for x86_64-apple-darwin, without
+custom-protocol, Linux-only app-owned launcher or team-store features.
+The root compiler artifact and thin x64 Mach-O executable header,
+loaded SDK/minimum OS version and code-signature directory metadata
+are checked. The native Mach-O must record SDK26. Presence of a code
+signature directory (including possible linker-generated ad hoc
+metadata) is not cryptographic signature validation or notarization.
+
+A genuine private development `.app` directory is staged from the native
+binary, actual x64 Node/npm distribution, exact original notices and
+development config. Its parent Info.plist uses the isolated development
+identity and reserved version 0.0.0. Its separate background helper
+`.app` contains the actual x64 Node binary, npm tree and independently
+parsed helper plist using the **same independent development
+identifier**, not the reserved public PIXH identifier or stable parent.
+The original compatible helper template digest is bound as source
+evidence. Only the distribution-root npm configuration is explicitly
+omitted without reading its bytes if present; unrelated config,
+links and unsafe paths fail closed.
+
+The actual system tar backend creates a private app.tar.gz. A separate
+bounded tar parser checks every exact expected member, length,
+owner/group, private mode and regular-file/directory type before
+manually extracting with exclusive paths. It verifies each extracted
+SHA-256 and mode; no tar traversal, symlink, hardlink or special files
+are admitted. Both actual extracted plists are parsed again by the
+standard library and linted by the macOS plist tool. The archive and
+source inventories are bound to the exact same-run native and Node
+bytes. Archive bytes are removed, not published.
+
+The extracted x64 Node process actually executes fixed offline
+architecture/version and npm/npx version queries in a fresh private
+home, with distinct empty npm config and network-denying preload.
+The extracted native executable is exercised only through precise
+pre-Tauri-setup startup refusals (wrong marker/root, forbidden
+packaged launcher and unavailable native materializer). Its synthetic
+profile sentinel and byte inventories must be unchanged. No real
+WebView, native application data or stable profile is accessed; no
+system installation, codesigning, notarization, public identity,
+version, updater or release occurs.
+
+This is real macOS Intel-target private native/helper/Node/npm byte
+preassembly only after the actual runner executes the gate. Full
+macOS-produced Next/SDK runtime payload, proven native app/WebView
+profile isolation, app-owned server launcher and release-grade
+installer/signature/update/coexistence remain separate requirements.
+The local Linux tests exercise Mach-O/runner/archive contracts and
+a real generic POSIX tar extraction fixture, not macOS compilation
+or operation.

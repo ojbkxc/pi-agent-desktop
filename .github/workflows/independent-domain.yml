@@ -130,8 +130,8 @@ jobs:
           test "$(stat -c %h "$binary")" = 1
           sha256sum "$binary" | cut -d' ' -f1 > "$binary.sha256"
           node --test --test-reporter=tap lib/session-runtime-native.test.mjs | tee "$report"
-          grep -Fx '# tests 5' "$report"
-          grep -Fx '# pass 5' "$report"
+          grep -Fx '# tests 6' "$report"
+          grep -Fx '# pass 6' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
@@ -206,6 +206,21 @@ jobs:
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
+      - name: Verify actual subagent startup through explicit owned session factory
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          NODE_ENV: test
+        run: |
+          set -euo pipefail
+          report="$(mktemp "$RUNNER_TEMP/owned-subagent-factory.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --experimental-strip-types --test --test-reporter=tap --test-name-pattern='explicit owned SDK provider|explicit invalid subagent' lib/subagent-runtime.integration.test.mjs | tee "$report"
+          grep -Fx '# tests 2' "$report"
+          grep -Fx '# pass 2' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
       - name: Verify native provider stream step through actual application reducer
         if: matrix.toolchain == 'stable'
         shell: bash
@@ -229,7 +244,7 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/provider-http.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           cargo test --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml provider_http | tee "$report"
-          grep -F 'test result: ok. 7 passed; 0 failed' "$report"
+          grep -F 'test result: ok. 9 passed; 0 failed' "$report"
       - name: Rehearse the fixed opt-in native HTTP CLI without live providers
         if: matrix.toolchain == 'stable'
         shell: bash

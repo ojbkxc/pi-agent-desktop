@@ -31,8 +31,8 @@ const base=`http://127.0.0.1:${server.address().port}`;
 const out="test-results/independent-team-direct-members";
 await mkdir(out,{recursive:true});
 const teams={
- "team-b":{name:"Team B",incarnationId:"inc-b",leadSessionId:"session-b",revision:1,status:"running"},
- "team-c":{name:"Team C",incarnationId:"inc-c",leadSessionId:"session-c",revision:1,status:"running"},
+ "team-b":{name:"Team B",incarnationId:"a".repeat(64),leadSessionId:"session-b",revision:1,status:"running"},
+ "team-c":{name:"Team C",incarnationId:"b".repeat(64),leadSessionId:"session-c",revision:1,status:"running"},
 };
 function snapshot(teamId,seq){
  const team=teams[teamId],now=Date.now()+seq;
@@ -53,19 +53,28 @@ try {
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
  const widths=process.env.R22_MEMBER_START_WIDTH?[Number(process.env.R22_MEMBER_START_WIDTH)]:[1280,390,320];
  for(const width of widths)for(const colorScheme of (process.env.R22_MEMBER_START_WIDTH?["light"]:["light","dark"])){
-  const team=teams["team-b"];Object.assign(team,{incarnationId:"inc-b",leadSessionId:"session-b",revision:1,status:"running"});
+  const team=teams["team-b"];Object.assign(team,{incarnationId:"a".repeat(64),leadSessionId:"session-b",revision:1,status:"running"});
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
-  const writes=[],errors=[];let seq=0,mode="success",runtimeDenied=false;
+  const writes=[],errors=[];let seq=0,mode="success",runtimeDenied=false,recoveryMode="held",recoveryReads=0,recoveryGate=null;
+  const recoveryCandidate={name:"remote-pending",memberId:"member-held",admittedAt:1700000000000,status:"blocked",reasonCode:"host_proof_unavailable",receipt:{sessionId:"receipt-session",executionId:"00000000-0000-4000-8000-000000000001",observedAt:1700000001000},registration:{sessionId:"receipt-session",executionId:"00000000-0000-4000-8000-000000000001",generation:2,status:"running"}};
   page.on("pageerror",error=>errors.push(error.message));
   await page.route("**/*",async route=>{
    const req=route.request(),url=new URL(req.url());
    if(url.origin!==base)return route.abort();
    if(!url.pathname.startsWith("/api/"))return route.continue();
-   if(url.pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"team-b",displayName:team.name,memberCount:2,createdAt:"2024-01-01"}]}});
-   if(url.pathname.endsWith("/workbench"))return route.fulfill({json:snapshot("team-b",++seq)});
+   if(url.pathname==="/api/teams")return route.fulfill({json:{teams:Object.keys(teams).map(name=>({name,displayName:teams[name].name,memberCount:2,createdAt:"2024-01-01"}))}});
+   if(url.pathname.endsWith("/workbench"))return route.fulfill({json:snapshot(url.pathname.split("/")[3],++seq)});
    if(url.pathname.endsWith("/workload"))return route.fulfill({json:{members:[{name:"QA",state:"idle",runningCount:0,pendingCount:0}],quota:{perTeamLimit:12,globalLimit:64,rosterWorkers:1,globalWorkers:1},suggestions:[],orphans:[]}});
-   if(url.pathname.endsWith("/runtime-control"))return runtimeDenied?route.fulfill({status:403,json:{}}):route.fulfill({json:view(team)});
+   if(url.pathname.endsWith("/members/start-recovery")&&req.method()==="GET"){
+    const name=url.pathname.split("/")[3],current=teams[name],identity={incarnationId:current.incarnationId,leadSessionId:current.leadSessionId};
+    assert.equal(url.searchParams.get("incarnationId"),identity.incarnationId);assert.equal(url.searchParams.get("leadSessionId"),identity.leadSessionId);
+    recoveryReads++;
+    const observation={team:name,identity:recoveryMode==="foreign"?{...identity,incarnationId:"f".repeat(64)}:identity,candidates:recoveryMode==="held"&&name==="team-b"?[recoveryCandidate]:[]};
+    if(recoveryGate&&name==="team-b"){const gate=recoveryGate;recoveryGate=null;gate.entered();await gate.wait;}
+    return route.fulfill({status:recoveryMode==="failed"?503:200,json:observation});
+   }
+   if(url.pathname.endsWith("/runtime-control"))return runtimeDenied?route.fulfill({status:403,json:{}}):route.fulfill({json:view(teams[url.pathname.split("/")[3]])});
    if(req.method()==="POST"&&url.pathname==="/api/teams/team-b/members"){
     const data=req.postDataJSON();writes.push(data);
     assert.equal(data.action,"add");assert.equal(data.newOnly,true);assert.deepEqual(data.identity,{incarnationId:team.incarnationId,leadSessionId:team.leadSessionId});
@@ -87,7 +96,22 @@ try {
    await names.fill("cancel-me");await page.keyboard.press("Escape");await names.waitFor({state:"detached"});
    assert.ok(await opener.evaluate(el=>document.activeElement===el));assert.equal(writes.length,0);
    await opener.click();await names.fill("QA");assert.ok(await submit.isDisabled(),"existing roster is not silently revived");
-   await names.fill("fresh");await submit.click();await panel.locator('[data-member-status="spawned"]').waitFor();
+   const recovery=panel.getByTestId("team-member-start-recovery"),check=recovery.getByTestId("team-check-member-start"),held=recovery.locator('[data-start-recovery-name="remote-pending"]');
+   assert.equal(recoveryReads,0,"opening and navigating roster never queries recovery automatically");
+   await names.fill("REMOTE-PENDING");await submit.click();await held.waitFor();
+   assert.equal(writes.length,0,"durable remote hold blocks actual member POST before local journal admission");
+   assert.equal(await names.inputValue(),"REMOTE-PENDING");assert.ok(await submit.isDisabled());
+   assert.equal(await held.getAttribute("data-start-recovery-observed"),"true");
+   assert.ok((await held.textContent()).includes("member-held")&&(await held.textContent()).includes(recoveryCandidate.receipt.executionId));
+   for(const [locale,copy] of [["zh-CN","启动已阻止"],["zh-TW","啟動已阻止"],["en","Start blocked"]]){
+    await page.evaluate(locale=>window.setFixtureLocale(locale),locale);await held.getByText(copy,{exact:false}).first().waitFor();
+    const box=await recovery.evaluate(el=>({scroll:el.scrollWidth,width:el.clientWidth,height:el.querySelector('button').getBoundingClientRect().height}));assert.ok(box.scroll<=box.width+1,JSON.stringify(box));if(width<=390)assert.ok(box.height>=44);
+   }
+   recoveryMode="empty";await check.focus();await check.press("Enter");await page.waitForFunction(()=>document.querySelector('[data-start-recovery-name="remote-pending"]')?.getAttribute('data-start-recovery-observed')==='false');
+   assert.ok(await submit.isDisabled(),"missing observation cannot release prior server hold");assert.equal(await check.evaluate(el=>document.activeElement===el),true);
+   recoveryMode="foreign";await check.press("Enter");await recovery.getByRole("alert").waitFor();
+   await names.fill("fresh");await submit.click();await panel.getByRole("alert").filter({hasText:"No new request was sent"}).waitFor();assert.equal(writes.length,0,"foreign scoped preflight sends no POST");
+   recoveryMode="held";await names.fill("fresh");await submit.click();await panel.locator('[data-member-status="spawned"]').waitFor();
    assert.equal(writes.length,1);
    for(const [locale,title] of [["zh-CN","启动新成员"],["zh-TW","啟動新成員"],["en","Start new members"]]){
     await page.evaluate(locale=>window.setFixtureLocale(locale),locale);await panel.getByRole("button",{name:title,exact:true}).waitFor();
@@ -121,12 +145,17 @@ try {
    await panel.getByRole("button",{name:"Cancel",exact:true}).click();
    // A same-name team replacement has its own identity; old form cannot be submitted.
    await opener.click();await names.fill("old-draft");
-   Object.assign(team,{incarnationId:"rebuilt",revision:1});
+   Object.assign(team,{incarnationId:"c".repeat(64),revision:1});
    await panel.getByRole("button",{name:"Check team roster"}).click();
    await names.waitFor({state:"detached"});
    assert.equal(writes.length,2);
+   // A delayed reply from this incarnation cannot populate the newly selected team.
+   recoveryMode="held";let release,entered;const wait=new Promise(resolve=>{release=resolve}),entry=new Promise(resolve=>{entered=resolve});recoveryGate={wait,entered};
+   await check.click();await entry;await page.evaluate(()=>window.setFixtureTeam("team-c"));
+   await page.waitForFunction(()=>document.querySelector('[data-testid="team-member-start-recovery"]')&&!document.querySelector('[data-start-recovery-name="remote-pending"]')&&document.querySelector('[data-testid="team-member-start-recovery"]')?.textContent?.includes('Check the durable start records'));
+   release();await check.click();await recovery.getByText('No durable pending starts were reported',{exact:false}).waitFor();assert.equal(await held.count(),0);assert.equal(writes.length,2);
    assert.deepEqual(errors,[]);
-   console.log(`${width}/${colorScheme}: no backlog, keyboard cancel, exact explicit start, held unknown/replay, paused/denied, same-name rebuild, three locales`);
+   console.log(`${width}/${colorScheme}: no backlog, keyboard cancel, exact explicit start, held unknown/replay, paused/denied, same-name rebuild, durable pending-start evidence/scope, three locales`);
   }finally{await page.close();}
  }
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}

@@ -29,6 +29,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AssignmentReceiptReadback } from "./AssignmentReceiptReadback";
 import { createPortal } from "react-dom";
 import { canStartTeamRuntimeMembers, runtimeCanStartMembers, teamRuntimeControlKey, useTeamRuntimeControlEntry, type TeamRuntimeScope } from "@/hooks/useTeamRuntimeControlStore";
+import { MemberStartRecovery, useMemberStartRecovery } from "./MemberStartRecovery";
 import { confirmMemberStarts, holdMemberStarts, readMemberStartEvidence } from "./member-start-evidence";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "@/components/AppSelect";
@@ -500,13 +501,15 @@ export function DispatchPanel({
   // 共用加成员表单（主动入口或 add-member 建议行内展开）：名字支持一次多个（逗号/空格/换行分隔）。
   const [addNames, setAddNames] = useState("");
   const [directStart, setDirectStart] = useState(false);
-  const [startEvidence, setStartEvidence] = useState<string[] | null>(null);
+  const [startEvidenceState, setStartEvidenceState] = useState<{ scope: string; names: string[] | null } | null>(null);
   const startOpener = useRef<HTMLButtonElement>(null);
   const startInput = useRef<HTMLTextAreaElement>(null);
   const startReview = useRef<{revision:number;epoch:number}|null>(null);
   const runtimeEntry = useTeamRuntimeControlEntry(memberStartScope ? teamRuntimeControlKey(memberStartScope) : null);
   const runtimeGated = memberStartScope !== undefined;
   const runtimeReady = !runtimeGated || runtimeCanStartMembers(runtimeEntry);
+  const startRecovery = useMemberStartRecovery(team, addIdentity, runtimeGated && Boolean(memberStartScope));
+  const checkStartRecovery = startRecovery.check;
   const rosterRef = useRef(rosterNames);
   rosterRef.current = rosterNames;
   const [addAgentType, setAddAgentType] = useState("");
@@ -523,8 +526,9 @@ export function DispatchPanel({
   const aliveRef = useRef(true);
   const recommendationEpoch = useRef(0);
   const scope = evidenceScope(team,addIdentity);
+  const startEvidence = startEvidenceState?.scope === scope ? startEvidenceState.names : null;
   useEffect(() => {
-    const refresh = () => setStartEvidence(scope ? readMemberStartEvidence(scope) : null);
+    const refresh = () => setStartEvidenceState(scope ? { scope, names: readMemberStartEvidence(scope) } : null);
     refresh();
     window.addEventListener("storage", refresh);
     return () => window.removeEventListener("storage", refresh);
@@ -816,7 +820,6 @@ export function DispatchPanel({
     setMembersPending(true);
     setMembersError(null);
     setMemberReceipts(null);
-    setMembersProgress({ done: 0, total: parsedNow.names.length });
     const failedNow = new Set<string>();
     let done = 0;
     const role = addAgentType.trim(), model = addModel.trim();
@@ -824,11 +827,34 @@ export function DispatchPanel({
       if (stillCurrent()) setMemberReceipts(prev => mergeMemberReceipts(prev ?? [], rows));
     };
     try {
+      // Explicit start confirmation first performs a read-only scoped check.
+      // A durable blocked marker from another browser must prevent its name
+      // from crossing the mutation boundary. Unavailable evidence sends no POST.
+      if (runtimeGated) {
+        const recovery = await checkStartRecovery();
+        if (!stillCurrent()) return;
+        if (!recovery || !runtimeCurrent() || workloadErrorRef.current) {
+          setMembersError(t("teams.memberStart.recovery.preflightUnavailable"));
+          return;
+        }
+        const held = new Set(recovery.map(row => row.candidate.name.toLowerCase()));
+        const blocked = parsedNow.names.filter(name => held.has(name.toLowerCase()));
+        if (blocked.length) {
+          setMembersError(t("teams.memberStart.blockedNames", { names: blocked.join(", ") }));
+          return;
+        }
+      }
+      setMembersProgress({ done: 0, total: parsedNow.names.length });
       const chunks = chunkMemberNames(parsedNow.names);
       await runWithConcurrency(chunks, ADD_MEMBER_MAX_CONCURRENCY, async (chunk) => {
         if (!stillCurrent()) return;
         try {
           if (stopped || recommendationEpoch.current !== epoch || !runtimeCurrent() || (runtimeGated && workloadErrorRef.current)) {
+            merge(chunk.map(name => ({ name, status: "not_sent" })));
+            return;
+          }
+          if (directStart && chunk.some(name => rosterRef.current?.some(n => n.toLowerCase() === name.toLowerCase()))) {
+            stopped = true;
             merge(chunk.map(name => ({ name, status: "not_sent" })));
             return;
           }
@@ -838,7 +864,7 @@ export function DispatchPanel({
             if(stillCurrent())setMembersError(t("teams.memberStart.evidenceBlocked"));
             return;
           }
-          if(stillCurrent())setStartEvidence(readMemberStartEvidence(scope));
+          if(stillCurrent())setStartEvidenceState({ scope, names: readMemberStartEvidence(scope) });
           const members = chunk.map(name => ({ name, ...(role ? { agentType: role } : {}), ...(model ? { model } : {}) }));
           const response = await fetch(`/api/teams/${encodeURIComponent(team)}/members`, {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -854,7 +880,7 @@ export function DispatchPanel({
             ...(receipt.knownOmitted ? receipt.missing : []),
           ]);
           if (!stillCurrent()) return;
-          setStartEvidence(readMemberStartEvidence(scope));
+          setStartEvidenceState({ scope, names: readMemberStartEvidence(scope) });
           if (!receipt) {
             stopped = true;
             merge(chunk.map(name => ({ name, status: "uncertain" })));
@@ -890,7 +916,7 @@ export function DispatchPanel({
     } finally {
       if (stillCurrent()) { membersPendingRef.current = false; setMembersPending(false); }
     }
-  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t, scope, runtimeGated, memberStartScope, workload, directStart]);
+  }, [addAgentType, addIdentity, addModel, addNames, addScope, team, t, scope, runtimeGated, memberStartScope, workload, directStart, checkStartRecovery]);
 
   const candidates = idleCandidateNames(workload).filter(name=>!!scope && !!evidence && !!exactAssignmentTarget(assignmentTargets,name));
   const parsedNames = useMemo(() => parseMemberNames(addNames), [addNames]);
@@ -903,24 +929,24 @@ export function DispatchPanel({
     ))
     : null;
   const dependencyBlocks = !loadError ? workload?.dependencyBlocks ?? [] : [];
-  const memberListBusy = membersPending;
+  const memberListBusy = membersPending || startRecovery.status === "loading";
   const anyPending = scopedEvidence.some(record=>record.phase==="pending"&&isEvidenceRunning(record));
 
   const readyToOpen = Boolean(validAssignmentIdentity(addIdentity) && runtimeReady && startEvidence!==null
-    && (!runtimeGated || (workload && !loadError && quotaRemaining!==0)));
+    && (!runtimeGated || (startRecovery.available && workload && !loadError && quotaRemaining!==0)));
   const reviewed = startReview.current;
   const canStartReviewed = readyToOpen && (!runtimeGated || (reviewed && runtimeEntry?.view?.revision===reviewed.revision
     && runtimeEntry.view.epoch===reviewed.epoch));
-  const blockedNames = parsedNames.names.filter(name=>startEvidence?.includes(name.toLowerCase()) || (directStart && rosterNames?.some(n=>n.toLowerCase()===name.toLowerCase())));
+  const blockedNames = parsedNames.names.filter(name=>startEvidence?.includes(name.toLowerCase()) || startRecovery.rows.some(row=>row.candidate.name.toLowerCase()===name.toLowerCase()) || (directStart && rosterNames?.some(n=>n.toLowerCase()===name.toLowerCase())));
   const quotaExceeded = runtimeGated && quotaRemaining!==null && parsedNames.names.length>quotaRemaining;
   const captureReview = () => {
-    if(runtimeGated && (!memberStartScope || !runtimeEntry?.view || !runtimeCanStartMembers(runtimeEntry)
+    if(runtimeGated && (!startRecovery.available || !memberStartScope || !runtimeEntry?.view || !runtimeCanStartMembers(runtimeEntry)
       || !canStartTeamRuntimeMembers(memberStartScope,runtimeEntry.view.revision,runtimeEntry.view.epoch)))return false;
     startReview.current=runtimeEntry?.view ? {revision:runtimeEntry.view.revision,epoch:runtimeEntry.view.epoch} : null;
     return true;
   };
   const closeAddForm = () => {
-    if(memberListBusy)return;
+    if(membersPending)return;
     const key=confirming;
     setDirectStart(false);setConfirming(null);startReview.current=null;
     setAddNames("");setAddAgentType("");setAddModel("");
@@ -932,7 +958,7 @@ export function DispatchPanel({
   },[directStart,confirming]);
   const renderAddForm = () => (
                       <div className="agent-teams-dispatch-confirm agent-teams-dispatch-member-form" role="group" aria-label={t(runtimeGated ? "teams.memberStart.title" : "teams.dispatch.addMember")} onKeyDown={event=>{
-                          if(event.key==="Escape" && !memberListBusy){event.stopPropagation();event.preventDefault();closeAddForm();}
+                          if(event.key==="Escape" && !membersPending){event.stopPropagation();event.preventDefault();closeAddForm();}
                         }}>
                         <span className="agent-teams-dispatch-confirm-note">{t("teams.memberStart.explain")}</span>
                         {workload && (
@@ -1006,7 +1032,7 @@ export function DispatchPanel({
                         <button
                           type="button"
                           className="agent-teams-dispatch-inline"
-                          disabled={memberListBusy}
+                          disabled={membersPending}
                           onClick={closeAddForm}
                         >
                           {t("i18n.cancel")}
@@ -1064,6 +1090,7 @@ export function DispatchPanel({
           disabled={memberListBusy} onClick={onRefreshRoster}>{t("teams.memberStart.checkRoster")}</button>}
         {(!readyToOpen && !directStart) && <span role="status">{t("teams.memberStart.unavailable")}</span>}
       </div>
+      {runtimeGated && <MemberStartRecovery status={startRecovery.status} rows={startRecovery.rows} disabled={membersPending || !startRecovery.available} onCheck={()=>void checkStartRecovery()}/>}
       {startEvidence && startEvidence.length>0 && <p role="status">{t("teams.memberStart.held",{names:startEvidence.join(", ")})}</p>}
       {directStart && renderAddForm()}
     </div>,memberStartMount);

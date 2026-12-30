@@ -304,7 +304,7 @@ test("actual incremental Rust run transport gates fixed single-link binary and a
   assert.ok(transport.run.includes('test "$(stat -c %h "$binary")" = 1'));
   assert.ok(transport.run.includes("sha256sum \"$binary\" | cut -d' ' -f1 > \"$binary.sha256\""));
   assert.ok(transport.run.includes("node --test --test-reporter=tap lib/session-runtime-native.test.mjs"));
-  for(const marker of ["# tests 5","# pass 5","# fail 0","# skipped 0"])assert.ok(transport.run.includes(marker));
+  for(const marker of ["# tests 6","# pass 6","# fail 0","# skipped 0"])assert.ok(transport.run.includes(marker));
   assert.equal(transport["continue-on-error"],undefined);
 });
 
@@ -352,7 +352,7 @@ test("optional native HTTP feature is actually tested; default CLI refuses it be
   const provider=steps.findIndex(step=>step.env?.PI_RUST_PROVIDER_STREAM_TEST==="1");
   assert.ok(provider>=0&&provider<actual&&actual<cli);
   assert.match(steps[actual].run,/cargo test .*--features synthetic-http .*provider_http/);
-  assert.ok(steps[actual].run.includes("7 passed; 0 failed"));
+  assert.ok(steps[actual].run.includes("9 passed; 0 failed"));
   assert.ok(steps[cli].run.includes('test "$rejected" = 2'));
   assert.ok(steps[cli].run.includes("-- --synthetic-provider-http"));
   assert.ok(steps[cli].run.includes(".executionAuthorized == false"));
@@ -401,4 +401,13 @@ test("isolated SDK dependency proof is mandatory and never uses workspace npm in
   assert.ok(!job.steps.some(s=>s.run?.includes("npm ci")));
   const installer=readFileSync(new URL("./fixtures/private-owned-sdk-artifact.mjs",import.meta.url),"utf8");
   for(const marker of ["node,[npmCli,'ci','--ignore-scripts','--omit=dev'","private SDK workspace dependency tree must be absent","private SDK dependency token mismatch","private SDK isolated dependency resolution escape","private SDK isolated dependency scope already used","private SDK isolated dependency scope inactive","private-user.npmrc","private-global.npmrc"])assert.ok(installer.includes(marker));
+});
+
+
+test("actual subagent owned factory startup gate uses fixed pinned dependencies, never skips",()=>{
+ const {config}=workflow("independent-domain");
+ const step=config.jobs["session-runtime"].steps.find(s=>s.name==="Verify actual subagent startup through explicit owned session factory");
+ assert.equal(step.if,"matrix.toolchain == 'stable'");
+ assert.equal(step["continue-on-error"],undefined);
+ for(const marker of ["explicit owned SDK provider|explicit invalid subagent","lib/subagent-runtime.integration.test.mjs","# tests 2","# pass 2","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });

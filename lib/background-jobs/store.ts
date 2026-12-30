@@ -13,11 +13,10 @@
  * 输出文件用**追加写**而非原子替换：它是长任务的流式日志，可能几十 MB，
  * 原子替换要整份重写。记录文件很小，仍走原子写。
  */
-import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, realpathSync, unlinkSync, writeFileSync, type BigIntStats } from "node:fs";
 import { join, resolve } from "node:path";
 import { defaultAgentDir } from "../agent-dir";
-import { readRegularFileText } from "../regular-file";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   BACKGROUND_JOB_MAX_KEPT,
@@ -26,7 +25,7 @@ import {
   BACKGROUND_JOB_TERMINAL_RESERVE_BYTES,
   BACKGROUND_JOB_VERSION,
   settleOrphanedJob,
-  selectJobsToPrune,
+  isTerminalJobStatus,
   type BackgroundJob,
   type BackgroundJobStatus,
 } from "./types";
@@ -124,27 +123,57 @@ export function asBackgroundJob(value: unknown, source = "job"): BackgroundJob {
   };
 }
 
-export function readJob(id: string, agentDir = defaultAgentDir()): BackgroundJob | null {
+/** Pin file identity and bytes without retaining the full record in a
+ * retention plan. Reads are bounded even if the file grows during reading. */
+interface JobRecordSnapshot {
+  job: BackgroundJob;
+  fingerprint?: string;
+}
+function sameRecordStat(a: BigIntStats, b: BigIntStats): boolean {
+  return a.isFile() && b.isFile() && a.dev === b.dev && a.ino === b.ino
+    && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+function readJobRecord(id: string, agentDir: string, fingerprint = false): JobRecordSnapshot | null {
   if (!isJobId(id)) return null;
   const filePath = jobRecordPath(id, agentDir);
-  // 损坏记录（截断 JSON、形状不符）应返回 null → 路由 404，而不是把 V8 的
-  // "Unexpected token ..." 原文以 500 抛给客户端（数据/测试审计 A-5）。
-  // 与 listJobs() 的逐条 warn 口径一致。
   try {
-    // A job record is named by its own identifier. A corrupt or misfiled
-    // record must not become another job's status, prune target or result.
-    if (!lstatSync(filePath).isFile()) throw new Error("Background job record is not a regular file");
-    const text = readRegularFileText(filePath, BACKGROUND_JOB_MAX_RECORD_BYTES);
-    if (text === undefined) return null;
-    const job = asBackgroundJob(JSON.parse(text), filePath);
-    if (job.id !== id) throw new Error("Background job record identity mismatch");
-    return job;
+    // One bounded descriptor; do not follow final links or accept FIFOs.
+    const fd = openOutput(filePath, constants.O_RDONLY);
+    try {
+      const before = fstatSync(fd, { bigint: true });
+      if (!before.isFile() || before.size > BigInt(BACKGROUND_JOB_MAX_RECORD_BYTES)) throw new Error("Invalid job record size");
+      const buffer = Buffer.allocUnsafe(Number(before.size) + 1);
+      let count = 0;
+      while (count < buffer.length) {
+        const bytes = readSync(fd, buffer, count, buffer.length - count, count);
+        if (!bytes) break;
+        count += bytes;
+      }
+      if (count !== Number(before.size)
+          || !sameRecordStat(before, fstatSync(fd, { bigint: true }))
+          || !sameRecordStat(before, lstatSync(filePath, { bigint: true }))) throw new Error("Job record changed while reading");
+      const bytes = buffer.subarray(0, count);
+      const job = asBackgroundJob(JSON.parse(bytes.toString("utf8")), filePath);
+      if (job.id !== id) throw new Error("Background job record identity mismatch");
+      return {
+        job,
+        // Include inode/metadata as well as exact raw bytes (including unknown
+        // fields and whitespace) so a replacement is not the old prune target.
+        ...(fingerprint ? { fingerprint: createHash("sha256")
+          .update(`${before.dev}:${before.ino}:${before.size}:${before.mtimeNs}:${before.ctimeNs}:`)
+          .update(bytes).digest("hex") } : {}),
+      };
+    } finally { closeSync(fd); }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    // Do not echo a parser's raw record fragment into diagnostics.
     console.warn(`[pi-web] 跳过损坏的后台 job 记录 ${id}`);
     return null;
   }
+}
+
+export function readJob(id: string, agentDir = defaultAgentDir()): BackgroundJob | null {
+  return readJobRecord(id, agentDir)?.job ?? null;
 }
 
 export class BackgroundJobRecordTooLargeError extends Error {
@@ -195,32 +224,68 @@ export function writeJob(job: BackgroundJob, agentDir = defaultAgentDir()): void
   writePrivateFileAtomicSync(path, text);
 }
 
+/** Walk names without allocating the entire directory or retaining record
+ * payloads for housekeeping. Each record is independently bounded. */
+function* jobIds(agentDir: string): Generator<string> {
+  const dir = jobsDir(agentDir);
+  if (!existsSync(dir)) return;
+  const directory = opendirSync(dir);
+  try {
+    let entry;
+    while ((entry = directory.readSync()) !== null) {
+      if (!entry.name.endsWith(".json")) continue;
+      const id = entry.name.slice(0, -".json".length);
+      if (isJobId(id)) yield id;
+    }
+  } finally { directory.closeSync(); }
+}
+
 /** 列出全部 job（按 startedAt 倒序）。坏记录跳过并告警，不阻断列表。 */
 export function listJobs(agentDir = defaultAgentDir()): BackgroundJob[] {
-  const dir = jobsDir(agentDir);
-  if (!existsSync(dir)) return [];
   const jobs: BackgroundJob[] = [];
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".json")) continue;
-    const id = name.slice(0, -".json".length);
-    if (!isJobId(id)) continue;
-    try {
-      const job = readJob(id, agentDir);
-      if (job) jobs.push(job);
-    } catch (error) {
-      console.warn(`[pi-web] 跳过损坏的后台 job 记录 ${name}:`, error instanceof Error ? error.message : error);
-    }
+  for (const id of jobIds(agentDir)) {
+    const job = readJob(id, agentDir);
+    if (job) jobs.push(job);
   }
   return jobs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
-/** 删除超出保留上限的终态 job（记录 + 输出文件）。 */
-export function pruneJobs(agentDir = defaultAgentDir(), maxKept = BACKGROUND_JOB_MAX_KEPT): string[] {
-  const jobs = listJobs(agentDir);
-  const pruned = selectJobsToPrune(jobs, maxKept);
-  for (const id of pruned) {
-    try { unlinkSync(jobRecordPath(id, agentDir)); } catch { /* 已不存在 */ }
-    try { unlinkSync(jobOutputPath(id, agentDir)); } catch { /* 已不存在 */ }
+/**
+ * Return only IDs whose metadata was actually removed. A log is eligible for
+ * removal only after that exact terminal metadata was removed. Active handles
+ * are supplied by the owning runtime and never count toward terminal retention.
+ * This is a pre-delete recheck, not a cross-process filesystem CAS.
+ */
+export function pruneJobs(agentDir = defaultAgentDir(), maxKept = BACKGROUND_JOB_MAX_KEPT, activeIds: ReadonlySet<string> = new Set()): string[] {
+  if (!Number.isSafeInteger(maxKept) || maxKept < 0) throw new Error("Invalid background job retention limit");
+  // Compact O(number of terminal records) plan, not O(total command/tail bytes).
+  const candidates: Array<{ id: string; startedAt: string; finishedAt: string; fingerprint: string }> = [];
+  for (const id of jobIds(agentDir)) {
+    if (activeIds.has(id)) continue;
+    const record = readJobRecord(id, agentDir, true);
+    if (record?.fingerprint && isTerminalJobStatus(record.job.status)) {
+      const finishedAt = record.job.finishedAt ?? record.job.startedAt;
+      const startedAt = record.job.startedAt;
+      // Malformed legacy timestamps must not turn the compact inventory into
+      // another unbounded payload collection (or be silently truncated).
+      if (finishedAt.length > 128 || startedAt.length > 128) continue;
+      candidates.push({ id, fingerprint: record.fingerprint, finishedAt, startedAt });
+    }
+  }
+  candidates.sort((a, b) => b.finishedAt.localeCompare(a.finishedAt) || b.startedAt.localeCompare(a.startedAt) || a.id.localeCompare(b.id));
+  const pruned: string[] = [];
+  for (let i = maxKept; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (activeIds.has(candidate.id)) continue;
+    const observed = readJobRecord(candidate.id, agentDir, true);
+    if (!observed || !isTerminalJobStatus(observed.job.status) || observed.fingerprint !== candidate.fingerprint) continue;
+    const recordPath = jobRecordPath(candidate.id, agentDir);
+    try { unlinkSync(recordPath); } catch { continue; }
+    pruned.push(candidate.id);
+    // A new record under the same ID should preserve its log. The owner
+    // cannot exclusively create a new log while the old one still exists.
+    if (existsSync(recordPath)) continue;
+    try { unlinkSync(jobOutputPath(candidate.id, agentDir)); } catch { /* metadata pruned; log may remain */ }
   }
   return pruned;
 }
@@ -401,10 +466,13 @@ function isProcessAlive(pid: number): boolean {
  * 存活（dev 与桌面端两个服务进程共用同一 agent dir 时也会发生）。把活着的进程标成
  * interrupted 之后，新进程的 activeJobs 是空的，stop 只能拿 409 —— 进程永久孤儿。
  */
-export function settleOrphanedJobs(agentDir = defaultAgentDir()): BackgroundJob[] {
+export function settleOrphanedJobs(agentDir = defaultAgentDir(), activeIds: ReadonlySet<string> = new Set()): BackgroundJob[] {
   const settled: BackgroundJob[] = [];
   const now = new Date().toISOString();
-  for (const job of listJobs(agentDir)) {
+  for (const id of jobIds(agentDir)) {
+    if (activeIds.has(id)) continue;
+    const job = readJob(id, agentDir);
+    if (!job) continue;
     if (job.status === "running" && job.pid !== undefined && isProcessAlive(job.pid)) {
       // 进程还活着：保持 running，交给用户/工具去 stop（本进程没有它的句柄，
       // 所以 stop 只能靠路由层的进程树终止；至少不会谎报已中断）。

@@ -31,6 +31,8 @@ import {
 import { readPlanRosterMembers, RosterEvidenceError } from "./agent-teams-roster";
 import { capturePlanPruneEvidence, prunePlanRosterMember } from "./agent-teams-plan-write";
 import { lstatSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { validStartEvidenceId,validStartExecutionId,validStartEvidenceTime } from "./team-contract/member-start-recovery";
 import { join } from "node:path";
 import { readLifecycleSnapshot } from "./agent-teams-team-actions";
 import { syncPiTeamQuotaEnv } from "./pi-team-quota-env";
@@ -51,19 +53,24 @@ function hasPendingMemberStart(entry:Record<string,unknown>):boolean {
   // Missing is the only legacy/no-marker case. Malformed markers also hold.
   return Object.hasOwn(entry,"scopedStartIntent");
 }
-interface ScopedStartIntent {version:1;agentId:string;admittedAt:number}
+interface ScopedStartIntent {
+  version:1;agentId:string;admittedAt:number;
+  /** Observed start reply, not independently confirmed live host admission. */
+  receipt?:{sessionId:string;executionId:string;observedAt:number;sessionFileSha256?:string};
+}
 interface StartedMember {
   sessionId:string;sessionFile?:string;executionId?:string;teamName?:string;agentName?:string;
   status?:string;settlementUnconfirmed?:true;
 }
-function validateStartReceipt(receipt:StartedMember,team:string,name:string):void {
-  if(!receipt || typeof receipt.sessionId!=="string"||!receipt.sessionId.trim()||
+function validateStartReceipt(receipt:StartedMember,team:string,name:string,leadSessionId?:string|null,observeTerminal=false):void {
+  if(!receipt || !validStartEvidenceId(receipt.sessionId)||receipt.sessionId==="unknown-session"||receipt.sessionId===leadSessionId||
     receipt.settlementUnconfirmed ||
     (receipt.teamName!==undefined&&receipt.teamName!==team) ||
     (receipt.agentName!==undefined&&receipt.agentName!==name) ||
     (receipt.sessionFile!==undefined&&(typeof receipt.sessionFile!=="string"||!receipt.sessionFile)) ||
-    (receipt.executionId!==undefined&&(typeof receipt.executionId!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(receipt.executionId))) ||
-    (receipt.status!==undefined&&!["queued","running","idle","revived"].includes(receipt.status))) {
+    (receipt.executionId!==undefined&&(!validStartExecutionId(receipt.executionId)||receipt.teamName!==team||receipt.agentName!==name)) ||
+    (receipt.status!==undefined&&!["queued","running","idle","revived"].includes(receipt.status)&&
+      !(observeTerminal&&validStartExecutionId(receipt.executionId)&&["completed","failed","aborted"].includes(receipt.status)))) {
     throw new Error("启动回执缺失、身份不匹配或结果待核对；未登记或停止其他会话。");
   }
 }
@@ -204,6 +211,7 @@ export interface LifecyclePort {
 export interface MembersDeps {
   teamDir: string;
   rawTeamName: string;
+  leadSessionIdOfRequest?:string|null;
   removeTargets?: ReadonlyMap<string,RemoveMemberTarget>;
   assertRemoveScope?(lockedConfig?: Record<string,unknown>): Promise<void>;
   isRemoveScopeCurrent?(): boolean;
@@ -531,7 +539,7 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
           ...(input.isolation ? { isolation: input.isolation } : {}),
           runInBackground: true,
         });
-        validateStartReceipt(started,deps.rawTeamName,name);
+        validateStartReceipt(started,deps.rawTeamName,name,deps.leadSessionIdOfRequest);
         sessionId = started.sessionId;
         startedSessionId = started.sessionId;
         usedStart = true;
@@ -577,9 +585,35 @@ async function addTeamMemberCore(deps: MembersDeps, input: AddMemberInput): Prom
       ...(input.isolation ? { isolation: input.isolation } : {}),
       runInBackground: true,
     });
-    validateStartReceipt(started,deps.rawTeamName,name);
+    validateStartReceipt(started,deps.rawTeamName,name,deps.leadSessionIdOfRequest,!!pendingIntent);
+    if(deps.assertAddScope&&started.sessionId===previous?.sessionId)
+      throw Error("启动回执复用了此前会话身份，结果待人工核对。");
     startedSessionId = started.sessionId;
     await checkScope();
+    if(pendingIntent && started.teamName===deps.rawTeamName && started.agentName===name &&
+       validStartExecutionId(started.executionId) && started.sessionId!==previous?.sessionId){
+      // Keep the exact observed tracked host reply before adoption can fail.
+      // It is not an independently observed live execution or unlock token.
+      // Legacy/partial replies remain receipt-missing, even if subsequently
+      // registered by the compatible happy path.
+      const observedAt=deps.now();
+      if(!validStartEvidenceTime(observedAt)||observedAt<pendingIntent.admittedAt)
+        throw Error("启动回执时间不可确认。");
+      const observed:ScopedStartIntent={...pendingIntent,receipt:{
+        sessionId:started.sessionId,executionId:started.executionId,observedAt,
+        ...(started.sessionFile?{sessionFileSha256:createHash("sha256").update(started.sessionFile).digest("hex")}:{})}};
+      await withTeamConfigLock(deps.teamDir,async config=>{
+        await checkScope();
+        verifyIntent(config);
+        const row=(config.members as Record<string,unknown>[]).find(item=>memberName(item)===name&&item.agentId===staged.agentId)!;
+        row.scopedStartIntent=observed;
+        return {value:undefined,next:config};
+      },"config.json 在记录启动回执时不可读",checkScope);
+      pendingIntent=observed;
+      await checkScope();
+    }
+    if(started.status!==undefined&&!["queued","running","idle","revived"].includes(started.status))
+      throw Error("已记录启动回执，但宿主当前已结束或不可用；成员未自动重新启动。");
     const assertAdoption=deps.assertAddScope?async()=>{
       await checkScope();
       if(await lifecycle.get(name)!==previous)throw new AddMemberScopeConflict();

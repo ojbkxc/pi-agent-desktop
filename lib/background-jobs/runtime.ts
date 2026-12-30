@@ -464,7 +464,7 @@ function finish(id: string, status: BackgroundJob["status"], details: FinishDeta
   if (!persisted) return;
   if (entry.notifyTerminal) entry.notifyTerminal(done);
   else void notifyJobDone(done);
-  try { pruneJobs(entry.agentDir); } catch { /* 保留策略失败不影响本次 */ }
+  try { pruneJobs(entry.agentDir, undefined, new Set(activeBackgroundJobIds(entry.agentDir))); } catch { /* 保留策略失败不影响本次 */ }
 }
 
 /**
