@@ -110,9 +110,31 @@ fn exact_process_members(
     wanted.sort_unstable();
     !wanted.contains(&0) && !wanted.windows(2).any(|pair| pair[0] == pair[1]) && actual == wanted
 }
+#[cfg(any(windows, test))]
+fn extra_image_role(
+    image: Option<&str>,
+    parent: Option<&str>,
+    system: Option<&str>,
+) -> &'static str {
+    let Some(image) = image else {
+        return "unreadable";
+    };
+    if parent.is_some_and(|p| p.eq_ignore_ascii_case(image)) {
+        return "same-node";
+    }
+    if let Some(system) = system {
+        if format!("{system}\\conhost.exe").eq_ignore_ascii_case(image) {
+            return "system-conhost";
+        }
+        if format!("{system}\\OpenConsole.exe").eq_ignore_ascii_case(image) {
+            return "system-openconsole";
+        }
+    }
+    "other"
+}
 #[cfg(test)]
 mod membership_tests {
-    use super::exact_process_members;
+    use super::{exact_process_members, extra_image_role};
     #[test]
     fn exact_kernel_membership_requires_complete_list_and_accounting() {
         assert!(exact_process_members(2, 2, 2, &[22, 11, 0], &[11, 22]));
@@ -124,6 +146,7 @@ mod membership_tests {
             (2, 2, 2, vec![11, 99], vec![11, 22]),
             (2, 2, 2, vec![11, 11], vec![11, 22]),
             (3, 2, 2, vec![11, 22], vec![11, 22]),
+            (3, 3, 3, vec![11, 22, 33], vec![11, 22]),
             (2, 2, 2, vec![11], vec![11, 22]),
             (2, 2, 2, vec![11, 11], vec![11, 11]),
         ] {
@@ -131,6 +154,38 @@ mod membership_tests {
                 assigned, reported, active, &ids, &expected
             ));
         }
+    }
+    #[test]
+    fn extra_process_diagnostics_are_fixed_categories_not_basename_admission() {
+        assert_eq!(
+            extra_image_role(
+                Some(r"C:\Windows\System32\conhost.exe"),
+                None,
+                Some(r"C:\WINDOWS\System32")
+            ),
+            "system-conhost"
+        );
+        assert_eq!(
+            extra_image_role(
+                Some(r"C:\Windows\System32\OpenConsole.exe"),
+                None,
+                Some(r"C:\WINDOWS\System32")
+            ),
+            "system-openconsole"
+        );
+        assert_eq!(
+            extra_image_role(
+                Some(r"C:\unrelated\conhost.exe"),
+                None,
+                Some(r"C:\WINDOWS\System32")
+            ),
+            "other"
+        );
+        assert_eq!(
+            extra_image_role(Some(r"C:\node.exe"), Some(r"c:\NODE.EXE"), None),
+            "same-node"
+        );
+        assert_eq!(extra_image_role(None, None, None), "unreadable");
     }
 }
 
@@ -254,10 +309,55 @@ mod containment {
         fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
         fn GetProcessId(process: Handle) -> u32;
         fn TerminateProcess(process: Handle, code: u32) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: Handle,
+            flags: u32,
+            name: *mut u16,
+            length: *mut u32,
+        ) -> i32;
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     }
     fn api_error(label: &str) {
         let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
         eprintln!("PIXH_CUSTODY_WIN32 {label} {code}");
+    }
+    // Query only an already-observed member of this private owned Job, with
+    // a live matching process handle. Never emit raw process identifiers.
+    fn live_process_image(job: Handle, pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        let handle = unsafe { OpenProcess(0x00101000, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut buffer = vec![0u16; 32768];
+        let mut length = buffer.len() as u32;
+        let mut member = 0;
+        let valid = unsafe {
+            GetProcessId(handle) == pid
+                && WaitForSingleObject(handle, 0) == 258
+                && IsProcessInJob(handle, job, &mut member) != 0
+                && member != 0
+                && QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length) != 0
+                && WaitForSingleObject(handle, 0) == 258
+        };
+        unsafe {
+            CloseHandle(handle);
+        }
+        if !valid || length == 0 || length as usize >= buffer.len() {
+            return None;
+        }
+        String::from_utf16(&buffer[..length as usize]).ok()
+    }
+    fn diagnostic_system_directory() -> Option<String> {
+        let mut buffer = vec![0u16; 32768];
+        let length =
+            unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        if length == 0 || length >= buffer.len() {
+            return None;
+        }
+        String::from_utf16(&buffer[..length]).ok()
     }
     pub struct DescendantWitness(Handle);
     impl Drop for DescendantWitness {
@@ -383,6 +483,38 @@ mod containment {
                         active,
                         u8::from(expected_present)
                     );
+                    // Diagnostic only: every extra remains a hard refusal.
+                    if list.reported as usize == bounded
+                        && list.assigned == list.reported
+                        && active == list.reported
+                    {
+                        let parent = expected
+                            .first()
+                            .and_then(|pid| live_process_image(self.0, *pid));
+                        let system = diagnostic_system_directory();
+                        let mut seen = Vec::new();
+                        for raw in &list.ids[..bounded] {
+                            if seen.len() >= 8 {
+                                break;
+                            }
+                            let Ok(pid) = u32::try_from(*raw) else {
+                                continue;
+                            };
+                            if pid == 0 || expected.contains(&pid) || seen.contains(&pid) {
+                                continue;
+                            }
+                            seen.push(pid);
+                            let image = live_process_image(self.0, pid);
+                            eprintln!(
+                                "PIXH_CUSTODY_EXTRA {}",
+                                extra_image_role(
+                                    image.as_deref(),
+                                    parent.as_deref(),
+                                    system.as_deref()
+                                )
+                            );
+                        }
+                    }
                     return false;
                 }
                 thread::sleep(Duration::from_millis(50));

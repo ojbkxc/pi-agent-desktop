@@ -361,15 +361,7 @@ export function TreeNode({
   return (
     <div>
       <div
-        role="button"
-        tabIndex={0}
-        title={node.fullPath}
-        onClick={handleClick}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          handleClick();
-        }}
+        className={`file-explorer-entry-row${isDropTarget ? " file-tree-drop-target" : ""}`}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onDragOver={node.isDir && onDropFiles ? (event) => {
@@ -386,21 +378,15 @@ export function TreeNode({
           onDropTargetChange?.(null);
           onDropFiles(node.fullPath, droppedItems(event.dataTransfer));
         } : undefined}
-        className={isDropTarget ? "file-tree-drop-target" : undefined}
-        style={{
-          position: "relative",
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
-          paddingLeft: 8 + depth * 14,
-          paddingRight: 8,
-          height: 24,
-          cursor: "pointer",
-          background: isDropTarget ? undefined : hovered ? "var(--bg-hover)" : "transparent",
-          borderRadius: "var(--radius-xs)",
-          userSelect: "none",
-        }}
       >
+        {/* The primary hit area and secondary controls are siblings. Their
+            geometry never changes when a pointer reveals the action icons. */}
+        <button type="button" className="file-explorer-entry-open"
+          data-file-tree-open
+          title={node.fullPath}
+          aria-expanded={node.isDir ? open : undefined}
+          onClick={handleClick}
+          style={{ paddingLeft: `min(${8 + depth * 14}px, 24%)` }}>
         {node.isDir && (
           <svg
             width="10" height="10" viewBox="0 0 10 10" fill="none"
@@ -471,67 +457,24 @@ export function TreeNode({
             <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4" />
           </svg>
         )}
-        {onAtMention && hovered && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir);
-            }}
-            title={t("files.insertPath")}
-            style={{
-              position: "absolute",
-              right: !node.isDir ? 28 : 4,
-              top: "50%",
-              transform: "translateY(-50%)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 4,
-              padding: "0 8px",
-              height: 20,
-              background: "var(--bg-panel)",
-              border: "var(--hairline) solid var(--border)",
-              borderRadius: "var(--radius-xs)",
-              color: "var(--accent)",
-              cursor: "pointer",
-              fontSize: "var(--fs-micro)",
-              fontWeight: "var(--fw-semibold)",
-              whiteSpace: "nowrap",
-            }}
+        </button>
+        {onAtMention && (
+          <button type="button"
+            className="file-explorer-entry-action file-explorer-entry-action--mention"
+            onClick={() => onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir)}
+            title={t("files.insertPath")} aria-label={t("files.insertPath")}
           >
             <MentionIcon />
-            {t("files.mention")}
           </button>
         )}
-        {hovered && !node.isDir && (
+        {!node.isDir && (
           <a
+            className="file-explorer-entry-action"
             href={`/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`}
             download
-            onClick={(e) => e.stopPropagation()}
-            title={t("files.download")}
-            style={{
-              position: "absolute",
-              right: 4,
-              top: "50%",
-              transform: "translateY(-50%)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 4,
-              padding: "0 5px",
-              height: 20,
-              background: "var(--bg-panel)",
-              border: "var(--hairline) solid var(--border)",
-              borderRadius: "var(--radius-xs)",
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              fontSize: "var(--fs-micro)",
-              fontWeight: "var(--fw-semibold)",
-              whiteSpace: "nowrap",
-              textDecoration: "none",
-            }}
+            title={t("files.download")} aria-label={t("files.download")}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />

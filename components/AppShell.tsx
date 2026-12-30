@@ -1076,6 +1076,9 @@ export function AppShell() {
   // Guards the async workspace restore so a slow response from an earlier
   // switch cannot resurrect a session into a project the user already left.
   const workspaceRestoreTokenRef = useRef(0);
+  // A delayed detail/continue response must not override a newer navigation,
+  // including direct sidebar selections, blank conversations or workbenches.
+  const openSessionRequestRef = useRef(0);
 
   const invalidateWorkspaceRestore = useCallback(() => {
     workspaceRestoreTokenRef.current += 1;
@@ -1233,6 +1236,11 @@ export function AppShell() {
     // The server may hydrate a normalized key after a custom cwd is already
     // active. Updating identity for the exact same cwd is not a user switch.
     if (currentFreshCwd === cwd && currentProject !== newProject) return;
+    // Passive sidebar hydration of an already selected session is not a new
+    // user action. A real move to another cwd supersedes an older pending open.
+    if (currentFreshCwd && currentFreshCwd !== cwd && selectedSession?.cwd !== cwd) {
+      openSessionRequestRef.current += 1;
+    }
     // Existing sessions stay open when the worktree selector moves within the
     // same project. A fresh composer must remount when its effective cwd moves,
     // otherwise its already-created runtime would keep sending to the old cwd.
@@ -1304,7 +1312,10 @@ export function AppShell() {
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
     // Picking a session means leaving Scheduled / Artifacts; a cold-start restore must not.
-    if (!isRestore) setWorkspaceView(null);
+    if (!isRestore) {
+      openSessionRequestRef.current += 1;
+      setWorkspaceView(null);
+    }
     setNewSessionWorkspaceKind(
       session.workspaceKind
       ?? (chatWorkspaceCwd && session.cwd === chatWorkspaceCwd ? "chat" : "project"),
@@ -1384,6 +1395,7 @@ export function AppShell() {
   ) => {
     const resolvedWorkspaceKind = workspaceKind
       ?? (chatWorkspaceCwd && cwd === chatWorkspaceCwd ? "chat" : newSessionWorkspaceKind);
+    openSessionRequestRef.current += 1;
     setWorkspaceView(null);
     invalidateWorkspaceRestore();
     setNewSessionWorkspaceKind(resolvedWorkspaceKind);
@@ -1542,10 +1554,6 @@ export function AppShell() {
   const selectedSessionIdRef = useRef<string | null>(null);
   selectedSessionIdRef.current = selectedSession?.id ?? null;
 
-  // d5-8：会话打开的单调请求号。detail fetch 慢（大 .jsonl 秒级），两次快速点击按
-  // 完成序落地会覆盖最后一次点击（同步目录命中也自增，压制之前的在途 fetch）。
-  const openSessionRequestRef = useRef(0);
-
   // Client-built transient SessionInfo (new session / fork) lacks the
   // server-computed projectKey, which the same-project check in
   // handleCwdChange relies on. Hydrate it from the session list so switching
@@ -1587,6 +1595,7 @@ export function AppShell() {
   }, [handleSelectSession, sessionCatalog]);
 
   const openWorkspaceView = useCallback((view: Exclude<WorkspaceView, null>) => {
+    openSessionRequestRef.current += 1;
     setWorkspaceView(view);
     if (isMobile) setSidebarOpen(false);
     // Skip the replace when the URL already says so (see handleSelectSession).
@@ -1600,6 +1609,7 @@ export function AppShell() {
   // D2「← 返回对话」：关闭当前页覆盖视图，清掉 URL 的 ?view=（镜像 openWorkspaceView）。
   // 覆盖视图是叠加而非替换（对话不卸载，见 p0-recon），所以这里只收掉覆盖层。
   const closeWorkspaceView = useCallback(() => {
+    openSessionRequestRef.current += 1;
     requestTeamReturnFocus();
     setWorkspaceView(null);
     if (new URLSearchParams(window.location.search).get("view") !== null) {

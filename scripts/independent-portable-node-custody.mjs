@@ -32,19 +32,20 @@ const equalLines=(text,lines)=>text.trim().replaceAll("\r\n","\n")===lines.join(
 const stages=new Set(["scope-path","spawn-child","job-admission","initial-parent-membership","ready-pipes","ready-timeout","ready-shape","descendant-identity","descendant-membership","descendant-witness","loopback-listener","descendant-stop","descendant-reaped","terminate-parent","reap-parent","empty-containment","listener-closed"]);
 const apiLabels=new Set(["spawn-child","open-process","process-membership","create-job","set-job-limit","assign-job","open-descendant","descendant-membership","query-job","query-member-list","terminate-job"]);
 export function parseCustodyDiagnostics(stderr){
-  let stage="scope-or-unreported";const win32=[];let members;
+  let stage="scope-or-unreported";const win32=[],extraRoles=[];let members;
   for(const line of String(stderr??"").slice(0,8192).split(/\r?\n/)){
     const phase=/^PIXH_CUSTODY_STAGE ([a-z-]+)$/.exec(line);
     if(phase&&stages.has(phase[1]))stage=phase[1];
     const error=/^PIXH_CUSTODY_WIN32 ([a-z-]+) (\d{1,10})$/.exec(line);
     if(error&&apiLabels.has(error[1])&&Number(error[2])<=0xffffffff&&win32.length<8)win32.push({operation:error[1],code:Number(error[2])});
+    const extra=/^PIXH_CUSTODY_EXTRA (same-node|system-conhost|system-openconsole|other|unreadable)$/.exec(line);if(extra&&extraRoles.length<8)extraRoles.push(extra[1]);
     const snapshot=/^PIXH_CUSTODY_MEMBERS (\d{1,2}) (\d{1,10}) (\d{1,10}) (\d{1,10}) ([01])$/.exec(line);
     if(snapshot&&snapshot.slice(1,5).every(value=>Number(value)<=0xffffffff)){
       const [expected,assigned,reported,active,present]=snapshot.slice(1).map(Number);
       if(expected<=2)members={expected,assigned,reported,active,expectedPresent:present===1};
     }
   }
-  return {stage,win32,...(members?{members}: {})};
+  return {stage,win32,...(members?{members}: {}),...(extraRoles.length?{extraRoles}:{})};
 }
 export async function verifyPortableNodeCustody({root,nodePath,nodeProof,sourceProof,compilerEnvironment,nodeVersion,windowsNative}){
   const target=custodyTarget(process.platform,process.arch);

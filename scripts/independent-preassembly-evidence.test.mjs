@@ -1,3 +1,4 @@
+import {ownedSdkResourceExpectation} from "./owned-sdk-resource-prerequisites.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
@@ -152,7 +153,7 @@ function fixture(){
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}],appSessionStartup:{schemaVersion:1,status:"verified-real-compatible-app-session-startup",factory:"pi-compatible-packaged-sdk",freshSessions:2,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:false,productionExecutionAuthorized:false}};
   // Explicit synthetic aggregate-evidence shapes: no real startup claim.
-  const sources={scope:"owned-sdk-unbundled-source-prerequisites-not-executable",sdkVersion:"1.10.0",defaultEntry:"compatible-bundle",rawFiles:1077,rawBytes:10204552,rawInventorySha256:"b96591e37b1cdeb1cb8d35acb992815a4e6eee619dbb9861c2066246375d87d7",distFiles:1170,distBytes:20474945,distInventorySha256:"6493599d44ee4ebe24da2952c4ec834573e6410ebfc3794985e01b01f6e2c6b8",ownedSdkExecutionVerified:false,productionExecutionAuthorized:false};
+  const sources={scope:"owned-sdk-unbundled-source-prerequisites-not-executable",sdkVersion:"1.10.0",defaultEntry:"compatible-bundle",rawFiles:1077,rawBytes:10204552,rawInventorySha256:"b96591e37b1cdeb1cb8d35acb992815a4e6eee619dbb9861c2066246375d87d7",distFiles:1170,distBytes:20474945,distInventorySha256:"6493599d44ee4ebe24da2952c4ec834573e6410ebfc3794985e01b01f6e2c6b8",resources:structuredClone(ownedSdkResourceExpectation),ownedSdkExecutionVerified:false,productionExecutionAuthorized:false};
   runtime.ownedSdkSourcePrerequisites=sources;verifiedSdkPackages.ownedSdkSourcePrerequisites=sources;verifiedStandalone.ownedSdkSourcePrerequisites=sources;
   const deps={schemaVersion:1,scope:"locked-owned-sdk-package-closure-not-execution",roots:["@earendil-works/pi-ai","@earendil-works/pi-coding-agent"],packages:2,files:2,bytes:20,packageInventorySha256:"a".repeat(64),edgeInventorySha256:"b".repeat(64),sourceInventorySha256:"c".repeat(64),absentOptional:[],missingRequired:0,completeFutureDynamicClosure:false,productionExecutionAuthorized:false};
   runtime.ownedSdkDependencyClosure=deps;verifiedSdkPackages.ownedSdkDependencyClosure=deps;verifiedStandalone.ownedSdkDependencyClosure=deps;
@@ -218,6 +219,9 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.changed[1].owned.sha256="0".repeat(64)],
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedCloneRestored=false],
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.productionExecutionAuthorized=true],
+    ["actual-owned-sdk-startup-proof-missing",f=>delete f.runtime.ownedSdkSourcePrerequisites.resources],
+    ["actual-owned-sdk-startup-proof-missing",f=>f.runtime.ownedSdkSourcePrerequisites.resources.noticeInventorySha256="0".repeat(64)],
+    ["actual-owned-sdk-startup-proof-missing",f=>f.runtime.ownedSdkSourcePrerequisites.resources.licenseClearanceVerified=true],
     ["actual-owned-sdk-loopback-prompt-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback.transcriptSha256="e".repeat(64)],

@@ -168,3 +168,24 @@ test("readback verifies staged bytes, exact lock identities and committed notice
   writeFileSync(resolve(directory, "manifest.json"), originalManifest);
   assert.equal(verify().artifactStatus, "verified-source-candidate");
 });
+
+test("pinned upstream nested SDK notices enter attribution only when exact original bytes match",t=>{
+ const {root,put,audit}=fixture(t),lock=JSON.parse(readFileSync(resolve(root,"package-lock.json")));
+ const cases=[
+  ["@earendil-works/pi-mcp","THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt",1071,"5e13dbbc1d120fc2a03cecde7c91424ae2d7de11b63d58ded2f4431e261ee50d"],
+  ["@earendil-works/pi-schema","THIRD_PARTY_NOTICES/typebox-LICENSE",1094,"e8a7cc256941a26ba8234f04390165243a4d42f74fd6491934140605bf7eae2d"],
+ ];
+ for(const [name,path] of cases){
+  lock.packages[""].dependencies[name]="1.10.0";lock.packages["node_modules/"+name]={version:"1.10.0",license:"MIT"};
+  put("node_modules/"+name+"/package.json",{name,version:"1.10.0",license:"MIT"});
+  const original=readFileSync(new URL("../node_modules/"+name+"/"+path,import.meta.url));
+  const file=resolve(root,"node_modules",name,path);mkdirSync(dirname(file),{recursive:true});writeFileSync(file,original);
+ }
+ put("package-lock.json",lock);
+ const observed=audit();assert.equal(observed.licenseStatus,"unverified");
+ for(const [name,path,bytes,sha256] of cases){
+  const row=observed.npm.find(r=>r.name===name);assert.equal(row.installed,"matched-identity");assert.deepEqual(row.notices,[{path,bytes,sha256}]);
+ }
+ put("node_modules/"+cases[0][0]+"/"+cases[0][1],"wrong notice");
+ const changed=audit().npm.find(r=>r.name===cases[0][0]);assert.equal(changed.installed,"not-observed");assert.deepEqual(changed.notices,[]);
+});

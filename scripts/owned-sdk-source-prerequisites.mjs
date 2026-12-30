@@ -1,4 +1,5 @@
 // Exact pinned dormant source inventory, not an executable graph or authority.
+import {proveOwnedSdkResourcePrerequisites} from "./owned-sdk-resource-prerequisites.mjs";
 import {createHash} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {PINNED_CORE_SHA256} from "./fixtures/pinned-owned-native-queue-core-overlay.mjs";
@@ -39,5 +40,5 @@ export function proveOwnedSdkSourcePrerequisites(rows,lock){
  // Exact distribution source, independently measured from installed lock.
  if(raw.length!==1077||rawBytes!==10204552||rawInventorySha256!=="b96591e37b1cdeb1cb8d35acb992815a4e6eee619dbb9861c2066246375d87d7")throw Error("owned-sdk-source-raw-pin");
  if(dist.length!==1170||distBytes!==20474945||distInventorySha256!=="6493599d44ee4ebe24da2952c4ec834573e6410ebfc3794985e01b01f6e2c6b8")throw Error("owned-sdk-source-dist-pin");
- return {schemaVersion:1,scope:"owned-sdk-unbundled-source-prerequisites-not-executable",sdkVersion:"1.10.0",defaultEntry:"compatible-bundle",directPins,rawFiles:raw.length,rawBytes,rawInventorySha256,distFiles:dist.length,distBytes,distInventorySha256,ownedSdkExecutionVerified:false,productionExecutionAuthorized:false};
+ return {schemaVersion:1,scope:"owned-sdk-unbundled-source-prerequisites-not-executable",sdkVersion:"1.10.0",defaultEntry:"compatible-bundle",directPins,rawFiles:raw.length,rawBytes,rawInventorySha256,distFiles:dist.length,distBytes,distInventorySha256,resources:proveOwnedSdkResourcePrerequisites(rows,lock),ownedSdkExecutionVerified:false,productionExecutionAuthorized:false};
 }

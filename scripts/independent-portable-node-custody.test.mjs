@@ -74,4 +74,6 @@ test("custody diagnostic parser emits only fixed stage and bounded Win32 operati
   assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_MEMBERS 2 1 1 1 0\nPIXH_CUSTODY_STAGE descendant-membership"),{
     stage:"descendant-membership",win32:[],members:{expected:2,assigned:1,reported:1,active:1,expectedPresent:false}});
   assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_MEMBERS 5 9999999999 1 1 0"),{stage:"scope-or-unreported",win32:[]});
+  assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_EXTRA system-conhost\nPIXH_CUSTODY_EXTRA C:\\secret\\conhost.exe\nPIXH_CUSTODY_EXTRA other"),{stage:"scope-or-unreported",win32:[],extraRoles:["system-conhost","other"]});
+  assert.equal(parseCustodyDiagnostics("PIXH_CUSTODY_EXTRA same-node\n".repeat(10)).extraRoles.length,8);
 });

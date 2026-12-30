@@ -34,6 +34,11 @@ async function fixture(t) {
   await put(`node_modules/${sdk}/dist/extensions/llama/provider.js`, "export {};");
   await put(`node_modules/${sdk}/dist/modes/interactive/theme/system-theme.js`, "export {};");
   await put(`node_modules/${sdk}/dist/index.js`, "independent raw SDK retained");
+  for(const file of ["README.md","CHANGELOG.md","docs/codemode.md","examples/extensions/sample.ts","schemas/settings.schema.json"])await put("node_modules/"+sdk+"/"+file,"synthetic SDK resource "+file);
+  const mcp="@earendil-works/pi-mcp",schema="@earendil-works/pi-schema";
+  for(const name of [mcp,schema]){await pkg(name,name);await put("node_modules/"+name+"/dist/index.js","export {};");}
+  await put("node_modules/"+mcp+"/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt","fixture mcp notice");
+  await put("node_modules/"+schema+"/THIRD_PARTY_NOTICES/typebox-LICENSE","fixture schema notice");
   await pkg(ai, ai);
   const required = ["@aws-sdk/client-bedrock-runtime", "@smithy/node-http-handler", "http-proxy-agent", "https-proxy-agent"];
   await put(`node_modules/${ai}/dist/api/bedrock-converse-stream.js`, required.map(name => `import '${name}';`).join("\n"));
@@ -42,8 +47,8 @@ async function fixture(t) {
   await pkg(nested, "https-proxy-agent");
   await put(`node_modules/${nested}/index.js`, "nested resolution must remain nested");
   await put("node_modules/quickjs-wasi/quickjs.wasm", "original wasm bytes");
-  await put("package.json", { dependencies: { [sdk]: "1.0.0", [ai]: "1.0.0" } });
-  lock.packages[""]={dependencies:{[sdk]:"1.0.0",[ai]:"1.0.0"}};
+  await put("package.json", { dependencies: { [sdk]: "1.0.0", [ai]: "1.0.0", [mcp]:"1.0.0", [schema]:"1.0.0" } });
+  lock.packages[""]={dependencies:{[sdk]:"1.0.0",[ai]:"1.0.0",[mcp]:"1.0.0",[schema]:"1.0.0"}};
   await put("package-lock.json", lock);
   await put("runtime/bin/node", "fake executable never invoked");
   const options = { root, executable: join(root, "runtime/bin/node"), source: { status: "clean" } };
@@ -66,10 +71,14 @@ test("real recipe helpers produce deterministic partial staging with exact sourc
   assert.notEqual(sdk.original.sha256, sdk.staged.sha256);
   assert.match(await readFile(join(destination, sdk.path), "utf8"), /dist\/bundle\/index.js/);
   const raw=first.files.find(row=>row.path.endsWith("pi-coding-agent/dist/index.js"));assert.equal(raw.transform,null);assert.deepEqual(raw.original,raw.staged);assert.equal(await readFile(join(destination,raw.path),"utf8"),"independent raw SDK retained");
+  for(const suffix of ["pi-coding-agent/docs/codemode.md","pi-mcp/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt","pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE"]){
+    const row=first.files.find(row=>row.path.endsWith(suffix));assert.ok(row);assert.deepEqual(row.original,row.staged);assert.equal(row.transform,null);
+    assert.deepEqual(await readFile(join(destination,row.path)),await readFile(join(root,row.sourcePath)));
+  }
   assert.equal(first.runtime.node.status, "runtime-license-not-observed");
   const locked=JSON.parse(await readFile(join(root,"package-lock.json")));
   const dependency=proveOwnedSdkDependencyClosure(first.packages,first.files,locked);
-  assert.equal(dependency.packages,5);assert.equal(dependency.absentOptional.length,1);assert.equal(dependency.missingRequired,0);
+  assert.equal(dependency.packages,7);assert.equal(dependency.absentOptional.length,1);assert.equal(dependency.missingRequired,0);
   assert.ok(first.files.some(row=>row.sourcePath==="node_modules/fixture-owned/node_modules/fixture-nested/index.js"));
   assert.ok(first.files.some(row=>row.sourcePath==="node_modules/fixture-peer/index.js"));
   assert.ok(!first.files.some(row=>row.sourcePath==="node_modules/fixture-nested/index.js"));
@@ -130,6 +139,9 @@ test("actual SDK/closure artifact transports every admitted package byte and ind
   await writeFile(wasm,"tampered");
   assert.equal((await verify()).code,"runtime-packages-byte-mismatch");
   await writeFile(wasm,bytes);
+  const doc=runtime.files.find(r=>r.path.endsWith("pi-coding-agent/docs/codemode.md")),docPath=join(directory,"payload",doc.path),docBytes=await readFile(docPath);
+  assert.deepEqual(docBytes,await readFile(join(root,doc.sourcePath)));
+  await writeFile(docPath,"tampered doc");assert.equal((await verify()).code,"runtime-packages-byte-mismatch");await writeFile(docPath,docBytes);
   const extra=join(directory,"payload/resources/server/node_modules/quickjs-wasi/extra");
   await writeFile(extra,"extra");
   assert.equal((await verify()).code,"runtime-packages-file-set");

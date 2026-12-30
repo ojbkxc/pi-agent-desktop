@@ -55,12 +55,15 @@ test("workspace restoration remains inside the cross-project branch", () => {
   );
 });
 
-test("New restores drafts after session navigation, workspace auto-restore and direct cross-cwd actions", async (t) => {
+test("AppShell preserves scoped drafts and latest explicit navigation through delayed session responses", async (t) => {
   const callbacks = [
     callbackBody("restoreWorkspaceContext", "handleCwdChange"),
     callbackBody("handleCwdChange", "handleSelectSession"),
     callbackBody("handleSelectSession", "handleNewSession"),
     callbackBody("handleNewSession", "hydrateSelectedSession"),
+    callbackBody("handleOpenSession", "openWorkspaceView"),
+    callbackBody("openWorkspaceView", "closeWorkspaceView"),
+    callbackBody("closeWorkspaceView", "handleOpenTasks"),
   ].join("\n");
   const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
@@ -70,6 +73,11 @@ test("New restores drafts after session navigation, workspace auto-restore and d
   for (const rememberedCwd of ["/draft-project", "/draft-project-worktree"]) {
     await t.test(`remembered session cwd: ${rememberedCwd}`, async () => {
       const cwd = "/draft-project";
+      t.after(() => {
+        for (const path of [cwd, "/draft-other-project", "/draft-chat", "/other-project"]) {
+          draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(path));
+        }
+      });
       const session = { id: "remembered", cwd: rememberedCwd, projectKey: cwd };
       const response = Promise.withResolvers();
       const context = vm.createContext({
@@ -94,8 +102,11 @@ test("New restores drafts after session navigation, workspace auto-restore and d
         shortcutHelpOpen: false,
         activeNewSessionDraftKeyRef: { current: `new:initial:${cwd}` },
         pageOpenRef: { current: false },
+        teamsOpen: true,
+        requestTeamReturnFocus() {},
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
+        openSessionRequestRef: { current: 0 },
         suppressCwdBumpRef: { current: false },
         branchLeafChangeFnRef: { current: null },
         liveFollowFrameRef: { current: null },
@@ -126,7 +137,7 @@ test("New restores drafts after session navigation, workspace auto-restore and d
         };
       }
       vm.runInContext(stripTypeScriptTypes(`${parkedKeyHelper}\n${callbacks}
-        globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession };
+        globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession, handleOpenSession, openWorkspaceView, closeWorkspaceView };
       `), context);
       // Run the actual hook cleanup with the outgoing mount's captured draft key.
       const makeCleanup = vm.runInContext(stripTypeScriptTypes(`((isNew, newSessionDraftKey) => {
@@ -215,6 +226,61 @@ test("New restores drafts after session navigation, workspace auto-restore and d
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(otherCwd));
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(chatCwd));
+      // Delay an uncatalogued session detail response exactly as a team
+      // workbench/notification click does, then use a newer navigation action.
+      // Neither the late selection nor its URL/search target may steal focus.
+      const oldSession = { id: "late-detail", cwd: "/previous-project", projectKey: "previous" };
+      function startDelayedOpen(target = oldSession) {
+        const gate = Promise.withResolvers();
+        context.fetch = () => gate.promise;
+        const pending = context.navigate.handleOpenSession(target.id, "old-entry");
+        return async () => {
+          gate.resolve({ ok: true, json: async () => ({ info: target }) });
+          await pending;
+          await commit();
+        };
+      }
+      const finishNew = startDelayedOpen();
+      context.navigate.handleNewSession("latest-new", cwd, "project");
+      await commit();
+      draftStore.setDraft(context.activeNewSessionDraftKeyRef.current, projectDraft);
+      await finishNew();
+      assert.equal(context.selectedSession, null, "older detail cannot replace newer fresh composer");
+      assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), projectDraft);
+      const finishSidebar = startDelayedOpen();
+      context.navigate.handleSelectSession(session, false, "new-entry");
+      await commit();
+      await finishSidebar();
+      assert.equal(context.selectedSession.id, session.id, "older detail cannot replace newer sidebar selection");
+      assert.equal(context.searchTarget.entryId, "new-entry");
+      const finishTeam = startDelayedOpen();
+      context.navigate.openWorkspaceView("teams");
+      await finishTeam();
+      assert.equal(context.workspaceView, "teams", "older detail cannot close the chosen team workbench");
+      assert.equal(context.selectedSession.id, session.id);
+      const finishReturn = startDelayedOpen();
+      context.navigate.closeWorkspaceView();
+      await finishReturn();
+      assert.equal(context.workspaceView, null);
+      assert.equal(context.selectedSession.id, session.id, "older workbench detail cannot replace explicit return to conversation");
+      const finishCwd = startDelayedOpen();
+      context.navigate.handleCwdChange(otherCwd, otherCwd, otherCwd, "project");
+      await commit();
+      await finishCwd();
+      assert.equal(context.selectedSession, null, "older detail cannot replace project navigation");
+      const finishCurrent = startDelayedOpen();
+      await finishCurrent();
+      assert.equal(context.selectedSession.id, oldSession.id, "an actual latest open still succeeds");
+      const latest = { id: "latest-detail", cwd: "/next-project", projectKey: "next" };
+      const finishEarlier = startDelayedOpen();
+      const finishLater = startDelayedOpen(latest);
+      context.navigate.handleCwdChange(oldSession.cwd, oldSession.cwd, oldSession.projectKey, "project");
+      await commit(); // passive sidebar hydration of the already selected row
+      await finishLater();
+      assert.equal(context.selectedSession.id, latest.id, "passive cwd hydration does not invalidate a new explicit open");
+      await finishEarlier();
+      assert.equal(context.selectedSession.id, latest.id, "two detail responses still obey latest explicit open");
+      draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
     });
   }
 });

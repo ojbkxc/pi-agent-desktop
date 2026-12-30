@@ -101,6 +101,11 @@ const VALID_OUTCOMES = new Set(["completed", "failed", "cancelled"]);
 type TicketWriteGuard = () => Promise<void>;
 
 const LOCK_RETRIES = { retries: 10, minTimeout: 5, maxTimeout: 100 } as const;
+// Avoid a same-process ticket burst spending its entire bounded file-lock
+// retry budget contending with itself. The real file lock still provides
+// cross-process exclusion. Each queued action runs its original guards and
+// revision CAS at admission, without retrying an attempted operation.
+const listLockQueues=new Map<string,Promise<void>>();
 
 function isObj(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -356,7 +361,21 @@ export async function withTicketsListLock<T>(
   run: () => Promise<T>,
   options: { allowMissingTeam?: boolean; guard?: TicketWriteGuard; createIfMissing?: boolean } = {},
 ): Promise<T> {
-  const dir = ticketsDir(teamName);
+  const dir=ticketsDir(teamName);
+  const previous=listLockQueues.get(dir)??Promise.resolve();
+  const action=previous.then(async()=>{
+    if(ticketsDir(teamName)!==dir)throw new TeamTicketError("工单目录已变化，未执行操作",409);
+    return withTicketsFileLock(teamName,dir,run,options);
+  });
+  const tail=action.then(()=>{},()=>{});
+  listLockQueues.set(dir,tail);
+  try{return await action;}finally{if(listLockQueues.get(dir)===tail)listLockQueues.delete(dir);}
+}
+
+async function withTicketsFileLock<T>(
+  teamName:string,dir:string,run:()=>Promise<T>,
+  options:{allowMissingTeam?:boolean;guard?:TicketWriteGuard;createIfMissing?:boolean},
+):Promise<T>{
   if (options.guard) await options.guard();
   if (!options.allowMissingTeam) {
     await assertTicketListWritable(teamName);

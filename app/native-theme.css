@@ -19804,3 +19804,36 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   .agent-teams-workspace-return,
   .agent-teams-workspace-return--fallback { min-height: 44px; min-width: 44px; }
 }
+
+
+/* File browser: the primary row must never be covered by a hover-created
+   mention/download control. Fixed sibling slots keep mouse, touch and
+   keyboard activation distinct even inside a 200px split workspace. */
+.file-explorer-entry-row {
+  display: flex; align-items: center; min-width: 0; min-height: 26px;
+  border-radius: var(--radius-xs); user-select: none;
+}
+.file-explorer-entry-row:hover, .file-explorer-entry-row:focus-within { background: var(--bg-hover); }
+.file-explorer-entry-open {
+  flex: 1 1 0%; min-width: 0; min-height: 26px;
+  display: flex; align-items: center; gap: 4px; overflow: hidden;
+  border: 0; border-radius: var(--radius-xs); padding-block: 0; padding-inline-end: 4px;
+  background: transparent; color: var(--text); font: inherit; cursor: pointer;
+  text-align: start;
+}
+.file-explorer-entry-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 26px; min-height: 26px; padding: 0; border: 0;
+  border-radius: var(--radius-xs); color: var(--text-muted); background: transparent;
+  cursor: pointer; text-decoration: none; visibility: hidden;
+}
+.file-explorer-entry-action--mention { color: var(--accent); }
+.file-explorer-entry-row:hover .file-explorer-entry-action,
+.file-explorer-entry-row:focus-within .file-explorer-entry-action { visibility: visible; }
+.file-explorer-entry-action:hover { background: var(--surface); }
+.file-explorer-entry-open:focus-visible,
+.file-explorer-entry-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@media (max-width:640px), (pointer:coarse) {
+  .file-explorer-entry-row, .file-explorer-entry-open { min-height: 44px; }
+  .file-explorer-entry-action { flex-basis: 44px; min-height: 44px; visibility: visible; }
+}

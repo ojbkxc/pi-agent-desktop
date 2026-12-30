@@ -22,6 +22,7 @@
         "e2e/sidebar-menu-placement.mjs",
         "e2e/streaming-markdown.mjs",
         "e2e/user-image-display.mjs",
+        "e2e/file-tree-action-targets.mjs",
         "e2e/team-workload-evidence.mjs",
         "e2e/team-replay-controls.mjs",
         "e2e/independent-conversation-start.mjs",

@@ -1,3 +1,4 @@
+import {ownedSdkResourcePaths} from "./owned-sdk-resource-prerequisites.mjs";
 /** Isolated partial runtime-input rehearsal, no Next build/installer or signing.
  * Reuses the stable recipe's SDK, complete-package and dynamic closure helpers,
  * but admits only locked package identities and an exact precomputed file set. */
@@ -144,6 +145,7 @@ export async function stageIndependentRuntime({ root = project, destination, exe
   const piNames = Object.keys(manifest.dependencies || {}).filter(name => name.startsWith("@earendil-works/")).sort(compare);
   if (!piNames.includes("@earendil-works/pi-ai") || !piNames.includes("@earendil-works/pi-coding-agent")) throw new Error("runtime SDK entries absent");
   const sdk = "@earendil-works/pi-coding-agent";
+  const piResources=[];
   for (const name of piNames) {
     const { sourceDir, meta } = await sourcePackage(name, name);
     const files = (await walk(sourceDir, "dist")).map(path => path);
@@ -155,7 +157,10 @@ export async function stageIndependentRuntime({ root = project, destination, exe
       meta.main = SDK_BUNDLE_ENTRY; delete meta.types; delete meta.typings;
       transformed = Buffer.from(`${JSON.stringify(meta, null, 2)}\n`);
     }
-    await plannedPackage(name, name, [...files, "package.json"], sourceDir, transformed);
+    const resource=ownedSdkResourcePaths[name];
+    const resourceFiles=resource?[...resource.files,...(await Promise.all(resource.directories.map(dir=>walk(sourceDir,dir)))).flat()]:[];
+    if(resourceFiles.length)piResources.push({name,sourceDir,files:resourceFiles});
+    await plannedPackage(name, name, [...files, "package.json",...resourceFiles], sourceDir, transformed);
   }
   const complete = [];
   for (const name of ["jiti", "quickjs-wasi"]) {
@@ -211,6 +216,9 @@ export async function stageIndependentRuntime({ root = project, destination, exe
     await mkdir(dir, { recursive: true });
     await cp(join(sourceDir, "dist"), join(dir, "dist"), { recursive: true });
     await copyFile(join(sourceDir, "package.json"), join(dir, "package.json"));
+  }
+  for(const {name,sourceDir,files} of piResources)for(const file of files){
+    const dst=join(modules,name,file);await mkdir(dirname(dst),{recursive:true});await copyFile(await ordinary(sourceDir,file),dst,constants.COPYFILE_EXCL);
   }
   switchSdkToBundle(join(modules, sdk),{keepUnbundled:true});
   for (const pkg of complete) await stageCompletePackage({ name: pkg.name, sources: [pkg.source], stagedNodeModulesDir: modules });

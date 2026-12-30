@@ -1,3 +1,4 @@
+import {ownedSdkResourceExpectation} from "./owned-sdk-resource-prerequisites.mjs";
 /** Read-only, platform-local dependency evidence. Not a legal opinion, SBOM,
  * license classifier, installed-byte integrity check, or packaging command. */
 import { createHash } from "node:crypto";
@@ -70,7 +71,19 @@ function npmEvidence(root, lock, capture) {
       const dir = within(installedRoot, path.slice("node_modules/".length));
       const meta = JSON.parse(bytes(dir, "package.json"));
       if (meta.name !== (pkg.name || name) || meta.version !== pkg.version) return { ...row, installed: "identity-mismatch" };
-      return { ...row, installed: "matched-identity", installedLicense: declaration(meta.license), notices: evidence(dir, [typeof meta.license === "string" ? /^SEE LICENSE IN (.+)$/i.exec(meta.license)?.[1] : null], capture) };
+      const notices=evidence(dir,[typeof meta.license==="string"?/^SEE LICENSE IN (.+)$/i.exec(meta.license)?.[1]:null],capture);
+      if(rootEntry&&pkg.version==="1.10.0"&&(name==="@earendil-works/pi-mcp"||name==="@earendil-works/pi-schema")){
+        const packageName=name.slice("@earendil-works/".length);
+        for(const pin of ownedSdkResourceExpectation.thirdPartyNotices.filter(p=>p.path.startsWith(packageName+"/"))){
+          const rel=pin.path.slice(packageName.length+1),buffer=bytes(dir,rel);
+          if(buffer.length!==pin.bytes||digest(buffer)!==pin.sha256)throw Error("pinned SDK notice mismatch");
+          const prior=notices.find(n=>n.path===rel);
+          if(prior){if(prior.bytes!==pin.bytes||prior.sha256!==pin.sha256)throw Error("pinned SDK notice mismatch");}
+          else{capture?.(pin.sha256,buffer);notices.push({path:rel,bytes:pin.bytes,sha256:pin.sha256});}
+        }
+        notices.sort((a,b)=>compare(a.path,b.path));
+      }
+      return { ...row, installed: "matched-identity", installedLicense: declaration(meta.license), notices };
     } catch { return row; }
   });
 }

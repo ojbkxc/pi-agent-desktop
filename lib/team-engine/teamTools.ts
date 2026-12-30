@@ -829,52 +829,70 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
 
           const memberIds: Record<string, string> = {};
           const lines: string[] = [`开始派发计划成员（共 ${members.length} 名）：`];
-          for (const member of members) {
-            try {
-              const spawnModel = spawnModelFromRuntime(member.runtime);
-              const { handle } = await runtime.launchMember(
-                {
+          // The plan is already claimed once. Start independent workers in
+          // bounded parallel slots; a slow host receipt must not prevent the
+          // other approved members from starting. Lifecycle and config writes
+          // retain their existing serialized commit paths.
+          const summaries = new Array<string>(members.length);
+          let cursor=0;
+          const launchNext=async()=>{
+            while(cursor<members.length){
+              const index=cursor++;
+              const member=members[index]!;
+              if(_signal?.aborted){
+                summaries[index]=`  - ${member.name}: 调用中止，未发起派发`;
+                continue;
+              }
+              try {
+                const spawnModel = spawnModelFromRuntime(member.runtime);
+                const { handle, adoptionError } = await runtime.launchMember(
+                  {
+                    name: member.name,
+                    profile: member.agentType || "general-purpose",
+                    task: member.prompt,
+                    description: `${teamName}/${member.name}`,
+                    ...(spawnModel ? { model: spawnModel } : {}),
+                    ...(member.runtime?.effortLevel ? { thinking: member.runtime.effortLevel } : {}),
+                    ...(member.isolation ? { isolation: member.isolation } : {}),
+                    teamName,
+                    agentName: member.name,
+                    runInBackground: true,
+                  },
+                  ctx as CompatToolContext,
+                );
+                if(adoptionError)throw Error(`已返回会话但生命周期登记未确认：${adoptionError}`);
+                // B2 修复：launch 后同步把成员写进 config.json 名册，工具侧与 UI 侧保持同一名册。
+                await upsertTeamMemberAsync(teamName, {
+                  agentId: member.id,
                   name: member.name,
-                  profile: member.agentType || "general-purpose",
-                  task: member.prompt,
-                  description: `${teamName}/${member.name}`,
-                  ...(spawnModel ? { model: spawnModel } : {}),
-                  ...(member.runtime?.effortLevel ? { thinking: member.runtime.effortLevel } : {}),
+                  agentType: member.agentType || "general-purpose",
+                  providerId: member.runtime.providerId,
+                  model: member.runtime.modelId,
+                  ...(member.runtime.effortLevel ? { effortLevel: member.runtime.effortLevel } : {}),
                   ...(member.isolation ? { isolation: member.isolation } : {}),
-                  teamName,
-                  agentName: member.name,
-                  runInBackground: true,
-                },
-                ctx as CompatToolContext,
-              );
-              memberIds[member.name] = handle.sessionId;
-              // B2 修复：launch 后同步把成员写进 config.json 名册，工具侧与 UI 侧保持同一名册。
-              await upsertTeamMemberAsync(teamName, {
-                agentId: member.id,
-                name: member.name,
-                agentType: member.agentType || "general-purpose",
-                providerId: member.runtime.providerId,
-                model: member.runtime.modelId,
-                ...(member.runtime.effortLevel ? { effortLevel: member.runtime.effortLevel } : {}),
-                ...(member.isolation ? { isolation: member.isolation } : {}),
-                planMemberId: member.id,
-                prompt: member.prompt,
-                sessionId: handle.sessionId,
-                isActive: true,
-              }).catch(() => {});
-              lines.push(`  - ${member.name}: 已派发（会话 ${handle.sessionId}）${member.isolation ? " [worktree]" : ""}`);
-            } catch (error) {
-              lines.push(`  - ${member.name}: 派发失败（${errorMessage(error)}）`);
+                  planMemberId: member.id,
+                  prompt: member.prompt,
+                  sessionId: handle.sessionId,
+                  isActive: true,
+                });
+                memberIds[member.name] = handle.sessionId;
+                summaries[index]=`  - ${member.name}: 已派发（会话 ${handle.sessionId}）${member.isolation ? " [worktree]" : ""}`;
+              } catch (error) {
+                summaries[index]=`  - ${member.name}: 派发未确认（${errorMessage(error)}），不会自动重试`;
+              }
             }
-          }
+          };
+          await Promise.all(Array.from({length:Math.min(6,members.length)},()=>launchNext()));
+          lines.push(...summaries);
 
           const ok = Object.keys(memberIds).length;
           if (ok === 0) {
-            await failPlanLaunch(teamName, "所有成员都派发失败");
+            await failPlanLaunch(teamName, "没有成员派发获得确认");
             return toolErrorResult(`${lines.join("\n")}\n计划已标记 launch_failed。`);
           }
           const next = await completePlanLaunch(teamName, memberIds);
-          lines.push(`派发完成：${ok}/${members.length} 成功，计划 state ${next?.state ?? "running"}。`);
+          if(!next)return toolErrorResult(`${lines.join("\n")}\n已有 ${ok}/${members.length} 名成员登记，但计划写回未确认，请人工核对；不自动重试。`);
+          lines.push(`派发完成：${ok}/${members.length} 成功，计划 state ${next.state}。`);
           return toolTextResult(lines.join("\n"));
         }
 
