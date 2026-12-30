@@ -124,3 +124,15 @@ test("Mac platform-declared byte fixture requires explicit matching readback; Li
   // This checks exact platform/byte admission, not actual Darwin execution.
   await assert.rejects(f.readback({expectedPlatform:"win32"}),/trace-prerequisite/);
 });
+
+test("Windows platform-declared exact byte fixture rejects default Linux/Mac and admits only explicit win32",async t=>{
+  const f=await fixture(t,"win32");await f.stage();
+  await assert.rejects(f.readback(),/trace-prerequisite/);
+  await assert.rejects(f.readback({expectedPlatform:"darwin"}),/trace-prerequisite/);
+  assert.notEqual((await f.assets()).status,"verified-actual-static-public-byte-readback");
+  const actual=await f.readback({expectedPlatform:"win32"});
+  assert.equal(actual.files,Object.keys(f.data).length);
+  const assets=await f.assets({expectedPlatform:"win32"});
+  assert.equal(assets.status,"verified-actual-static-public-byte-readback");
+  assert.equal((await overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets:assets})).length,2);
+});

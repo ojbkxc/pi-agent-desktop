@@ -230,9 +230,13 @@ jobs:
     # installer, public signing, or Windows native V2/app-owned server support.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -251,6 +255,29 @@ jobs:
           path: ${{ runner.temp }}/independent-windows-native-preassembly.json
           if-no-files-found: error
           retention-days: 14
+      - name: Install exact Windows x64 application dependencies
+        run: npm ci
+      - name: Build and read back actual private Windows x64 standalone bytes under native job custody
+        run: node scripts/independent-standalone-trace.mjs --windows-x64-private
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-x64-standalone-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-standalone-trace.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-x64-standalone-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-next-standalone-payload/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-x64-web-assets-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-web-asset-payload/
+          if-no-files-found: error
+          retention-days: 7
 
   macos-intel-native-preassembly:
     # Real SDK26 macOS host, Intel target and x64 Node execution (Rosetta on

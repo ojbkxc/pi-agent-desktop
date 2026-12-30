@@ -191,20 +191,22 @@ export function inferRemovedWorktree(cwd: string): ProjectInfo | null {
  * refresh re-runs git; callers (chiefly the session list, which fans out over
  * every project cwd) therefore never wait on git subprocesses once a cwd has
  * been resolved once. Concurrent lookups for the same cwd, cold or stale, share one promise.
+ * An explicit fresh request awaits a new/coalesced Git result, even within TTL.
+ * If a transient failure prevents that refresh, retain the last known result.
  * add/removeWorktree invalidate eagerly via invalidateProjectCache().
  *
  * Transient git failures are the exception: the caller gets a cwd-only
  * fallback for that request only, never cached, so a failing git cannot pin
  * a phantom project identity (and the error is logged).
  */
-export async function resolveProject(cwd: string): Promise<ProjectInfo> {
+export async function resolveProject(cwd: string, options: { fresh?: boolean } = {}): Promise<ProjectInfo> {
   const cache = getProjectCache();
   const cached = cache.get(cwd);
   const now = Date.now();
-  if (cached && cached.expiresAt > now) return cached.info;
+  if (cached && cached.expiresAt > now && !options.fresh) return cached.info;
 
   const task = refreshProject(cwd);
-  if (cached) {
+  if (cached && !options.fresh) {
     void task.catch(() => undefined);
     return cached.info;
   }
@@ -214,7 +216,7 @@ export async function resolveProject(cwd: string): Promise<ProjectInfo> {
   } catch (error) {
     // A transient failure must not pin a phantom project identity.
     console.error(`[pi-web] resolveProject: git failed for ${cwd}, not cached: ${error instanceof Error ? error.message : String(error)}`);
-    return projectFallback(cwd);
+    return cached?.info ?? projectFallback(cwd);
   }
 }
 

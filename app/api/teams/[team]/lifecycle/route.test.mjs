@@ -426,3 +426,52 @@ test("scoped reclaim compares actual persisted post-release receipt before remov
  const body=await good.json();assert.equal(good.status,200,JSON.stringify(body));
  assert.equal(body.results[0].status,"stopped");assert.equal(body.removed,true);assert.deepEqual(await readdir(root),[]);
 });
+
+test("scoped and legacy lifecycle controls preserve unresolved starts and revives after restart", async t=>{
+ const {root,dir}=await setup(t,{instance:false});
+ const {createHash}=await import("node:crypto"), {readFile}=await import("node:fs/promises");
+ const identity={incarnationId:createHash("sha256").update(JSON.stringify([RAW_NAME,"lead",3])).digest("hex"),leadSessionId:"lead"};
+ const base={name:RAW_NAME,createdAt:3,leadSessionId:"lead",members:[{agentId:"m",name:"qa",joinedAt:1}]};
+ await writeFile(join(dir,"plan.json"),JSON.stringify({planId:"p",incarnationId:identity.incarnationId,sessionId:"lead",state:"running",createdAt:3,revision:1,members:[],tasks:[]}));
+ for(const caseName of ["unresolved start","unresolved revive","malformed hidden start"]){
+   const config={...base,members:caseName==="unresolved start"?[{...base.members[0],scopedStartIntent:{version:1,agentId:"m",admittedAt:3}}]:caseName.includes("start")?[...base.members,{scopedStartIntent:null}]:base.members};
+   const ledger={members:caseName.includes("revive")?{qa:{name:"qa",status:"parked",generation:1,scopedReviveIntentInvalid:true}}:{}};
+   await writeFile(join(dir,"config.json"),JSON.stringify(config));
+   await writeFile(join(dir,"lifecycle.json"),JSON.stringify(ledger));
+   for(const action of ["stop","reclaim"])for(const scope of [{identity},{}]){
+     const response=await post({action,...scope});
+     const body=await response.json();
+     assert.equal(response.status,409,JSON.stringify(body));assert.equal(body.ok,false);assert.equal(body.removed,false);
+     assert.match(body.error,caseName==="malformed hidden start"?/未确认|无法确认/:/未确认/);
+     assert.deepEqual(body.results,[]);
+     assert.deepEqual(JSON.parse(await readFile(join(dir,"config.json"),"utf8")),config);
+     assert.deepEqual(JSON.parse(await readFile(join(dir,"lifecycle.json"),"utf8")),ledger);
+     assert.equal((await readdir(dir)).includes("tickets"),false);
+   }
+ }
+ assert.deepEqual(await readdir(root),[DIR_NAME]);
+});
+
+test("new unknown revive after first stop prevents further stops or directory removal",async t=>{
+ const {dir,lifecycle}=await setup(t);
+ const {readFile}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
+ const config={name:RAW_NAME,createdAt:3,leadSessionId:"lead",members:[{agentId:"m-impl",name:"impl",joinedAt:1},{agentId:"m-qa",name:"qa",joinedAt:1}]};
+ const identity={incarnationId:createHash("sha256").update(JSON.stringify([RAW_NAME,"lead",3])).digest("hex"),leadSessionId:"lead"};
+ await writeFile(join(dir,"config.json"),JSON.stringify(config));
+ await writeFile(join(dir,"plan.json"),JSON.stringify({planId:"p",incarnationId:identity.incarnationId,sessionId:"lead",state:"running",createdAt:3,revision:1,members:[],tasks:[]}));
+ await writeFile(join(dir,"lifecycle.json"),JSON.stringify({members:Object.fromEntries(lifecycle.entries)}));
+ const original=lifecycle.release.bind(lifecycle);
+ lifecycle.release=async(...args)=>{
+   const result=await original(...args);
+   const members=Object.fromEntries(lifecycle.entries);
+   members.qa={...members.qa,scopedReviveIntentInvalid:true};
+   await writeFile(join(dir,"lifecycle.json"),JSON.stringify({members}));
+   return result;
+ };
+ const res=await post({action:"reclaim",identity});const body=await res.json();
+ assert.equal(res.status,409,JSON.stringify(body));assert.equal(body.ok,false);assert.equal(body.removed,false);
+ assert.deepEqual(lifecycle.calls.map(c=>c.name),["impl"]);
+ assert.equal(body.results[0].status,"uncertain");assert.match(body.error,/未确认/);
+ assert.equal(JSON.parse(await readFile(join(dir,"lifecycle.json"),"utf8")).members.qa.scopedReviveIntentInvalid,true);
+ assert.equal((await readdir(dir)).includes("tickets"),false);
+});

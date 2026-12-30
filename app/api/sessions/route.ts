@@ -42,13 +42,13 @@ export async function GET(req: Request) {
     const summary = searchParams.get("summary") === "1";
     perf?.span("start");
     const persistedSessionsPromise = summary
-      ? listSessionSummaries()
+      ? listSessionSummaries({ force })
       : listAllSessions({ force });
     // Capture before awaiting: mutations during the scan still require a later refresh.
     const sessionListVersion = getSessionListVersion();
     const [persistedSessions, runtimeSessions, chatWorkspaceCwd] = await Promise.all([
       persistedSessionsPromise,
-      attachSessionProjectInfo(getRpcSessionInfos().filter((session) => !session.path || isIndependentSessionStoragePath(session.path, { allowMissing: true }))),
+      attachSessionProjectInfo(getRpcSessionInfos().filter((session) => !session.path || isIndependentSessionStoragePath(session.path, { allowMissing: true })), { fresh: force }),
       ensureChatWorkspace(),
     ]);
     allowFileRoot(chatWorkspaceCwd);

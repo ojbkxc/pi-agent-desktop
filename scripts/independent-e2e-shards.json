@@ -85,6 +85,7 @@
         "e2e/independent-team-workspace-navigation.mjs",
         "e2e/independent-team-mailbox-evidence.mjs",
         "e2e/independent-workspace-headers.mjs",
+        "e2e/independent-observer-readiness.mjs",
         "e2e/independent-approval-recovery.mjs",
         "e2e/independent-member-add-scope.mjs",
         "e2e/independent-team-direct-members.mjs",

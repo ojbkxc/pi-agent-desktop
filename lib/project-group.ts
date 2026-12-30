@@ -18,7 +18,7 @@ export interface ProjectGroup {
   unreadIds: Set<string>;
   /** Session ids currently running within this group. */
   runningIds: Set<string>;
-  /** Branches observed in this group (cwd's `worktreeBranch`), deduped, sorted. */
+  /** Current branch refs in this group, with legacy worktreeBranch fallback. */
   branches: string[];
 }
 
@@ -77,7 +77,8 @@ export function groupByProject(
   for (const group of groups.values()) {
     const branchSet = new Set<string>();
     for (const s of group.sessions) {
-      if (s.worktreeBranch) branchSet.add(s.worktreeBranch);
+      const branch = s.branch ?? s.worktreeBranch;
+      if (branch) branchSet.add(branch);
     }
     group.branches = [...branchSet].sort();
   }

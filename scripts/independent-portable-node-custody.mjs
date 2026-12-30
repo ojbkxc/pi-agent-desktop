@@ -28,6 +28,19 @@ async function proof(path){
   return {bytes,sha256:hash.digest("hex")};
 }
 const same=(a,b)=>!!a&&!!b&&a.bytes===b.bytes&&a.sha256===b.sha256;
+const equalLines=(text,lines)=>text.trim().replaceAll("\r\n","\n")===lines.join("\n");
+const stages=new Set(["scope-path","spawn-child","job-admission","ready-pipes","ready-timeout","ready-shape","descendant-membership","loopback-listener","descendant-stop","descendant-reaped","terminate-parent","reap-parent","empty-containment","listener-closed"]);
+const apiLabels=new Set(["spawn-child","open-process","process-membership","create-job","set-job-limit","assign-job","open-descendant","descendant-membership","query-job","terminate-job"]);
+export function parseCustodyDiagnostics(stderr){
+  let stage="scope-or-unreported";const win32=[];
+  for(const line of String(stderr??"").slice(0,8192).split(/\r?\n/)){
+    const phase=/^PIXH_CUSTODY_STAGE ([a-z-]+)$/.exec(line);
+    if(phase&&stages.has(phase[1]))stage=phase[1];
+    const error=/^PIXH_CUSTODY_WIN32 ([a-z-]+) (\d{1,10})$/.exec(line);
+    if(error&&apiLabels.has(error[1])&&Number(error[2])<=0xffffffff&&win32.length<8)win32.push({operation:error[1],code:Number(error[2])});
+  }
+  return {stage,win32};
+}
 export async function verifyPortableNodeCustody({root,nodePath,nodeProof,sourceProof,compilerEnvironment,nodeVersion,windowsNative}){
   const target=custodyTarget(process.platform,process.arch);
   root=await realpath(root);nodePath=await realpath(nodePath);
@@ -54,15 +67,17 @@ export async function verifyPortableNodeCustody({root,nodePath,nodeProof,sourceP
     for(const invalid of [
       {args,env:{...env,PIXH_NATIVE_CUSTODY_FIXTURE:"0"}},
       {args:["--wrong",...args.slice(1)],env},
-      {args:[args[0],root,...args.slice(2)],env},
-      {args:[args[0],args[1],exe,args[3]],env},
+      {args:[args[0],root,...args.slice(2)],env,stage:"scope-path"},
+      {args:[args[0],args[1],exe,args[3]],env,stage:"scope-path"},
     ]){
       const result=run(invalid.args,invalid.env);
-      if(result.error||result.signal||result.status!==2||result.stdout.trim()||result.stderr.trim()!=="PIXH_NATIVE_CUSTODY_REFUSED")throw fail("scope-refusal");
+      const expected=[...(invalid.stage?["PIXH_CUSTODY_STAGE "+invalid.stage]:[]),"PIXH_NATIVE_CUSTODY_REFUSED"];
+      if(result.error||result.signal||result.status!==2||result.stdout.trim()||!equalLines(result.stderr,expected))throw fail("scope-refusal");
     }
     const result=run(args,env);
     if(result.error||result.signal||result.status!==0||result.stderr.trim()||result.stdout.trim()!=="PIXH_NATIVE_CUSTODY_VERIFIED"){
-      console.error(JSON.stringify({phase:"portable-node-custody-run",exitCode:result.status??null,signal:result.signal??null}));
+      const diagnostics=parseCustodyDiagnostics(result.stderr);
+      console.error(JSON.stringify({phase:"portable-node-custody-run",exitCode:result.status??null,signal:result.signal??null,...diagnostics}));
       throw fail("execution");
     }
     const webview=windowsNative

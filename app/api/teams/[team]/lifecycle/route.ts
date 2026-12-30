@@ -13,6 +13,7 @@ import {
 } from "@/lib/team-engine";
 import { enqueueTeamMutation, teamDirFor, teamsRootDir, sanitizeTeamName, readTeamConfigSnapshot,
   verifyTeamMemberOperationScope, withTeamConfigLock, type TeamMemberModelIdentity } from "@/lib/agent-teams-swimlane-store";
+import { captureMailboxDirectoryScope, assertNoUnresolvedTeamMemberEffects } from "@/lib/team-engine/ordinaryMailboxScope";
 import { readPlanRosterMembers, mergeRosterMembers } from "@/lib/agent-teams-roster";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
@@ -143,6 +144,11 @@ async function runBoundLifecycle(teamDirName: string, action: TeamLifecycleActio
         peekLifecycle(rawName) !== boundLifecycle || peekBus(rawName) !== boundBus) throw new TeamLifecycleScopeError();
     };
     assertPhysical();
+    const effectScope=await captureMailboxDirectoryScope(rawName,{observeRuntime:false});
+    const assertEffects=async()=>{
+      try { assertPhysical(); await assertNoUnresolvedTeamMemberEffects(effectScope); assertPhysical(); }
+      catch(error) { throw new TeamLifecycleScopeError(error instanceof Error?error.message:undefined); }
+    };
     const assertScope = async (proof: TeamLifecycleProof, lockedConfig?: Record<string, unknown>) => {
       try {
         assertPhysical();
@@ -168,7 +174,7 @@ async function runBoundLifecycle(teamDirName: string, action: TeamLifecycleActio
         // post-release generation/state. Legacy callers retain their old
         // receipt path but still get physical/roster/registry fences.
         if (identity && lifecycleKey(live) !== lifecycleKey(proof.lifecycle)) throw new TeamLifecycleScopeError();
-        assertPhysical();
+        await assertEffects();
       } catch (error) {
         if (error instanceof TeamLifecycleScopeError) throw error;
         throw new TeamLifecycleScopeError();
@@ -188,7 +194,7 @@ async function runBoundLifecycle(teamDirName: string, action: TeamLifecycleActio
         assertPhysical();
         if (name !== rawName || !boundLifecycle?.release) throw new TeamLifecycleScopeError();
         return await boundLifecycle.release(memberName, { tombstone: false, strictStop: true,
-          stillCurrent: () => { try { assertPhysical(); return true; } catch { return false; } } });
+          stillCurrent: () => { try { assertPhysical(); return true; } catch { return false; } }, assertBeforeStop:assertEffects });
       },
       async removeTeamDir(_, proof) {
         if (!proof) throw new TeamLifecycleScopeError();

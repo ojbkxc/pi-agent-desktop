@@ -3,13 +3,14 @@
  * is an input artifact, never an installed or assembled application. */
 import { createHash } from "node:crypto";
 import { constants,createReadStream } from "node:fs";
-import { copyFile,lstat,mkdir,readFile,readdir,realpath,writeFile } from "node:fs/promises";
+import { copyFile,lstat,mkdir,readFile,readdir,realpath,writeFile,statfs } from "node:fs/promises";
 import { dirname,join,resolve,sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { SDK_BUNDLE_ENTRY } from "./sdk-bundle.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
+import { proveOwnedSdkDependencyClosure } from "./owned-sdk-dependency-closure.mjs";
 
 const packagePrefix="resources/server/node_modules/";
 const sdkSource="node_modules/@earendil-works/pi-coding-agent/package.json";
@@ -99,7 +100,12 @@ function admitted({runtime,source,run,lock}){
     ownedSdkSourcePrerequisites=proveOwnedSdkSourcePrerequisites(runtime.files,lock);
     if(!isDeepStrictEqual(runtime.ownedSdkSourcePrerequisites,ownedSdkSourcePrerequisites))throw fail("owned-source-prerequisites");
   }
-  return {files,bytes,packages,inventorySha256:digest(Buffer.from(JSON.stringify(files))),sdk:files.find(row=>row.transform==="sdk-bundle-entry-rewrite"),ownedSdkSourcePrerequisites};
+  let ownedSdkDependencyClosure;
+  if(runtime.ownedSdkDependencyClosure!==undefined){
+    ownedSdkDependencyClosure=proveOwnedSdkDependencyClosure(runtime.packages,runtime.files,lock);
+    if(!isDeepStrictEqual(runtime.ownedSdkDependencyClosure,ownedSdkDependencyClosure))throw fail("owned-dependency-closure");
+  }
+  return {files,bytes,packages,inventorySha256:digest(Buffer.from(JSON.stringify(files))),sdk:files.find(row=>row.transform==="sdk-bundle-entry-rewrite"),ownedSdkSourcePrerequisites,ownedSdkDependencyClosure};
 }
 function rewriteSdk(original){
   const value=JSON.parse(original);
@@ -114,6 +120,7 @@ function metadata(plan,{source,runtime}){
     files:plan.files.length,bytes:plan.bytes,packages:plan.packages.size,inventorySha256:plan.inventorySha256,
     sdkOriginal:plan.sdk.original,sdkStaged:plan.sdk.staged,nodeTransport:"separate-pinned-node-artifact",
     ...(plan.ownedSdkSourcePrerequisites?{ownedSdkSourcePrerequisites:plan.ownedSdkSourcePrerequisites}:{}),
+    ...(plan.ownedSdkDependencyClosure?{ownedSdkDependencyClosure:plan.ownedSdkDependencyClosure}:{}),
     payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
 }
 async function verifyFiles(root,plan,lock){
@@ -130,6 +137,7 @@ async function verifyFiles(root,plan,lock){
     const meta=JSON.parse(await boundedRead(join(payload,packagePrefix,key,"package.json"),maxSdkManifest));
     const expected=lock.packages[pkg.sourcePath],name=expected.name||pkg.sourcePath.split("node_modules/").at(-1);
     if(meta.name!==name||meta.version!==pkg.version)throw fail("manifest-lock-mismatch");
+    if(plan.ownedSdkDependencyClosure&&["dependencies","optionalDependencies","peerDependencies","peerDependenciesMeta"].some(field=>!isDeepStrictEqual(meta[field]??{},expected[field]??{})))throw fail("owned-dependency-manifest-edges");
   }
   const scan=await scanPayload(root);
   if(scan.findings.length||scan.files!==plan.files.length+2)throw fail("scan");
@@ -139,6 +147,8 @@ export async function stageRuntimePackagePayload({stagedRoot,originalRoot,destin
   const stage=resolve(stagedRoot),original=resolve(originalRoot),target=resolve(destination);
   await ordinary(stage,false);await ordinary(original,false);
   if(await realpath(dirname(target))!==dirname(target)||target===stage||target.startsWith(stage+sep)||target.startsWith(original+sep))throw fail("destination");
+  const free=await statfs(dirname(target));
+  if(BigInt(free.bavail)*BigInt(free.bsize)<BigInt(plan.bytes)+BigInt(maxManifest+maxSdkManifest+32*1024*1024))throw fail("disk-bound");
   await mkdir(target,{mode:0o700});
   for(let i=0;i<plan.files.length;i+=16)await Promise.all(plan.files.slice(i,i+16).map(async row=>{
     const src=join(stage,row.path),dst=join(target,"payload",row.path);
@@ -164,6 +174,7 @@ export async function verifyRuntimePackagePayload({directory,runtime,source,run,
     return {schemaVersion:1,status:"verified-actual-sdk-runtime-package-byte-readback",source,candidateRun:runtime.candidateRun,platform:runtime.platform,architecture:runtime.architecture,
       ...summary,packages:plan.packages.size,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
       ...(plan.ownedSdkSourcePrerequisites?{ownedSdkSourcePrerequisites:plan.ownedSdkSourcePrerequisites}:{}),
+    ...(plan.ownedSdkDependencyClosure?{ownedSdkDependencyClosure:plan.ownedSdkDependencyClosure}:{}),
       mergedIntoExecutableAssembly:false,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){
     return invalid(typeof error?.message==="string"&&/^runtime-packages-[a-z-]{1,50}$/.test(error.message)?error.message:"runtime-packages-unreadable");

@@ -7,6 +7,7 @@
   const visible = el => !!el && el.getClientRects().length > 0;
   const pause = () => new Promise(resolve => setTimeout(resolve, 200));
   let selected = false;
+  let readyRow = null;
   const phases = new Set();
   const checkpoint = phase => {
     const invoke = window.__TAURI_INTERNALS__?.invoke;
@@ -23,6 +24,7 @@
       const rowTitle = [...document.querySelectorAll(".session-item-title")].find(el => el.textContent.trim() === title);
       const row = rowTitle?.closest("[data-sidebar-tree-row]");
       const selectedUrl = location.search === "?session=" + session;
+      const rowSelected = row?.getAttribute("aria-selected") === "true";
       const composer = visible(document.querySelector(".chat-input-textarea"));
       const userHistory = !!document.querySelector('[data-entry-id="combined-user"]')?.textContent.includes(title);
       const assistantHistory = !!document.querySelector('[data-entry-id="combined-assistant"]')?.textContent.includes(reply);
@@ -33,14 +35,29 @@
       if (visible(row)) checkpoint("synthetic-row-visible");
       if (selectedUrl) checkpoint("selection-url");
       if (composer) checkpoint("composer-visible");
+      if (rowSelected) checkpoint("synthetic-row-selected");
       if (userHistory) checkpoint("user-history-visible");
       if (assistantHistory) checkpoint("assistant-history-visible");
-      if (invoke && nativeMarker && productionAssets && sidebar && visible(row) && !selected) {
-        row.click();
-        selected = true;
-        checkpoint("synthetic-row-clicked");
+      // A catalogue row can render before the initial cwd/blank composer is
+      // committed. Do not spend the one actual click during that startup
+      // transition. Require the real sidebar to report readiness and the
+      // same actionable row across two observations of the complete UI.
+      const actionable = invoke && nativeMarker && productionAssets && visible(sidebar)
+        && sidebar.getAttribute("aria-busy") === "false" && composer
+        && visible(row) && row.isConnected && !row.closest("[inert]")
+        && row.getAttribute("aria-disabled") !== "true"
+        && document.visibilityState === "visible" && document.readyState === "complete"
+        && location.pathname === "/" && location.search === "" && !rowSelected;
+      if (!selected) {
+        if (actionable && readyRow === row) {
+          checkpoint("navigation-ready");
+          selected = true;
+          row.click();
+          checkpoint("synthetic-row-clicked");
+        }
+        readyRow = actionable ? row : null;
       }
-      if (selected && selectedUrl && nativeMarker && productionAssets && visible(sidebar) && composer && userHistory && assistantHistory) {
+      if (selected && selectedUrl && rowSelected && nativeMarker && productionAssets && visible(sidebar) && composer && userHistory && assistantHistory) {
         const token = await invoke("get_desktop_api_token");
         if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) { checkpoint("token-rejected"); return; }
         checkpoint("token-verified");

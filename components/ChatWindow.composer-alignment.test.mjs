@@ -159,3 +159,9 @@ test("narrow outline uses actual loaded conversation anchors beside existing ide
   assert.match(source,/if \(current\.scope !== before\.scope\) return;/);
   assert.match(source,/data-conversation-turn\]\[data-entry-id="\$\{CSS\.escape\(target\.entryId\)\}"/);
 });
+
+test("history edit intent remains visible beside the actual composer and cancellation does not clear its draft", async () => {
+  assert.match(source, /editEntryId && cancelEdit && \(\s*<ComposerHistoryEditNotice onCancel=\{\(\) => \{\s*cancelEdit\(\);\s*chatInputRef\?\.current\?\.focus\(\);\s*\}\} \/>\s*\)\}\s*\{chatInputElement\}/);
+  const notices = await readFile(new URL("./ComposerRuntimeNotices.tsx", import.meta.url), "utf8");
+  assert.match(notices, /function ComposerHistoryEditNotice[\s\S]*?<NoticeAction label=\{t\("chat.historyEditCancel"\)\} onClick=\{onCancel\} \/>[\s\S]*?chat.historyEditHint/);
+});

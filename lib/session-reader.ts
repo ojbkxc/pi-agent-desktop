@@ -197,13 +197,24 @@ export function readSessionParentSessionId(filePath: string): string | undefined
   return undefined;
 }
 
-export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
-  const uniqueCwds = [...new Set(sessions.map((s) => s.cwd).filter(Boolean))];
+export async function attachSessionProjectInfo(sessions: SessionInfo[], options: { fresh?: boolean } = {}): Promise<SessionInfo[]> {
+  const uniqueCwds = [...new Set(sessions.map((s) => s.cwd).filter(Boolean))].filter((cwd) => !isChatWorkspacePath(cwd));
   const projectByCwd = new Map<string, ProjectInfo>();
-  await Promise.all(uniqueCwds.map(async (cwd) => {
-    if (isChatWorkspacePath(cwd)) return;
-    projectByCwd.set(cwd, await resolveProject(cwd));
-  }));
+  // Explicit user refresh can re-run Git for every cwd, so avoid a process
+  // burst on large workbenches; ordinary cached/SWR calls remain parallel.
+  if (options.fresh) {
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(8, uniqueCwds.length) }, async () => {
+      while (next < uniqueCwds.length) {
+        const cwd = uniqueCwds[next++];
+        projectByCwd.set(cwd, await resolveProject(cwd, { fresh: true }));
+      }
+    }));
+  } else {
+    await Promise.all(uniqueCwds.map(async (cwd) => {
+      projectByCwd.set(cwd, await resolveProject(cwd));
+    }));
+  }
 
   return sessions.map((session) => {
     if (isChatWorkspacePath(session.cwd)) {
@@ -214,6 +225,7 @@ export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise
         projectRoot: undefined,
         projectKey: undefined,
         branch: undefined,
+        worktreeBranch: undefined,
         isWorktree: undefined,
       };
     }
@@ -224,8 +236,14 @@ export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise
       workspaceKind: "project" as const,
       projectRoot,
       projectKey: projectIdentityKey(projectRoot),
-      ...(project?.branch ? { branch: project.branch } : {}),
-      ...(project?.isWorktree ? { isWorktree: true } : {}),
+      // A resolved project owns current branch presentation, including
+      // detached/no-worktree states. Do not retain obsolete decorations from
+      // an earlier row. Unknown/legacy rows without a resolution stay intact.
+      ...(project ? {
+        branch: project.branch ?? undefined,
+        isWorktree: project.isWorktree || undefined,
+        worktreeBranch: project.isWorktree ? project.branch ?? undefined : undefined,
+      } : {}),
     };
   });
 }
@@ -327,10 +345,10 @@ function mapScannedSession(
   };
 }
 
-async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
+async function buildSessionList(scanned: ScannedSessionInfo[], options: { fresh?: boolean } = {}): Promise<SessionInfo[]> {
   const pathToId = new Map<string, string>();
   for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
-  return attachSessionProjectInfo(scanned.filter((session) => isIndependentSessionStoragePath(session.path)).map((session) => mapScannedSession(session, pathToId)));
+  return attachSessionProjectInfo(scanned.filter((session) => isIndependentSessionStoragePath(session.path)).map((session) => mapScannedSession(session, pathToId)), options);
 }
 
 /**
@@ -344,8 +362,8 @@ export async function readSessionInfo(filePath: string): Promise<SessionInfo | n
   return scanned ? (await buildSessionList([scanned]))[0] ?? null : null;
 }
 
-async function loadAllSessions(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental());
+async function loadAllSessions(freshProjects = false): Promise<SessionInfo[]> {
+  return buildSessionList(await listSessionsIncremental(), { fresh: freshProjects });
 }
 
 /**
@@ -353,8 +371,19 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
  * header/stat metadata; a normal listAllSessions() call hydrates the exact
  * counts, names, and first messages afterwards.
  */
-export async function listSessionSummaries(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental({ deferDetails: true }));
+export async function listSessionSummaries(options: { force?: boolean } = {}): Promise<SessionInfo[]> {
+  // A forced summary must not leave a full-list cache capable of immediately
+  // restoring the old project branch on the next ordinary request.
+  if (options.force) invalidateSessionListCache();
+  const result = await buildSessionList(await listSessionsIncremental({ deferDetails: true }), { fresh: options.force });
+  if (options.force) {
+    const generation = globalThis.__piSessionListGeneration ?? 0;
+    // A concurrent ordinary full scan may have started during the fresh
+    // Git work and cached the stale refs. Prevent it from restoring them.
+    if (globalThis.__piSessionListCache?.generation === generation
+        || globalThis.__piSessionListPromiseGeneration === generation) invalidateSessionListCache();
+  }
+  return result;
 }
 
 export async function listAllSessions(options: { force?: boolean; allowStale?: boolean } = {}): Promise<SessionInfo[]> {
@@ -384,7 +413,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
     return globalThis.__piSessionListPromise;
   }
 
-  const loadPromise = loadAllSessions().then((data) => {
+  const loadPromise = loadAllSessions(options.force === true).then((data) => {
     // If a mutation invalidated this scan, make this caller join (or start) a
     // scan for the current generation. Returning the stale result here made a
     // refresh race indistinguishable from a successful refresh.

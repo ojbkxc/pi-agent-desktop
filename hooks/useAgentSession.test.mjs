@@ -253,7 +253,7 @@ test("history edits move the branch only when sent, so cancel or reload keeps it
 
   assert.doesNotMatch(chatWindowSource, /onNavigate=/);
   assert.match(source, /if \(!input\.replaceMessage\(message\)\) \{[\s\S]*?return;\s*\}\s*setEdit\(entryId\)/);
-  assert.match(messageViewSource, /onClick=\{onCancelEdit\}/);
+  assert.match(messageViewSource, /if \(canCancelEdit\) \{[\s\S]*?onCancelEdit!\(\);[\s\S]*?else if \(canEdit && !editBlocked\) onEditContent!\(editTarget, entryId!\);/);
   assert.match(source, /const cancelEdit = useCallback\(\(\) => setEdit\(null\)/);
   assert.match(sendSource, /setEdit\(null\);\s*if \(!\(await handleNavigateRef\.current\?\.\(entryId\)\)\) \{\s*setEdit\(entryId\);\s*restoreSubmission\(/);
 });

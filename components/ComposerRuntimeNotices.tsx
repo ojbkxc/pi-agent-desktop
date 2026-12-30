@@ -97,3 +97,16 @@ export function ComposerRuntimeNotices({
     </>
   );
 }
+
+
+/** Explain the actual history edit mode beside the composer even when the
+ * originating bubble is off-screen or outside the loaded history window. */
+export function ComposerHistoryEditNotice({ onCancel }: { onCancel: () => void }) {
+  const { t } = useI18n();
+  return <div className="composer-history-edit-notice">
+    <Notice tone="neutral" icon={<NoticeIcon kind="branch" />}
+      action={<NoticeAction label={t("chat.historyEditCancel")} onClick={onCancel} />}>
+      <strong>{t("chat.historyEditTitle")}</strong>{" "}{t("chat.historyEditHint")}
+    </Notice>
+  </div>;
+}

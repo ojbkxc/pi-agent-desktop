@@ -6,6 +6,7 @@ import { chmod,copyFile,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rm,statfs,
 import { dirname,join,resolve,sep } from "node:path";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import {verifyWindowsPortableRows} from "./independent-windows-native-preassembly.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { createCommittedBlobReader } from "./independent-preassembly-evidence.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
@@ -14,6 +15,7 @@ import { verifyOverlayDynamicModules } from "./independent-runtime-module-probe.
 import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
 import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
+import { proveOwnedSdkDependencyClosure } from "./owned-sdk-dependency-closure.mjs";
 import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePixhResources,rehearseOwnedSdkExecutionClone } from "./independent-development-assembly.mjs";
 
 const compare=(a,b)=>a<b?-1:a>b?1:0;
@@ -55,7 +57,7 @@ async function walk(root,rel=""){
 }
 async function proof(file){
   const st=await lstat(file);
-  if(!st.isFile()||st.size>maxFile||(st.mode&0o7000)!==0)throw new Error("standalone-payload-file-bound");
+  if(!st.isFile()||st.size>maxFile||(st.mode&0o7000)!==0||(process.platform==="win32"&&st.nlink!==1))throw new Error("standalone-payload-file-bound");
   const h=createHash("sha256");let bytes=0;
   for await(const chunk of createReadStream(file)){bytes+=chunk.length;if(bytes>maxFile)throw new Error("standalone-payload-file-bound");h.update(chunk);}
   if(bytes!==st.size)throw new Error("standalone-payload-changed");
@@ -75,9 +77,10 @@ async function manifestRead(root){
 }
 function traceProof(trace,source,run,{requireRuntime=true,expectedPlatform="linux"}={}){
   if(trace?.scope!=="verified-next-standalone-trace-not-final-payload"||(requireRuntime&&(trace.runtimePreflight?.status!=="verified"||trace.runtimePreflight.identity!=="verified-own-child"||trace.runtimePreflight.compiledIndependentUpdate!=="denied-stable-feed"))
-    ||!["linux","darwin"].includes(expectedPlatform)||trace.platform!==expectedPlatform||trace.architecture!=="x64"||trace.releaseStatus!=="blocked"||trace.licenseStatus!=="unverified"||!isDeepStrictEqual(trace.source,source)
+    ||!["linux","darwin","win32"].includes(expectedPlatform)||trace.platform!==expectedPlatform||trace.architecture!=="x64"||trace.releaseStatus!=="blocked"||trace.licenseStatus!=="unverified"||!isDeepStrictEqual(trace.source,source)
     ||source?.status!=="clean"||!commit.test(source.commitSha)||!commit.test(source.treeSha)||!sameCandidateRun(trace.candidateRun,run)
     ||!Array.isArray(trace.files)||!trace.files.length||trace.files.length>maxFiles||trace.scan?.files!==trace.files.length||trace.scan?.prohibited!==0)throw new Error("standalone-payload-trace-prerequisite");
+  if(expectedPlatform==="win32")verifyWindowsPortableRows(trace.files);
   const expected=new Map();let total=0;
   for(const row of trace.files){
     if(!pathSafe(row.path)||!ordinaryProof(row)||expected.has(row.path))throw new Error("standalone-payload-trace-file-set");
@@ -223,6 +226,9 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     let ownedSources;
     try{ownedSources=proveOwnedSdkSourcePrerequisites(runtimeReceipt.files,lock);}catch{throw Error("standalone-payload-owned-sdk-source-prerequisites");}
     if(!isDeepStrictEqual(runtimeReceipt.ownedSdkSourcePrerequisites,ownedSources)||!isDeepStrictEqual(verifiedSdkPackages?.ownedSdkSourcePrerequisites,ownedSources))throw Error("standalone-payload-owned-sdk-source-prerequisites");
+    let ownedDependencies;
+    try{ownedDependencies=proveOwnedSdkDependencyClosure(runtimeReceipt.packages,runtimeReceipt.files,lock);}catch{throw Error("standalone-payload-owned-sdk-dependency-closure");}
+    if(!isDeepStrictEqual(runtimeReceipt.ownedSdkDependencyClosure,ownedDependencies)||!isDeepStrictEqual(verifiedSdkPackages?.ownedSdkDependencyClosure,ownedDependencies))throw Error("standalone-payload-owned-sdk-dependency-closure");
 
     const fs=await statfs(tmp);
     if(!verifiedNative?.nativeProbeBytesVerified||!Number.isSafeInteger(verifiedNative.binary?.bytes)||Number(fs.bavail)*Number(fs.bsize)<2*(trace.bytes+trace.webAssets.bytes+verifiedNative.binary.bytes+verifiedNode.binary.bytes)+(verifiedSdkPackages?.bytes??0)+(verifiedNonprobeNative?.binary?.bytes??0)+256*1024*1024)throw new Error("standalone-payload-disk-or-native-bound");
@@ -260,7 +266,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
       ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage,packagedLauncher,pixhResourceStage},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
-      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,ownedSdkSourcePrerequisites:ownedSources,ownedSdkStartup,
+      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,ownedSdkSourcePrerequisites:ownedSources,ownedSdkDependencyClosure:ownedDependencies,ownedSdkStartup,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){
     const safe=typeof error?.message==="string"&&/^(?:standalone-payload|development-assembly)-[a-z-]{1,65}$/.test(error.message)?error.message:"standalone-payload-unreadable-or-probe-failed";

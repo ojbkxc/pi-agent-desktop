@@ -154,6 +154,9 @@ function fixture(){
   // Explicit synthetic aggregate-evidence shapes: no real startup claim.
   const sources={scope:"owned-sdk-unbundled-source-prerequisites-not-executable",sdkVersion:"1.10.0",defaultEntry:"compatible-bundle",rawFiles:1077,rawBytes:10204552,rawInventorySha256:"b96591e37b1cdeb1cb8d35acb992815a4e6eee619dbb9861c2066246375d87d7",distFiles:1170,distBytes:20474945,distInventorySha256:"6493599d44ee4ebe24da2952c4ec834573e6410ebfc3794985e01b01f6e2c6b8",ownedSdkExecutionVerified:false,productionExecutionAuthorized:false};
   runtime.ownedSdkSourcePrerequisites=sources;verifiedSdkPackages.ownedSdkSourcePrerequisites=sources;verifiedStandalone.ownedSdkSourcePrerequisites=sources;
+  const deps={schemaVersion:1,scope:"locked-owned-sdk-package-closure-not-execution",roots:["@earendil-works/pi-ai","@earendil-works/pi-coding-agent"],packages:2,files:2,bytes:20,packageInventorySha256:"a".repeat(64),edgeInventorySha256:"b".repeat(64),sourceInventorySha256:"c".repeat(64),absentOptional:[],missingRequired:0,completeFutureDynamicClosure:false,productionExecutionAuthorized:false};
+  runtime.ownedSdkDependencyClosure=deps;verifiedSdkPackages.ownedSdkDependencyClosure=deps;verifiedStandalone.ownedSdkDependencyClosure=deps;
+
   const coding="node_modules/@earendil-works/pi-coding-agent/",core="node_modules/@earendil-works/pi-agent-core/",ai="node_modules/@earendil-works/pi-ai/",prefix="resources/server/";
   const row=(path,before,owned)=>({path:prefix+path,before:{bytes:100,sha256:before,mode:0o600},owned:{bytes:110,sha256:owned,mode:0o600}});
   verifiedStandalone.ownedSdkStartup={schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,ownedLayoutSha256:"a".repeat(64),restoredLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,
@@ -178,6 +181,7 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.components.standalone.verifiedLoopbackStartup,true);
   assert.equal(r.components.standalone.ownedSdkStartup.appSessionStartup.ownedSdkFactoryVerified,true);
   assert.equal(r.components.standalone.ownedSdkStartup.productionExecutionAuthorized,false);
+  assert.equal(r.components.standalone.ownedSdkDependencyClosure.missingRequired,0);
   assert.deepEqual(r.components.standalone.appSessionStartup,{schemaVersion:1,status:"verified-real-compatible-app-session-startup",factory:"pi-compatible-packaged-sdk",freshSessions:2,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:false,productionExecutionAuthorized:false});
   assert.equal(r.components.native.actualPayloadReadback,true);
   assert.equal(r.developmentAssembly.verifiedLoopbackStartup,true);
@@ -200,6 +204,9 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-app-session-startup-proof-missing",f=>f.verifiedStandalone.appSessionStartup.providerTrapConnections=1],
     ["actual-app-session-startup-proof-missing",f=>f.verifiedStandalone.appSessionStartup.ownedSdkFactoryVerified=true],
     ["actual-app-session-startup-proof-missing",f=>f.verifiedStandalone.appSessionStartup.productionExecutionAuthorized=true],
+    ["actual-owned-sdk-dependency-closure-missing",f=>delete f.verifiedStandalone.ownedSdkDependencyClosure],
+    ["actual-owned-sdk-dependency-closure-missing",f=>f.verifiedStandalone.ownedSdkDependencyClosure.missingRequired=1],
+    ["actual-owned-sdk-dependency-closure-missing",f=>f.verifiedStandalone.ownedSdkDependencyClosure.completeFutureDynamicClosure=true],
     ["actual-owned-sdk-startup-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup],
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.observedClosure.rejected=1],
     ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.changed[1].owned.sha256="0".repeat(64)],

@@ -16,6 +16,7 @@ import { usePromptHistory } from "@/hooks/usePromptHistory";
 import { summarizeToolCalls, type ToolSummaryInput } from "@/lib/tool-groups";
 import { ProcessDetailsGroup } from "./ProcessDetailsGroup";
 import { ConversationFind } from "./ConversationFind";
+import { ComposerHistoryEditNotice } from "./ComposerRuntimeNotices";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { getTurnDurationMs } from "@/lib/turn-duration";
 import { buildQuotedSelection } from "@/lib/quoted-selection";
@@ -2152,6 +2153,12 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               />
             </div>
           </div>
+        )}
+        {editEntryId && cancelEdit && (
+          <ComposerHistoryEditNotice onCancel={() => {
+            cancelEdit();
+            chatInputRef?.current?.focus();
+          }} />
         )}
         {chatInputElement}
         {(belowEditorWidgets.length > 0 || hasExtensionStatus) && (

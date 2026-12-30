@@ -7,6 +7,7 @@ import { copyFile,lstat,mkdir,readFile,readdir,realpath,writeFile } from "node:f
 import { dirname,join,resolve,sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import {verifyWindowsPortableRows} from "./independent-windows-native-preassembly.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
 import { createCommittedBlobReader } from "./independent-preassembly-evidence.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
@@ -50,7 +51,7 @@ async function walk(root,rel=""){
 }
 async function boundedBytes(file){
   const st=await lstat(file);
-  if(!st.isFile()||st.size>maxFile)throw new Error("asset size limit");
+  if(!st.isFile()||st.size>maxFile||(process.platform==="win32"&&st.nlink!==1))throw new Error("asset size limit");
   const bytes=await readFile(file);
   if(bytes.length!==st.size)throw new Error("asset changed during read");
   return bytes;
@@ -95,7 +96,7 @@ export async function stageIndependentWebAssets({root=project,destination,source
   const build=buildIdProof(trace,await boundedBytes(buildFile));
   const sourcePaths=await walk(publicDir);
   if(!isDeepStrictEqual(sourcePaths,publicProof.paths))throw new Error("public source set mismatch");
-  if(!sameCandidateRun(trace.candidateRun,run)||!isDeepStrictEqual(trace.source,source)||trace.runtimePreflight?.status!=="verified"||!["linux","darwin"].includes(expectedPlatform)||trace.platform!==expectedPlatform||trace.architecture!=="x64")throw new Error("trace evidence prerequisite");
+  if(!sameCandidateRun(trace.candidateRun,run)||!isDeepStrictEqual(trace.source,source)||trace.runtimePreflight?.status!=="verified"||!["linux","darwin","win32"].includes(expectedPlatform)||trace.platform!==expectedPlatform||trace.architecture!=="x64")throw new Error("trace evidence prerequisite");
   await mkdir(destination);await mkdir(join(destination,"next-static"));await mkdir(join(destination,"public"));
   const files=[];let total=0;
   for(const [kind,src,paths] of [["next-static",staticDir,await walk(staticDir)],["public",publicDir,sourcePaths]]){
@@ -111,6 +112,7 @@ export async function stageIndependentWebAssets({root=project,destination,source
     }
   }
   files.sort((a,b)=>compare(a.path,b.path));
+  if(expectedPlatform==="win32")verifyWindowsPortableRows(files);
   if(!essentials(files,build.buildId))throw new Error("essential web assets missing");
   const scan=await scanPayload(destination);
   if(scan.findings.length||scan.files!==files.length)throw new Error("web asset scan rejected");
@@ -129,7 +131,7 @@ export async function verifyIndependentWebAssets({directory,trace,source,run,pub
     if(await realpath(root)!==root||!isDeepStrictEqual((await readdir(root)).sort(compare),["manifest.json","next-static","public"]))return invalid("web-asset-layout");
     const manifestBytes=await boundedBytes(await ordinary(root,"manifest.json")),manifest=JSON.parse(manifestBytes);
     if(!exact(manifest,fields)||manifest.schemaVersion!==1||manifest.scope!=="actual-independent-static-public-bytes-not-app"||manifest.releaseStatus!=="blocked"||manifest.licenseStatus!=="unverified"
-      ||!["linux","darwin"].includes(expectedPlatform)||manifest.platform!==expectedPlatform||trace.platform!==expectedPlatform||manifest.architecture!=="x64"||manifest.architecture!==trace.architecture||!isDeepStrictEqual(manifest.source,source)||!isDeepStrictEqual(trace.source,source)
+      ||!["linux","darwin","win32"].includes(expectedPlatform)||manifest.platform!==expectedPlatform||trace.platform!==expectedPlatform||manifest.architecture!=="x64"||manifest.architecture!==trace.architecture||!isDeepStrictEqual(manifest.source,source)||!isDeepStrictEqual(trace.source,source)
       ||!sameCandidateRun(manifest.candidateRun,run)||!isDeepStrictEqual(manifest.candidateRun,trace.candidateRun))return invalid("web-asset-source-or-scope");
     const binding=trace.webAssets;
     if(!exact(binding,["buildId","bytes","files","manifestSha256"])||!sha.test(binding.manifestSha256)||digest(manifestBytes)!==binding.manifestSha256||binding.buildId!==manifest.buildId
@@ -147,6 +149,7 @@ export async function verifyIndependentWebAssets({directory,trace,source,run,pub
       files.push(rowFor(kind,name,bytes));
     }
     files.sort((a,b)=>compare(a.path,b.path));
+    if(expectedPlatform==="win32")verifyWindowsPortableRows(files);
     if(!isDeepStrictEqual(files,manifest.files)||files.length!==binding.files||total!==binding.bytes||total!==manifest.bytes||!essentials(files,manifest.buildId))return invalid("web-asset-byte-or-inventory-mismatch");
     // Scan actual folders, not the manifest, which is separate evidence.
     for(const name of ["next-static","public"]){

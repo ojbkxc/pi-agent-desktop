@@ -166,6 +166,15 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||assembly.standaloneManifestSha256!==verifiedStandalone.manifestSha256||assembly.staticPublicManifestSha256!==verifiedAssets.manifestSha256)return invalid("actual-partial-development-assembly-proof-missing");
     const overlay=assembly.runtimeOverlay,modules=assembly.dynamicModules;
     const owned=verifiedStandalone.ownedSdkStartup,sources=verifiedStandalone.ownedSdkSourcePrerequisites;
+    const dependencies=verifiedStandalone.ownedSdkDependencyClosure;
+    if(dependencies?.schemaVersion!==1||dependencies.scope!=="locked-owned-sdk-package-closure-not-execution"||
+      !Array.isArray(dependencies.roots)||!dependencies.roots.includes("@earendil-works/pi-coding-agent")||!dependencies.roots.includes("@earendil-works/pi-ai")||
+      !Number.isSafeInteger(dependencies.packages)||dependencies.packages<dependencies.roots.length||dependencies.packages>1000||!Number.isSafeInteger(dependencies.files)||dependencies.files<dependencies.packages||dependencies.files>40000||
+      !Number.isSafeInteger(dependencies.bytes)||dependencies.bytes<1||dependencies.bytes>512*1024*1024||
+      !sha.test(dependencies.packageInventorySha256)||!sha.test(dependencies.edgeInventorySha256)||!sha.test(dependencies.sourceInventorySha256)||!Array.isArray(dependencies.absentOptional)||dependencies.absentOptional.length>20000||
+      dependencies.missingRequired!==0||dependencies.completeFutureDynamicClosure!==false||dependencies.productionExecutionAuthorized!==false||
+      !isDeepStrictEqual(runtime.ownedSdkDependencyClosure,dependencies)||!isDeepStrictEqual(verifiedSdkPackages.ownedSdkDependencyClosure,dependencies))return invalid("actual-owned-sdk-dependency-closure-missing");
+
     const coding="node_modules/@earendil-works/pi-coding-agent/",core="node_modules/@earendil-works/pi-agent-core/",ai="node_modules/@earendil-works/pi-ai/",prefix="resources/server/";
     const required=[coding+"dist/index.js",coding+"dist/core/sdk.js",coding+"dist/core/agent-session.js",coding+"dist/core/agent-session-services.js",core+"dist/index.js",core+"dist/agent.js",ai+"dist/index.js"];
     const transformPaths=[coding+"package.json",coding+"dist/core/agent-session.js",core+"dist/agent.js"].map(p=>prefix+p);
@@ -302,7 +311,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
         npmRuntime:{transport:"actual-pinned-node-npm-tree-bytes",actualPayloadReadback:true,proof:verifiedNpmRuntime},
         runtime:{transport:"actual-locked-runtime-package-bytes-and-separate-Node",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:true,sdkPackages:verifiedSdkPackages},
-        standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets,appSessionStartup:appStartup,ownedSdkStartup:owned,ownedSdkSourcePrerequisites:sources},
+        standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets,appSessionStartup:appStartup,ownedSdkStartup:owned,ownedSdkSourcePrerequisites:sources,ownedSdkDependencyClosure:dependencies},
         native:{transport:"actual-native-debug-probe-bytes",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:true,manifestSha256:verifiedNativeBinary.manifestSha256,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false},
         nonprobeNative:{transport:"actual-independent-nonprobe-development-binary",actualPayloadReadback:true,proof:verifiedNonprobeNative},
         packagedLauncherNative:{transport:"actual-independent-packaged-launcher-rehearsal-binary",actualPayloadReadback:true,proof:verifiedPackagedNative},

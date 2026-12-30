@@ -1483,3 +1483,20 @@ drift or unexpected external resolution fails closed. This is a private
 candidate rehearsal, not a production runtime switch or proof of every
 possible future dynamic extension; no release, provider execution, signing,
 or updater authorization is granted.
+
+### Locked dormant source dependency closure
+
+The source-owned rehearsal now also requires same-run nearest-package
+resolution from the committed lock, preserving nested versions rather than
+flattening packages. The independent producer supplements only missing exact
+original package rows, validates installed manifests' dependency/optional/peer
+edges against the lock, and copies without overwrite from admitted sources.
+Package manifest, original byte inventory and missing optional edges are
+independently recomputed by the artifact consumer and true candidate.
+The measured local Linux pinned graph has 211 package roots, 19,492 original
+files and 136,161,869 bytes, with five absent optional edges and zero missing
+required dependencies. The staged union also includes the existing unrelated
+runtime packages. This is not a promise that every future dynamic extension
+can load; actual observed private application execution and all existing byte
+bounds still apply. Stable pruning and compatible bundle default remain intact.
+Producer and package transfer check target filesystem space before copying.

@@ -19760,3 +19760,17 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   .conversation-find-row button { width: 44px; height: 44px; }
   .conversation-find input, .conversation-find-hint button { min-height: 44px; }
 }
+
+
+/* Persistent history-edit intent beside the actual composer, not dependent on
+   the earlier bubble still being visible. Keep the draft and branch distinct. */
+.composer-history-edit-notice {
+  width: min(calc(100% - 32px), var(--chat-content-max-width, 820px));
+  margin: 0 auto 6px;
+  min-width: 0;
+}
+.composer-history-edit-notice .composer-runtime-notice { margin: 0; }
+.composer-history-edit-notice strong { font-weight: var(--fw-medium); color: var(--text); }
+@media (max-width: 640px), (pointer: coarse) {
+  .composer-history-edit-notice .composer-runtime-notice-action { min-height: 44px; }
+}

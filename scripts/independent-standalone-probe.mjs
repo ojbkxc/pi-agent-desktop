@@ -29,7 +29,7 @@ export function rehearsalEnvironment(env, isolated, { runtime = false, port, tok
   const result = independentEnvironment(env, isolated, { server: true });
   Object.assign(result, { NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1", PI_WEB_DESKTOP_BUILD: "1", PI_WEB_DISABLE_RELAY: "1",
     PI_WEB_DISABLE_SCHEDULER: "1", PI_WEB_DISABLE_KEEPALIVE: "1", PI_WEB_DISABLE_TEAMS_FALLBACK: "1",
-    NODE_OPTIONS: `--require=${JSON.stringify(join(project, "scripts/independent-standalone-network.cjs"))}` });
+    NODE_OPTIONS: `--require=${JSON.stringify(join(project, "scripts/independent-standalone-network.cjs").replaceAll("\\","/"))}` });
   if (runtime) {
     // Prove compiled independent identity rather than relying on the runtime
     // marker. Isolation paths and all network/scheduler restrictions stay set.
@@ -95,8 +95,9 @@ async function verifyActualAppSessionStartup(port,token,fixture,trap,owned=false
   return {schemaVersion:1,status:owned?"verified-real-owned-app-session-startup":"verified-real-compatible-app-session-startup",factory:owned?"owned-pinned-unbundled-sdk":"pi-compatible-packaged-sdk",freshSessions:ids.size,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:owned,productionExecutionAuthorized:false};
 }
 
-export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false }={}) {
+export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null }={}) {
   if(ownedClosure&&!verifySessionStartup)throw Error("standalone-payload-owned-probe-options");
+  if(windowsCustody&&(process.platform!=="win32"||ownedClosure||verifySessionStartup))throw Error("standalone-payload-windows-custody-scope");
   const port = await vacantPort(), token = randomBytes(32).toString("hex"), instance = randomBytes(32).toString("hex");
   const env = rehearsalEnvironment(process.env, isolated, { runtime: true, port, token, instance });
   if(assetChecks.length||verifySessionStartup)env.PI_INDEPENDENT_STRICT_LOOPBACK="1";
@@ -106,14 +107,23 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
   let trap,fixture;
   try {
   if(verifySessionStartup){trap=await fixtureTrap();fixture=await prepareSessionStartupFixture(isolated,env,trap);}
-  const child = spawn(executable, ["server.js"], { cwd: standalone, env, stdio: ["ignore", "pipe", "pipe",...(ownedClosure?["pipe"]:[])],detached:process.platform!=="win32" });
+  const child = windowsCustody
+    ?spawn(windowsCustody.host,["--synthetic-standalone-server",windowsCustody.root,executable,standalone],
+      {cwd:windowsCustody.root,env:{...env,PIXH_NATIVE_CUSTODY_FIXTURE:"1",PIXH_WINDOWS_STANDALONE_CUSTODY:"1",PIXH_WINDOWS_STANDALONE_BUILD_ROOT:windowsCustody.checkout},
+        stdio:["pipe","pipe","pipe"],windowsHide:true})
+    :spawn(executable, ["server.js"], { cwd: standalone, env, stdio: ["ignore", "pipe", "pipe",...(ownedClosure?["pipe"]:[])],detached:process.platform!=="win32" });
   const observed={};let evidenceBytes=0,overflow=false,probeCompleted=false;const chunks=[];
   const closureEnded=ownedClosure?new Promise(ok=>{const stream=child.stdio[3];stream.on("data",b=>{evidenceBytes+=b.length;if(evidenceBytes>16*1024*1024)overflow=true;else chunks.push(b);});stream.once("end",()=>ok(true));stream.once("error",()=>ok(false));}):null;
-  const signal=kind=>{try{if(child.pid&&process.platform!=="win32")process.kill(-child.pid,kind);else if(child.exitCode===null&&child.signalCode===null)child.kill(kind);}catch(error){if(error?.code!=="ESRCH")throw error;} };
+  const signal=kind=>{try{if(windowsCustody&&kind==="SIGTERM"){child.stdin.end("stop\n");}else if(child.pid&&process.platform!=="win32")process.kill(-child.pid,kind);else if(child.exitCode===null&&child.signalCode===null)child.kill(kind);}catch(error){if(error?.code!=="ESRCH")throw error;} };
   // Output may contain generated synthetic instance values; never echo it.
-  child.stdout.resume(); child.stderr.resume();
+  let custodyOutput="",custodyOverflow=false;
+  if(windowsCustody){
+    child.stdin.on("error",()=>{custodyOverflow=true;});
+    child.stdout.on("data",b=>{if(custodyOutput.length+b.length>8192)custodyOverflow=true;else custodyOutput+=b.toString();});
+  }else child.stdout.resume();
+  child.stderr.resume();
   let spawnFailed=false;
-  const exited = new Promise(resolve => { child.once("error", () => {spawnFailed=true;resolve(true);}); child.once("exit", () => resolve(true)); });
+  const exited = new Promise(resolve => { child.once("error", () => {spawnFailed=true;resolve(true);}); child.once(windowsCustody?"close":"exit", () => resolve(true)); });
   try {
     for (let i = 0; i < 120; i++) {
       if (spawnFailed || child.exitCode !== null || child.signalCode !== null) throw new Error("standalone server exited before identity");
@@ -127,14 +137,16 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
       for(const asset of assetChecks)served.push(await verifyServedAsset(port,asset,token));
       const appSessionStartup=fixture?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure):undefined;
       probeCompleted=true;
-      return { ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
+      return { ...(windowsCustody?{windowsNativeJobCustodyVerified:true}:{}), ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
     }
     throw new Error("standalone identity probe timed out");
   } finally {
     signal("SIGTERM");
-    let clean = await Promise.race([exited, delay(5000, false)]);
+    let clean = await Promise.race([exited, delay(windowsCustody?22000:5000, false)]);
     if (!clean) { signal("SIGKILL"); clean = await Promise.race([exited, delay(5000, false)]); }
     if (!clean) throw new Error("standalone probe child failed to exit");
+    if(windowsCustody&&(child.exitCode!==0||child.signalCode!==null||custodyOverflow||
+      !custodyOutput.split(/\r?\n/).includes("PIXH_NATIVE_STANDALONE_CUSTODY_VERIFIED")))throw new Error("standalone-payload-windows-custody-cleanup");
     if(process.platform!=="win32"&&child.pid){
       const alive=()=>{try{process.kill(-child.pid,0);return true;}catch(error){if(error?.code==="ESRCH")return false;throw error;}};
       if(alive()){signal("SIGKILL");for(let i=0;i<20&&alive();i++)await delay(50);}

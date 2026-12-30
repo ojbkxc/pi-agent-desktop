@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, useRef, useEffect, useMemo, type CSSProperties } from "react";
+import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import { MarkdownBody } from "./MarkdownBody";
 import { ImagePreview } from "./ImagePreview";
@@ -466,12 +466,24 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
     </div>
   );
   const canEdit = !!entryId && !!onEditContent;
-  const editBlocked = canEdit && editDisabled;
+  const canCancelEdit = !!isEditing && !!onCancelEdit;
+  const editBlocked = canEdit && editDisabled && !canCancelEdit;
+  const editActionRef = useRef<HTMLButtonElement>(null);
+  const copyActionsRef = useRef<HTMLDivElement>(null);
+  const cancelFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (canCancelEdit || !cancelFocus.current) return;
+    cancelFocus.current = false;
+    const action = editActionRef.current;
+    // Cancel can finish while the session has become busy. Return to the
+    // nearest available read-only control rather than a disabled edit button.
+    if (action?.disabled && (document.activeElement === document.body || document.activeElement === action)) {
+      copyActionsRef.current?.querySelector("button")?.focus({ preventScroll: true });
+    }
+  }, [canCancelEdit]);
   const editTitle = editBlocked
     ? t("i18n.editFromHereBusyTitle")
     : t("i18n.editFromHereTitle");
-  const canCancelEdit = !!isEditing && !!onCancelEdit;
-
   const copyContent = () => {
     void copy(copyTarget);
   };
@@ -571,7 +583,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
 
       {/* Bottom row: action buttons + timestamp */}
       <ConversationMessageFooter role="user" timestamp={time} feedback={copied || failed || forking || canCancelEdit}>
-          <div className="message-copy-actions">
+          <div className="message-copy-actions" ref={copyActionsRef}>
             <MessageCopyButton onCopy={copyContent} copied={copied} failed={failed} />
           </div>
           {(canFork || canEdit || canCancelEdit) && (
@@ -579,53 +591,44 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forking, o
               className="user-msg-actions"
               data-feedback={forking || canCancelEdit ? "true" : undefined}
             >
-              {canEdit && !canCancelEdit && (
+              {(canEdit || canCancelEdit) && (
                 <button
+                  ref={editActionRef}
                   type="button"
-                  onClick={() => onEditContent!(editTarget, entryId!)}
+                  onClick={(event) => {
+                    if (canCancelEdit) {
+                      cancelFocus.current = document.activeElement === event.currentTarget;
+                      onCancelEdit!();
+                    } else if (canEdit && !editBlocked) onEditContent!(editTarget, entryId!);
+                  }}
                   disabled={editBlocked}
                   aria-disabled={editBlocked || undefined}
-                  title={editTitle}
+                  title={canCancelEdit ? t("i18n.cancel") : editTitle}
+                  aria-label={canCancelEdit ? t("i18n.cancel") : undefined}
                   style={{
                     display: "flex", alignItems: "center", gap: 4,
                     padding: "3px 8px",
                     background: "none", border: "none",
                     borderRadius: "var(--radius-sm)",
-                    color: "var(--text-dim)",
+                    color: canCancelEdit ? "var(--accent)" : "var(--text-dim)",
                     cursor: editBlocked ? "not-allowed" : "pointer",
-                    fontSize: "var(--fs-micro)", fontWeight: "var(--fw-regular)",
+                    fontSize: "var(--fs-micro)", fontWeight: canCancelEdit ? "var(--fw-medium)" : "var(--fw-regular)",
                     transition: "color var(--dur-fast) var(--ease-native)",
                   }}
                   onMouseEnter={(e) => { e.currentTarget.style.color = "var(--accent)"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "var(--text-dim)"; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = canCancelEdit ? "var(--accent)" : "var(--text-dim)"; }}
                 >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="15 10 20 15 15 20" />
-                    <path d="M4 4v7a4 4 0 0 0 4 4h12" />
-                  </svg>
-                   {t("i18n.editFromHere")}
-                </button>
-              )}
-              {canCancelEdit && (
-                <button
-                  type="button"
-                  onClick={onCancelEdit}
-                  title={t("i18n.cancel")}
-                  aria-label={t("i18n.cancel")}
-                  style={{
-                    display: "flex", alignItems: "center", gap: 4,
-                    padding: "3px 8px",
-                    background: "none", border: "none",
-                    borderRadius: "var(--radius-sm)",
-                    color: "var(--accent)",
-                    cursor: "pointer",
-                    fontSize: "var(--fs-micro)", fontWeight: "var(--fw-medium)",
-                  }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                    <path d="M6 6l12 12M18 6L6 18" />
-                  </svg>
-                  {t("i18n.cancel")}
+                  {canCancelEdit ? (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6L6 18" />
+                    </svg>
+                  ) : (
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polyline points="15 10 20 15 15 20" />
+                      <path d="M4 4v7a4 4 0 0 0 4 4h12" />
+                    </svg>
+                  )}
+                  {t(canCancelEdit ? "i18n.cancel" : "i18n.editFromHere")}
                 </button>
               )}
               {canFork && (

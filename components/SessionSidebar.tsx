@@ -2315,6 +2315,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         ref={listScrollRef}
         className="sidebar-project-tree"
         role="tree"
+        aria-busy={!hasLoadedSessionList || loading || selectedCwd === null}
         aria-label={`${t("sidebar.chats")} / ${t("sidebar.projects")}`}
         onScroll={handleListScroll}
       >

@@ -896,7 +896,7 @@ test("memo 比较器必须比较 editDisabled（运行中编辑按钮即时失�
   const comparator = messageViewSource.slice(start, messageViewSource.indexOf("});", start));
   assert.match(comparator, /prev\.editDisabled === next\.editDisabled/, "比较器必须包含 editDisabled");
   // 传入点仍在（ChatWindow 的 editDisabled={sessionBusy} 语义在消费侧保持）。
-  assert.match(messageViewSource, /editBlocked = canEdit && editDisabled;/);
+  assert.match(messageViewSource, /editBlocked = canEdit && editDisabled && !canCancelEdit;/);
 });
 
 // 用户报障回归（满屏空标题卡 + 全部 863s）：provider 把流式 tool_call 的分片各自成块，

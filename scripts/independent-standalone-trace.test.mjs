@@ -81,3 +81,10 @@ test("portable Mac producer is actual hosted x64 only; default remains Linux",()
   for(const change of [{platform:"linux"},{arch:"arm64"},{nodeVersion:"24.0.0"},{githubActions:"false"},{runnerEnvironment:"self-hosted"}])
     assert.throws(()=>standaloneProducerPlatform({...args,...change}),/portable-mac-scope/);
 });
+
+test("Windows private producer requires exact actual hosted x64 runtime and explicit marker",()=>{
+  const args={portableMac:false,portableWindows:true,platform:"win32",arch:"x64",nodeVersion:"22.19.0",githubActions:"true",runnerEnvironment:"github-hosted"};
+  assert.equal(standaloneProducerPlatform(args),"win32");
+  for(const change of [{portableMac:true},{platform:"linux"},{arch:"arm64"},{nodeVersion:"24.0.0"},{runnerEnvironment:"self-hosted"}])
+    assert.throws(()=>standaloneProducerPlatform({...args,...change}),/portable-windows-scope/);
+});

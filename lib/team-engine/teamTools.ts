@@ -9,7 +9,7 @@ import { observeAssignmentCustody, persistedCustodyCurrent, type ObservedAssignm
 import { assertTeamExecutionAllowed } from "./teamExecutionGate";
 import { constants, existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope, readScopedReviewerSession, verifyMailboxDirectoryScope, readScopedPersistedLifecycle, type MailboxDirectoryScope } from "./ordinaryMailboxScope";
+import { assertNoUnresolvedTeamMemberEffects, captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope, readScopedReviewerSession, verifyMailboxDirectoryScope, readScopedPersistedLifecycle, type MailboxDirectoryScope } from "./ordinaryMailboxScope";
 import { hasApprovalAdmission } from "../agent-teams-plan-approval";
 import { desktopApprovalRequestId } from "../agent-teams-plan";
 import { getTeamPlanApprovalMode } from "../agent-teams-settings";
@@ -908,12 +908,17 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         if (!name) throw new Error("未指定团队名，且当前会话没有团队上下文。");
         const team = await readTeamFileAsync(name);
         if (!team) return toolErrorResult(`团队 "${name}" 不存在。`);
+        const scope=await captureMailboxDirectoryScope(team.name,{observeRuntime:false});
+        const assertCurrent=()=>assertNoUnresolvedTeamMemberEffects(scope);
+        await assertCurrent();
         const env = runtime.envFor(name);
         const memberNames = (await readMergedMemberNames(name)).filter((m) => m !== TEAM_LEAD_NAME);
         const lines: string[] = [];
         const failed: Array<{ name: string; error: string }> = [];
         for (const memberName of memberNames) {
-          const result = await env.lifecycle.release(memberName, { tombstone: false });
+          await assertCurrent();
+          const result = await env.lifecycle.release(memberName, { tombstone: false,assertBeforeStop:assertCurrent });
+          await assertCurrent();
           if (result.stopError) {
             failed.push({ name: memberName, error: result.stopError });
             lines.push(`  - ${memberName}: 停止失败（${result.stopError}）`);
@@ -940,7 +945,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
       "先停止全部成员，再标记工单列表关闭并删除团队数据。不可恢复。除非用户明确要求删除，调用前先向用户确认。",
     parameters: Type.Object({
       team_name: Type.Optional(Type.String({ description: "团队名；缺省用当前团队上下文" })),
-      force: Type.Optional(Type.Boolean({ description: "强制删除（即使部分成员停止失败仍继续删盘）" })),
+      force: Type.Optional(Type.Boolean({ description: "强制删除（即使部分成员停止失败仍继续删盘；不允许绕过未确认启动/复活）" })),
     }),
     async execute(_id, params) {
       const denial = requireTeamLead(runtime);
@@ -950,18 +955,25 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         if (!name) throw new Error("未指定团队名，且当前会话没有团队上下文。");
         const team = await readTeamFileAsync(name);
         if (!team) return toolErrorResult(`团队 "${name}" 不存在。`);
+        const scope=await captureMailboxDirectoryScope(team.name,{observeRuntime:false});
+        const assertCurrent=()=>assertNoUnresolvedTeamMemberEffects(scope);
+        await assertCurrent();
         const env = runtime.envFor(name);
         const memberNames = (await readMergedMemberNames(name)).filter((m) => m !== TEAM_LEAD_NAME);
         const stopFailures: Array<{ name: string; error: string }> = [];
         for (const memberName of memberNames) {
-          const res = await env.lifecycle.release(memberName, { tombstone: false });
+          await assertCurrent();
+          const res = await env.lifecycle.release(memberName, { tombstone: false,assertBeforeStop:assertCurrent });
+          await assertCurrent();
           if (res.stopError) stopFailures.push({ name: memberName, error: res.stopError });
         }
         if (stopFailures.length > 0 && !params.force) {
           const detail = stopFailures.map((f) => `${f.name}: ${f.error}`).join("; ");
           return toolErrorResult(`删除已中止：以下成员停止失败（${detail}）。排查后再试，或传 force=true。`);
         }
-        await tickets.markTicketListDeleted(name);
+        await assertCurrent();
+        await tickets.markTicketListDeleted(name,assertCurrent);
+        await assertCurrent();
         dropBus(name);
         dropLifecycle(name);
         await deleteTeamDir(name);

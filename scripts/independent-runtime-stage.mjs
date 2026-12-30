@@ -2,8 +2,9 @@
  * Reuses the stable recipe's SDK, complete-package and dynamic closure helpers,
  * but admits only locked package identities and an exact precomputed file set. */
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { lstat, realpath, readdir, readFile, writeFile, mkdir, mkdtemp, cp, copyFile, rm } from "node:fs/promises";
+import { createReadStream,constants } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { lstat, realpath, readdir, readFile, writeFile, mkdir, mkdtemp, cp, copyFile, rm, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, resolve, relative, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +18,7 @@ import { auditBundledRuntime } from "./independent-license-audit.mjs";
 import { stageRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
 import { stageIndependentNodeBinary } from "./independent-node-binary.mjs";
 import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
+import { proveOwnedSdkDependencyClosure } from "./owned-sdk-dependency-closure.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -67,7 +69,7 @@ async function walk(root, rel = "", excludeNested = false) {
 // Mirror Node resolution in stage-package.mjs, but verify every real package
 // source and lock identity before calling the copy helper. This prevents a
 // manifest-defined name or a redirected directory from selecting arbitrary files.
-async function admitPackages({ root, modulesRoot, lock, importer, specifiers }) {
+async function admitPackages({ root, modulesRoot, lock, importer, specifiers, includePeers=false }) {
   const found = new Map();
   async function resolvePackage(from, name, required) {
     if (!namePattern.test(name) || !safePath(name)) throw new Error("invalid package specifier");
@@ -84,6 +86,7 @@ async function admitPackages({ root, modulesRoot, lock, importer, specifiers }) 
         const meta = JSON.parse(await readFile(await ordinary(dir, "package.json"), "utf8"));
         const expected = lock.packages[`node_modules/${key}`];
         if (meta.name !== (expected.name || name) || meta.version !== expected.version) throw new Error("dynamic package lock identity mismatch");
+        if(includePeers&&["dependencies","optionalDependencies","peerDependencies","peerDependenciesMeta"].some(field=>!isDeepStrictEqual(meta[field]??{},expected[field]??{})))throw Error("owned closure manifest edges differ from lock");
         return { key, dir, meta, from: join(candidate, "package.json") };
       }
       if (directory === root) break;
@@ -98,10 +101,11 @@ async function admitPackages({ root, modulesRoot, lock, importer, specifiers }) 
     const pkg = await resolvePackage(current.from, current.name, current.required);
     if (!pkg || found.has(pkg.key)) continue;
     found.set(pkg.key, pkg);
-    for (const name of Object.keys(pkg.meta.dependencies || {})) pending.push({ from: pkg.from, name, required: true });
+    for (const name of Object.keys(pkg.meta.dependencies || {})) pending.push({ from: pkg.from, name, required: !includePeers||!Object.hasOwn(pkg.meta.optionalDependencies||{},name) });
     for (const name of Object.keys(pkg.meta.optionalDependencies || {})) {
       if (!Object.hasOwn(pkg.meta.dependencies || {}, name)) pending.push({ from: pkg.from, name, required: false });
     }
+    if(includePeers)for(const name of Object.keys(pkg.meta.peerDependencies||{}))pending.push({from:pkg.from,name,required:!pkg.meta.peerDependenciesMeta?.[name]?.optional});
     if (found.size > 1000) throw new Error("package closure exceeds limit");
   }
   return found;
@@ -177,11 +181,28 @@ export async function stageIndependentRuntime({ root = project, destination, exe
     closure.admitted = await admitPackages({ root, modulesRoot, lock, ...closure });
     for (const [key, pkg] of closure.admitted) await plannedPackage(key, key, await walk(pkg.dir, "", true), pkg.dir);
   }
+  // Admit the additional original dependency graph for the private unbundled
+  // rehearsal, using exact nearest lock identities. No flattened or overwritten
+  // packages, and the existing compatible bundle entry stays the default.
+  const owned=await admitPackages({root,modulesRoot,lock,importer:join(root,"package.json"),specifiers:piNames,includePeers:true});
+  const ownedExtras=[];
+  for(const [key,pkg] of owned){
+    const prior=packagePlan.get(key);
+    if(prior){
+      if(prior.sourcePath!=="node_modules/"+key||prior.version!==lock.packages[prior.sourcePath]?.version)throw Error("owned closure remapped package");
+      continue;
+    }
+    const files=await walk(pkg.dir,"",true);
+    await plannedPackage(key,key,files,pkg.dir);
+    ownedExtras.push({key,pkg,files});
+  }
   // Staging root is newly created and contains only pre-admitted paths. The
   // runtime binary is from the actual Node executable, not a fake fixture.
   const native = await realpath(executable);
   const nodePath = `resources/node/${process.platform === "win32" ? "node.exe" : "node"}`;
   await add(nodePath, "node-distribution/executable", native);
+  const free=await statfs(dirname(destination));
+  if(BigInt(free.bavail)*BigInt(free.bsize)<BigInt(total)+BigInt(32*1024*1024))throw Error("runtime staging disk bound");
   await mkdir(destination);
   const modules = join(destination, "resources/server/node_modules");
   await mkdir(modules, { recursive: true });
@@ -196,6 +217,11 @@ export async function stageIndependentRuntime({ root = project, destination, exe
   for (const closure of closures) {
     const written = await stageResolvedClosure({ importer: closure.importer, specifiers: closure.specifiers, sourceRoot: root, stagedNodeModulesDir: modules });
     if (JSON.stringify(written.map(path => slash(relative(modules, path))).sort(compare)) !== JSON.stringify([...closure.admitted.keys()].sort(compare))) throw new Error("dynamic closure diverged from admitted plan");
+  }
+  for(const {key,pkg,files} of ownedExtras)for(const file of files){
+    const dst=join(modules,key,file);
+    await mkdir(dirname(dst),{recursive:true});
+    await copyFile(await ordinary(pkg.dir,file),dst,constants.COPYFILE_EXCL);
   }
   await mkdir(join(destination, "resources/node"), { recursive: true });
   await copyFile(native, join(destination, nodePath));
@@ -229,6 +255,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const receipt = { ...result, candidateRun: candidateRun(), reproductionStatus: "verified-two-source-stages" };
       const lock=JSON.parse(await readFile(join(project,"package-lock.json"),"utf8"));
       receipt.ownedSdkSourcePrerequisites=proveOwnedSdkSourcePrerequisites(receipt.files,lock);
+      receipt.ownedSdkDependencyClosure=proveOwnedSdkDependencyClosure(receipt.packages,receipt.files,lock);
       if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
         receipt.sdkPackagePayload=await stageRuntimePackagePayload({stagedRoot:join(parent,"candidate"),originalRoot:project,
           destination:join(process.env.RUNNER_TEMP,"independent-sdk-runtime-package-payload"),runtime:receipt,source:receipt.source,run:receipt.candidateRun,

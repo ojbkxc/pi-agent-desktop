@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {copyFile,mkdtemp,mkdir,readFile,realpath,rm,stat} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {custodyTarget,verifyPortableNodeCustody,fixturePath} from "./independent-portable-node-custody.mjs";
+import {custodyTarget,verifyPortableNodeCustody,fixturePath,parseCustodyDiagnostics} from "./independent-portable-node-custody.mjs";
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
 test("portable custody is architecture-specific and both real preassembly gates use extracted bytes",async()=>{
   assert.equal(custodyTarget("win32","x64"),"x86_64-pc-windows-msvc");
@@ -62,4 +62,10 @@ test("actual local extracted Node is contained, descendants reaped and loopback 
     assert.equal(result.fullNextSdkVerified,false);
     assert.equal(result.webViewVerified,false);
   }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test("custody diagnostic parser emits only fixed stage and bounded Win32 operation/code, never raw paths",()=>{
+  const parsed=parseCustodyDiagnostics("secret arbitrary path\nPIXH_CUSTODY_WIN32 assign-job 5\nPIXH_CUSTODY_WIN32 unexpected-secret 99\nPIXH_CUSTODY_WIN32 query-job 9999999999\nPIXH_CUSTODY_STAGE descendant-reaped\nPIXH_NATIVE_CUSTODY_REFUSED");
+  assert.deepEqual(parsed,{stage:"descendant-reaped",win32:[{operation:"assign-job",code:5}]});
+  assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_STAGE token-secret"),{stage:"scope-or-unreported",win32:[]});
 });

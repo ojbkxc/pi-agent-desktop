@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -257,4 +257,17 @@ test("findLocalConfigDirs reports every .pi at any depth", async () => {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("exact locked jose header literal is distinguishable from altered source or key material",async()=>{
+  const exact=await readFile(new URL("../node_modules/jose/dist/webapi/key/import.js",import.meta.url));
+  const name="server/node_modules/jose/dist/webapi/key/import.js";
+  const root=await fixture({[name]:exact});
+  try{
+    const clean=await scanPayload(root);assert.deepEqual(clean.findings,[]);assert.equal(clean.allowed.length,1);
+    await writeFile(join(root,name),Buffer.concat([exact,Buffer.from("\n")]));
+    const changed=await scanPayload(root);assert.ok(changed.findings.some(x=>x.rule==="private-key"));assert.equal(changed.allowed.length,0);
+    await writeFile(join(root,name),Buffer.concat([exact,Buffer.from("\n-----BEGIN PRIVATE KEY-----\n"+"A".repeat(80)+"\n-----END PRIVATE KEY-----\n")]));
+    const material=await scanPayload(root);assert.ok(material.findings.some(x=>x.rule==="private-key-material"));
+  }finally{await rm(root,{recursive:true,force:true});}
 });

@@ -142,3 +142,17 @@ export async function readScopedPersistedLifecycle(scope:MailboxDirectoryScope):
   if(!object(lifecycle.members)||(lifecycle.version!==undefined&&lifecycle.version!==1))throw Error("Invalid lifecycle snapshot");
   return lifecycle.members;
 }
+
+/** Destructive controls must not mistake an unconfirmed host admission for
+ * an inactive worker. Raw own properties matter even on malformed/hidden
+ * rows: projection and lifecycle normalization can discard this evidence.
+ * This is a bounded observation, not a cross-process transaction. */
+export async function assertNoUnresolvedTeamMemberEffects(scope:MailboxDirectoryScope):Promise<void>{
+  const config=await verifyMailboxDirectoryScope(scope,false);
+  const lifecycle=await readScopedPersistedLifecycle(scope);
+  const current=await verifyMailboxDirectoryScope(scope,false);
+  const pending=(record:unknown,key:string)=>object(record)&&Object.hasOwn(record,key);
+  if([config,current].some(row=>(row.members as unknown[]).some(member=>pending(member,"scopedStartIntent")))||
+    Object.values(lifecycle??{}).some(member=>pending(member,"scopedReviveIntent")||pending(member,"scopedReviveIntentInvalid")))
+    throw Error("成员启动或复活结果尚未确认，请先人工核对；未继续停止或删除团队。");
+}

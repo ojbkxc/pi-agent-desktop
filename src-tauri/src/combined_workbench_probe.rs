@@ -170,6 +170,8 @@ const PHASES: &[&str] = &[
     "sidebar-visible",
     "synthetic-row-visible",
     "synthetic-row-clicked",
+    "navigation-ready",
+    "synthetic-row-selected",
     "selection-url",
     "composer-visible",
     "user-history-visible",

@@ -6,6 +6,7 @@ import test from "node:test";
 import { stageIndependentRuntime } from "./independent-runtime-stage.mjs";
 import { stageRuntimePackagePayload,verifyRuntimePackagePayload } from "./independent-runtime-package-payload.mjs";
 import { SDK_BUNDLE_KEEP } from "./sdk-bundle.mjs";
+import { proveOwnedSdkDependencyClosure } from "./owned-sdk-dependency-closure.mjs";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "independent-runtime-test-"));
@@ -17,13 +18,18 @@ async function fixture(t) {
   };
   const pkg = async (key, name, extra = {}) => {
     const version = "1.0.0";
-    lock.packages[`node_modules/${key}`] = { version };
+    lock.packages[`node_modules/${key}`] = { version,...Object.fromEntries(["dependencies","optionalDependencies","peerDependencies","peerDependenciesMeta"].filter(k=>extra[k]!==undefined).map(k=>[k,extra[k]])) };
     await put(`node_modules/${key}/package.json`, { name, version, ...extra });
     await put(`node_modules/${key}/LICENSE`, "original fixture terms");
     await put(`node_modules/${key}/index.js`, "export {};");
   };
   const sdk = "@earendil-works/pi-coding-agent", ai = "@earendil-works/pi-ai";
-  await pkg(sdk, sdk, { exports: { ".": { types: "./index.d.ts", import: "./dist/index.js" } } });
+  await pkg(sdk, sdk, { exports: { ".": { types: "./index.d.ts", import: "./dist/index.js" } },dependencies:{"fixture-owned":"1.0.0"} });
+  await pkg("fixture-owned","fixture-owned",{dependencies:{"fixture-nested":"1.0.0"},peerDependencies:{"fixture-peer":"1.0.0"},optionalDependencies:{"fixture-optional":"1.0.0"}});
+  await pkg("fixture-owned/node_modules/fixture-nested","fixture-nested");
+  await pkg("fixture-nested","fixture-nested");
+  await put("node_modules/fixture-nested/index.js","top-level must not substitute nested identity");
+  await pkg("fixture-peer","fixture-peer");
   for (const dir of SDK_BUNDLE_KEEP) await put(`node_modules/${sdk}/dist/${dir}/index.js`, "export {};");
   await put(`node_modules/${sdk}/dist/extensions/llama/provider.js`, "export {};");
   await put(`node_modules/${sdk}/dist/modes/interactive/theme/system-theme.js`, "export {};");
@@ -37,6 +43,7 @@ async function fixture(t) {
   await put(`node_modules/${nested}/index.js`, "nested resolution must remain nested");
   await put("node_modules/quickjs-wasi/quickjs.wasm", "original wasm bytes");
   await put("package.json", { dependencies: { [sdk]: "1.0.0", [ai]: "1.0.0" } });
+  lock.packages[""]={dependencies:{[sdk]:"1.0.0",[ai]:"1.0.0"}};
   await put("package-lock.json", lock);
   await put("runtime/bin/node", "fake executable never invoked");
   const options = { root, executable: join(root, "runtime/bin/node"), source: { status: "clean" } };
@@ -60,6 +67,16 @@ test("real recipe helpers produce deterministic partial staging with exact sourc
   assert.match(await readFile(join(destination, sdk.path), "utf8"), /dist\/bundle\/index.js/);
   const raw=first.files.find(row=>row.path.endsWith("pi-coding-agent/dist/index.js"));assert.equal(raw.transform,null);assert.deepEqual(raw.original,raw.staged);assert.equal(await readFile(join(destination,raw.path),"utf8"),"independent raw SDK retained");
   assert.equal(first.runtime.node.status, "runtime-license-not-observed");
+  const locked=JSON.parse(await readFile(join(root,"package-lock.json")));
+  const dependency=proveOwnedSdkDependencyClosure(first.packages,first.files,locked);
+  assert.equal(dependency.packages,5);assert.equal(dependency.absentOptional.length,1);assert.equal(dependency.missingRequired,0);
+  assert.ok(first.files.some(row=>row.sourcePath==="node_modules/fixture-owned/node_modules/fixture-nested/index.js"));
+  assert.ok(first.files.some(row=>row.sourcePath==="node_modules/fixture-peer/index.js"));
+  assert.ok(!first.files.some(row=>row.sourcePath==="node_modules/fixture-nested/index.js"));
+  assert.throws(()=>proveOwnedSdkDependencyClosure(first.packages.filter(p=>p.path!=="fixture-owned/node_modules/fixture-nested"),first.files,locked),/owned-dependency-identity/);
+  const remap=first.packages.filter(p=>p.path!=="fixture-owned/node_modules/fixture-nested").concat({path:"fixture-nested",sourcePath:"node_modules/fixture-nested",version:"1.0.0"});
+  assert.throws(()=>proveOwnedSdkDependencyClosure(remap,first.files,locked),/owned-dependency-identity/);
+
   await assert.rejects(stageIndependentRuntime({ ...options, destination }), { code: "EEXIST" });
 });
 
@@ -90,6 +107,7 @@ test("actual SDK/closure artifact transports every admitted package byte and ind
   const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
   const runtime={...await stageIndependentRuntime({...options,source,destination:stagedRoot}),candidateRun:run,reproductionStatus:"verified-two-source-stages"};
   const lock=JSON.parse(await readFile(join(root,"package-lock.json"),"utf8"));
+  runtime.ownedSdkDependencyClosure=proveOwnedSdkDependencyClosure(runtime.packages,runtime.files,lock);
   runtime.sdkPackagePayload=await stageRuntimePackagePayload({stagedRoot,originalRoot:root,destination:directory,runtime,source,run,lock});
   const verify=()=>verifyRuntimePackagePayload({directory,runtime,source,run:{runId:"123",attempt:"2"},lock});
   const result=await verify();
@@ -97,6 +115,7 @@ test("actual SDK/closure artifact transports every admitted package byte and ind
   assert.equal(result.files,runtime.files.length-1);
   assert.equal(result.packages,runtime.packages.length);
   assert.equal(result.exactSdkRewriteVerified,true);
+  assert.deepEqual(result.ownedSdkDependencyClosure,runtime.ownedSdkDependencyClosure);
   const raw=runtime.files.find(row=>row.path.endsWith("pi-coding-agent/dist/index.js"));assert.equal(await readFile(join(directory,"payload",raw.path),"utf8"),"independent raw SDK retained");
   assert.equal(result.mergedIntoExecutableAssembly,false);
   assert.equal(result.payloadVerified,false);
@@ -118,4 +137,11 @@ test("actual SDK/closure artifact transports every admitted package byte and ind
   await rm(wasm);
   await symlink(join(root,"outside-not-admitted"),wasm);
   assert.equal((await verify()).code,"runtime-packages-unsafe-path");
+});
+
+test("owned dependency supplementation refuses source manifest edge drift before staging",async t=>{
+  const {root,options,put}=await fixture(t),destination=join(root,"bad");
+  await put("node_modules/fixture-owned/package.json",{name:"fixture-owned",version:"1.0.0",dependencies:{"fixture-nested":"1.0.0"}});
+  await assert.rejects(stageIndependentRuntime({...options,destination}),/manifest edges differ from lock/);
+  await assert.rejects(stat(destination),{code:"ENOENT"});
 });

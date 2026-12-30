@@ -331,5 +331,5 @@ export async function macosIntelPreassembly(){
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   try{if(process.argv.length!==2)throw fail("arguments");await macosIntelPreassembly();}
-  catch(error){console.error(JSON.stringify({status:"macos-intel-preassembly-failed",code:/^(?:macos-intel-preassembly|compiler-output)-[a-z-]+$/.test(error?.message)?error.message:"macos-intel-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
+  catch(error){console.error(JSON.stringify({status:"macos-intel-preassembly-failed",code:/^(?:macos-intel-preassembly|compiler-output|portable-node-custody)-[a-z-]+$/.test(error?.message)?error.message:"macos-intel-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
 }
