@@ -80,6 +80,13 @@ function observeWindowsStartup(record,expectedPort,schedule=setTimeout){
     return listen.apply(this,args);
   };
 }
+const instrumentationStages=new Set(["instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end"]);
+function installWindowsInstrumentationMarker(record,target=globalThis){
+  const key=Symbol.for("pixh.private.windows-standalone-startup");
+  if(Object.hasOwn(target,key))return false;
+  Object.defineProperty(target,key,{value:stage=>{if(typeof stage==="string"&&instrumentationStages.has(stage))try{record(stage);}catch{/* diagnostic only */}},enumerable:false,writable:false,configurable:false});
+  return true;
+}
 function startWindowsStartupEvidence(){
   if(process.platform!=="win32")return;
   let fd;
@@ -90,12 +97,13 @@ function startWindowsStartupEvidence(){
     if(!root||!Number.isInteger(expectedPort)||expectedPort<1||expectedPort>65535)return;
     fd=fs.openSync(path.join(root,evidenceName),"wx",0o600);
     const seen=new Set();
-    const record=stage=>{if(seen.has(stage)||seen.size>=11)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
+    const record=stage=>{if(seen.has(stage)||seen.size>=15)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
     record("preload-start");
+    installWindowsInstrumentationMarker(record);
     observeWindowsStartup(record,expectedPort);
     process.on("uncaughtExceptionMonitor",()=>record("uncaught"));
     process.once("exit",()=>{record("process-exit");try{fs.closeSync(fd);}catch{/* diagnostic only */}});
   }catch{if(fd!==undefined)try{fs.closeSync(fd);}catch{/* diagnostic only */}}
 }
 startWindowsStartupEvidence();
-module.exports={windowsStartupScope,observeWindowsStartup};
+module.exports={windowsStartupScope,observeWindowsStartup,installWindowsInstrumentationMarker};

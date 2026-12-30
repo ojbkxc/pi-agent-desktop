@@ -188,11 +188,15 @@ test("Windows native standalone diagnostics expose only fixed phases and u32 exi
   assert.equal(parseWindowsStandaloneDiagnostics(Array(10).fill("PIXH_CUSTODY_WIN32 standalone-wait 5").join("\n")).win32.length,8);
   assert.deepEqual(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_STAGE scope-path\nPIXH_STANDALONE_EXIT 5",true),{stages:["scope-path"],win32:[]});
   assert.deepEqual(parseWindowsStandaloneDiagnostics("x".repeat(8192)+"\nPIXH_STANDALONE_EXIT 5"),{stages:[],win32:[]});
+  assert.deepEqual(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_CPU under-5s\nPIXH_STANDALONE_STAGE stop-deadline\n"),{stages:["stop-deadline"],win32:[],cpuBucket:"under-5s"});
+  assert.equal(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_CPU 123456\nPIXH_STANDALONE_STAGE stop-deadline").cpuBucket,undefined);
+  assert.equal(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_CPU under-5s\nPIXH_STANDALONE_STAGE child-exited").cpuBucket,undefined);
+  assert.equal(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_CPU under-5s\nPIXH_STANDALONE_CPU at-least-30s\nPIXH_STANDALONE_STAGE stop-deadline").cpuBucket,undefined);
 });
 
 test("Windows startup diagnostics expose only fixed markers and bounded identity error counts",()=>{
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from("preload-start\nlisten-called\nexpected-loopback-listening\n")),{status:"observed",stages:["preload-start","listen-called","expected-loopback-listening"]});
- const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit"];
+ const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit","instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end"];
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\n")),{status:"observed",stages:all});
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\nprivate-header\n")),{status:"invalid"});
  for(const value of ["secret path\n","preload-start\nlisten-called","preload-start\npreload-start\n","preload-start\nhttp://127.0.0.1/private\n", "x".repeat(1025)])assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(value)),{status:"invalid"});
@@ -204,7 +208,7 @@ test("Windows startup diagnostics expose only fixed markers and bounded identity
 test("Windows marker scope rejects foreign roots/binary/argv and actual synthetic listener is observed",()=>{
  const program=String.raw`
  const assert=require('node:assert/strict'); const net=require('node:net');
- const {windowsStartupScope,observeWindowsStartup}=require(process.argv[1]);
+ const {windowsStartupScope,observeWindowsStartup,installWindowsInstrumentationMarker}=require(process.argv[1]);
  const path=require('node:path').win32,base='C:\\scratch\\independent-standalone-abc123',checkout='C:\\checkout';
  const cwd=path.join(checkout,'.next-desktop','standalone'),executable=path.join(base,'node-x64.exe');
  const env={PIXH_NATIVE_CUSTODY_FIXTURE:'1',PIXH_WINDOWS_STANDALONE_CUSTODY:'1',PIXH_WINDOWS_STANDALONE_BUILD_ROOT:checkout,PI_INDEPENDENT_DATA_ROOT:base};
@@ -213,6 +217,13 @@ test("Windows marker scope rejects foreign roots/binary/argv and actual syntheti
  const readback=path.join(base,'private-byte-readback'),home=path.join(base,'private-portable-runtime-home');
  assert.equal(windowsStartupScope({...scope,cwd:readback,argv:[executable,path.join(readback,'server.js')],env:{...env,PI_INDEPENDENT_DATA_ROOT:home}}),home);
  for(const change of [{platform:'linux'},{executable:'C:\\foreign\\node-x64.exe'},{argv:[executable,'C:\\foreign\\server.js']},{env:{...env,PIXH_WINDOWS_STANDALONE_CUSTODY:'0'}},{env:{...env,PI_INDEPENDENT_DATA_ROOT:'C:\\foreign'}},{canonical:()=>null},{cwd:readback,argv:[executable,path.join(readback,'server.js')]}])assert.equal(windowsStartupScope({...scope,...change}),null);
+ const phases=[],target={};const key=Symbol.for('pixh.private.windows-standalone-startup');
+ assert.equal(installWindowsInstrumentationMarker(stage=>phases.push(stage),target),true);
+ assert.equal(installWindowsInstrumentationMarker(()=>{throw Error('must not replace');},target),false);
+ const descriptor=Object.getOwnPropertyDescriptor(target,key);
+ assert.equal(descriptor.enumerable,false);assert.equal(descriptor.writable,false);assert.equal(descriptor.configurable,false);
+ for(const phase of ['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','private path',{secret:'hidden'}])target[key](phase);
+ assert.deepEqual(phases,['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end']);
  // Actual synthetic loopback listener, no marker file or external network.
  const http=require('node:http');
  const first=net.createServer(); first.listen(0,'127.0.0.1',()=>{
@@ -235,4 +246,15 @@ test("Windows marker scope rejects foreign roots/binary/argv and actual syntheti
  });`;
  const result=spawnSync(process.execPath,["-e",program,fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url))],{encoding:"utf8",timeout:10000,maxBuffer:8192});
  assert.equal(result.status,0);assert.equal(result.stdout.trim(),"WINDOWS_STARTUP_OBSERVER_FIXTURE_OK");
+});
+
+test("instrumentation markers are Node-only, doubly opted-in and bracket original calls",async()=>{
+ const source=await readFile(new URL("../instrumentation.ts",import.meta.url),"utf8");
+ assert.match(source,/if \(process\.env\.NEXT_RUNTIME === "nodejs"\)/);
+ assert.match(source,/process\.env\.PIXH_NATIVE_CUSTODY_FIXTURE === "1" && process\.env\.PIXH_WINDOWS_STANDALONE_CUSTODY === "1"/);
+ assert.match(source,/Reflect\.get\(globalThis, Symbol\.for\("pixh\.private\.windows-standalone-startup"\)\)/);
+ for(const [before,call,after] of [["instrumentation-import-begin",'await import("./instrumentation-node")',"instrumentation-import-end"],["instrumentation-register-begin","registerNodeInstrumentation();","instrumentation-register-end"]]){
+  const a=source.indexOf('markPrivateStartup("'+before+'")'),b=source.indexOf(call),c=source.indexOf('markPrivateStartup("'+after+'")');
+  assert.ok(a>=0&&a<b&&b<c);
+ }
 });

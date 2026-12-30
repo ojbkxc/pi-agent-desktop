@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type FocusEvent } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "@/components/AppSelect";
@@ -566,6 +566,7 @@ const FeedRow = memo(function FeedRow({
   locale: Locale;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const messageBodyId = useId();
   const taskReference = resolveMessageTask(message, body, snapshot);
   const focusedTaskId = taskReference.kind === "linked" ? taskReference.id : null;
   const taskControl = taskReference.kind === "none" ? null : focusedTaskId && onOpenTask ? (
@@ -713,6 +714,7 @@ const FeedRow = memo(function FeedRow({
       </div>
 
       <div
+        id={messageBodyId}
         data-testid={`agent-teams-message-${message.id}-body`}
         data-collapsed={collapsed ? "true" : "false"}
         className="relative mt-[7px] text-[13px] leading-[1.55]"
@@ -732,8 +734,10 @@ const FeedRow = memo(function FeedRow({
         <button
           type="button"
           data-testid={`agent-teams-message-${message.id}-toggle`}
+          aria-expanded={!collapsed}
+          aria-controls={messageBodyId}
           onClick={() => setExpanded((current) => !current)}
-          className="relative mt-2 text-[11px] font-medium text-[var(--accent)] outline-none hover:underline"
+          className="agent-teams-message-disclosure relative mt-2 text-[11px] font-medium text-[var(--accent)] outline-none hover:underline"
         >
           {t(expanded ? "teams.communication.collapse" : "teams.communication.expand")}
         </button>

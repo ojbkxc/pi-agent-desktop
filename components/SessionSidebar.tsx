@@ -220,15 +220,19 @@ const SESSION_LIST_ITEM_HEIGHT = 54;
 // server HTML (hydration error on the Chats header); useSyncExternalStore
 // hydrates with the server value and then switches to the stored one.
 const chatsCollapsedListeners = new Set<() => void>();
+let chatsCollapsedMemory: boolean | null = null;
 function subscribeChatsCollapsed(cb: () => void): () => void {
   chatsCollapsedListeners.add(cb);
   return () => { chatsCollapsedListeners.delete(cb); };
 }
-const readChatsCollapsed = () => getPref(APP_PREF_KEYS.collapsedChats) === "1";
+const readChatsCollapsed = () => chatsCollapsedMemory ?? (getPref(APP_PREF_KEYS.collapsedChats) === "1");
 const serverChatsCollapsed = () => false;
 function writeChatsCollapsed(collapsed: boolean): void {
   if (collapsed) setPref(APP_PREF_KEYS.collapsedChats, "1");
   else removePref(APP_PREF_KEYS.collapsedChats);
+  // Preserve the current page's choice when localStorage rejects a write.
+  // Once the preference really reads back, normal persisted reads resume.
+  chatsCollapsedMemory = (getPref(APP_PREF_KEYS.collapsedChats) === "1") === collapsed ? null : collapsed;
   chatsCollapsedListeners.forEach((cb) => cb());
 }
 
@@ -236,30 +240,38 @@ function writeChatsCollapsed(collapsed: boolean): void {
 // whole point is to surface a blocked run), and folding it hides only the rows,
 // never the count.
 const needsYouCollapsedListeners = new Set<() => void>();
+let needsYouCollapsedMemory: boolean | null = null;
 function subscribeNeedsYouCollapsed(cb: () => void): () => void {
   needsYouCollapsedListeners.add(cb);
   return () => { needsYouCollapsedListeners.delete(cb); };
 }
-const readNeedsYouCollapsed = () => getPref(APP_PREF_KEYS.collapsedNeedsYou) === "1";
+const readNeedsYouCollapsed = () => needsYouCollapsedMemory ?? (getPref(APP_PREF_KEYS.collapsedNeedsYou) === "1");
 const serverNeedsYouCollapsed = () => false;
 function writeNeedsYouCollapsed(collapsed: boolean): void {
   if (collapsed) setPref(APP_PREF_KEYS.collapsedNeedsYou, "1");
   else removePref(APP_PREF_KEYS.collapsedNeedsYou);
+  // Preserve the current page's choice when localStorage rejects a write.
+  // Once the preference really reads back, normal persisted reads resume.
+  needsYouCollapsedMemory = (getPref(APP_PREF_KEYS.collapsedNeedsYou) === "1") === collapsed ? null : collapsed;
   needsYouCollapsedListeners.forEach((cb) => cb());
 }
 
 // 「常驻」分区折叠：与 Needs you 同一套 hydrate 安全的写法。默认展开——
 // 常驻会话本来就该一直可见；折叠只藏行，计数仍在标题上。
 const residentCollapsedListeners = new Set<() => void>();
+let residentCollapsedMemory: boolean | null = null;
 function subscribeResidentCollapsed(cb: () => void): () => void {
   residentCollapsedListeners.add(cb);
   return () => { residentCollapsedListeners.delete(cb); };
 }
-const readResidentCollapsed = () => getPref(APP_PREF_KEYS.collapsedResident) === "1";
+const readResidentCollapsed = () => residentCollapsedMemory ?? (getPref(APP_PREF_KEYS.collapsedResident) === "1");
 const serverResidentCollapsed = () => false;
 function writeResidentCollapsed(collapsed: boolean): void {
   if (collapsed) setPref(APP_PREF_KEYS.collapsedResident, "1");
   else removePref(APP_PREF_KEYS.collapsedResident);
+  // Preserve the current page's choice when localStorage rejects a write.
+  // Once the preference really reads back, normal persisted reads resume.
+  residentCollapsedMemory = (getPref(APP_PREF_KEYS.collapsedResident) === "1") === collapsed ? null : collapsed;
   residentCollapsedListeners.forEach((cb) => cb());
 }
 

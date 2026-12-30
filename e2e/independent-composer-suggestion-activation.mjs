@@ -51,10 +51,33 @@ try{
     if(url.pathname==="/api/sessions"){reads.push(url.pathname);return route.fulfill({json:{sessions:[{id:"fixture-session-alpha",name:"Fixture Alpha",firstMessage:"Synthetic history",modified:"2025-01-01",messageCount:2}]}});}
     return route.continue();
   });
+  // The hosted matrix once timed out on focused Enter only in 320/dark.
+  // Record bounded event categories (never DOM text, URLs, or input strings)
+  // so a subsequent failure distinguishes lost focus from lost activation.
+  let phase={locale:"en",kind:"setup",action:"setup",query:"",result:""};
+  await page.addInitScript(()=>{
+   window.__suggestionTrace=[];
+   const describe=target=>{
+    if(target===document.body)return "body";
+    if(!(target instanceof Element))return "other";
+    if(target.matches(".chat-input-textarea"))return "editor";
+    if(target.closest(".app-suggestion-menu button"))return "suggestion-button";
+    if(target.closest(".app-suggestion-menu"))return "suggestion-menu";
+    return "other";
+   };
+   const allowedKeys=["Enter"," ","Escape","Tab","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"];
+   for(const type of ["keydown","keyup","click","focusin","focusout","input","selectionchange"]){
+    document.addEventListener(type,event=>{
+     const key=event instanceof KeyboardEvent?(allowedKeys.includes(event.key)?event.key:"other"):undefined;
+     window.__suggestionTrace.push({type,key,target:describe(event.target),active:describe(document.activeElement),trusted:event.isTrusted});
+     if(window.__suggestionTrace.length>20)window.__suggestionTrace.shift();
+    },true);
+   }
+  });
   try{
    await page.goto(base);await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;document.documentElement.classList.toggle("dark",theme==="dark")},theme);
    const input=page.locator(".chat-input-textarea");
-   const cases=[{query:"/fixture",name:/fixture-command/,result:"/fixture-command "},{query:"read @fixture-alpha",name:/fixture-alpha.txt/,result:"read @fixture-alpha.txt "},{query:"use #Fixture",name:/Fixture Alpha/,result:'use #"Fixture Alpha" '}];
+   const cases=[{kind:"slash",query:"/fixture",name:/fixture-command/,result:"/fixture-command "},{kind:"file",query:"read @fixture-alpha",name:/fixture-alpha.txt/,result:"read @fixture-alpha.txt "},{kind:"session",query:"use #Fixture",name:/Fixture Alpha/,result:'use #"Fixture Alpha" '}];
    const menu=page.locator(".app-suggestion-menu");
    const prepare=async scenario=>{await input.fill("");await input.fill(scenario.query);const row=menu.getByRole("button",{name:scenario.name});await row.waitFor();return row;};
    const verify=async scenario=>{
@@ -66,28 +89,44 @@ try{
    for(const locale of ["en","zh-CN","zh-TW"]){
     await page.evaluate(locale=>window.setFixtureLocale(locale),locale);
     for(const scenario of cases){
+     phase={locale,kind:scenario.kind,action:"Enter",query:scenario.query,result:scenario.result};
      // Native keyboard and assistive-target click work from the actual focused button.
-     let row=await prepare(scenario);await row.focus();await row.press("Enter");await verify(scenario);
-     row=await prepare(scenario);await row.focus();await row.press("Space");await verify(scenario);
-     row=await prepare(scenario);await row.focus();await row.evaluate(el=>el.click());await verify(scenario);
+     let row=await prepare(scenario);await row.focus();
+     assert.equal(await row.evaluate(el=>el===document.activeElement),true,"exact suggestion button focused immediately before native Enter");
+     await row.press("Enter");await verify(scenario);
+     phase.action="Space";row=await prepare(scenario);await row.focus();await row.press("Space");await verify(scenario);
+     phase.action="assistive-click";row=await prepare(scenario);await row.focus();await row.evaluate(el=>el.click());await verify(scenario);
      // A press that is released outside must not pick or mutate the draft.
-     row=await prepare(scenario);const rect=await row.boundingBox();await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);await page.mouse.down();
+     phase.action="cancelled-pointer";row=await prepare(scenario);const rect=await row.boundingBox();await page.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);await page.mouse.down();
      assert.equal(await input.inputValue(),scenario.query);await page.mouse.move(4,4);await page.mouse.up();assert.equal(await input.inputValue(),scenario.query);
      // The existing row click and touch action commit exactly once.
-     if(width<=390)await row.tap();else await row.click();await verify(scenario);
+     phase.action="pointer-click";if(width<=390)await row.tap();else await row.click();await verify(scenario);
      // IME Escape on a focused row must neither close the palette nor abort;
      // a deliberate ordinary Escape closes only this palette and restores typing.
-     row=await prepare(scenario);await row.focus();await row.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",keyCode:229,bubbles:true,cancelable:true})));
+     phase.action="IME-and-Escape";row=await prepare(scenario);await row.focus();await row.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",keyCode:229,bubbles:true,cancelable:true})));
      assert.ok(await menu.isVisible());assert.equal(await input.inputValue(),scenario.query);
      await row.press("Escape");await menu.waitFor({state:"detached"});assert.equal(await input.evaluate(el=>el===document.activeElement),true);assert.equal(await input.inputValue(),scenario.query);
      // The textarea still owns its pre-existing IME/Tab completion path.
-     row=await prepare(scenario);await input.focus();await input.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",keyCode:229,isComposing:true,bubbles:true,cancelable:true})));
+     phase.action="textarea-Tab";row=await prepare(scenario);await input.focus();await input.evaluate(el=>el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",keyCode:229,isComposing:true,bubbles:true,cancelable:true})));
      assert.equal(await input.inputValue(),scenario.query);assert.ok(await menu.isVisible());
      await input.press("Tab");await verify(scenario);
     }
    }
    assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.ok(reads.includes("/api/file-index")&&reads.includes("/api/sessions"));
    console.log(`PASS ${width}/${theme}: slash/file/session native keyboard and touch completion, drag-cancel unchanged, IME/Escape/Tab/caret, no sends`);
+  }catch(error){
+   const context={width,theme,locale:phase.locale,kind:phase.kind,action:phase.action};
+   try{
+    const state=await page.evaluate(({query,result})=>{
+     const input=document.querySelector(".chat-input-textarea"),active=document.activeElement;
+     return {matchesQuery:input?.value===query,matchesExpected:input?.value===result,inputLength:input?.value.length,expectedLength:result.length,
+      selectionStart:input?.selectionStart,selectionEnd:input?.selectionEnd,editorFocused:active===input,
+      suggestionFocused:Boolean(active?.closest(".app-suggestion-menu button")),bodyFocused:active===document.body,
+      menuCount:document.querySelectorAll(".app-suggestion-menu").length,trace:window.__suggestionTrace??[]};
+    },{query:phase.query,result:phase.result});
+    console.error("Composer suggestion failure evidence",JSON.stringify({...context,state}));
+   }catch{console.error("Composer suggestion failure evidence unavailable",JSON.stringify(context));}
+   throw error;
   }finally{await page.close()}
  }
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve))}

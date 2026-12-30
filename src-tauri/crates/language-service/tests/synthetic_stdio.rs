@@ -1,9 +1,12 @@
 #![cfg(feature = "synthetic-stdio")]
 use language_service::{
+    connection::{Connection, Inbound, WriteConfirmation},
     documents::{DiagnosticObservation, DocumentEvent, Documents, PositionEncoding},
     encode,
     jsonrpc::{parse, Id, Message, Outcome},
     lifecycle::{Flow, Observation, Phase, Reply, RequestKind, Tracker},
+    positions::Position,
+    query::{HoverTextKind, QueryDisposition, QueryKind, QueryResult},
     synthetic_stdio::{
         CHANGED_TEXT, CLIENT, MAX_FIXTURE_BYTES, MAX_FIXTURE_FRAME, OPEN_TEXT, SERVER, URI,
     },
@@ -29,10 +32,16 @@ enum Failure {
 }
 enum ReadEvent {
     Frame(String),
+    Bytes(Vec<u8>),
     End,
     Failed,
 }
-fn read_output(mut stdout: impl Read, tx: Sender<ReadEvent>) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Framed,
+    Raw,
+}
+fn read_output(mut stdout: impl Read, tx: Sender<ReadEvent>, mode: ReadMode) {
     let mut decoder = Decoder::new();
     let mut bytes = 0usize;
     let mut frames = 0usize;
@@ -46,7 +55,7 @@ fn read_output(mut stdout: impl Read, tx: Sender<ReadEvent>) {
             }
         };
         if n == 0 {
-            let _ = tx.send(if decoder.finish().is_ok() {
+            let _ = tx.send(if mode == ReadMode::Raw || decoder.finish().is_ok() {
                 ReadEvent::End
             } else {
                 ReadEvent::Failed
@@ -60,6 +69,12 @@ fn read_output(mut stdout: impl Read, tx: Sender<ReadEvent>) {
                 return;
             }
         };
+        if mode == ReadMode::Raw {
+            if tx.send(ReadEvent::Bytes(chunk[..n].to_vec())).is_err() {
+                return;
+            }
+            continue;
+        }
         let mut invalid = false;
         let decoded = decoder.push(&chunk[..n], |body| {
             frames += 1;
@@ -86,6 +101,12 @@ struct FixtureChild {
 }
 impl FixtureChild {
     fn spawn() -> Self {
+        Self::spawn_with_reader(ReadMode::Framed)
+    }
+    fn spawn_raw() -> Self {
+        Self::spawn_with_reader(ReadMode::Raw)
+    }
+    fn spawn_with_reader(mode: ReadMode) -> Self {
         // Compile-time cargo-built executable, no runtime path, environment, args or shell.
         let mut child = Command::new(env!("CARGO_BIN_EXE_language-service-stdio-fixture"))
             .env_clear()
@@ -100,7 +121,7 @@ impl FixtureChild {
             panic!("fixture pipe setup failed");
         };
         let (tx, events) = mpsc::channel();
-        let reader = match thread::Builder::new().spawn(move || read_output(stdout, tx)) {
+        let reader = match thread::Builder::new().spawn(move || read_output(stdout, tx, mode)) {
             Ok(reader) => reader,
             Err(_) => {
                 drop(input);
@@ -344,4 +365,240 @@ fn actual_fixed_peer_refuses_foreign_or_truncated_frames() {
         assert!(matches!(fixture.receive(WAIT), Ok(ReadEvent::End)));
         assert!(fixture.reaped);
     }
+}
+
+fn transmit_connection(
+    fixture: &mut FixtureChild,
+    connection: &mut Connection,
+    body: &str,
+    deadline: Option<u64>,
+) -> WriteConfirmation {
+    let frame = connection
+        .prepare_outgoing(epoch(), body, deadline)
+        .expect("admit fixed typed fixture request");
+    let ticket = frame.ticket();
+    if fixture.send_bytes(frame.bytes()).is_err() {
+        connection
+            .write_failed(epoch(), ticket)
+            .expect("retire failed fixture write");
+        panic!("fixed fixture pipe write failed");
+    }
+    connection
+        .confirm_written(epoch(), ticket)
+        .expect("confirm complete fixture write")
+}
+fn receive_connection(fixture: &FixtureChild, connection: &mut Connection) -> Inbound {
+    // Absolute deadline, not restarted for each partial read.
+    let end = Instant::now() + WAIT;
+    loop {
+        let remaining = end
+            .checked_duration_since(Instant::now())
+            .expect("fixed fixture response deadline");
+        let ReadEvent::Bytes(bytes) = fixture
+            .receive(remaining)
+            .expect("fixed fixture raw output")
+        else {
+            panic!("fixture ended before expected response")
+        };
+        let mut batch = connection
+            .ingest(epoch(), &bytes)
+            .expect("ingest exact fixed fixture bytes");
+        assert!(batch.terminal.is_none(), "fixed fixture protocol failure");
+        if batch.events.is_empty() {
+            continue;
+        }
+        assert_eq!(batch.events.len(), 1, "unexpected extra fixture event");
+        return batch.events.pop().unwrap();
+    }
+}
+#[test]
+fn actual_fixed_stdio_through_owned_connection() {
+    let mut fixture = FixtureChild::spawn_raw();
+    let mut connection = Connection::new(epoch());
+    for (step, body) in CLIENT.into_iter().enumerate() {
+        connection.advance(epoch(), step as u64).unwrap();
+        let deadline = matches!(step, 0 | 4 | 5 | 6).then_some(100);
+        let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
+        match step {
+            0 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_request_count(), 1);
+                assert!(matches!(
+                    receive_connection(&fixture, &mut connection),
+                    Inbound::Response {
+                        id: Id::Number(1),
+                        observation: Observation::Matched {
+                            kind: RequestKind::Initialize,
+                            reply: Reply::Success
+                        }
+                    }
+                ));
+                assert_eq!(connection.admitted_phase(), Phase::AwaitInitialized);
+            }
+            1 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.admitted_phase(), Phase::Ready);
+            }
+            2 => {
+                assert_eq!(
+                    confirmation,
+                    WriteConfirmation::Document(DocumentEvent::Opened)
+                );
+                assert_eq!(connection.document_text(epoch(), URI), Some(OPEN_TEXT));
+                assert!(matches!(
+                    receive_connection(&fixture, &mut connection),
+                    Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                        DiagnosticObservation::ObservedCurrent
+                    ))
+                ));
+            }
+            3 => {
+                assert_eq!(
+                    confirmation,
+                    WriteConfirmation::Document(DocumentEvent::Changed)
+                );
+                assert_eq!(connection.document_text(epoch(), URI), Some(CHANGED_TEXT));
+                assert!(matches!(
+                    receive_connection(&fixture, &mut connection),
+                    Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                        DiagnosticObservation::ObservedCurrent
+                    ))
+                ));
+            }
+            4 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(2),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::Hover(hover)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::Hover);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(
+                            context.position(),
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(hover.kind, HoverTextKind::Plaintext);
+                        assert!(hover.text == "fixture hover");
+                        assert!(hover.range.is_none());
+                    }
+                    _ => panic!("missing exact typed hover result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            5 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert_eq!(connection.pending_query_count(), 1);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(3),
+                        context,
+                        disposition: QueryDisposition::Fresh(QueryResult::Definitions(locations)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::Definition);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(
+                            context.position(),
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(locations.len(), 1);
+                        let location = &locations[0];
+                        assert!(location.uri == URI);
+                        assert!(location.source_range_verified);
+                        assert_eq!(
+                            location.range.start,
+                            Position {
+                                line: 0,
+                                character: 1
+                            }
+                        );
+                        assert_eq!(
+                            location.range.end,
+                            Position {
+                                line: 0,
+                                character: 2
+                            }
+                        );
+                    }
+                    _ => panic!("missing exact typed definition result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            6 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                assert!(matches!(
+                    receive_connection(&fixture, &mut connection),
+                    Inbound::Response {
+                        id: Id::Number(4),
+                        observation: Observation::Matched {
+                            kind: RequestKind::Shutdown,
+                            reply: Reply::Success
+                        }
+                    }
+                ));
+                assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
+            }
+            7 => {
+                assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
+                assert_eq!(connection.admitted_phase(), Phase::Exited);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            _ => panic!("unexpected fixed fixture step"),
+        }
+    }
+    fixture.close_input();
+    assert!(matches!(fixture.receive(WAIT), Ok(ReadEvent::End)));
+    let end = connection.finish_input(epoch()).unwrap();
+    assert!(end.error.is_none());
+    assert!(end.closure.after_protocol_exit);
+    assert!(end.closure.abandoned.is_empty());
+    assert!(connection.is_closed());
+    assert!(fixture.wait(WAIT).unwrap().success());
+}
+#[test]
+fn actual_partial_fixture_write_timeout_leaves_connection_request_unresolved() {
+    let mut fixture = FixtureChild::spawn_raw();
+    let mut connection = Connection::new(epoch());
+    let frame = connection
+        .prepare_outgoing(epoch(), CLIENT[0], Some(10))
+        .unwrap();
+    assert!(connection.pending_write());
+    assert_eq!(connection.pending_request_count(), 1);
+    // Actual incomplete frame: missing final byte, no response possible.
+    assert!(frame.bytes().len() > 1);
+    fixture
+        .send_bytes(&frame.bytes()[..frame.bytes().len() - 1])
+        .unwrap();
+    assert!(matches!(
+        fixture.receive(Duration::from_millis(50)),
+        Err(Failure::Timeout)
+    ));
+    let closure = connection.write_failed(epoch(), frame.ticket()).unwrap();
+    assert!(!closure.after_protocol_exit);
+    assert_eq!(closure.abandoned.len(), 1);
+    assert_eq!(closure.abandoned[0].origin, C);
+    assert!(closure.abandoned[0].id == Id::Number(1));
+    assert!(connection.is_closed());
+    let status = fixture.kill_and_reap().unwrap();
+    assert!(!status.success());
+    assert!(fixture.reaped);
+    assert!(fixture.child.try_wait().unwrap().is_some());
 }

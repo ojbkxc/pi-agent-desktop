@@ -133,9 +133,38 @@ fn extra_image_role(
     }
     "other"
 }
+#[cfg(any(windows, test))]
+fn standalone_cpu_bucket(start: Option<u64>, end: Option<u64>) -> &'static str {
+    match start
+        .zip(end)
+        .and_then(|(start, end)| end.checked_sub(start))
+    {
+        Some(ticks) if ticks < 1_000_000 => "under-100ms",
+        Some(ticks) if ticks < 50_000_000 => "under-5s",
+        Some(ticks) if ticks < 300_000_000 => "under-30s",
+        Some(_) => "at-least-30s",
+        None => "unavailable",
+    }
+}
 #[cfg(test)]
 mod membership_tests {
-    use super::{exact_process_members, extra_image_role};
+    use super::{exact_process_members, extra_image_role, standalone_cpu_bucket};
+    #[test]
+    fn standalone_cpu_buckets_are_bounded() {
+        for (end, expected) in [
+            (999_999, "under-100ms"),
+            (1_000_000, "under-5s"),
+            (49_999_999, "under-5s"),
+            (50_000_000, "under-30s"),
+            (299_999_999, "under-30s"),
+            (300_000_000, "at-least-30s"),
+            (u64::MAX, "at-least-30s"),
+        ] {
+            assert_eq!(standalone_cpu_bucket(Some(0), Some(end)), expected);
+        }
+        assert_eq!(standalone_cpu_bucket(Some(2), Some(1)), "unavailable");
+        assert_eq!(standalone_cpu_bucket(None, Some(1)), "unavailable");
+    }
     #[test]
     fn exact_kernel_membership_requires_complete_list_and_accounting() {
         assert!(exact_process_members(2, 2, 2, &[22, 11, 0], &[11, 22]));
@@ -271,6 +300,12 @@ mod containment {
         stderr: Handle,
     }
     #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
     struct ProcessInfo {
         process: Handle,
         thread: Handle,
@@ -308,6 +343,13 @@ mod containment {
         fn ResumeThread(thread: Handle) -> u32;
         fn WaitForSingleObject(handle: Handle, timeout_ms: u32) -> u32;
         fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+        fn GetProcessTimes(
+            process: Handle,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
         fn GetProcessId(process: Handle) -> u32;
         fn TerminateProcess(process: Handle, code: u32) -> i32;
         fn QueryFullProcessImageNameW(
@@ -321,6 +363,21 @@ mod containment {
     fn api_error(label: &str) {
         let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
         eprintln!("PIXH_CUSTODY_WIN32 {label} {code}");
+    }
+    // Exact owned server handle; expose only a bounded aggregate CPU bucket.
+    fn process_cpu_ticks(handle: Handle) -> Option<u64> {
+        let (mut creation, mut exit, mut kernel, mut user) = (
+            FileTime::default(),
+            FileTime::default(),
+            FileTime::default(),
+            FileTime::default(),
+        );
+        if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0
+        {
+            return None;
+        }
+        let ticks = |t: FileTime| (u64::from(t.high) << 32) | u64::from(t.low);
+        ticks(kernel).checked_add(ticks(user))
     }
     // Query only an already-observed member of this private owned Job, with
     // a live matching process handle. Never emit raw process identifiers.
@@ -663,6 +720,7 @@ mod containment {
     pub fn launch_server(executable: &Path, cwd: &Path, stage: &mut &'static str) -> Option<()> {
         *stage = "suspended-start";
         let (process, scope) = suspended(executable, cwd, true)?;
+        let cpu_start = process_cpu_ticks(process.0.process);
         // No network or arbitrary command selection in the supervisor. The
         // parent's one fixed stop message is accepted only while the exact
         // admitted server remains alive. A closed pipe is failure, not proof.
@@ -695,6 +753,10 @@ mod containment {
             }
             if Instant::now() >= deadline {
                 *stage = "stop-deadline";
+                eprintln!(
+                    "PIXH_STANDALONE_CPU {}",
+                    super::standalone_cpu_bucket(cpu_start, process_cpu_ticks(process.0.process))
+                );
                 return None;
             }
             match rx.recv_timeout(Duration::from_millis(100)) {

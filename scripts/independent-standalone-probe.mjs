@@ -146,6 +146,7 @@ export function parseWindowsStandaloneDiagnostics(stderr,truncated=false){
   const lines=raw.slice(0,8192).split(/\r?\n/);
   if(truncated||raw.length>8192)lines.pop();
   const result={stages:[],win32:[]};
+  let cpuBucket,cpuRows=0;
   for(const line of lines){
     const stage=/^PIXH_STANDALONE_STAGE ([a-z-]+)$/.exec(line);
     if(stage&&standaloneNativeStages.has(stage[1])&&!result.stages.includes(stage[1])&&result.stages.length<8)result.stages.push(stage[1]);
@@ -153,7 +154,10 @@ export function parseWindowsStandaloneDiagnostics(stderr,truncated=false){
     if(api&&standaloneNativeOperations.has(api[1])&&Number(api[2])<=0xffffffff&&result.win32.length<8)result.win32.push({operation:api[1],code:Number(api[2])});
     const exit=/^PIXH_STANDALONE_EXIT (\d{1,10})$/.exec(line);
     if(exit&&Number(exit[1])<=0xffffffff)result.serverExitCode=Number(exit[1]);
+    const cpu=/^PIXH_STANDALONE_CPU (under-100ms|under-5s|under-30s|at-least-30s|unavailable)$/.exec(line);
+    if(cpu){cpuRows++;cpuBucket=cpu[1];}
   }
+  if(cpuRows===1&&result.stages.includes("stop-deadline"))result.cpuBucket=cpuBucket;
   return result;
 }
 function observeKnownChildFailures(child,native){
@@ -279,13 +283,13 @@ export async function runtimeProbe(standalone, isolated, options={}) {
   // successful first private prompt below can issue it after child reap.
   return runtimeProbeInternal(standalone,isolated,options);
 }
-const windowsStartupStages=new Set(["preload-start","listen-called","expected-loopback-listening","different-listener","uncaught","process-exit","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s"]);
+const windowsStartupStages=new Set(["preload-start","listen-called","expected-loopback-listening","different-listener","uncaught","process-exit","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end"]);
 export function parseWindowsStartupEvidence(bytes){
   if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>1024)return {status:"invalid"};
   const text=bytes.toString("utf8");
   if(!text.endsWith("\n"))return {status:"invalid"};
   const stages=text.slice(0,-1).split("\n");
-  if(stages.length>11||stages[0]!=="preload-start"||stages.some(x=>!windowsStartupStages.has(x))||new Set(stages).size!==stages.length)return {status:"invalid"};
+  if(stages.length>15||stages[0]!=="preload-start"||stages.some(x=>!windowsStartupStages.has(x))||new Set(stages).size!==stages.length)return {status:"invalid"};
   return {status:"observed",stages};
 }
 function readWindowsStartupEvidence(isolated,custody){

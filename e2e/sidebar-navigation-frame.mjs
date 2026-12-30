@@ -15,10 +15,12 @@ import {SessionSidebar} from "./components/SessionSidebar";
 function Fixture(){
   const [selected,setSelected]=useState("fixture-project");
   const [refresh,setRefresh]=useState(0);
+  const [sidebarMount,setSidebarMount]=useState(0);
   window.__refresh=()=>setRefresh(v=>v+1);
+  window.__remountSidebar=()=>setSidebarMount(v=>v+1);
   const {setLocale}=useI18n();window.__setLocale=setLocale;
   return <aside className="app-sidebar" style={{width:innerWidth<=640?"100%":280,height:"100dvh",display:"flex",flexDirection:"column",minWidth:0}}>
-    <SessionSidebar selectedSessionId={selected} selectedCwd="/fixture/project/worktree" refreshKey={refresh} skipInitialProjectSelection
+    <SessionSidebar key={sidebarMount} selectedSessionId={selected} selectedCwd="/fixture/project/worktree" refreshKey={refresh} skipInitialProjectSelection
       onSelectSession={(session,restore,entry,block)=>{window.__selected={id:session.id,entry,block};setSelected(session.id);}}
       onNewSession={(id,cwd,kind)=>{window.__created={cwd,kind};}} onOpenTeams={()=>{window.__teams=true;}}
       onOpenTasks={()=>{}} onOpenScheduled={()=>{}} onOpenArtifacts={()=>{}} onOpenAutofix={()=>{}} onOpenCampaigns={()=>{}} onOpenMarket={()=>{}}
@@ -152,6 +154,61 @@ try{
       await projectTree.evaluate(el=>el.scrollTo({top:0,behavior:"instant"}));
       await page.setViewportSize({width,height:800});
       await page.screenshot({path:`test-results/sidebar-navigation-frame/${width}-${theme}.png`});
+      // A preference write denied by private mode/quota cannot make the
+      // read-only section heading unusable. Deny only these fixture keys,
+      // leave the rest of the synthetic browser state undisturbed.
+      await page.evaluate(()=>{
+        const keys=new Set(["pi-web:collapsed-needs-you","pi-web:collapsed-resident","pi-web:collapsed-chats"]);
+        const set=Storage.prototype.setItem,remove=Storage.prototype.removeItem;
+        Storage.prototype.setItem=function(key,value){if(keys.has(key))throw new DOMException("fixture quota","QuotaExceededError");return set.call(this,key,value);};
+        Storage.prototype.removeItem=function(key){if(keys.has(key))throw new DOMException("fixture quota","QuotaExceededError");return remove.call(this,key);};
+        window.__restoreFoldStorage=()=>{Storage.prototype.setItem=set;Storage.prototype.removeItem=remove;};
+      });
+      const sections=[
+        [".sidebar-needs-you-header .sidebar-chats-title",".sidebar-needs-you-list"],
+        [".sidebar-resident-header .sidebar-chats-title",".sidebar-resident-list"],
+        [".sidebar-chats-header .sidebar-chats-title",".sidebar-chats-list"],
+      ];
+      for(const [headingSelector,rowsSelector] of sections){
+        const heading=page.locator(headingSelector),rows=page.locator(rowsSelector);
+        assert.equal(await heading.getAttribute("aria-expanded"),"true");
+        await heading.press("ArrowLeft");
+        assert.equal(await heading.getAttribute("aria-expanded"),"false",`blocked preference write must not prevent keyboard fold: ${headingSelector}`);
+        assert.equal(await rows.count(),0);
+        for(const [otherHeading] of sections.filter(([other])=>other!==headingSelector)){
+          assert.equal(await page.locator(otherHeading).getAttribute("aria-expanded"),"true","other sections remain independent");
+        }
+        assert.equal(await heading.evaluate(el=>document.activeElement===el),true);
+        await heading.press("ArrowRight");
+        assert.equal(await heading.getAttribute("aria-expanded"),"true");
+        await rows.waitFor();
+        await heading.click();
+        assert.equal(await heading.getAttribute("aria-expanded"),"false",`pointer fold must remain responsive: ${headingSelector}`);
+        await heading.click();
+        assert.equal(await heading.getAttribute("aria-expanded"),"true");
+        await rows.waitFor();
+      }
+      // A component remount in this page must retain the denied-storage
+      // choices, but a fresh page is not promised persistence.
+      for(const [headingSelector] of sections)await page.locator(headingSelector).press("ArrowLeft");
+      await page.evaluate(()=>window.__remountSidebar());
+      for(const [headingSelector,rowsSelector] of sections){
+        const heading=page.locator(headingSelector);
+        await heading.waitFor();
+        assert.equal(await heading.getAttribute("aria-expanded"),"false","page-local fold survives actual Sidebar remount");
+        assert.equal(await page.locator(rowsSelector).count(),0);
+        await heading.press("ArrowRight");
+        await page.locator(rowsSelector).waitFor();
+      }
+      await page.evaluate(()=>window.__restoreFoldStorage());
+      for(const [[headingSelector,rowsSelector],key] of sections.map((section,i)=>[section,["pi-web:collapsed-needs-you","pi-web:collapsed-resident","pi-web:collapsed-chats"][i]])){
+        const heading=page.locator(headingSelector);
+        await heading.click();
+        assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),"1","ordinary preference persistence still works");
+        await heading.click();
+        assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),null);
+        await page.locator(rowsSelector).waitFor();
+      }
       assert.ok(await page.locator(".sidebar-project-tree-group").count()>=1);
       await page.locator(".sidebar-start-project").click();
       assert.deepEqual(await page.evaluate(()=>window.__created),{cwd:project.cwd,kind:"project"});

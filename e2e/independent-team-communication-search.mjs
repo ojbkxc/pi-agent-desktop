@@ -45,7 +45,7 @@ function snapshot(seq,incarnation){
   message("old","QA","Lead",`ＦＩＮＡＬ 交付 for ${incarnation}. Older retained evidence.`,"ship"),
   message("other","Lead","QA","Unrelated task message","other"),
   message("conflict","QA","Lead",JSON.stringify({type:"task_assignment",taskId:"other",subject:"Conflicting reference",hidden:"internal-marker"}),"ship"),
-  ...Array.from({length:90},(_,i)=>message(`recent-${i}`,"Lead","QA",`Recent routine update number ${i}. No linked task.`)),
+  ...Array.from({length:90},(_,i)=>message(`recent-${i}`,"Lead","QA",i===89?"Recent routine disclosure. "+"Long retained plain-text update. ".repeat(40):`Recent routine update number ${i}. No linked task.`)),
  ]};
 }
 const labels={
@@ -56,7 +56,10 @@ const labels={
 let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
- for(const width of [1280,384,320])for(const colorScheme of ["light","dark"]){
+ const widths=process.env.TEAM_COMM_WIDTH?[Number(process.env.TEAM_COMM_WIDTH)]:[1280,384,320];
+ const themes=process.env.TEAM_COMM_THEME?[process.env.TEAM_COMM_THEME]:["light","dark"];
+ assert.ok(widths.every(width=>[1280,384,320].includes(width))&&themes.every(theme=>["light","dark"].includes(theme)));
+ for(const width of widths)for(const colorScheme of themes){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=384,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   // Exercise the supported manual progressive-reveal fallback so the older
@@ -82,7 +85,25 @@ try{
    const result=feed.getByTestId("agent-teams-communication-search-results"),report=feed.getByTestId("agent-teams-filter-report"),assignment=feed.getByTestId("agent-teams-filter-assignment");
    const activate=async locator=>{await locator.focus();await page.keyboard.press("Enter");};
    await rail.waitFor();await activate(rail);await pane.waitFor();
-   await feed.getByTestId("agent-teams-message-recent-89").waitFor();
+   const disclosureRow=feed.getByTestId("agent-teams-message-recent-89");
+   await disclosureRow.waitFor();
+   const disclosureBody=disclosureRow.getByTestId("agent-teams-message-recent-89-body"),toggle=disclosureRow.getByTestId("agent-teams-message-recent-89-toggle");
+   await toggle.waitFor();
+   assert.equal(await disclosureBody.getAttribute("data-collapsed"),"true");
+   assert.equal(await toggle.getAttribute("aria-expanded"),"false","keyboard disclosure exposes collapsed state");
+   const controlledId=await toggle.getAttribute("aria-controls");
+   assert.ok(controlledId);assert.equal(await disclosureBody.getAttribute("id"),controlledId);
+   await activate(toggle);
+   assert.equal(await disclosureBody.getAttribute("data-collapsed"),"false");
+   assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+   assert.equal(await toggle.evaluate(el=>document.activeElement===el),true);
+   assert.equal(await toggle.evaluate(el=>getComputedStyle(el).outlineStyle),"solid");
+   assert.equal(await toggle.evaluate(el=>getComputedStyle(el).outlineWidth),"2px");
+   await page.keyboard.press("Space");
+   assert.equal(await disclosureBody.getAttribute("data-collapsed"),"true");
+   assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+   assert.equal(await toggle.getAttribute("aria-controls"),controlledId);
+   assert.equal(await toggle.evaluate(el=>document.activeElement===el),true);
    assert.equal(await old.count(),0,"older retained message is not mounted until searched");
    await feed.getByRole("searchbox",{name:labels.en.search}).waitFor({timeout:5000});
    await search.fill("FINAL 交付 QA deployment");

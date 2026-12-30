@@ -138,7 +138,11 @@ test("Markdown 长文折叠：>260 字有折叠开关，短文无", () => {
     { id: "m-long", from: "team-lead", to: "w1", recipients: ["w1"], kind: "direct", text: long, timestamp: "2026-11-05T02:00:00.000Z" },
   ], [LEAD, W1]));
   assert.match(html, /data-testid="agent-teams-message-m-long-body"[^>]*data-collapsed="true"/);
-  assert.match(html, /data-testid="agent-teams-message-m-long-toggle"/);
+  const longBodyId=html.match(/<div id="([^"]+)" data-testid="agent-teams-message-m-long-body"/)?.[1];
+  assert.ok(longBodyId);
+  const toggle=html.match(/<button[^>]*data-testid="agent-teams-message-m-long-toggle"[^>]*>/)?.[0];
+  assert.ok(toggle);assert.ok(toggle.includes('aria-expanded="false"'));
+  assert.ok(toggle.includes(`aria-controls="${longBodyId}"`));
   assert.match(html, /data-testid="agent-teams-message-m-short-body"[^>]*data-collapsed="false"/);
   assert.doesNotMatch(html, /data-testid="agent-teams-message-m-short-toggle"/);
 });
