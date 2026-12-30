@@ -4,12 +4,14 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { McpExposure } from "./app-resource-contracts";
 import lockfile from "proper-lockfile";
 import { serializeByKey } from "./key-serializer";
+import { resolveExistingPath, samePath } from "./paths";
 import {
   globalMcpConfigPath,
   isMcpOverrideEntry,
   jsonErrorMessage,
   locateProjectMcpConfig,
   PROJECT_MCP_CONFIG_MAX_BYTES,
+  MCP_PROJECT_MAX_SERVERS,
   projectMcpConfigCreatePath,
   readResolvedConfigFile,
 } from "./mcp-config-read";
@@ -33,9 +35,15 @@ import {
 // the SDK's own editors.
 
 /** Which file to write: the global `mcp.json`, or a project's `.pi/mcp.json` under the link rule. */
-export type McpConfigFileTarget =
+export type McpConfigFileTarget = (
   | { scope: "global"; agentDir: string }
-  | { scope: "project"; cwd: string; allowedRoots: Set<string> };
+  | { scope: "project"; cwd: string; allowedRoots: Set<string> }
+) & {
+  /** The app's current scope admission; checked again once the lock is held. */
+  authorize?: () => void;
+  /** Internal undo pin, never accepted from the browser. */
+  expectedRealPath?: string;
+};
 
 /** The SDK's server patch: `enabled: true` and `exposure: "codemode"` remove their key, except in a project override. */
 export interface McpServerConfigPatch {
@@ -52,6 +60,8 @@ export type McpConfigWriteReason =
   | "server-missing"
   /** The entry no longer matches what the caller previewed. */
   | "entry-changed"
+  | "config-target-changed"
+  | "too-many-servers"
   /** The file already defines a server of that name. */
   | "name-taken"
   /** A project file that is a symbolic link to nothing. */
@@ -253,13 +263,7 @@ function resolveGlobalTarget(agentDir: string): ResolvedTarget {
     current = resolve(dirname(current), readlinkSync(current));
   }
   // `current` names a file that does not exist; its folder may hold links of its own.
-  let realDir = dirname(current);
-  try {
-    realDir = realpathSync(realDir);
-  } catch {
-    // Created by the write.
-  }
-  return { ...target, realPath: join(realDir, basename(current)) };
+  return { ...target, realPath: join(resolveExistingPath(dirname(current)), basename(current)) };
 }
 
 /**
@@ -364,12 +368,21 @@ export function editMcpConfigFile<T>(
   edit: (file: McpConfigDocument) => { changed: boolean; value: T },
 ): Promise<McpConfigEditOutcome<T>> {
   let resolved: ResolvedTarget;
+  function assertTarget(current: ResolvedTarget, expected: string): void {
+    if (!samePath(current.realPath, expected)) {
+      throw new McpConfigWriteError("config-target-changed", current.path, "The MCP configuration now points to a different file; nothing was changed");
+    }
+  }
   try {
+    target.authorize?.();
     resolved = resolveTarget(target);
+    if (target.expectedRealPath !== undefined) assertTarget(resolved, target.expectedRealPath);
   } catch (error) {
     return Promise.reject(error);
   }
   return serialize(resolved.realPath, async () => {
+    target.authorize?.();
+    assertTarget(resolveTarget(target), resolved.realPath);
     mkdirSync(dirname(resolved.realPath), { recursive: true, ...(resolved.dirMode ? { mode: resolved.dirMode } : {}) });
     let release: () => Promise<void>;
     try {
@@ -381,6 +394,11 @@ export function editMcpConfigFile<T>(
       throw error;
     }
     try {
+      // The queue/lock is asynchronous. Do not carry a stale trust decision
+      // or symlink resolution across it. Re-resolve even a missing file now
+      // that its parent exists. No asynchronous gap after the last admission.
+      target.authorize?.();
+      assertTarget(resolveTarget(target), resolved.realPath);
       const read = readResolvedConfigFile(resolved.realPath, resolved.maxBytes);
       let text: string | undefined;
       let existingMode: number | undefined;
@@ -394,8 +412,24 @@ export function editMcpConfigFile<T>(
       }
       const document = parseMcpConfigDocument(text, resolved.path);
       const servers = isRecord(document.mcpServers) ? document.mcpServers : undefined;
+      const assertProjectCount = () => {
+        if (target.scope === "project" && isRecord(document.mcpServers)
+          && Object.keys(document.mcpServers).length > MCP_PROJECT_MAX_SERVERS) {
+          throw new McpConfigWriteError("too-many-servers", resolved.path, `Project MCP configuration exceeds ${MCP_PROJECT_MAX_SERVERS} servers`);
+        }
+      };
+      assertProjectCount();
       const { changed, value } = edit({ document, servers, exists: text !== undefined, path: resolved.path });
-      if (changed) writeAtomically(resolved.realPath, serializeMcpConfig(document, text), resolved.mode(existingMode));
+      if (changed) {
+        assertProjectCount();
+        const output = serializeMcpConfig(document, text);
+        if (resolved.maxBytes !== undefined && Buffer.byteLength(output, "utf8") > resolved.maxBytes) {
+          throw new McpConfigWriteError("too-large", resolved.path, "Updated project MCP configuration exceeds the file size limit");
+        }
+        target.authorize?.();
+        assertTarget(resolveTarget(target), resolved.realPath);
+        writeAtomically(resolved.realPath, output, resolved.mode(existingMode));
+      }
       return { value, written: changed, path: resolved.path, realPath: resolved.realPath };
     } finally {
       await release();

@@ -47,6 +47,9 @@ export interface DeliveryReceipt {
 
 export interface BusSendGuard {
   assertCurrent(phase: "effect" | "receipt"): Promise<void>;
+  /** Original runtime epoch, independent of legitimate generation changes.
+   * Live settlement uses it; historical receipt lookup must not. */
+  assertRuntimeCurrent?():Promise<void>;
   strictTarget: boolean;
   expectedSessionId?: string | null;
   expectedGeneration?: number | null;
@@ -400,83 +403,84 @@ export class TeamBus {
    * revive parked/unknown workers as a side effect of task assignment. */
   async #sendGuarded(options: BusSendOptions, guard: BusSendGuard): Promise<DeliveryReceipt> {
     if (options.to === "*" || options.to === "@idle") throw Error("Guarded delivery requires a direct recipient");
-    const verify = async (phase: "effect" | "receipt") => {
-      if (this.#disposed) throw Error("Team bus was retired");
+    const teamName=this.#ctx.teamName();
+    if(!teamName)throw Error("Guarded delivery requires a team identity");
+    const verify=async(phase:"effect"|"receipt")=>{
+      if(this.#disposed||this.#ctx.teamName()!==teamName)throw Error("Team bus was retired");
       await guard.assertCurrent(phase);
-      if (this.#disposed) throw Error("Team bus was retired");
+      if(phase==="receipt")await guard.assertRuntimeCurrent?.();
+      if(this.#disposed||this.#ctx.teamName()!==teamName)throw Error("Team bus identity changed");
     };
-    const teamName = this.#ctx.teamName();
-    if (!teamName) throw Error("Guarded delivery requires a team identity");
-    const reserve = <T>(effect: () => Promise<T> | T) =>
-      withTeamExecutionReservation(getTeamDir(teamName), async () => {
-        await verify("effect");
-        if (this.#ctx.teamName() !== teamName) throw Error("Team bus identity changed");
-      }, effect);
-    await verify("effect");
-    const messageId = createMailboxMessageId();
-    const mark = { ts: Date.now(), seq: ++this.#seq };
-    const record = () => {
-      if (options.progress) this.#record(this.#lastProgress, options.from, options.to, mark);
-      else {
-        this.#record(this.#lastSent, options.from, options.to, mark);
-        this.#record(this.#lastDirect, options.from, options.to, mark);
+    // Keep one registered admission through mailbox persistence, wake hold,
+    // actual host call, and final durable claim. A controller that drains
+    // this team can see an in-flight/cancelled settlement, not merely a
+    // host Promise that returned while its mailbox is still unresolved.
+    return withTeamExecutionReservation<DeliveryReceipt>(getTeamDir(teamName),()=>verify("effect"),async assertEpoch=>{
+      const effectGuard=async()=>{assertEpoch();await verify("effect");assertEpoch();};
+      const receiptGuard=async()=>{assertEpoch();await verify("receipt");assertEpoch();};
+      const messageId=createMailboxMessageId();
+      const mark:SendMark={ts:Date.now(),seq:++this.#seq};
+      const record=()=>{
+        if(options.progress)this.#record(this.#lastProgress,options.from,options.to,mark);
+        else{
+          this.#record(this.#lastSent,options.from,options.to,mark);
+          this.#record(this.#lastDirect,options.from,options.to,mark);
+        }
+      };
+      // Compatible legacy callers may still inject into a waiter, only
+      // after this exact original epoch and the waiter's scope are checked.
+      if(!guard.strictTarget){
+        const injected=await this.#deliverMatchingWaiter(options.to,{from:options.from,progress:options.progress},
+          {id:messageId,from:options.from,body:options.body,summary:options.summary,ts:mark.ts},effectGuard);
+        if(injected){await receiptGuard();record();return {to:options.to,messageId,outcome:"injected"};}
       }
-    };
-    // Compatible legacy callers may still inject into a waiter, only after
-    // the team/name scope has been checked on this exact bus instance.
-    if (!guard.strictTarget) {
-      const injected = await this.#deliverMatchingWaiter(options.to,{from:options.from,progress:options.progress},
-        {id:messageId,from:options.from,body:options.body,summary:options.summary,ts:mark.ts},()=>verify("effect"));
-      if (injected) {
-        record();
-        return { to:options.to, messageId, outcome:"injected" };
+      const message:TeammateMessage={id:messageId,from:options.from,text:options.body,summary:options.summary,
+        timestamp:new Date(mark.ts).toISOString(),read:false};
+      const persisted=await writeToMailbox(options.to,message,teamName,{assertCurrent:effectGuard});
+      if(!persisted)return {to:options.to,messageId,outcome:"failed",error:"收件箱已满，消息未投递。"};
+      await effectGuard();
+      let entry=await this.#ctx.lifecycle().get(options.to);
+      let revived=false;
+      if(!guard.strictTarget&&entry&&(entry.status==="parked"||entry.status==="aborted")){
+        // Legacy revival rejection may have started a worker. Preserve
+        // uncertainty rather than attempting another host operation.
+        await effectGuard();
+        entry=await this.#ctx.lifecycle().ensureLive(options.to);
+        await receiptGuard();
+        revived=!!entry;
       }
-    }
-    const message: TeammateMessage = {
-      id: messageId, from:options.from, text:options.body, summary:options.summary,
-      timestamp:new Date(mark.ts).toISOString(),read:false,
-    };
-    const persisted = await reserve(() => writeToMailbox(options.to,message,teamName,{assertCurrent:()=>verify("effect")}));
-    if (!persisted) {
-      // Guarded writeToMailbox throws on unknown IO; false is only definite
-      // rejection from the inbox capacity gate.
-      return {to:options.to,messageId,outcome:"failed",error:"收件箱已满，消息未投递。"};
-    }
-    await verify("effect");
-    let entry = await this.#ctx.lifecycle().get(options.to);
-    let revived = false;
-    if (!guard.strictTarget && entry && (entry.status === "parked" || entry.status === "aborted")) {
-      // A legacy revival rejection may have started a worker; unlike the
-      // best-effort ordinary send path, keep guarded assignment uncertain.
-      entry = await reserve(() => this.#ctx.lifecycle().ensureLive(options.to));
-      await verify("receipt");
-      revived = !!entry;
-    }
-    const confirmedSession = entry?.sessionId;
-    if (!entry || !confirmedSession || !["idle","running"].includes(entry.status) ||
-        (guard.strictTarget && (confirmedSession !== guard.expectedSessionId ||
-          entry.generation !== guard.expectedGeneration || entry.status !== guard.expectedStatus))) {
-      await verify("receipt");
-      record();
-      return {to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，未确认当前成员可唤醒。"};
-    }
-    await verify("effect");
-    // Never flush other unread messages after an asynchronous same-name team
-    // replacement. Deliver only our own persisted message to the checked ID.
-    const wakeReservation=await reserve(()=>reserveMailboxWake(options.to,teamName,[message],()=>verify("effect")));
-    if(wakeReservation.messages.length!==1)throw Error("Guarded message wake admission changed");
-    const woke = await reserve(() => this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages(wakeReservation.messages),teamName,agentName:options.to}));
-    if(woke!==true&&woke!==false)throw Error("Guarded host wake receipt unknown");
-    await verify("receipt");
-    const settled=await settleMailboxWake(options.to,teamName,wakeReservation,woke,()=>verify("receipt"));
-    if(!settled)throw Error("Guarded message wake receipt could not be reconciled");
-    if (!woke) {
-      record();
-      return {to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，宿主未确认唤醒。"};
-    }
-    await verify("receipt");
-    record();
-    return {to:options.to,messageId,outcome:revived ? "revived" : "woken"};
+      const confirmedSession=entry?.sessionId;
+      if(!entry||!confirmedSession||!["idle","running"].includes(entry.status)||
+        (guard.strictTarget&&(confirmedSession!==guard.expectedSessionId||entry.generation!==guard.expectedGeneration||entry.status!==guard.expectedStatus))){
+        await receiptGuard();record();
+        return {to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，未确认当前成员可唤醒。"};
+      }
+      // Snapshot the exact observed host target before crossing the wake
+      // admission. Receipt checks permit its legitimate activity-generation
+      // change, never a different session or execution.
+      const target={sessionId:confirmedSession,generation:entry.generation,status:entry.status,executionId:entry.executionId??null};
+      const verifyTarget=async(phase:"effect"|"receipt")=>{
+        const gate=phase==="effect"?effectGuard:receiptGuard;
+        await gate();
+        const current=await this.#ctx.lifecycle().get(options.to);
+        if(!current||current.sessionId!==target.sessionId||(current.executionId??null)!==target.executionId||
+          (phase==="effect"&&(current.generation!==target.generation||current.status!==target.status)))throw Error("Guarded mailbox host target changed");
+        await gate();
+      };
+      const wakeGuard=()=>verifyTarget("effect"),settlementGuard=()=>verifyTarget("receipt");
+      await wakeGuard();
+      // Only this exact persisted message receives a durable wake admission.
+      const held=await reserveMailboxWake(options.to,teamName,[message],effectGuard);
+      if(held.messages.length!==1)throw Error("Guarded message wake admission changed");
+      await wakeGuard();
+      const woke=await this.#ctx.host().wake({sessionId:confirmedSession,text:formatTeammateMessages(held.messages),teamName,agentName:options.to});
+      if(woke!==true&&woke!==false)throw Error("Guarded host wake receipt unknown");
+      await settlementGuard();
+      if(!await settleMailboxWake(options.to,teamName,held,woke,receiptGuard))throw Error("Guarded message wake receipt could not be reconciled");
+      await settlementGuard();record();
+      return woke?{to:options.to,messageId,outcome:revived?"revived":"woken"}
+        :{to:options.to,messageId,outcome:"buffered",error:"邮件已落盘，宿主未确认唤醒。"};
+    });
   }
 
   async #revive(to: string): Promise<{ entry: MemberLifecycleEntry | null; error?: string }> {

@@ -620,6 +620,8 @@ export type McpRefusalReason =
   | "server-missing"
   /** The reviewed entry changed; nothing was removed. */
   | "entry-changed"
+  /** The configuration no longer resolves to its reviewed destination, or an undo cannot prove that destination. */
+  | "config-target-changed"
   /** The entry is not a JSON object, so it cannot be switched on or off, only removed (`path`, `name`). */
   | "entry-not-object"
   /** The entry references `PI_WEB_PASSWORD`, so Pi Web does not turn it on, add, test or sign in to it (`name`). */

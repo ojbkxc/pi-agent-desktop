@@ -137,6 +137,17 @@ export async function createAssignmentScope(options: {
   // receipt may be read in that state; no queued operation becomes a new
   // effect merely because a pause/resume happened while it waited.
   const admissionRuntime = await readDispatchRuntime(teamDir, rawName, runtimeIdentity).catch(() => null);
+  // The originating operation's running epoch remains pinned even if a
+  // legitimate stop/wake changes lifecycle generation and the target must
+  // be re-observed. Receipt-only readers do not need execution admission.
+  const verifyRuntime=async(checkDirectoryFirst=true)=>{
+    if (checkDirectoryFirst&&(await readDirectoryStamp(teamDir,rawName)).stamp !== first.stamp) throw new AssignmentScopeConflict();
+    if (!admissionRuntime) throw new AssignmentRuntimeBlocked();
+    const currentRuntime=await readDispatchRuntime(teamDir,rawName,runtimeIdentity);
+    if(currentRuntime.snapshot!==admissionRuntime.snapshot)throw new AssignmentRuntimeBlocked();
+    if ((await readDirectoryStamp(teamDir,rawName)).stamp !== first.stamp) throw new AssignmentScopeConflict();
+  };
+  const assertRuntimeCurrent=()=>verifyRuntime();
   const assertCurrent = async (phase: "effect" | "receipt" = "effect") => {
     try {
       const current = await readDirectoryStamp(teamDir, rawName);
@@ -155,14 +166,9 @@ export async function createAssignmentScope(options: {
       }
       if ((await readDirectoryStamp(teamDir,rawName)).stamp !== first.stamp) throw Error();
     } catch { throw new AssignmentScopeConflict(); }
-    if (phase === "effect") {
-      if (!admissionRuntime) throw new AssignmentRuntimeBlocked();
-      const currentRuntime = await readDispatchRuntime(teamDir, rawName, runtimeIdentity);
-      if (currentRuntime.snapshot !== admissionRuntime.snapshot) throw new AssignmentRuntimeBlocked();
-      if ((await readDirectoryStamp(teamDir,rawName)).stamp !== first.stamp) throw new AssignmentScopeConflict();
-    }
+    if(phase==="effect")await verifyRuntime(false);
   };
   await assertCurrent("receipt");
-  return { record, assertCurrent, strictTarget: !!client, expectedSessionId: record?.expectedSessionId,
+  return { record, assertCurrent, assertRuntimeCurrent, strictTarget: !!client, expectedSessionId: record?.expectedSessionId,
     expectedGeneration: scoped?.generation, expectedStatus: scoped?.status };
 }

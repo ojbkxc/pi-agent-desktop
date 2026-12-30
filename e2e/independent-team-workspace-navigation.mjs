@@ -48,7 +48,10 @@ const copies={
 let browser;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
- for(const width of [1280,390,320])for(const colorScheme of ["light","dark"]){
+ const widths=process.env.TEAM_NAV_WIDTH?[Number(process.env.TEAM_NAV_WIDTH)]:[1280,390,320];
+ const themes=process.env.TEAM_NAV_THEME?[process.env.TEAM_NAV_THEME]:["light","dark"];
+ assert.ok(widths.every(width=>[1280,390,320].includes(width))&&themes.every(theme=>["light","dark"].includes(theme)),"invalid team navigation viewport/theme");
+ for(const width of widths)for(const colorScheme of themes){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
   const errors=[],writes=[],external=[];let seq=0,incarnation="first";
@@ -70,6 +73,11 @@ try{
    const link=id=>nav.locator(`[data-team-workspace-link="${id}"]`);
    const section=id=>page.locator(`[data-team-workspace-section="${id}"]`);
    const scroller=nav.locator(".agent-teams-workspace-nav-scroll");
+   const communication=nav.getByTestId("agent-teams-workspace-communication");
+   const inside=async (body,container)=>{
+    const outer=await container.boundingBox(),inner=await body.boundingBox();
+    return Boolean(outer&&inner&&inner.x>=outer.x-1&&inner.x+inner.width<=outer.x+outer.width+1);
+   };
    const card=page.locator('[data-ticket-id="task-0"][role="button"]');
    await card.waitFor({state:"attached"});
    await card.evaluate(el=>el.dataset.fixtureRetained="yes");
@@ -84,6 +92,8 @@ try{
    const geometry=await scroller.evaluate(el=>({scroll:el.scrollWidth,client:el.clientWidth}));
    if(width<=390){
     assert.ok(geometry.scroll>geometry.client,"mobile nav is horizontally scrollable");
+    assert.ok(await inside(communication,nav),"Communication is always reachable without swiping past all team sections");
+    assert.ok((await communication.boundingBox()).height>=44);
     for(const id of ["overview","tasks","members","activity","settings"]){
      const box=await link(id).boundingBox();assert.ok(box.height>=44,JSON.stringify({id,box}));
     }
@@ -93,8 +103,29 @@ try{
     await page.waitForFunction(label=>document.querySelector('[data-testid="agent-teams-workspace-navigation"]')?.getAttribute("aria-label")===label,copy[0]);
     const values=await nav.locator("button > span:first-of-type").allTextContents();
     assert.deepEqual(values,copy.slice(1));
+    assert.equal(await communication.getAttribute("aria-label"),copy.at(-1));
    }
    await page.evaluate(()=>window.setFixtureLocale("en"));
+   await jump("overview");
+   const shell=page.locator(".agent-teams-shell");
+   const beforeKeyboard=await shell.evaluate(el=>el.scrollTop);
+   await link("overview").focus();await page.keyboard.press("End");
+   assert.equal(await communication.evaluate(el=>document.activeElement===el),true);
+   assert.equal(await communication.getAttribute("aria-pressed"),"false");
+   await page.keyboard.press("ArrowLeft");
+   assert.equal(await link("settings").evaluate(el=>document.activeElement===el),true);
+   assert.ok(await inside(link("settings"),scroller));
+   assert.equal(await shell.evaluate(el=>el.scrollTop),beforeKeyboard);
+   await page.keyboard.press("Home");
+   assert.equal(await link("overview").evaluate(el=>document.activeElement===el),true);
+   await jump("overview");
+   // Passive vertical scrolling must reveal the active section horizontally,
+   // but must not move focus, open the communication pane or scroll the page.
+   await shell.evaluate(el=>el.scrollTop=el.scrollHeight);
+   await page.waitForFunction(()=>document.querySelector('[data-team-workspace-link="settings"]')?.getAttribute("aria-current")==="location");
+   await page.waitForFunction(()=>{const link=document.querySelector('[data-team-workspace-link="settings"]'),scroller=link?.parentElement;const a=link?.getBoundingClientRect(),b=scroller?.getBoundingClientRect();return a&&b&&a.left>=b.left-1&&a.right<=b.right+1});
+   assert.equal(await section("overview").evaluate(el=>document.activeElement===el),true);
+   assert.ok(await inside(communication,nav));
    await jump("tasks");
    await page.screenshot({path:`${out}/${width}-${colorScheme}-tasks.png`});
    await jump("members");
@@ -104,7 +135,6 @@ try{
    assert.equal(await section("settings").locator(".agent-teams-admin-group").evaluate(el=>el.open),true);
    await jump("tasks");
    assert.equal(await card.getAttribute("data-fixture-retained"),"yes","task board stays mounted");
-   const communication=nav.getByTestId("agent-teams-workspace-communication");
    await communication.scrollIntoViewIfNeeded();await communication.focus();await page.keyboard.press("Enter");
    const pane=page.getByTestId("agent-teams-communication-pane");
    await pane.waitFor();
@@ -119,6 +149,8 @@ try{
    incarnation="second";
    await page.waitForFunction(()=>document.querySelector('[data-team-workspace-link="overview"]')?.getAttribute("aria-current")==="location");
    assert.ok(await page.locator(".agent-teams-shell").evaluate(el=>el.scrollTop)<=1,"new incarnation resets section scroll, not stale active");
+   await page.waitForFunction(()=>{const link=document.querySelector('[data-team-workspace-link="overview"]'),scroller=link?.parentElement;const a=link?.getBoundingClientRect(),b=scroller?.getBoundingClientRect();return a&&b&&a.left>=b.left-1&&a.right<=b.right+1});
+   assert.ok(await inside(communication,nav));
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
    console.log(`${width}/${colorScheme}: three locales, keyboard navigation, mounted board, real comm return, scope reset, zero writes`);
   }finally{await page.close();}

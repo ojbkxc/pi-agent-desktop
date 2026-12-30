@@ -1757,6 +1757,9 @@ this.emit(this.promptDoneEvent());
         !this.forceShutdownOnIdle
         && (
           this.isRunning()
+          // A command can be awaiting SDK preflight/extension work before
+          // the SDK reports a running agent. Ordinary reaping must not cut it.
+          || this.activeMutatingCommands > 0
           || getLiveSubagentStatus(this.sessionId) !== undefined
           || this.listeners.size > 0
           || this.pendingUiRequests.size > 0
@@ -1856,6 +1859,7 @@ this.emit(this.promptDoneEvent());
    */
   idleCapCandidate(now: number = Date.now()): IdleSessionCandidate | null {
     if (!this.isAlive() || this.isRunning() || this.forceShutdownOnIdle) return null;
+    if (this.activeMutatingCommands > 0) return null;
     if (this.listeners.size > 0 || this.pendingUiRequests.size > 0 || this.activeCustomUis.size > 0) return null;
     if (this.hasPendingInputCustody()) return null;
     if (now - this.lastUsedAt < IDLE_SESSION_CAP_GRACE_MS) return null;

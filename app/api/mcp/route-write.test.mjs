@@ -13,9 +13,13 @@ const root = realpathSync(await mkdtemp(join(tmpdir(), "pi-web-mcp-write-route-"
 const agentDir = join(root, "agent");
 const cwd = join(root, "project");
 const outside = join(root, "outside");
-const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-const previousDisable = process.env.PI_WEB_DISABLE_MCP;
-process.env.PI_CODING_AGENT_DIR = agentDir;
+const previous = Object.fromEntries(["PI_CODING_AGENT_DIR", "PI_WEB_DISABLE_MCP", "PI_AGENT_HOME", "PI_OFFLINE", "HOME", "USERPROFILE"].map((name) => [name, process.env[name]]));
+const home = join(root, "home");
+await mkdir(home);
+Object.assign(process.env, { PI_CODING_AGENT_DIR: agentDir, PI_AGENT_HOME: root, PI_OFFLINE: "1", HOME: home, USERPROFILE: home });
+const originalFetch = globalThis.fetch;
+let fetches = 0;
+globalThis.fetch = async () => { fetches++; throw new Error("unexpected MCP fixture network request"); };
 delete process.env.PI_WEB_DISABLE_MCP;
 await mkdir(agentDir, { recursive: true });
 await mkdir(join(cwd, ".pi"), { recursive: true });
@@ -27,10 +31,12 @@ const { GET, POST } = await jiti.import("./route.ts");
 allowFileRoot(cwd);
 
 after(async () => {
-  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  if (previousDisable === undefined) delete process.env.PI_WEB_DISABLE_MCP;
-  else process.env.PI_WEB_DISABLE_MCP = previousDisable;
+  assert.equal(fetches, 0);
+  globalThis.fetch = originalFetch;
+  for (const [name, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   await rm(root, { recursive: true, force: true });
 });
 
@@ -439,4 +445,142 @@ test("a global server is turned off and on in the project alone, through an over
   // It names a global server and a switch position, and needs the project.
   assert.equal((await post({ action: "set-in-project", name: "lint", cwd })).status, 400);
   assert.equal((await post({ action: "set-in-project", name: "lint", enabled: false })).status, 400);
+});
+
+/** Wait until the actual writer chain is queued behind the externally held
+ * file lock. No mock/post-hoc state is used to make the race reproducible. */
+async function waitForWriter(path) {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    if (globalThis[Symbol.for("pi-web:mcp-config-write-queue")]?.has(path)) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail("actual writer did not enter its file queue");
+}
+
+test("revoking project trust during a pending file lock refuses the queued write", async () => {
+  store.set(cwd, true);
+  const { default: lockfile } = await import("proper-lockfile");
+  const release = await lockfile.lock(projectPath, { realpath: false });
+  let pending;
+  try {
+    pending = post({ action: "disable", scope: "project", name: "repo", cwd });
+    await waitForWriter(realpathSync(projectPath));
+    store.set(cwd, false);
+  } finally {
+    await release();
+  }
+  const result = await pending;
+  assert.deepEqual([result.status, result.body.reason], [403, "project-untrusted"]);
+  assert.equal(await readFile(projectPath, "utf8"), projectText);
+});
+
+test("retargeted global configuration cannot receive an undo containing a removed secret", async (t) => {
+  if (process.platform === "win32") return t.skip("file-link privileges vary on Windows");
+  const original = join(outside, "original-mcp.json");
+  const replacement = join(outside, "replacement-mcp.json");
+  const replacementBytes = JSON.stringify({ mcpServers: { separate: { command: "fixture" } } });
+  await writeFile(original, globalText);
+  await writeFile(replacement, replacementBytes);
+  await rm(globalPath);
+  await symlink(original, globalPath);
+  try {
+    const removed = await post({ action: "remove", scope: "global", name: "docs" });
+    assert.equal(removed.status, 200);
+    assert.ok(!JSON.stringify(removed.body).includes(SECRET));
+    const undo = removed.body.undo.token;
+    const originalAfter = await readFile(original, "utf8");
+    await rm(globalPath);
+    await symlink(replacement, globalPath);
+    const refused = await post({ action: "undo", token: undo });
+    assert.equal(refused.status, 409);
+    assert.equal(await readFile(replacement, "utf8"), replacementBytes);
+    assert.equal(await readFile(original, "utf8"), originalAfter);
+    assert.ok(!JSON.stringify(refused.body).includes(SECRET));
+    await rm(globalPath);
+    await symlink(original, globalPath);
+    const restored = await post({ action: "undo", token: undo });
+    assert.equal(restored.status, 200, "the same original destination is still undoable");
+    assert.equal(await readFile(original, "utf8"), globalText);
+    assert.equal(await readFile(replacement, "utf8"), replacementBytes);
+  } finally {
+    await rm(globalPath, { force: true });
+    await writeFile(globalPath, globalText);
+  }
+});
+
+
+test("operator disable during a pending file lock is checked at admission", async () => {
+  const { default: lockfile } = await import("proper-lockfile");
+  const release = await lockfile.lock(globalPath, { realpath: false });
+  let pending;
+  try {
+    pending = post({ action: "disable", scope: "global", name: "lint" });
+    await waitForWriter(realpathSync(globalPath));
+    process.env.PI_WEB_DISABLE_MCP = "1";
+  } finally {
+    await release();
+  }
+  try {
+    const result = await pending;
+    assert.deepEqual([result.status, result.body.reason], [409, "mcp-off"]);
+    assert.equal(await readFile(globalPath, "utf8"), globalText);
+  } finally {
+    delete process.env.PI_WEB_DISABLE_MCP;
+  }
+});
+
+test("retargeting a global link while its original target is locked does not edit either file", async (t) => {
+  if (process.platform === "win32") return t.skip("file-link privileges vary on Windows");
+  const first = join(outside, "lock-first.json");
+  const second = join(outside, "lock-second.json");
+  await writeFile(first, globalText);
+  await writeFile(second, globalText);
+  await rm(globalPath);
+  await symlink(first, globalPath);
+  const { default: lockfile } = await import("proper-lockfile");
+  const release = await lockfile.lock(first, { realpath: false });
+  let pending;
+  try {
+    try {
+      pending = post({ action: "disable", scope: "global", name: "lint" });
+      await waitForWriter(realpathSync(first));
+      await rm(globalPath);
+      await symlink(second, globalPath);
+    } finally {
+      await release();
+    }
+    const result = await pending;
+    assert.deepEqual([result.status, result.body.reason], [409, "config-target-changed"]);
+    assert.equal(await readFile(first, "utf8"), globalText);
+    assert.equal(await readFile(second, "utf8"), globalText);
+  } finally {
+    await rm(globalPath, { force: true });
+    await writeFile(globalPath, globalText);
+  }
+});
+
+test("project writer enforces reader's count and byte limits before committing a change", async () => {
+  store.set(cwd, true);
+  const entries = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`fixture-${i}`, { command: "fixture" }]));
+  const oversizedCount = JSON.stringify({ mcpServers: entries }, null, 2);
+  await writeFile(projectPath, oversizedCount);
+  let result = await post({ action: "disable", scope: "project", name: "fixture-0", cwd });
+  assert.deepEqual([result.status, result.body.reason], [409, "too-many-servers"]);
+  assert.equal(await readFile(projectPath, "utf8"), oversizedCount);
+  delete entries["fixture-200"];
+  const exactlyCount = JSON.stringify({ mcpServers: entries }, null, 2);
+  await writeFile(projectPath, exactlyCount);
+  result = await post({ action: "set-in-project", name: "lint", enabled: false, cwd });
+  assert.deepEqual([result.status, result.body.reason], [409, "too-many-servers"]);
+  assert.equal(await readFile(projectPath, "utf8"), exactlyCount);
+
+  const doc = { mcpServers: { repo: { command: "fixture" } }, padding: "" };
+  const text = () => JSON.stringify(doc, null, 2) + "\n";
+  doc.padding = "x".repeat(1024 * 1024 - Buffer.byteLength(text()));
+  const exactlyBytes = text();
+  await writeFile(projectPath, exactlyBytes);
+  result = await post({ action: "disable", scope: "project", name: "repo", cwd });
+  assert.deepEqual([result.status, result.body.reason], [409, "too-large"]);
+  assert.equal(await readFile(projectPath, "utf8"), exactlyBytes);
 });

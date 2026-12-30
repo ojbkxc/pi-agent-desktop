@@ -707,7 +707,7 @@ export async function dispatchViaBus(
   to: string,
   body: string,
   summary: string,
-  guard?: { assertCurrent(phase: "effect" | "receipt"): Promise<void>; strictTarget: boolean; expectedSessionId?: string | null;
+  guard?: { assertCurrent(phase: "effect" | "receipt"): Promise<void>; assertRuntimeCurrent?():Promise<void>;strictTarget: boolean; expectedSessionId?: string | null;
     expectedGeneration?: number | null; expectedStatus?: string | null },
 ): Promise<{ outcome: string; error?: string }> {
   const piTeam = await import("./team-engine");

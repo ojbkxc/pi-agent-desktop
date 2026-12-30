@@ -2,6 +2,8 @@
 //! The durable journal is private to generated synthetic fixtures; no live
 //! path/API, provider, actual user session or automatic recovery is exposed.
 mod journal;
+#[cfg(feature = "synthetic-http")]
+pub mod provider_http;
 pub mod provider_stream;
 #[cfg(target_os = "linux")]
 mod transport;

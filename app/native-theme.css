@@ -18299,6 +18299,10 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   flex-shrink: 0;
 }
 .agent-teams-workspace-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  container: team-workspace-nav / inline-size;
   position: sticky;
   inset-block-start: 0;
   z-index: var(--z-sticky);
@@ -18311,6 +18315,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 .agent-teams-workspace-nav-scroll {
   display: flex;
+  flex: 1 1 0%;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -18371,8 +18376,17 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   font-size: var(--fs-micro);
 }
 .agent-teams-workspace-link--communication {
+  flex: none;
   margin-inline-start: auto;
   border-color: var(--border);
+  min-width: 44px;
+}
+/* Keep communication on-screen even when the workbench, not the browser,
+   gets narrow (e.g. a desktop member inspector is open). The localized name
+   stays available to assistive tech and the title tooltip. */
+@container team-workspace-nav (max-width: 500px) {
+  .agent-teams-workspace-link--communication { min-height: 44px; padding-inline: 9px; gap: 4px; }
+  .agent-teams-workspace-communication-label { display: none; }
 }
 .agent-teams-workspace-link--communication svg {
   width: 18px;

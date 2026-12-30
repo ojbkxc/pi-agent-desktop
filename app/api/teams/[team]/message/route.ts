@@ -5,6 +5,7 @@ import {validDirectMessageRequest} from "@/lib/team-contract/direct-message-rece
 import {createAssignmentScope,parseAssignmentScope} from "@/lib/agent-teams-assignment-scope";
 import {withTeamExecutionReservation} from "@/lib/team-engine/teamExecutionReservations";
 import {teamExecutionDecision} from "@/lib/team-engine/teamExecutionGate";
+import {captureMailboxDirectoryScope,verifyMailboxDirectoryScope} from "@/lib/team-engine/ordinaryMailboxScope";
 import { NextResponse } from "next/server";
 import {
   getBus,
@@ -142,52 +143,62 @@ export async function POST(
     catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")return uncertain();}
     try{guard=await makeGuard();await guard.assertCurrent("effect");}
     catch{return rejected();}
-    let admission:Awaited<ReturnType<typeof admitDirectMessage>>;
+    const original=guard;
     try{
-      if(!guard.record)return rejected();
-      const scope=guard.record;
-      admission=await withTeamExecutionReservation(teamDir,()=>guard.assertCurrent("effect"),
-        ()=>admitDirectMessage(teamDir,operation,scope,()=>guard.assertCurrent("effect")));
-    }catch{return uncertain();}
-    let interrupted=false;
-    const reserve=<T>(work:()=>Promise<T>)=>withTeamExecutionReservation(teamDir,()=>guard.assertCurrent("effect"),work);
-    try{
-      // Bind live effects to the originally observed worker ID and session,
-      // and distinguish a definite non-running state from a thrown call.
-      const sessionId=guard.expectedSessionId;
-      const running=guard.expectedStatus==="running";
-      if(mode==="steer"&&sessionId&&running){
-        await reserve(()=>host.steer(sessionId,text));
-        await guard.assertCurrent("receipt");
-        // Record the audit only after an acknowledged steer. If recording
-        // fails, the operation is unknown, never retried via the mailbox.
-        const recorded=await withTeamExecutionReservation(teamDir,()=>guard.assertCurrent("receipt"),()=>writeToMailbox(to,
-          {from:"human",text,summary,timestamp:new Date().toISOString()},rawTeamName,{recordAsRead:true,assertCurrent:()=>guard.assertCurrent("receipt")}));
-        if(!recorded) return uncertain();
-        await guard.assertCurrent("receipt");
-        await admission.settle({modeUsed:"steer",outcome:"steered",messageId:null,interrupted:false},()=>guard.assertCurrent("receipt"));
-        return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed:"steer",outcome:"steered"},noStore);
-      }
-      if(mode==="interrupt"&&sessionId&&(running||guard.expectedStatus==="queued")){
-        await reserve(()=>host.stop(sessionId));
-        interrupted=true;
-        // Stop can legitimately advance worker status/generation. Recheck
-        // the original identity first, then admit a new guarded mailbox step.
-        await guard.assertCurrent("receipt");
-        const original=guard.record;
-        const next=await makeGuard();
-        if(!original||!next.record||original.planId!==next.record.planId||original.origin!==next.record.origin||
-          original.joinedAt!==next.record.joinedAt)return uncertain();
-        await guard.assertCurrent("receipt");
-        guard=next;await guard.assertCurrent("effect");
-      }
-      const receipt=await bus.send({from:"human",to,body:text,summary,guard});
-      await guard.assertCurrent("receipt");
-      if(receipt.outcome!=="buffered"&&receipt.outcome!=="woken")return uncertain();
-      const modeUsed=interrupted?"interrupt":"followup";
-      await admission.settle({modeUsed,outcome:receipt.outcome,messageId:receipt.messageId,interrupted},()=>guard.assertCurrent("receipt"));
-      return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed,
-        outcome:receipt.outcome,messageId:receipt.messageId,interrupted},noStore);
+      if(!original.record)return rejected();
+      const originalScope=original.record;
+      // Keep one admission through the entire multi-stage operation. In
+      // particular a successful stop is not permission to recapture a new
+      // runtime epoch and send a followup after pause/resume.
+      return await withTeamExecutionReservation(teamDir,()=>original.assertCurrent("effect"),async assertEpoch=>{
+        const effectGuard=async()=>{
+          assertEpoch();if(guard!==original)await original.assertRuntimeCurrent();
+          await guard.assertCurrent("effect");assertEpoch();
+        };
+        const receiptGuard=async()=>{
+          assertEpoch();await guard.assertCurrent("receipt");await original.assertRuntimeCurrent();assertEpoch();
+        };
+        const admission=await admitDirectMessage(teamDir,operation,originalScope,effectGuard);
+        let interrupted=false;
+        const sessionId=guard.expectedSessionId,running=guard.expectedStatus==="running";
+        if(mode==="steer"&&sessionId&&running){
+          await effectGuard();
+          await host.steer(sessionId,text);
+          await receiptGuard();
+          // Only an acknowledged live correction may be recorded as read;
+          // never fall back to another delivery on ambiguous audit failure.
+          const recorded=await writeToMailbox(to,{from:"human",text,summary,timestamp:new Date().toISOString()},rawTeamName,
+            {recordAsRead:true,assertCurrent:receiptGuard});
+          if(!recorded)throw Error("Direct message audit receipt unknown");
+          await admission.settle({modeUsed:"steer",outcome:"steered",messageId:null,interrupted:false},receiptGuard);
+          await receiptGuard();
+          return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed:"steer",outcome:"steered"},noStore);
+        }
+        if(mode==="interrupt"&&sessionId&&(running||guard.expectedStatus==="queued")){
+          await effectGuard();
+          await host.stop(sessionId);
+          interrupted=true;
+          // Stop may legitimately advance lifecycle generation; re-observe
+          // only the same member/session and only within the ORIGINAL epoch.
+          await receiptGuard();
+          const next=await makeGuard();
+          if(!next.record||originalScope.planId!==next.record.planId||originalScope.origin!==next.record.origin||
+            originalScope.joinedAt!==next.record.joinedAt)throw Error("Original interrupt target changed");
+          await receiptGuard();
+          guard=next;await effectGuard();
+        }
+        const pinnedGuard={...guard,assertCurrent:async(phase:"effect"|"receipt")=>{
+          if(phase==="effect")await effectGuard();
+          else{assertEpoch();await guard.assertCurrent("receipt");assertEpoch();}
+        },assertRuntimeCurrent:async()=>{assertEpoch();await original.assertRuntimeCurrent();assertEpoch();}};
+        const receipt=await bus.send({from:"human",to,body:text,summary,guard:pinnedGuard});
+        await receiptGuard();
+        if(receipt.outcome!=="buffered"&&receipt.outcome!=="woken")throw Error("Direct message delivery unknown");
+        const modeUsed=interrupted?"interrupt":"followup";
+        await admission.settle({modeUsed,outcome:receipt.outcome,messageId:receipt.messageId,interrupted},receiptGuard);
+        await receiptGuard();
+        return NextResponse.json({...echo,ok:true,to,modeRequested:mode,modeUsed,outcome:receipt.outcome,messageId:receipt.messageId,interrupted},noStore);
+      });
     }catch{return uncertain();}
   }
 
@@ -201,11 +212,20 @@ export async function POST(
     if(!legacyDirectory?.isDirectory()||legacyDirectory.isSymbolicLink()||!current.isDirectory()||current.isSymbolicLink()
       ||legacyDirectory.dev!==current.dev||legacyDirectory.ino!==current.ino||JSON.stringify(roster)!==JSON.stringify(config))throw Error("Team identity changed");
   };
-  const legacyReserve=<T>(sessionId:string,work:()=>Promise<T>)=>withTeamExecutionReservation(teamDir,async()=>{
-    await assertLegacyCurrent();
-    const decision=await teamExecutionDecision(rawTeamName,"wake",{name:to,sessionId},teamDir);
-    if(!decision.allowed)throw Error("Team execution not allowed");
-  },work);
+  const legacyOperation=async<T>(sessionId:string,work:(assertCurrent:()=>Promise<void>)=>Promise<T>)=>{
+    const runtime=await captureMailboxDirectoryScope(rawTeamName);
+    const verify=async()=>{
+      await assertLegacyCurrent();
+      await verifyMailboxDirectoryScope(runtime,true);
+      const decision=await teamExecutionDecision(rawTeamName,"wake",{name:to,sessionId},teamDir);
+      if(!decision.allowed)throw Error("Team execution not allowed");
+      await verifyMailboxDirectoryScope(runtime,true);
+    };
+    return withTeamExecutionReservation(teamDir,verify,async assertEpoch=>{
+      const current=async()=>{assertEpoch();await verify();assertEpoch();};
+      return work(current);
+    });
+  };
   if (mode === "steer") {
     // 审计留痕：写入收件箱并标记已读，再直接调用 host.steer 注入当前运行轮。
     const entry = await lifecycle.get(to);
@@ -213,19 +233,15 @@ export async function POST(
     const sessionId = entry?.sessionId ?? configMember?.sessionId;
     if (sessionId && entry?.status === "running") {
       try {
-        await legacyReserve(sessionId,()=>host.steer(sessionId,text));
-        await assertLegacyCurrent();
-        const recorded=await writeToMailbox(
-          to,
-          { from: "human", text, summary, timestamp: new Date().toISOString() },
-          teamDirName,
-          { recordAsRead: true,assertCurrent:assertLegacyCurrent },
-        );
-        if(!recorded)return uncertain();
-        return NextResponse.json(
-          { ok: true, to, modeRequested: mode, modeUsed: "steer", outcome: "steered" },
-          { headers: { "Cache-Control": "no-store" } },
-        );
+        return await legacyOperation(sessionId,async current=>{
+          await current();await host.steer(sessionId,text);await current();
+          const recorded=await writeToMailbox(to,
+            {from:"human",text,summary,timestamp:new Date().toISOString()},teamDirName,
+            {recordAsRead:true,assertCurrent:current});
+          if(!recorded)throw Error("Unknown legacy steer receipt");
+          await current();
+          return NextResponse.json({ok:true,to,modeRequested:mode,modeUsed:"steer",outcome:"steered"},noStore);
+        });
       } catch (error) {
         // Once attempted, a throw cannot prove that the live turn did not
         // receive the correction. Never re-inject the same text as followup.
@@ -253,33 +269,23 @@ export async function POST(
     const entry = await lifecycle.get(to);
     const configMember = config.members.find((m) => m.name === to);
     const sessionId = entry?.sessionId ?? configMember?.sessionId;
-    let interrupted = false;
-
-    if (sessionId && (entry?.status === "running" || entry?.status === "queued" as string)) {
-      try {
-        await legacyReserve(sessionId,()=>host.stop(sessionId));
-        await assertLegacyCurrent();
-        interrupted = true;
-      } catch (error) {
-        void error;
-        return uncertain();
-      }
+    if(sessionId&&(entry?.status==="running"||entry?.status==="queued" as string)){
+      try{
+        // Legacy requests lack a durable client operation key, but the
+        // stopped session still cannot authorize a fresh later epoch.
+        return await legacyOperation(sessionId,async current=>{
+          await current();await host.stop(sessionId);await current();
+          const receipt=await bus.send({from:"human",to,body:text,summary,
+            guard:{strictTarget:false,assertCurrent:current,assertRuntimeCurrent:current}});
+          await current();
+          return NextResponse.json({ok:receipt.outcome!=="failed",to,modeRequested:mode,modeUsed:"interrupt",
+            outcome:receipt.outcome,interrupted:true,...(receipt.error?{error:receipt.error}:{})},noStore);
+        });
+      }catch{return uncertain();}
     }
-    const receipt = await bus.send({ from: "human", to, body: text, summary });
-    // teamDir kept referenced for future audit extension if needed.
-    void teamDir;
-    return NextResponse.json(
-      {
-        ok: receipt.outcome !== "failed",
-        to,
-        modeRequested: mode,
-        modeUsed: interrupted ? "interrupt" : "followup",
-        outcome: receipt.outcome,
-        interrupted,
-        ...(receipt.error ? { error: receipt.error } : {}),
-      },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    const receipt=await bus.send({from:"human",to,body:text,summary});
+    return NextResponse.json({ok:receipt.outcome!=="failed",to,modeRequested:mode,modeUsed:"followup",
+      outcome:receipt.outcome,interrupted:false,...(receipt.error?{error:receipt.error}:{})},noStore);
   }
 
   // followup（含单发 / "*" 广播 / "@idle" 空闲群发）

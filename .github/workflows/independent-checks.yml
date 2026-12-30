@@ -165,19 +165,17 @@ jobs:
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libayatana-appindicator3-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+          sudo apt-get install --yes libayatana-appindicator3-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev binutils
       - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
-      - name: Compile the actual dedicated independent launcher, not a signed installer
+      - name: Build and attest the actual dedicated independent launcher
         shell: bash
-        run: |
-          set -euo pipefail
-          export TAURI_CONFIG="$(node -p 'JSON.stringify(require("./src-tauri/tauri.independent.packaged-rehearsal.conf.json"))')"
-          export PI_AGENT_INDEPENDENT_DEV=1
-          export PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL_BUILD=1
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/independent-packaged-launcher-target"
-          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBLIC_KEY PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY
-          cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features independent-packaged-launch-rehearsal --offline --locked
-          test -x "$CARGO_TARGET_DIR/debug/pi-agent-desktop"
+        run: node scripts/independent-packaged-native.mjs stage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-packaged-launcher-native
+          path: ${{ runner.temp }}/independent-packaged-launcher-native/
+          if-no-files-found: error
+          retention-days: 7
 
   native-smoke:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
@@ -371,9 +369,9 @@ jobs:
 
   candidate-evidence-readback:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
-    needs: [attribution-readback, runtime-input-evidence, standalone-trace-evidence, native-smoke]
+    needs: [attribution-readback, runtime-input-evidence, standalone-trace-evidence, native-smoke, packaged-launcher-native]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -421,6 +419,10 @@ jobs:
         with:
           name: independent-native-nonprobe-binary
           path: ${{ runner.temp }}/independent-candidate-evidence/native-nonprobe
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-packaged-launcher-native
+          path: ${{ runner.temp }}/independent-candidate-evidence/packaged-launcher
       - name: Install Linux WebView and virtual display for real combined candidate
         run: |
           sudo apt-get update

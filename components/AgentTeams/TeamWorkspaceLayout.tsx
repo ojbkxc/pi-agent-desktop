@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { isImeComposing } from "@/lib/ime";
 
 export type TeamWorkspaceSectionId = "overview" | "tasks" | "members" | "activity" | "settings";
 interface SectionLink {
@@ -32,6 +33,18 @@ function findSection(container: HTMLElement, id: TeamWorkspaceSectionId) {
   return container.querySelector<HTMLElement>(`[data-team-workspace-section="${id}"]`);
 }
 
+/** Reveal only within the horizontal strip, never scroll the conversation or
+ * focus another control. Rect deltas also work with translated labels. */
+function revealWorkspaceLink(scroller: HTMLElement, link: HTMLElement) {
+  if (!scroller.contains(link)) return;
+  const strip = scroller.getBoundingClientRect();
+  const item = link.getBoundingClientRect();
+  const inset = 3;
+  const delta = item.left < strip.left + inset ? item.left - strip.left - inset
+    : item.right > strip.right - inset ? item.right - strip.right + inset : 0;
+  if (delta) scroller.scrollBy({ left: delta, behavior: "auto" });
+}
+
 export function TeamWorkspaceNavigation({
   scope, sections, communicationOpen, communicationDisabled, messageCount, onCommunication,
 }: {
@@ -44,11 +57,13 @@ export function TeamWorkspaceNavigation({
 }) {
   const { t } = useI18n();
   const navRef = useRef<HTMLElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const priorScope = useRef<string | null>(null);
   const requestedSection = useRef<TeamWorkspaceSectionId | null>(null);
   const alignFrame = useRef(0);
   const [active, setActive] = useState<TeamWorkspaceSectionId>("overview");
   const sectionKey = sections.map(section => section.id).join(",");
+  const labelsKey = sections.map(section => section.label).join("\0");
   // The section inventory changes in replay, but labels/counts can change on
   // every snapshot. Track only the stable section IDs to avoid resetting scroll.
   useEffect(() => {
@@ -59,6 +74,8 @@ export function TeamWorkspaceNavigation({
       priorScope.current = scope;
       requestedSection.current = null;
       container.scrollTop = 0;
+      if (scrollerRef.current) scrollerRef.current.scrollLeft = 0;
+      setActive("overview");
     }
     const ids = sectionKey.split(",") as TeamWorkspaceSectionId[];
     let frame = 0;
@@ -114,6 +131,47 @@ export function TeamWorkspaceNavigation({
     };
   }, [scope, sectionKey]);
 
+  // A passive scroll or resized workbench can change which section is
+  // current. Keep that chip visible, without stealing keyboard focus or
+  // undoing a deliberate horizontal swipe while the current section is stable.
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const link = scroller?.querySelector<HTMLElement>(`[data-team-workspace-link="${active}"]`);
+    if (!scroller || !link || priorScope.current !== scope) return;
+    const reveal = () => {
+      const focused = document.activeElement;
+      if (focused && scroller.contains(focused) && focused !== link) return;
+      revealWorkspaceLink(scroller, link);
+    };
+    reveal();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(reveal) : null;
+    observer?.observe(scroller);
+    observer?.observe(link);
+    return () => observer?.disconnect();
+  }, [active, scope, sectionKey, labelsKey]);
+
+  const handleNavigationKey = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented || isImeComposing(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const nav = navRef.current;
+    const target = event.target;
+    if (!nav || !(target instanceof HTMLButtonElement) || !target.matches(".agent-teams-workspace-link")) return;
+    const links = Array.from(nav.querySelectorAll<HTMLButtonElement>(".agent-teams-workspace-link:not(:disabled)"));
+    const index = links.indexOf(target);
+    if (index < 0) return;
+    let next: HTMLButtonElement | undefined;
+    switch (event.key) {
+      case "ArrowLeft": next = links[Math.max(0, index - 1)]; break;
+      case "ArrowRight": next = links[Math.min(links.length - 1, index + 1)]; break;
+      case "Home": next = links[0]; break;
+      case "End": next = links.at(-1); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    next?.focus({ preventScroll: true });
+    if (next && scrollerRef.current) revealWorkspaceLink(scrollerRef.current, next);
+  };
+
   const navigate = (id: TeamWorkspaceSectionId) => {
     const nav = navRef.current;
     const container = nav?.closest<HTMLElement>(".agent-teams-shell");
@@ -148,8 +206,9 @@ export function TeamWorkspaceNavigation({
       className="agent-teams-workspace-nav"
       aria-label={t("teams.workspace.navigation")}
       data-testid="agent-teams-workspace-navigation"
+      onKeyDown={handleNavigationKey}
     >
-      <div className="agent-teams-workspace-nav-scroll">
+      <div ref={scrollerRef} className="agent-teams-workspace-nav-scroll">
         {sections.map(section => (
           <button
             type="button"
@@ -163,22 +222,24 @@ export function TeamWorkspaceNavigation({
             {section.count !== undefined && <span className="agent-teams-workspace-nav-count" aria-hidden="true">{section.count}</span>}
           </button>
         ))}
-        <button
-          type="button"
-          className="agent-teams-workspace-link agent-teams-workspace-link--communication"
-          aria-pressed={communicationOpen}
-          disabled={communicationDisabled}
-          onClick={event => onCommunication(event.currentTarget)}
-          data-testid="agent-teams-workspace-communication"
-        >
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3 4.5h14v9H8l-4 3v-3H3z" />
-            <path d="M6 8h8M6 10.5h5" />
-          </svg>
-          <span>{t("teams.communication.title")}</span>
-          <span className="agent-teams-workspace-nav-count" aria-hidden="true">{messageCount}</span>
-        </button>
       </div>
+      <button
+        type="button"
+        className="agent-teams-workspace-link agent-teams-workspace-link--communication"
+        aria-label={t("teams.communication.title")}
+        title={`${t("teams.communication.title")} · ${t("teams.communication.count", { count: messageCount })}`}
+        aria-pressed={communicationOpen}
+        disabled={communicationDisabled}
+        onClick={event => onCommunication(event.currentTarget)}
+        data-testid="agent-teams-workspace-communication"
+      >
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 4.5h14v9H8l-4 3v-3H3z" />
+          <path d="M6 8h8M6 10.5h5" />
+        </svg>
+        <span className="agent-teams-workspace-communication-label">{t("teams.communication.title")}</span>
+        <span className="agent-teams-workspace-nav-count" aria-hidden="true">{messageCount}</span>
+      </button>
     </nav>
   );
 }

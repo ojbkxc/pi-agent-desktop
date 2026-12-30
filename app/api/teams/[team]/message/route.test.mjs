@@ -91,7 +91,7 @@ test("POST /api/teams/[team]/message handles followup, steer fallback, interrupt
   const interrupt=route.POST(makePost({to:"alice",text:"stop and pivot",mode:"interrupt"}),{
     params:Promise.resolve({team:teamName}),
   }).then(response=>{responded=true;return response;});
-  await wakeEntered.promise;
+  await Promise.race([wakeEntered.promise,interrupt.then(response=>{throw Error("Interrupt returned before its guarded host wake: "+response.status);})]);
   await new Promise(resolve=>setImmediate(resolve));
   try{assert.equal(responded,false,"human response must wait for mailbox wake and claim");}
   finally{wakeRelease.resolve();}

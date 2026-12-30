@@ -50,6 +50,7 @@ async function setup({ hold = [] } = {}) {
     held: [],
     reads: { full: 0, page: 0, tail: 0, bash: 0 },
     commands: [],
+    pageRequests: [],
   };
   const leaf = () => server.leafId ?? server.entries.at(-1)[0];
   const context = (slice, hasMore) => ({
@@ -93,6 +94,7 @@ async function setup({ hold = [] } = {}) {
     if (url.pathname === "/api/sessions/A/context") {
       const before = url.searchParams.get("before");
       if (before) {
+        server.pageRequests.push({before,leafId:url.searchParams.get("leafId")});
         return answer("page", () => {
           const end = server.entries.findIndex(([id]) => id === before);
           return { context: context(server.entries.slice(Math.max(0, end - 2), end), end > 2) };
@@ -171,6 +173,38 @@ test("an idle message appends after the window and keeps the pages loaded above"
   } finally {
     env.teardown();
   }
+});
+
+test("page admission captures omitted leaf, rejects explicit wrong leaf, and cannot reload an advanced cursor", async () => {
+  const env = await setup();
+  try {
+    assert.equal(env.hook.result.activeLeafId, "e4");
+    assert.equal(await env.hook.result.loadContext("A", "other-branch", "e3"), false);
+    assert.equal(env.server.reads.page, 0, "a wrong explicit leaf is not sent");
+    await env.hook.result.loadContext("A", null, "e3");
+    await env.flush();
+    assert.deepEqual(env.server.pageRequests, [{before:"e3",leafId:"e4"}]);
+    assert.deepEqual(env.hook.result.entryIds, ["e1", "e2", "e3", "e4"]);
+    await env.hook.result.loadContext("A", null, "e3");
+    await env.flush();
+    assert.equal(env.server.reads.page, 1, "an already advanced cursor cannot fetch or prepend the same page again");
+    assert.deepEqual(env.texts(), ["one", "two", "three", "four"]);
+  } finally { env.teardown(); }
+});
+
+test("an omitted-leaf page cannot commit after its captured branch changes", async () => {
+  const env = await setup({hold:["page"]});
+  try {
+    const pending = env.hook.result.loadContext("A", null, "e3");
+    await env.flush();
+    assert.deepEqual(env.server.pageRequests, [{before:"e3",leafId:"e4"}]);
+    assert.equal(env.server.held.length, 1);
+    env.hook.result.setActiveLeafId("other-branch");
+    await env.flush();
+    await env.release("page");
+    assert.equal(await pending, false);
+    assert.deepEqual(env.hook.result.entryIds, ["e3", "e4"], "a late old branch page cannot mutate the new selection");
+  } finally { env.teardown(); }
 });
 
 test("a burst arriving while a read is out shares one more read after it", async () => {

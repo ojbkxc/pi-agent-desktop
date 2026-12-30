@@ -1066,6 +1066,7 @@ export const zhTWLocale: LocalePlugin = {
     "mcp.reason.not-a-file": "該路徑不是一般檔案，Pi Web 不會寫入它。",
     "mcp.reason.too-large": "該檔案超過 1 MiB，Pi Web 不會寫入它。",
     "mcp.reason.too-many-servers": "該檔案宣告了超過 200 個伺服器，Pi Web 不會對其中的項目執行操作。",
+    "mcp.reason.config-target-changed": "設定已指向其他檔案，未進行修改。請恢復原檔案位置或重新檢視目前設定。",
     "mcp.reason.locked": "另一個程式正在寫入該檔案，請稍後再試。",
     "mcp.reason.server-invalid": "Pi 拒絕此項目，因此 Pi Web 不會連線到它。",
     "mcp.reason.sign-in-not-oauth": "此伺服器不透過 OAuth 登入：只有沒有 Authorization 標頭的 HTTP 伺服器才會這樣登入。",

@@ -1062,6 +1062,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // IntersectionObserver can fire again before React commits the previous
     // page. An already advanced boundary is a no-op, not another network read.
     if (sid !== sessionIdRef.current || options?.signal?.aborted) return false;
+    // A null leaf is the API's "current branch" request, not the identity
+    // of an empty branch. Capture its actual leaf for the entire page read;
+    // an explicit, stale leaf must never return another branch's context.
+    const activeLeafAtRequest = activeLeafIdRef.current;
+    if (before && leafId != null && leafId !== activeLeafAtRequest) return false;
+    const requestLeaf = before ? leafId ?? activeLeafAtRequest : leafId;
     if (before && historyCursorRef.current !== before) return currentContext();
     const sessionGeneration = sessionGenerationRef.current;
     const requestId = ++contextLoadIdRef.current;
@@ -1069,12 +1075,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       sessionIdRef.current === sid
       && sessionGenerationRef.current === sessionGeneration
       && contextLoadIdRef.current === requestId
-      && (!before || activeLeafIdRef.current === leafId)
+      && (!before || activeLeafIdRef.current === requestLeaf)
       && !options?.signal?.aborted
     );
     try {
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1", wholeTurns: "1" });
-      if (leafId) params.set("leafId", leafId);
+      if (requestLeaf) params.set("leafId", requestLeaf);
       // Page upward: ask the server for the `tail` ancestors preceding `before`,
       // then prepend them. Omitting `before` fetches the most-recent `tail`.
       if (before) params.set("before", before);

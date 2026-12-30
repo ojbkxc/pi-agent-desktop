@@ -1,6 +1,17 @@
 //! Fixed synthetic persisted run rehearsal: no paths/commands from clients.
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(feature = "synthetic-http")]
+    if args == ["--synthetic-provider-http"] {
+        match session_runtime::provider_http::run_synthetic_provider_http() {
+            Ok(report) => println!("{report}"),
+            Err(code) => {
+                println!("{}", serde_json::json!({"status":"rejected","code":code}));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args == ["--synthetic-provider-stream"] {
         // Fixed fixture, no stdin/path/provider selection or actual HTTP.
         let fixture = include_bytes!("../tests/fixtures/provider-step-v1.sse");

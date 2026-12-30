@@ -13,11 +13,6 @@
       "kind": "runtime"
     },
     {
-      "path": "app/api/mcp/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "app/api/models-config/builtin-match/route.ts",
       "specifier": "@earendil-works/pi-ai/providers/all",
       "kind": "runtime"

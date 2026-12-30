@@ -259,3 +259,62 @@ agent completion. This fixed rehearsal is not exposed to stable users or
 the live provider stack. Additional Rust tests split the true SSE byte
 stream at all chunk sizes, verify malformed identity/JSON/limits,
 interleaved tool fragments, EOF, network errors and cancellation.
+
+## Optional native HTTP fixture transport
+
+Enable the standalone crate feature `synthetic-http` explicitly to exercise
+the response parser through real HTTP/1.1 (Hyper + Tokio) on a runner-owned
+IPv4 loopback socket. The default build does not compile this transport and
+does not accept its CLI flag. The feature's only exported entry is a fixed
+synthetic rehearsal: it creates its own listener at `127.0.0.1:0`, keeps the
+selected address private, makes one POST to `/v1/chat/completions` with a fixed
+synthetic model/prompt and stream options, verifies the request at the fixture
+peer, decodes the actual chunked response to the normalized SSE step and
+returns synthetic deltas and step evidence. No executable path, client URL,
+DNS/remote host, arbitrary header, credential, user record, TLS override,
+proxy, redirect, retry, automatic reconnect or actual tool/model is accepted.
+Loopback is not a same-UID isolation sandbox, so only public synthetic fixture
+data is sent. The raw peer response generator is strictly a test fixture,
+**not** a general HTTP parser/server.
+
+The client uses Hyper's HTTP framing and admits only HTTP/1.1 status 200, one
+`text/event-stream` content type with optional UTF-8 charset, no compressed
+representation, and exactly one explicit length or chunked framing mechanism.
+Declared length above 4 MiB, other transfer encodings, ambiguous/no framing,
+redirects, duplicate observed framing/media headers, status other than 200,
+trailers and upgrade are
+refused; redirects are never followed. Hyper header count/buffer limits are
+64/32 KiB; incremental parser limits still apply. No error body/header or
+transport error string is returned. A clean Hyper **body** EOS is required
+for parser finalization: a complete SSE [DONE] followed by an incomplete HTTP
+chunked body remains unknown, as does a clean HTTP body without [DONE].
+Headers-only failures expose observed status/category, not a claim that a
+remote provider did no work. A provider step never settles an agent run.
+
+Connect 1 s, handshake/headers 2 s, body idle 1 s, whole exchange 5 s; the
+whole exchange deadline does not restart at heartbeat or chunk receipt.
+Cancellation wakes an in-flight body/request operation via a private watch
+signal and the connection driver is aborted and joined on return. Cancellation
+before dispatch is distinct from cancellation after a POST may have been sent:
+the latter preserves partial evidence and unknown remote outcome. The caller's
+synchronous delta callback must return promptly; these asynchronous deadlines
+are not a hard timeout on arbitrary callback code or a scheduler/OS stall.
+No live writer or independently executing agent is introduced.
+
+Actual fixed subprocess and direct fixture tests:
+
+```sh
+cargo fetch --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+cargo test --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml provider_http
+cargo run --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml -- --synthetic-provider-http
+```
+
+The optional pinned transport dependencies use Hyper 1.11.0, hyper-util
+0.1.20, http-body-util 0.1.4 and Tokio 1.53.1. Default domain/SQLite behavior
+remains unchanged. Before a non-fixture adapter is implemented, it needs
+a trusted exact-scope endpoint and credential capability, HTTPS with
+certificate/hostname verification, explicit outbound/proxy policy,
+credential redaction and lifecycle, provider-specific request contracts and
+provider/account/model admission, actual authorized run/attempt binding,
+durable settlement and recovery, transport and provider compatibility tests.
+There is no plaintext fallback or live credential/API path here.

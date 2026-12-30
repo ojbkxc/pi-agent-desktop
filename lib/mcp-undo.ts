@@ -19,6 +19,8 @@ export interface McpRemovedEntry {
   name: string;
   /** The configured path it was removed from, as the panel shows it. */
   path: string;
+  /** Actual destination at removal time; never sent to the browser. */
+  realPath: string;
   /** The project folder, for a project entry; undo checks its trust again. */
   cwd?: string;
   /** The raw entry, literal values included. Never serialized. */

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getAgentDir, type McpExposure } from "@earendil-works/pi-coding-agent";
+import type { McpExposure } from "@/lib/app-resource-contracts";
+import { openMcpControlScope } from "@/lib/mcp-control-scope";
 import type {
   McpActionItemResult,
   McpActionResponse,
@@ -33,7 +34,6 @@ import { readMcpOverview, readMcpServerConfigs, readMcpServerEntry } from "@/lib
 import {
   isMcpEntryRefusal,
   mcpInternalsOrRefusal,
-  mcpProjectTrustRefusal,
   readMcpServerConfig,
   validateMcpProject,
   type McpEntryRefusal,
@@ -120,7 +120,7 @@ export async function GET(req: Request) {
   }
 
   try {
-    return NextResponse.json((await readMcpOverview({ agentDir: getAgentDir(), project })) satisfies McpResponse);
+    return NextResponse.json((await readMcpOverview({ agentDir: openMcpControlScope(project).agentDir, project })) satisfies McpResponse);
   } catch (error) {
     return refusal(500, "internal", errorMessage(error));
   }
@@ -133,15 +133,13 @@ export async function GET(req: Request) {
  * trust-requiring resources gets with no decision at all.
  */
 function writeTarget(scope: McpScope, project: Project | undefined, agentDir: string): McpConfigFileTarget | Refusal {
-  if (scope === "global") return { scope: "global", agentDir };
-  if (!project) return new Refusal(400, "invalid-request", "A project server needs the project's cwd");
-  const refused = mcpProjectTrustRefusal(project.cwd, agentDir, "The project is not trusted, so its .pi/mcp.json is not changed");
-  if (refused) return asRefusal(refused);
-  return { scope: "project", cwd: project.cwd, allowedRoots: project.allowedRoots };
+  const target = openMcpControlScope(project, agentDir).writeTarget(scope);
+  return isMcpEntryRefusal(target) ? asRefusal(target) : target;
 }
 
 /** A writer refusal as the route answers it: 409 for a file state the user can fix, 500 for anything else. */
 function writeRefusal(error: unknown): Refusal {
+  if (isMcpEntryRefusal(error)) return asRefusal(error);
   if (isMcpConfigWriteError(error)) {
     const params = { path: error.path, ...(error.serverName !== undefined ? { name: error.serverName } : {}) };
     if (error.reason === "unreadable") return new Refusal(500, "internal", error.message, params);
@@ -361,6 +359,7 @@ async function removeServer(
   const { token, expiresAt } = holdRemovedEntry({
     ...server,
     path: removed.path,
+    realPath: removed.realPath,
     ...(target.scope === "project" ? { cwd: target.cwd } : {}),
     entry: removed.value.entry,
     index: removed.value.index,
@@ -392,7 +391,8 @@ async function undoRemoval(agentDir: string, project: Project | undefined, token
     if (!failure) {
       const target = writeTarget(held.scope, heldProject, agentDir);
       if (target instanceof Refusal) failure = target;
-      else await insertMcpServer(target, held.name, held.entry, held.index);
+      else if (!held.realPath) failure = new Refusal(409, "config-target-changed", "The original MCP configuration destination cannot be verified");
+      else await insertMcpServer({ ...target, expectedRealPath: held.realPath }, held.name, held.entry, held.index);
     }
   } catch (error) {
     failure = isMcpConfigWriteError(error) && error.reason === "name-taken"
@@ -543,11 +543,14 @@ async function addServer(
   const { name, entry } = prepared;
 
   if (trustFolder && project) {
-    const target = { scope: "project" as const, cwd: project.cwd, allowedRoots: project.allowedRoots };
     const result = await trustFreshFolderAndWrite(
       project.cwd,
       agentDir,
-      () => insertMcpServer(target, name, entry),
+      () => {
+        const admitted = openMcpControlScope(project, agentDir).writeTarget("project");
+        if (isMcpEntryRefusal(admitted)) throw admitted;
+        return insertMcpServer(admitted, name, entry);
+      },
       { knownFolders: project.allowedRoots },
     );
     if (!result.ok) {
@@ -618,7 +621,7 @@ export async function POST(req: Request) {
 
   const internals = await mcpWritable();
   if (internals instanceof Refusal) return internals.response();
-  const agentDir = getAgentDir();
+  const agentDir = openMcpControlScope(project).agentDir;
 
   try {
     switch (body.action) {

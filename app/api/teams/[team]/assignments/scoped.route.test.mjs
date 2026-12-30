@@ -480,3 +480,26 @@ test("reassign readback checks the exact displaced assignment revision without r
   assert.equal((await wrong.json()).reason,"operation-mismatch");
   assert.deepEqual(await readTicket(f),before);assert.deepEqual(host.calls,calls);
 });
+
+test("a true guarded wake acknowledgement after durable pause is not confirmed by an old epoch",async t=>{
+ const {drainTeamExecutionReservations}=await jiti.import("@/lib/team-engine/teamExecutionReservations.ts");
+ const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0]);
+ const entered=Promise.withResolvers(),release=Promise.withResolvers();
+ host.wake=async req=>{host.calls.wake.push(req);entered.resolve();await release.promise;return true;};
+ const flight=post(f);
+ try{
+   await Promise.race([entered.promise,flight.then(r=>{throw Error("early "+r.status);})]);
+   const held=await readMailbox("alice",f.team);assert.equal(held.length,1);assert.equal(typeof held[0].wakeAttemptId,"string");
+   await writeRuntime(f,runtimeRecord(f,"partial",1));
+   const drain=drainTeamExecutionReservations(f.dir,1000);
+   release.resolve();
+   const response=await flight;assert.equal(response.status,409);
+   assert.equal((await response.json()).code,"assignment_delivery_uncertain");
+   assert.deepEqual(await drain,{drained:false,pending:0,uncertain:1});
+   assert.deepEqual(await readMailbox("alice",f.team),held);
+   assert.equal((await readSidecar(f)).records[0].outcome,"pending-send");
+   await writeRuntime(f,runtimeRecord(f,"running",2));
+   const duplicate=await post(f);assert.equal(duplicate.status,409);
+   assert.equal(host.calls.wake.length,1);
+ }finally{release.resolve();await flight.catch(()=>{});}
+});

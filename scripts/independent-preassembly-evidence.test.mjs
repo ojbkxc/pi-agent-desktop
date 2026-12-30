@@ -55,10 +55,19 @@ function fixture(){
   developmentAssembly.combinedWorkbench={schemaVersion:1,status:"verified-real-independent-debug-workbench",identifier:developmentAssembly.identifier,port:30142,
     nativeSha256:developmentAssembly.nativeProbeSha256,nodeSha256:developmentAssembly.nodeSha256,ownLoopbackIdentity:true,actualProductionAssets:true,
     actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanExit:true,packagedNativeServerLaunchVerified:false,installerVerified:false,releaseStatus:"blocked"};
+  const verifiedPackagedNative={status:"verified-actual-packaged-launcher-byte-readback",source,candidateRun:native.candidateRun,identifier:developmentAssembly.identifier,
+    manifestSha256:"e".repeat(64),binary:{bytes:192,sha256:"f".repeat(64)},graph:{buildFeatures:["independent-packaged-launch-rehearsal"],teamStoreResolved:false,launcherResolved:true,actualBinaryCompilerArtifact:true},
+    installerVerified:false,signedVerified:false,releaseStatus:"blocked"};
+  developmentAssembly.packagedLauncher={schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:developmentAssembly.identifier,port:30142,
+    overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,launcherManifestSha256:verifiedPackagedNative.manifestSha256,launcherBinarySha256:verifiedPackagedNative.binary.sha256,
+    nodeSha256:developmentAssembly.nodeSha256,packageManifestSha256:"9".repeat(64),actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,
+    syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true,immutableSourceUnchanged:true,
+    probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked",
+    byteAudit:{...developmentAssembly.executionClone,preLaunchLayoutSha256:"9".repeat(64)}};
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}]};
-  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
+  return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,receiptSha256:receipts,readCommitted:path=>{assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
   const r=createPreassemblyEvidence(fixture());
@@ -99,6 +108,9 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-disposable-execution-copy-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.executionClone],
     ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedOutputAdmittedAsPayload=true],
     ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedFiles=99],
+    ["actual-packaged-launcher-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher],
+    ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.ownedChildReaped=false],
+    ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedPackagedNative.graph.teamStoreResolved=true],
     ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],

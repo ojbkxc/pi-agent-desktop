@@ -876,3 +876,32 @@ source basenames/line numbers, test counters and phase (no raw compiler output,
 private absolute paths or credentials). The exact one-test requirement remains
 unchanged. Windows V2 remains unsupported and cannot be marked tested until the
 actual negative test succeeds.
+
+### Dedicated packaged launcher, actual Linux development workbench rehearsal
+
+The dedicated native build job now stages the actual compiler-reported
+`independent-packaged-launch-rehearsal` binary (no default features, no
+team-store, no custom protocol) plus a source/run/config/feature/linkage/hash
+manifest with `node scripts/independent-packaged-native.mjs stage`. The
+candidate job independently reads the artifact bytes, refuses either earlier
+probe/nonprobe digest, and assembles a separate private directory from the
+already admitted SDK/standalone/static/Node file rows and committed loopback
+guard. The launcher itself rechecks the exact manifest and owns the bundled
+Node child. The verified real production Next WebView selects the fixed
+synthetic session and observes its actual sidebar, composer, two history
+entries and independently denied stable update API. The native-only observer
+uses one exact synthetic document title receipt checked against the selected
+loopback URL and owned instance lock; it does not grant another IPC command.
+
+The caller never starts a substitute server: it verifies the Native-owned
+child's direct parent, distinct process group, executable and cwd, exact
+instance response, clean native exit, child reap, lock release and free port.
+Every admitted package byte remains unchanged and any generated runtime
+output is separately bounded and scanned, discarded rather than incorporated.
+The existing external no-probe relocation, SDK import, and debug workbench
+gates still run. The temporary launch directory must be removed. Actual
+native compilation, artifact transport and WebView evidence are required in
+CI; passing isolated local manifest/contract tests is not native launch proof.
+This remains a Linux x64 development rehearsal, not a signed installed
+application, cross-platform launcher, approved independent brand, or open
+release/update channel. The public package gate stays blocked.

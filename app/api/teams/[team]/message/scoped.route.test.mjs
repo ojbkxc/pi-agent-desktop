@@ -179,3 +179,61 @@ test("copied exact old marker and receipt in replacement directory cannot reconc
  assert.equal((await readObservation(op)).reason,"operation-mismatch");
  assert.equal(host.calls.wake.length,1);
 });
+
+const directRuntime=(f,status,revision,epoch=revision)=>writeFile(join(f.dir,"runtime-control.json"),JSON.stringify({
+ schemaVersion:1,teamName:f.team,...f.identity,revision,epoch,status,ownerId:"session:"+f.identity.leadSessionId,updatedAt:revision,
+}));
+test("old interrupt cannot admit a fresh followup after scope closes and reopens while its stop is held",async t=>{
+ const {drainTeamExecutionReservations}=await jiti.import("@/lib/team-engine/teamExecutionReservations.ts");
+ const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0],1,"running");
+ await directRuntime(f,"running",1,1);
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),stops=[];
+ host.stop=async id=>{stops.push(id);entered.resolve();await release.promise;};
+ const flight=post(f,{mode:"interrupt"}),op=operation(f,"interrupt");
+ try{
+  await Promise.race([entered.promise,flight.then(r=>{throw Error("early "+r.status);})]);
+  await directRuntime(f,"partial",2,2);
+  assert.equal((await drainTeamExecutionReservations(f.dir,0)).drained,false);
+  await directRuntime(f,"running",3,2); // newer explicitly opened runtime, not the original operation
+  release.resolve();
+  const response=await flight,body=await response.json();
+  assert.equal(response.status,409);assert.equal(body.outcome,"unknown");
+  assert.deepEqual(stops,[f.target.expectedSessionId]);assert.deepEqual(host.calls.wake,[]);
+  assert.deepEqual(await readMailbox("alice",f.team),[]);
+  assert.equal((await readObservation(op)).reason,"pending");
+  const duplicate=await post(f,{mode:"interrupt"});assert.equal(duplicate.status,409);
+  assert.equal(stops.length,1);assert.deepEqual(host.calls.wake,[]);
+ }finally{release.resolve();await flight.catch(()=>{});}
+});
+
+test("a legacy interrupt that stopped a worker cannot start a followup in a later runtime epoch",async t=>{
+ const {drainTeamExecutionReservations}=await jiti.import("@/lib/team-engine/teamExecutionReservations.ts");
+ const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0],1,"running");
+ await directRuntime(f,"running",1,1);
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),stops=[];
+ host.stop=async id=>{stops.push(id);entered.resolve();await release.promise;};
+ const flight=post(f,{mode:"interrupt",clientRequestId:undefined,identity:undefined,target:undefined});
+ try{
+  await Promise.race([entered.promise,flight.then(r=>{throw Error("early "+r.status);})]);
+  await directRuntime(f,"partial",2,2);
+  assert.equal((await drainTeamExecutionReservations(f.dir,0)).drained,false);
+  await directRuntime(f,"running",3,2);release.resolve();
+  const response=await flight;assert.equal(response.status,409);assert.equal((await response.json()).outcome,"unknown");
+  assert.deepEqual(stops,[f.target.expectedSessionId]);assert.deepEqual(host.calls.wake,[]);
+  assert.deepEqual(await readMailbox("alice",f.team),[]);
+ }finally{release.resolve();await flight.catch(()=>{});}
+});
+test("scoped interrupt may re-observe legitimate generation change in the original running epoch",async t=>{
+ const host=fakeHost(),root=await setup(t,host),f=await create(root,teams[0],1,"running");
+ await directRuntime(f,"running",1,1);
+ const stops=[];
+ host.stop=async id=>{
+   stops.push(id);
+   const entry=await engine.getLifecycle(f.team,host).markIdle("alice");
+   assert.equal(entry.sessionId,f.target.expectedSessionId);assert.equal(entry.generation,2);
+ };
+ const response=await post(f,{mode:"interrupt"});assert.equal(response.status,200);
+ const body=await response.json();assert.equal(body.outcome,"woken");assert.equal(body.modeUsed,"interrupt");assert.equal(body.interrupted,true);
+ const observed=await readObservation(operation(f,"interrupt"));assert.equal(observed.state,"confirmed");assert.equal(observed.receipt.interrupted,true);
+ assert.deepEqual(stops,[f.target.expectedSessionId]);assert.equal(host.calls.wake.length,1);
+});

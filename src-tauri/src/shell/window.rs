@@ -45,6 +45,8 @@ pub fn launched_at_login() -> bool {
 pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<WebviewWindow> {
     webview_recovery::remember_main_url(&app_url);
     let navigation_origin = app_url.clone();
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+    let navigation_origin_for_packaged_observer = app_url.clone();
     let stored_theme = read_stored_theme(app);
     let combined_probe = crate::combined_workbench_probe::initialization_script(app, &app_url);
 
@@ -87,6 +89,10 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
             NewWindowResponse::Deny
         })
         .on_document_title_changed(|window, title| {
+            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            if crate::combined_workbench_probe::packaged_title_receipt(&window, &title) {
+                return;
+            }
             #[cfg(target_os = "macos")]
             set_title_keeping_traffic_lights(&window, title);
             #[cfg(not(target_os = "macos"))]
@@ -117,6 +123,14 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     // non-selectable chrome) without touching the browser build.
     builder = builder.initialization_script(DESKTOP_MARKER_SCRIPT);
     if let Some(script) = combined_probe {
+        builder = builder.initialization_script(script);
+    }
+
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+    if let Some(script) = crate::combined_workbench_probe::packaged_initialization_script(
+        app,
+        &navigation_origin_for_packaged_observer,
+    ) {
         builder = builder.initialization_script(script);
     }
 

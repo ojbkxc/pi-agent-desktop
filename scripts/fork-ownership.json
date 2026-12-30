@@ -1771,6 +1771,9 @@
     }
   },
   "forkOwnedPaths": [
+    "docs/native-legacy-queue-custody.md",
+    "docs/mcp-control-admission-v1.md",
+    "lib/mcp-control-scope.ts",
     "e2e/independent-compaction-scope.mjs",
     "lib/history-page-merge.test.mjs",
     "lib/history-page-merge.ts",

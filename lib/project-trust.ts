@@ -459,7 +459,15 @@ export async function trustFreshFolderAndWrite<T>(
       value = await write();
     } catch (writeError) {
       try {
-        store.set(cwd, null);
+        // Another trusted actor may have revoked or replaced the decision
+        // while the config write was queued. Never clear their explicit
+        // refusal, inherited decision, or a newly retargeted directory.
+        // SDK boolean records have no revision/CAS, so an identical newer
+        // exact true grant is indistinguishable; this is same-process
+        // coordination plus fresh evidence, not a cross-process transaction.
+        const current = store.getEntry(key);
+        if (current?.decision === true && samePath(current.path, key)
+          && samePath(trustKeyPath(key), key)) store.set(key, null);
         return { ok: false, reason: "write-failed", writeError };
       } catch (rollbackError) {
         console.warn(`[pi-web] could not take back the trust given to ${cwd} after a failed write: ${message(rollbackError)}`);

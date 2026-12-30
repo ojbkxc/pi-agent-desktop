@@ -6,6 +6,7 @@ import { constants,createReadStream } from "node:fs";
 import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFile } from "node:fs/promises";
 import { basename,dirname,join,resolve,sep } from "node:path";
 import { tmpdir } from "node:os";
+import { rehearseOwnedPackagedWorkbench } from "./independent-packaged-workbench.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities,rehearseRelocatedNonprobe } from "./independent-native-nonprobe.mjs";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
@@ -148,11 +149,19 @@ export async function auditExecutionClone({assemblyInput,directory,before,overla
   if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-immutable-source-mutation");
   const issued=overlay?issuedOverlays.get(overlay):null;
   if(overlay&&(!issued||issued.directory!==target||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256))throw new Error("development-assembly-overlay-proof-invalid");
-  const originalPaths=issued?[...issued.expected.keys()].sort(compare):await walk(source),executionPaths=await walk(target),originalSet=new Set(originalPaths),executionSet=new Set(executionPaths);
+  const expected=issued?.expected??new Map();
+  if(!issued){
+    const paths=await walk(source);
+    for(let i=0;i<paths.length;i+=16)await Promise.all(paths.slice(i,i+16).map(async path=>expected.set(path,await fileProof(join(source,path)))));
+  }
+  return auditOwnedExecutionFiles({target,expected,layoutSha256:issued?.evidence.overlayLayoutSha256??before.layoutInventorySha256});
+}
+async function auditOwnedExecutionFiles({target,expected,layoutSha256}){
+  const originalPaths=[...expected.keys()].sort(compare),executionPaths=await walk(target),originalSet=new Set(originalPaths),executionSet=new Set(executionPaths);
   const missing=originalPaths.filter(path=>!executionSet.has(path)),added=executionPaths.filter(path=>!originalSet.has(path)),changed=[];
   for(let i=0;i<originalPaths.length;i+=16){
     const batch=originalPaths.slice(i,i+16).filter(path=>executionSet.has(path));
-    const matches=await Promise.all(batch.map(async path=>isDeepStrictEqual(issued?issued.expected.get(path):await fileProof(join(source,path)),await fileProof(join(target,path)))));
+    const matches=await Promise.all(batch.map(async path=>isDeepStrictEqual(expected.get(path),await fileProof(join(target,path)))));
     for(let j=0;j<batch.length;j++)if(!matches[j])changed.push(batch[j]);
   }
   if(missing.length||changed.length||added.some(path=>outputKind(path)==="outside-server")||added.length>2048){
@@ -194,7 +203,7 @@ export async function auditExecutionClone({assemblyInput,directory,before,overla
   }});
   if(scan.findings.length||scan.files!==added.length)throw new Error("development-assembly-execution-clone-prohibited-output");
   if(added.length)reportPathDifferences(missing,added,changed);
-  return {schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:issued?.evidence.overlayLayoutSha256??before.layoutInventorySha256,
+  return {schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:layoutSha256,
     admittedSourceUnchanged:true,admittedExecutionFilesUnchanged:true,generatedFiles:output.length,generatedBytes:addedBytes,
     outputInventorySha256:digest(Buffer.from(JSON.stringify(output))),categories:Object.fromEntries(["next-cache","dependency-cache","other-isolated-server-output"].map(category=>[category,output.filter(row=>row.category===category).length])),
     prohibitedContentFindings:0,generatedOutputAdmittedAsPayload:false};
@@ -370,4 +379,27 @@ export async function rehearseDevelopmentPackage(args){
   }finally{cleanup=await restoreDevelopmentPackage(handle);}
   if(!ipc?.actualWebView||!ipc.cleanExit||!isDeepStrictEqual(ipc.deniedCommands,deniedProbeCommands))throw new Error("development-assembly-package-relocation-proof");
   return {...handle.evidence,...cleanup,relocatedNativeAclDenialVerified:true,relocatedNativeCleanExit:true,actualInstallationPerformed:false,packagedLauncherVerified:false};
+}
+
+// Separate disposable package with a genuine app-owned launcher. No probe
+// binary, signature or installer admitted; the immutable source and the
+// original execution overlay remain unchanged.
+export async function rehearsePackagedLauncher({assemblyInput,overlay,executionDirectory,before,verifiedPackagedNative,packagedDirectory}){
+  const issued=issuedOverlays.get(overlay),execution=resolve(executionDirectory),artifact=resolve(packagedDirectory);
+  if(!issued||issued.directory!==execution||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256||
+    !isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-packaged-scope");
+  const proof=verifiedPackagedNative;
+  const artifactBinary=join(artifact,"native-packaged-launcher");
+  if(proof?.status!=="verified-actual-packaged-launcher-byte-readback"||proof.identifier!==before.identifier||!isDeepStrictEqual(proof.source,assemblyInput.source)||
+    !sameCandidateRun(proof.candidateRun,assemblyInput.run)||proof.installerVerified!==false||proof.signedVerified!==false||proof.releaseStatus!=="blocked"||
+    proof.binary.sha256===before.nativeProbeSha256||!same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||
+    (await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-packaged-artifact");
+  await verifyExactRows(execution,issued.expected);
+  const expected=new Map([...issued.expected].filter(([path])=>path.startsWith("resources/")));
+  if(expected.size!==issued.expected.size-1||!expected.has(developmentLayout.node)||!expected.has(developmentLayout.server+"/server.js"))throw new Error("development-assembly-packaged-resource-closure");
+  return rehearseOwnedPackagedWorkbench({source:assemblyInput.source,run:assemblyInput.run,overlaySha256:issued.evidence.overlayLayoutSha256,
+    execution,expected,artifactBinary,proof,
+    verifySource:async()=>{await verifyExactRows(execution,issued.expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||
+      !same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||(await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-packaged-source-mutation");},
+    verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof});
 }

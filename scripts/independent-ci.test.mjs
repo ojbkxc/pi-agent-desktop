@@ -196,9 +196,9 @@ test("standalone trace evidence uses one real build and publishes inventory plus
 test("candidate readback binds only same-run independent artifacts with required evidence jobs", () => {
   const { config } = workflow("independent-checks");
   const job = config.jobs["candidate-evidence-readback"];
-  assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke"]);
+  assert.deepEqual(job.needs, ["attribution-readback", "runtime-input-evidence", "standalone-trace-evidence", "native-smoke", "packaged-launcher-native"]);
   const downloads = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload", "independent-native-nonprobe-binary"]);
+  assert.deepEqual(downloads.map(step => step.with.name), ["independent-attribution-candidate", "independent-runtime-input-evidence", "independent-standalone-trace-evidence", "independent-native-smoke-evidence", "independent-web-asset-payload", "independent-node-binary-payload", "independent-next-standalone-payload", "independent-native-probe-binary", "independent-sdk-runtime-package-payload", "independent-native-nonprobe-binary", "independent-packaged-launcher-native"]);
   assert.ok(downloads.every(step => Object.keys(step.with).sort().join(",") === "name,path"));
   assert.equal(commandList(job).length,2);
   assert.match(commandList(job)[0],/libwebkit2gtk-4.1-dev/);
@@ -323,8 +323,32 @@ test("dedicated independent launcher performs actual pinned Node custody tests a
   assert.ok(fixture.includes("owned child cleanup verified"));
   const native=workflow("independent-checks").config.jobs["packaged-launcher-native"];
   const build=commandList(native).join("\n");
-  assert.ok(build.includes("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL_BUILD=1"));
-  assert.ok(build.includes("tauri.independent.packaged-rehearsal.conf.json"));
-  assert.ok(build.includes("cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features independent-packaged-launch-rehearsal --offline --locked"));
+  assert.ok(build.includes("node scripts/independent-packaged-native.mjs stage"));
+  const producer=readFileSync(new URL("./independent-packaged-native.mjs",import.meta.url),"utf8");
+  assert.ok(producer.includes('PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL_BUILD:"1"'));
+  assert.ok(producer.includes("tauri.independent.packaged-rehearsal.conf.json"));
+  assert.ok(producer.includes('"--no-default-features"'));
+  assert.ok(producer.includes('"--offline"'));
+  assert.ok(producer.includes('"--locked"'));
+  assert.ok(producer.includes('"--message-format=json"'));
+  const upload=native.steps.find(step=>step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(upload.with.name,"independent-packaged-launcher-native");
+  assert.match(upload.with.path,/independent-packaged-launcher-native\/$/);
+  assert.equal(upload.with["if-no-files-found"],"error");
   assert.doesNotMatch(build,/\btauri build\b|npm run desktop:build/);
+});
+
+test("optional native HTTP feature is actually tested; default CLI refuses it before fixed fixture run", () => {
+  const {config}=workflow("independent-domain");
+  const steps=config.jobs["session-runtime"].steps;
+  const actual=steps.findIndex(step=>step.name==="Verify real opt-in native loopback provider HTTP framing and cancellation");
+  const cli=steps.findIndex(step=>step.name==="Rehearse the fixed opt-in native HTTP CLI without live providers");
+  const provider=steps.findIndex(step=>step.env?.PI_RUST_PROVIDER_STREAM_TEST==="1");
+  assert.ok(provider>=0&&provider<actual&&actual<cli);
+  assert.match(steps[actual].run,/cargo test .*--features synthetic-http .*provider_http/);
+  assert.ok(steps[actual].run.includes("7 passed; 0 failed"));
+  assert.ok(steps[cli].run.includes('test "$rejected" = 2'));
+  assert.ok(steps[cli].run.includes("-- --synthetic-provider-http"));
+  assert.ok(steps[cli].run.includes(".executionAuthorized == false"));
+  assert.equal(steps[cli]["continue-on-error"],undefined);
 });

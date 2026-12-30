@@ -1066,6 +1066,7 @@ export const enLocale: LocalePlugin = {
     "mcp.reason.not-a-file": "The path is not a regular file, so Pi Web does not write it.",
     "mcp.reason.too-large": "The file is larger than 1 MiB, so Pi Web does not write it.",
     "mcp.reason.too-many-servers": "The file declares more than 200 servers, so Pi Web does not act on its entries.",
+    "mcp.reason.config-target-changed": "The configuration now points to a different file. Nothing was changed. Restore the original destination or review the current configuration.",
     "mcp.reason.locked": "Another program is writing the file. Try again in a moment.",
     "mcp.reason.server-invalid": "Pi refuses this entry, so Pi Web does not connect it.",
     "mcp.reason.sign-in-not-oauth": "This server does not sign in with OAuth: only an HTTP server without an Authorization header does.",

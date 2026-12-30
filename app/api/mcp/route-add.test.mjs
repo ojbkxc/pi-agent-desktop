@@ -321,3 +321,29 @@ test("MCP off leaves every file as it is", async () => {
   assert.equal(await readFile(globalPath, "utf8"), globalText);
   assert.deepEqual(await trustFile(), { [trusted]: true });
 });
+
+test("revocation during fresh-folder add is not erased by failed-write rollback", async () => {
+  await mkdir(join(fresh, ".pi"));
+  const target = projectPath(fresh);
+  const { default: lockfile } = await import("proper-lockfile");
+  const release = await lockfile.lock(target, { realpath: false });
+  let pending;
+  try {
+    pending = add({ text: "npx -y @scope/lint-mcp", scope: "project", cwd: fresh, trustFolder: true });
+    const deadline = Date.now() + 2_000;
+    while (!globalThis[Symbol.for("pi-web:mcp-config-write-queue")]?.has(target)) {
+      assert.ok(Date.now() < deadline, "actual freshly trusted file writer did not enter its queue");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(store.get(fresh), true, "fresh grant is saved before the queued write");
+    // A separate actor's real trust-store decision while the file lock is held.
+    store.set(fresh, false);
+  } finally {
+    await release();
+  }
+  const result = await pending;
+  assert.deepEqual([result.status, result.body.reason], [403, "project-untrusted"]);
+  assert.equal(result.body.trustKept, undefined);
+  assert.deepEqual(await trustFile(), { [trusted]: true, [fresh]: false });
+  assert.equal(existsSync(target), false);
+});

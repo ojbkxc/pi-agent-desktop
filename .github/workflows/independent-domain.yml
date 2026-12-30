@@ -149,6 +149,31 @@ jobs:
           grep -Fx '# pass 2' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
+      - name: Verify real opt-in native loopback provider HTTP framing and cancellation
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$(mktemp "$RUNNER_TEMP/provider-http.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          cargo test --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml provider_http | tee "$report"
+          grep -F 'test result: ok. 7 passed; 0 failed' "$report"
+      - name: Rehearse the fixed opt-in native HTTP CLI without live providers
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/src-tauri/crates/session-runtime/target"
+          # Rebuild default explicitly so feature test artifacts cannot become the CLI.
+          cargo build --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+          set +e
+          "$CARGO_TARGET_DIR/debug/session-runtime" --synthetic-provider-http
+          rejected=$?
+          set -e
+          test "$rejected" = 2
+          report="$(mktemp "$RUNNER_TEMP/provider-http-cli.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          cargo run --offline --locked --features synthetic-http --manifest-path src-tauri/crates/session-runtime/Cargo.toml -- --synthetic-provider-http > "$report"
+          jq -e '.schemaVersion == 1 and .executionAuthorized == false and .response.step.termination.kind == "provider_finish" and .response.step.termination.reason == "tool_use" and .response.step.usage.output == 3' "$report"
 
   session-history:
     # Standalone Rust read-only conversation history, bounded synthetic stdin only.
