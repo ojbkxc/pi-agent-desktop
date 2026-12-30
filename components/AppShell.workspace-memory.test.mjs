@@ -64,6 +64,8 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
     callbackBody("handleOpenSession", "openWorkspaceView"),
     callbackBody("openWorkspaceView", "closeWorkspaceView"),
     callbackBody("closeWorkspaceView", "handleOpenTasks"),
+    callbackBody("handleSessionForkStarted", "handleSessionForked"),
+    callbackBody("handleSessionForked", "handleContinueArtifact"),
   ].join("\n");
   const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
@@ -107,6 +109,10 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
         openSessionRequestRef: { current: 0 },
+        selectedSessionIdRef: { current: null },
+        hydrateSelectedSession() {},
+        console,
+        refreshKey: 0,
         suppressCwdBumpRef: { current: false },
         branchLeafChangeFnRef: { current: null },
         liveFollowFrameRef: { current: null },
@@ -137,7 +143,7 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
         };
       }
       vm.runInContext(stripTypeScriptTypes(`${parkedKeyHelper}\n${callbacks}
-        globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession, handleOpenSession, openWorkspaceView, closeWorkspaceView };
+        globalThis.navigate = { handleCwdChange, handleSelectSession, handleNewSession, handleOpenSession, openWorkspaceView, closeWorkspaceView, handleSessionForkStarted, handleSessionForked };
       `), context);
       // Run the actual hook cleanup with the outgoing mount's captured draft key.
       const makeCleanup = vm.runInContext(stripTypeScriptTypes(`((isNew, newSessionDraftKey) => {
@@ -158,6 +164,7 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       let mountedKey = context.sessionKey;
       let cleanup = makeCleanup(true, context.activeNewSessionDraftKeyRef.current);
       async function commit() {
+        context.selectedSessionIdRef.current = context.selectedSession?.id ?? null;
         if (mountedKey !== context.sessionKey) {
           cleanup();
           mountedKey = context.sessionKey;
@@ -280,6 +287,139 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       assert.equal(context.selectedSession.id, latest.id, "passive cwd hydration does not invalidate a new explicit open");
       await finishEarlier();
       assert.equal(context.selectedSession.id, latest.id, "two detail responses still obey latest explicit open");
+      // A real fork completion after the user opens a fresh composer must
+      // keep the current draft and navigation, even though selected id is null.
+      // Exercise the real handleFork callback with a deferred synthetic command
+      // transport (no source files or backend fork execution).
+      const forkHandlerSource = hookSource.slice(hookSource.indexOf("  const handleFork = useCallback"), hookSource.indexOf("  const handleNavigate = useCallback"));
+      const forkDraft = { value: "forked entry", images: [] };
+      context.bashRunningRef = { current: false };
+      context.sessionIdRef = { current: latest.id };
+      context.setForkingEntryId = () => {};
+      context.onSessionForkStarted = context.navigate.handleSessionForkStarted;
+      context.onSessionForked = context.navigate.handleSessionForked;
+      context.addNotice = () => assert.fail("unexpected synthetic fork failure");
+      context.t = value => value;
+      vm.runInContext(stripTypeScriptTypes(`${forkHandlerSource}\nglobalThis.startHookFork = handleFork;`), context);
+      function startFork(sourceId, childId, cancelled = false) {
+        context.sessionIdRef.current = sourceId;
+        const gate = Promise.withResolvers();
+        context.sendAgentCommand = (sid, command) => {
+          assert.equal(sid, sourceId);
+          assert.equal(command.type, "fork");
+          assert.equal(command.entryId, "fork-entry");
+          return gate.promise;
+        };
+        const pending = context.startHookFork("fork-entry", forkDraft);
+        return async () => {
+          gate.resolve({ cancelled, newSessionId: childId });
+          await pending;
+          await commit();
+        };
+      }
+      const forkSource = context.selectedSession.id;
+      const finishFork = startFork(forkSource, "late-fork");
+      context.navigate.handleNewSession("after-fork-new", cwd, "project");
+      await commit();
+      const currentDraftKey = context.activeNewSessionDraftKeyRef.current;
+      draftStore.setDraft(currentDraftKey, projectDraft);
+      const currentRestoreToken = context.workspaceRestoreTokenRef.current;
+      await finishFork();
+      assert.equal(context.selectedSession, null, "stale fork must not replace explicit New");
+      assert.equal(context.activeNewSessionDraftKeyRef.current, currentDraftKey);
+      assert.deepEqual(draftStore.getDraft(currentDraftKey), projectDraft);
+      assert.equal(context.workspaceRestoreTokenRef.current, currentRestoreToken, "background fork must not invalidate newer restore");
+      assert.deepEqual(draftStore.getDraft("late-fork"), forkDraft, "actual newly forked entry draft remains available by its child id");
+      draftStore.clearDraft(currentDraftKey);
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      const finishSameSource = startFork(latest.id, "old-same-source");
+      context.navigate.handleSelectSession(session);
+      await commit();
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      await finishSameSource();
+      assert.equal(context.selectedSession.id, latest.id, "returning to source does not revive older fork intent");
+      const finishTeams = startFork(latest.id, "old-team-fork");
+      context.navigate.openWorkspaceView("teams");
+      await finishTeams();
+      assert.equal(context.workspaceView, "teams");
+      assert.equal(context.selectedSession.id, latest.id, "newer teams navigation wins over a waiting fork");
+      const finishCancelled = startFork(latest.id, "cancelled-fork", true);
+      await finishCancelled();
+      assert.equal(draftStore.getDraft("cancelled-fork"), null);
+      assert.equal(context.selectedSession.id, latest.id);
+      const finishSide = startFork("side-source", "side-child");
+      await finishSide();
+      assert.equal(context.selectedSession.id, latest.id, "a non-main source cannot replace main selection");
+      context.navigate.closeWorkspaceView();
+      const finishOlderFork = startFork(latest.id, "old-before-detail");
+      const newest = { id: "newest-open", cwd: "/newest-project", projectKey: "newest" };
+      const finishNewest = startDelayedOpen(newest);
+      await finishOlderFork();
+      assert.equal(context.selectedSession.id, latest.id, "pending newer detail wins over older completed fork");
+      await finishNewest();
+      assert.equal(context.selectedSession.id, newest.id, "background fork cannot invalidate pending newer detail");
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      const finishNormal = startFork(latest.id, "normal-child");
+      await finishNormal();
+      assert.equal(context.selectedSession.id, "normal-child", "current-source fork still follows its child");
+      assert.equal(context.selectedSession.cwd, latest.cwd);
+      assert.deepEqual(draftStore.getDraft("normal-child"), forkDraft);
+      // Unsolicited extension replacement has real source but no invented token.
+      context.navigate.handleSessionForked("extension-child", "normal-child");
+      await commit();
+      assert.equal(context.selectedSession.id, "extension-child");
+      context.navigate.handleSessionForked("foreign-extension", "foreign-source");
+      await commit();
+      assert.equal(context.selectedSession.id, "extension-child");
+      // The real /clone handler uses the same admission before its actual
+      // command await. Execute only that branch with synthetic transport.
+      const cloneStart = hookSource.indexOf("  const handleBuiltinSlashCommand = useCallback");
+      const cloneEnd = hookSource.indexOf("  }, [activeLeafId, addNotice, handleCompact", cloneStart);
+      assert.ok(cloneStart >= 0 && cloneEnd > cloneStart);
+      context.agentRunningRef = { current: false };
+      context.appendedLeafRef = { current: null };
+      context.activeLeafId = "clone-leaf";
+      context.entryIdsRef = { current: ["clone-leaf"] };
+      const notices = [];
+      context.addNotice = notice => notices.push(notice);
+      vm.runInContext(stripTypeScriptTypes(`${hookSource.slice(cloneStart, cloneEnd)}  });\nglobalThis.startHookClone = handleBuiltinSlashCommand;`), context);
+      function startClone(sourceId, childId) {
+        context.sessionIdRef.current = sourceId;
+        const gate = Promise.withResolvers();
+        context.sendAgentCommand = (sid, command) => {
+          assert.equal(sid, sourceId);
+          assert.equal(command.type, "clone");
+          assert.equal(command.leafId, "clone-leaf");
+          return gate.promise;
+        };
+        const pending = context.startHookClone("/clone");
+        return async () => {
+          gate.resolve({ cancelled: false, newSessionId: childId });
+          const result = await pending;
+          assert.equal(result.handled, true);
+          assert.equal(result.error, undefined);
+          await commit();
+        };
+      }
+      const finishOldClone = startClone("extension-child", "old-clone");
+      context.navigate.handleNewSession("after-clone-new", cwd, "project");
+      await commit();
+      const cloneDraftKey = context.activeNewSessionDraftKeyRef.current;
+      draftStore.setDraft(cloneDraftKey, projectDraft);
+      await finishOldClone();
+      assert.equal(context.selectedSession, null);
+      assert.deepEqual(draftStore.getDraft(cloneDraftKey), projectDraft);
+      draftStore.clearDraft(cloneDraftKey);
+      context.navigate.handleSelectSession(latest);
+      await commit();
+      const finishClone = startClone(latest.id, "normal-clone");
+      await finishClone();
+      assert.equal(context.selectedSession.id, "normal-clone");
+      assert.ok(notices.every(notice => notice.type === "success"));
+      for (const id of ["late-fork", "old-same-source", "old-team-fork", "side-child", "old-before-detail", "normal-child"]) draftStore.clearDraft(id);
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));
     });
   }

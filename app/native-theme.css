@@ -19837,3 +19837,21 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   .file-explorer-entry-row, .file-explorer-entry-open { min-height: 44px; }
   .file-explorer-entry-action { flex-basis: 44px; min-height: 44px; visibility: visible; }
 }
+
+
+/* Keep the primary context/model/action row a coherent toolbar. On phones
+   each genuine control has a full touch target; the model stays a readable
+   field rather than a centered label stranded between unrelated chips. */
+.composer-context-controls {
+  flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap;
+  align-items: center; gap: 2px;
+}
+@media (max-width:640px), (pointer:coarse) {
+  .composer-context-controls { gap: 4px 6px; }
+  .composer-context-controls > button,
+  .composer-context-controls > div > button,
+  .composer-context-controls > .approval-mode-indicator > button {
+    min-height: 44px; min-width: 44px;
+  }
+  .composer-context-controls .composer-goal-button { width: 44px; }
+}

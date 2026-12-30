@@ -94,6 +94,16 @@ try{
     assert.equal(await trigger.evaluate(el=>el===document.activeElement),true);
     const [p,a]=await Promise.all([primary.boundingBox(),bounded(panel)]);
     assert.ok(a.y>=p.y+p.height-1,"advanced controls must not cover the primary model/team/approval row");
+    // Primary actions should have the same genuine touch target sizing as
+    // the existing More/approval controls; nested popover rows are separate.
+    for(const selector of [".composer-goal-button","[data-agent-team-toggle]",".model-selector > button",".chat-project-context",".approval-mode-indicator > button",".composer-active-compaction-stop"]){
+      const control=primary.locator(selector);
+      const box=await bounded(control);assert.ok(box.height>=44&&box.width>=44,JSON.stringify({selector,box}));
+    }
+    const model=primary.locator(".model-selector > button");
+    await model.locator("[data-model-selector-chevron]").waitFor();
+    assert.equal(await model.evaluate(el=>getComputedStyle(el).textAlign),"start");
+    assert.ok(await model.evaluate(el=>getComputedStyle(el).borderTopWidth!=="0px"),"mobile model picker has an actual visible boundary");
     for(const selector of [".model-selector","[data-agent-team-toggle]",".approval-mode-indicator",".composer-active-compaction-stop"]){
       const control=primary.locator(selector);await control.waitFor();await bounded(control);
     }

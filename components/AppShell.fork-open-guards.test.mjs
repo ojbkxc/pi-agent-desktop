@@ -33,7 +33,7 @@ function sliceBetween(source, startMarker, endMarker) {
 test("d5-7：fork 落地带来源会话守卫——用户切走则放弃就地合并与跳转", () => {
   const body = sliceBetween(
     shell,
-    "const handleSessionForked = useCallback((newSessionId: string, sourceSessionId?: string) => {",
+    "const handleSessionForked = useCallback((newSessionId: string, sourceSessionId: string, navigationGeneration?: number | null) => {",
     // The merge replaced the fork's "Ask in new chat" with the upstream side-chat path;
     // handleContinueArtifact is the next callback after handleSessionForked now.
     "const handleContinueArtifact = useCallback(",
@@ -42,7 +42,10 @@ test("d5-7：fork 落地带来源会话守卫——用户切走则放弃就地�
   assert.match(shell, /const selectedSessionIdRef = useRef<string \| null>\(null\);/);
   assert.match(shell, /selectedSessionIdRef\.current = selectedSession\?\.id \?\? null;/);
   // 守卫：来源会话与当前选中不一致 → 放弃合并 + 跳转；hydrate 仍后台回填。
-  assert.match(body, /const switchedAway = Boolean\(\s*sourceSessionId/);
+  assert.match(body, /const switchedAway = selectedSessionIdRef\.current !== sourceSessionId/);
+  assert.match(body, /activeNewSessionDraftKeyRef\.current !== null/);
+  assert.match(body, /navigationGeneration !== undefined && navigationGeneration !== openSessionRequestRef\.current/);
+  assert.ok(body.indexOf("if (!switchedAway)") < body.indexOf("activeNewSessionDraftKeyRef.current = null"));
   assert.match(body, /if \(!switchedAway\) \{[\s\S]*?setSelectedSession\(\(prev\) => \(\{/);
   assert.match(body, /router\.replace\(`\?session=\$\{encodeURIComponent\(newSessionId\)\}`/);
   assert.match(body.slice(body.indexOf("if (!switchedAway) {")), /hydrateSelectedSession\(newSessionId\);/, "hydrate 必须在守卫之外（两种分支都回填）");
@@ -51,12 +54,14 @@ test("d5-7：fork 落地带来源会话守卫——用户切走则放弃就地�
 });
 
 test("d5-7：useAgentSession 的 fork/clone 落地都携带来源会话 id", () => {
-  // 类型签名已加宽（可选第二参，向后兼容）。
-  assert.match(sessionHook, /onSessionForked\?: \(newSessionId: string, sourceSessionId\?: string\) => void;/);
+  // Source is required, and explicit operations preserve their generation.
+  assert.match(sessionHook, /onSessionForked\?: \(newSessionId: string, sourceSessionId: string, navigationGeneration\?: number \| null\) => void;/);
   const forkBody = sliceBetween(sessionHook, "const handleFork = useCallback", "const handleNavigate = useCallback");
-  assert.match(forkBody, /onSessionForked\?\.\(newSessionId, sid\);/);
+  assert.ok(forkBody.indexOf("onSessionForkStarted?.(sid)") >= 0 && forkBody.indexOf("onSessionForkStarted?.(sid)") < forkBody.indexOf("await sendAgentCommand"));
+  assert.match(forkBody, /onSessionForked\?\.\(newSessionId, sid, navigationGeneration\);/);
   const cloneBody = sliceBetween(sessionHook, 'case "clone":', "default:");
-  assert.match(cloneBody, /onSessionForked\?\.\(result\.newSessionId, sid\);/);
+  assert.ok(cloneBody.indexOf("onSessionForkStarted?.(sid)") >= 0 && cloneBody.indexOf("onSessionForkStarted?.(sid)") < cloneBody.indexOf("await sendAgentCommand"));
+  assert.match(cloneBody, /onSessionForked\?\.\(result\.newSessionId, sid, navigationGeneration\);/);
 });
 
 test("d5-8：会话打开与 artifact 继续共用单调请求号，过期响应不落地", () => {

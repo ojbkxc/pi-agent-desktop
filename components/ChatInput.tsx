@@ -3258,7 +3258,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         {!compact && <ComposerControlsSurface narrow={isNarrow}>
           {/* LEFT: project context + model selector (idle) or steer/followup toggle (streaming) */}
 
-          <div className="composer-context-controls" style={{ flex: "0 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+          <div className="composer-context-controls">
             {projectLabel && (
               <ComposerProjectChip
                 menuRef={projectDropdownRef}

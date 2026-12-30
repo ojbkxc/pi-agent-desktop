@@ -58,6 +58,7 @@ function harness() {
     liveThinkingLevel: null,
     loadedSessions: [],
     activeToolResultsResets: [],
+    replacements: [],
   };
   const bashRunningRef = { current: true };
   const agentRunningRef = { current: false };
@@ -74,7 +75,7 @@ function harness() {
     setSummarizationRetry,
     setPendingBash,
     loadSession,
-    onSessionForked() {},
+    onSessionForked(...args) { state.replacements.push(args); },
     PENDING_BASH_OUTPUT_CAP: 100,
     Date,
   });
@@ -128,7 +129,7 @@ function harness() {
     setCompactNotice(v) { state.compactNotice = v; },
     setCompactResult(v) { state.compactResult = v; },
   });
-  return { handler, state, bashRunningRef, agentRunningRef };
+  return { handler, state, bashRunningRef, agentRunningRef, sessionIdRef };
 }
 
 test("bash_execution_update accumulates live output into the pending bash bubble", () => {
@@ -229,6 +230,18 @@ test("a reconnect into a running session reloads the transcript and drops stale 
   assert.deepEqual(state.loadedSessions, ["s1"]);
   assert.equal(state.activeToolResultsResets.length, 1);
   assert.equal(state.activeToolResultsResets[0].size, 0);
+});
+
+test("server replacement preserves actual source identity without fabricating browser navigation intent", () => {
+  const { handler, state, sessionIdRef } = harness();
+  handler({ type: "session_replaced", sessionId: "s1" });
+  handler({ type: "session_replaced", sessionId: 12 });
+  assert.deepEqual(state.replacements, []);
+  handler({ type: "session_replaced", sessionId: "next" });
+  assert.deepEqual(state.replacements, [["next", "s1"]]);
+  sessionIdRef.current = null;
+  handler({ type: "session_replaced", sessionId: "unowned" });
+  assert.equal(state.replacements.length, 1);
 });
 
 test("legacy auto_compaction_* events are no longer handled", () => {

@@ -505,7 +505,7 @@ export class TeamLifecycle {
     this.#timers.set(name, timer);
   }
 
-  async adopt(name: string, info: { sessionId?: string; sessionFile?: string; executionId?: string },assertCurrent?:()=>Promise<void>): Promise<MemberLifecycleEntry> {
+  async adopt(name: string, info: { sessionId?: string; sessionFile?: string; executionId?: string; initialStatus?: "idle" | "running" },assertCurrent?:()=>Promise<void>): Promise<MemberLifecycleEntry> {
     const entry = await this.#apply(name, undefined, (current) => {
       if (current.scopedReviveIntent || current.scopedReviveIntentInvalid) {
         // Reusing this roster slot for another session would erase unresolved
@@ -519,14 +519,15 @@ export class TeamLifecycle {
       ...this.#newExecution(current, info.executionId),
       scopedReviveIntent: undefined,
       scopedReviveIntentInvalid: undefined,
-      status: "idle",
+      status: info.initialStatus ?? "idle",
       parkedAt: undefined,
       lastError: undefined,
       consecutiveFailures: 0,
       circuitBroken: false,
       };
     },undefined,assertCurrent);
-    this.#armIdleTimer(name, entry.generation);
+    if(entry.status==="idle")this.#armIdleTimer(name, entry.generation);
+    else this.#clearTimer(name);
     return entry;
   }
 

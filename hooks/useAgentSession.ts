@@ -227,9 +227,10 @@ export interface UseAgentSessionOptions {
   onSessionEnded?: (sessionId: string) => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
-  /** sourceSessionId（d5-7）：发起 fork 的会话 id——宿主据此判断 fork 落地时用户
-   *  是否已手动切走，切走则放弃就地合并，避免把别的会话身份合并进 fork 会话。 */
-  onSessionForked?: (newSessionId: string, sourceSessionId?: string) => void;
+  /** Return the main workbench navigation generation at explicit fork/clone
+   * admission. Null means the source cannot replace the current main chat. */
+  onSessionForkStarted?: (sourceSessionId: string) => number | null;
+  onSessionForked?: (newSessionId: string, sourceSessionId: string, navigationGeneration?: number | null) => void;
   /** C1 (`/side`, ADR 0007): a side chat was forked from this session; open its tab.
    *  `prompt` is the first message the tab sends, or null to start empty. */
   onSideSession?: (session: SessionInfo, prompt: string | null) => void;
@@ -415,7 +416,7 @@ export interface AgentEndInfo {
 
 export function useAgentSession(opts: UseAgentSessionOptions) {
   const {
-    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
+    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForkStarted, onSessionForked, onSideSession,
     modelsRefreshKey, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     onOpenSettings, chatWorkspace = false,
   } = opts;
@@ -2628,6 +2629,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (bashRunningRef.current) return;
     const sid = sessionIdRef.current;
     if (!sid) return;
+    const navigationGeneration = onSessionForkStarted?.(sid);
     setForkingEntryId(entryId);
     try {
       const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string }>(sid, {
@@ -2637,8 +2639,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const { cancelled, newSessionId } = result ?? {};
       if (!cancelled && newSessionId) {
         if (draft) setDraft(newSessionId, draft);
-        // d5-7：带上发起 fork 的会话 id，供宿主做「用户是否已切走」守卫。
-        onSessionForked?.(newSessionId, sid);
+        // Keep the original source and navigation intent across the await.
+        onSessionForked?.(newSessionId, sid, navigationGeneration);
       }
     } catch (e) {
       console.error("Fork failed:", e);
@@ -2646,7 +2648,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } finally {
       setForkingEntryId(null);
     }
-  }, [addNotice, onSessionForked, t]);
+  }, [addNotice, onSessionForkStarted, onSessionForked, t]);
 
   const handleNavigate = useCallback(async (entryId: string): Promise<boolean> => {
     if (bashRunningRef.current) return false;
@@ -3051,6 +3053,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           if (agentRunningRef.current || bashRunningRef.current) {
             return complete({ handled: true, error: t("chat.cannotCloneWhileRunning") });
           }
+          const navigationGeneration = onSessionForkStarted?.(sid);
           const appended = appendedLeafRef.current;
           const result = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string }>(sid, {
             type: "clone",
@@ -3062,8 +3065,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             return complete({ handled: true, error: t("chat.cannotCloneEmptySession") });
           }
           const completed = complete({ handled: true, message: t("chat.clonedCurrentSessionBranch") });
-          // d5-7：clone 同样携带来源会话 id（/clone 即刻返回，守卫通常不触发）。
-          onSessionForked?.(result.newSessionId, sid);
+          onSessionForked?.(result.newSessionId, sid, navigationGeneration);
           return completed;
         }
 
@@ -3079,7 +3081,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       return complete({ handled: true, error: message });
     }
-  }, [activeLeafId, addNotice, handleCompact, reportCompactFailure, ensureNewSession, startSideChat, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, slashCommandsForMcp, setAutomation, setCompactNotice]);
+  }, [activeLeafId, addNotice, handleCompact, reportCompactFailure, ensureNewSession, startSideChat, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForkStarted, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, slashCommandsForMcp, setAutomation, setCompactNotice]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in

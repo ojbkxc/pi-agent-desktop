@@ -1,3 +1,4 @@
+import {ownedSdkResourceExpectation} from "./owned-sdk-resource-prerequisites.mjs";
 /** Offline, read-only candidate artifact verifier. This proves byte integrity
  * and lock/source identity correspondence, not authenticity or license approval. */
 import { createHash } from "node:crypto";
@@ -49,6 +50,15 @@ export function verifyIndependentAttribution({ directory, expectedAudit = create
       || !equal(audit.cargo.map(group => [group.path, group.packages.map(cargoIdentity)]), expectedAudit.cargo.map(group => [group.path, group.packages.map(cargoIdentity)]))
       || !equal(audit.attribution.map(attributionIdentity), expectedAudit.attribution.map(attributionIdentity))
       || !equal(audit.stagingRecipe, expectedAudit.stagingRecipe)) return rejected("source-inventory-mismatch");
+    // Bind required SDK package-root notices to the committed lock identity,
+    // even when the reader does not have the installed npm tree.
+    for(const pin of ownedSdkResourceExpectation.thirdPartyNotices){
+      const first=pin.path.indexOf("/"),name="@earendil-works/"+pin.path.slice(0,first),path=pin.path.slice(first+1),packagePath="node_modules/"+name;
+      if(!expectedAudit.npm.some(row=>row.packagePath===packagePath&&row.name===name&&row.version==="1.10.0"))continue;
+      const row=audit.npm.find(row=>row.packagePath===packagePath&&row.name===name&&row.version==="1.10.0");
+      const refs=Array.isArray(row?.notices)?row.notices.filter(ref=>ref?.path===path):[];
+      if(row?.installed!=="matched-identity"||refs.length!==1||refs[0].bytes!==pin.bytes||refs[0].sha256!==pin.sha256||Object.keys(refs[0]).sort(compare).join(",")!=="bytes,path,sha256")return rejected("pinned-sdk-notice-reference");
+    }
     // Source notices are committed and must match the actual checkout, not just
     // the hashes declared by an untrusted artifact manifest.
     if (!equal(audit.attribution.map(row => row.evidence), expectedAudit.attribution.map(row => row.evidence))) return rejected("source-notice-mismatch");

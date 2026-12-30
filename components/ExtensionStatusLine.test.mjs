@@ -48,5 +48,5 @@ test("ctx.ui.setStatus reaches the shelf under the composer", () => {
 
 test("follows a session an extension command moved to", async () => {
   const forkEventsSource = await readFile(new URL("../hooks/useForkAgentEvents.ts", import.meta.url), "utf8");
-  assert.match(forkEventsSource, /case "session_replaced":[\s\S]*?onSessionForked\?\.\(event\.sessionId\)/);
+  assert.match(forkEventsSource, /case "session_replaced":[\s\S]*?onSessionForked\?\.\(event\.sessionId, sourceSessionId\)/);
 });

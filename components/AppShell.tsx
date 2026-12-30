@@ -1857,20 +1857,26 @@ export function AppShell() {
     setAutoNameStatus(selectedSession?.id && autoNameInFlightRef.current.has(selectedSession.id) ? { kind: "naming" } : { kind: "idle" });
   }, [selectedSession?.id]);
 
-  const handleSessionForked = useCallback((newSessionId: string, sourceSessionId?: string) => {
-    invalidateWorkspaceRestore();
-    activeNewSessionDraftKeyRef.current = null;
+  // Explicit fork/clone actions capture their navigation generation before
+  // awaiting the backend. A side chat or already abandoned source can still
+  // finish its operation, but has no admission to replace the main selection.
+  const handleSessionForkStarted = useCallback((sourceSessionId: string): number | null => {
+    if (selectedSessionIdRef.current !== sourceSessionId || activeNewSessionDraftKeyRef.current) return null;
+    return ++openSessionRequestRef.current;
+  }, []);
+
+  const handleSessionForked = useCallback((newSessionId: string, sourceSessionId: string, navigationGeneration?: number | null) => {
     setRefreshKey((k) => k + 1);
-    // d5-7：await fork 期间用户已手动切走（当前选中不再是发起 fork 的会话）时，
-    // 放弃就地合并与跳转——把别的会话的 cwd/name 合并进 fork 会话就是混合态，
-    // hydrate 失败时会被固化。语义与 handleSessionCreated 的 draftKey 代际一致：
-    // 用户的显式切换赢。fork 会话仍进列表（refreshKey 已 bump），后台回填其信息。
-    const switchedAway = Boolean(
-      sourceSessionId
-      && selectedSessionIdRef.current
-      && selectedSessionIdRef.current !== sourceSessionId,
-    );
+    // A null selected id means the user moved to a fresh composer, not that
+    // the source is still active. Even returning to that same source or opening
+    // a workbench can be a later explicit navigation than this fork.
+    const switchedAway = selectedSessionIdRef.current !== sourceSessionId
+      || activeNewSessionDraftKeyRef.current !== null
+      || (navigationGeneration !== undefined && navigationGeneration !== openSessionRequestRef.current);
     if (!switchedAway) {
+      openSessionRequestRef.current += 1;
+      invalidateWorkspaceRestore();
+      activeNewSessionDraftKeyRef.current = null;
       setNewSessionCwd(null);
       setSelectedSession((prev) => ({
         ...(prev ?? { path: "", cwd: "", created: "", modified: "", messageCount: 0, firstMessage: "" }),
@@ -1879,6 +1885,8 @@ export function AppShell() {
       }));
       router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
     }
+    // A completed fork is still a real catalogue entry, even when the user
+    // no longer wants to navigate to it. Never discard the new fork's draft.
     hydrateSelectedSession(newSessionId);
   }, [invalidateWorkspaceRestore, router, hydrateSelectedSession]);
 
@@ -3256,6 +3264,7 @@ export function AppShell() {
               onSessionEnded={handleSessionEnded}
               onAttentionNeeded={handleAttentionNeeded}
               onSessionCreated={handleSessionCreated}
+              onSessionForkStarted={handleSessionForkStarted}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}
               workspaceUnavailable={unavailableWorkspace}
@@ -3604,6 +3613,7 @@ export function AppShell() {
                 onAgentEnd={() => setRefreshKey((key) => key + 1)}
                 onOpenFile={handleOpenLinkedFile}
                 onOpenSession={handleOpenSession}
+                onSessionForkStarted={handleSessionForkStarted}
                 onSessionForked={handleSessionForked}
                 onOpenSettings={openSettingsSection}
                 quoteSelectionEnabled={quoteSelectionEnabled}

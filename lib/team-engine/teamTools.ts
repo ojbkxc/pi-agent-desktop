@@ -63,7 +63,7 @@ import {
 } from "./teamLifecycle";
 import { dropBus, getBus, peekBus, type TeamBus } from "./teamBus";
 import * as tickets from "./teamTickets";
-import type { MemberRunHandle, MemberSpawnRequest, TeamHost } from "./teamHost";
+import { isTerminalRunStatus, type MemberRunHandle, type MemberSpawnRequest, type TeamHost } from "./teamHost";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -279,7 +279,7 @@ export function createTeamRuntime(
       const binding=bindings.get(teamName);
       const directory=await binding?.directory;
       if(!lifecycle||!bus||!binding||binding.lifecycle!==lifecycle||!directory)return;
-      try{await verifyMailboxDirectoryScope(directory,false);}catch{return;}
+      try{await stableCompletionRead(()=>verifyMailboxDirectoryScope(directory,false));}catch{return;}
       const matches = [];
       for (const name of await readMergedMemberNames(teamName)) {
         const entry = await lifecycle.get(name);
@@ -294,11 +294,11 @@ export function createTeamRuntime(
       if (!isCurrent() || matches.length !== 1 || !member ||
           peekLifecycle(teamName) !== lifecycle || peekBus(teamName) !== bus) return;
       let scope;
-      try{scope=await captureOrdinaryMailboxScope(directory,member.name);}catch{return;}
+      try{scope=await stableCompletionRead(()=>captureOrdinaryMailboxScope(directory,member.name));}catch{return;}
       const stillBound=async()=>{
         if(!isCurrent()||bindings.get(teamName)!==binding||peekLifecycle(teamName)!==lifecycle||peekBus(teamName)!==bus)
           throw Error("Completion scope changed");
-        await verifyOrdinaryMailboxScope(scope,false);
+        await stableCompletionRead(()=>verifyOrdinaryMailboxScope(scope,false));
       };
       const beforeCommit=async()=>{
         await stillBound();
@@ -308,12 +308,16 @@ export function createTeamRuntime(
           throw Error("Completion owner changed");
         // #persist replaces the whole snapshot. Do not overwrite a durable
         // sibling registration that changed outside this stale cache.
-        await assertPersistedFinishSnapshot(directory,lifecycle);
+        await stableCompletionRead(()=>assertPersistedFinishSnapshot(directory,lifecycle));
         await stillBound();
       };
       let finished:MemberLifecycleEntry|undefined;
       try{
-        await beforeCommit();
+        // onRunFinished serializes this exact validation with the same
+        // lifecycle writer, both before mutation and before atomic rename.
+        // An eager snapshot comparison outside that queue can see a sibling
+        // member's in-flight atomic write and lose this valid completion.
+        await stillBound();
         finished=await lifecycle.onRunFinished(member.name,handle,member.generation,beforeCommit);
         await stillBound();
       }catch{return;}
@@ -371,15 +375,27 @@ export function createTeamRuntime(
         if(!current())throw new Error("团队已关闭或被替换，未发出派发。");
         const handle = await host.start(request, ctx);
         if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");
+        if(!handle.sessionId||(handle.teamName!==undefined&&handle.teamName!==teamName)||
+            (handle.agentName!==undefined&&handle.agentName!==agentName))
+          throw Error("宿主启动会话归属不匹配，派发待人工核对。");
         let adoptionError: string | undefined;
         try {
-          await env.lifecycle.adopt(agentName, { sessionId: handle.sessionId, sessionFile: handle.sessionFile, executionId: handle.executionId });
+          // An admitted host run is not idle. Keep its slot active until
+          // exact completion evidence is committed (including queued and
+          // interrupted/unconfirmed host projections). Only an actual
+          // idle/parked legacy response uses the original idle adoption.
+          const active=handle.status!=="idle"&&handle.status!=="parked"||handle.settlementUnconfirmed===true;
+          await env.lifecycle.adopt(agentName, { sessionId: handle.sessionId, sessionFile: handle.sessionFile, executionId: handle.executionId,
+            ...(active?{initialStatus:"running" as const}:{}) });
         } catch (error) {
           adoptionError = errorMessage(error);
         }
         if (!current()) throw new Error("团队已关闭或被替换，未登记过期派发。");
         if (adoptionError) return { handle, adoptionError };
-        const receipt = pending.receipt;
+        // The start response itself can already carry genuine terminal
+        // evidence. A callback is optional when it agrees with that exact
+        // execution; do not infer a terminal from an unconfirmed projection.
+        const receipt = pending.receipt ?? (isTerminalRunStatus(handle.status)&&!handle.settlementUnconfirmed?handle:undefined);
         clear();
         if (receipt && !pending.ambiguous && receipt.sessionId === handle.sessionId &&
             receipt.executionId === handle.executionId &&
@@ -403,6 +419,18 @@ export function createTeamRuntime(
     },
   };
   return runtime;
+}
+
+/** Sibling roster registrations atomically rename config while other
+ * workers finish. Retry only a transient, interrupted read, never a
+ * changed identity, malformed record, host effect, or terminal write. */
+async function stableCompletionRead<T>(read:()=>Promise<T>):Promise<T>{
+  for(let attempt=0;;attempt++){
+    try{return await read();}catch(error){
+      if(!(error instanceof Error)||error.message!=="Team metadata changed"||attempt>=6)throw error;
+      await new Promise(resolve=>setTimeout(resolve,Math.min(2**attempt,16)));
+    }
+  }
 }
 
 async function assertPersistedFinishSnapshot(directory:MailboxDirectoryScope,lifecycle:TeamLifecycle):Promise<void>{
@@ -498,6 +526,14 @@ function formatReceipt(receipt: {
     return `群发 ${receipt.to}：${label[receipt.outcome] ?? receipt.outcome}${lines.length ? `\n${lines.join("\n")}` : ""}`;
   }
   return `${receipt.to}：${label[receipt.outcome] ?? receipt.outcome}${receipt.error ? `（${receipt.error}）` : ""}`;
+}
+
+function summarizeLaunchReceipt(handle:MemberRunHandle):string{
+  if(handle.settlementUnconfirmed)return "；宿主结果未确认";
+  if(handle.status==="failed")return "；宿主返回失败（并非任务成功）";
+  if(handle.status==="aborted")return "；宿主返回中止（并非任务成功）";
+  if(handle.status==="completed")return "；宿主返回完成（仍需核对结果或验收）";
+  return "";
 }
 
 function spawnModelFromRuntime(runtime: { providerId?: string; modelId?: string }): string | undefined {
@@ -618,7 +654,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
               ctx as CompatToolContext,
             );
             if (adoptionError) throw new Error(adoptionError);
-            lines.push(`  - ${member.name}: 已派发（会话 ${handle.sessionId}）`);
+            lines.push(`  - ${member.name}: 已登记派发（会话 ${handle.sessionId}）${summarizeLaunchReceipt(handle)}`);
           } catch (error) {
             lines.push(`  - ${member.name}: 派发失败（${errorMessage(error)}）`);
           }
@@ -876,7 +912,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
                   isActive: true,
                 });
                 memberIds[member.name] = handle.sessionId;
-                summaries[index]=`  - ${member.name}: 已派发（会话 ${handle.sessionId}）${member.isolation ? " [worktree]" : ""}`;
+                summaries[index]=`  - ${member.name}: 已登记派发（会话 ${handle.sessionId}）${summarizeLaunchReceipt(handle)}${member.isolation ? " [worktree]" : ""}`;
               } catch (error) {
                 summaries[index]=`  - ${member.name}: 派发未确认（${errorMessage(error)}），不会自动重试`;
               }
@@ -892,7 +928,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           }
           const next = await completePlanLaunch(teamName, memberIds);
           if(!next)return toolErrorResult(`${lines.join("\n")}\n已有 ${ok}/${members.length} 名成员登记，但计划写回未确认，请人工核对；不自动重试。`);
-          lines.push(`派发完成：${ok}/${members.length} 成功，计划 state ${next.state}。`);
+          lines.push(`派发登记：${ok}/${members.length} 已确认，计划 state ${next.state}；登记不代表任务成功。`);
           return toolTextResult(lines.join("\n"));
         }
 

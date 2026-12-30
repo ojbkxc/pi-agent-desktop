@@ -29,7 +29,7 @@ interface UseForkAgentEventsOptions {
   setPendingBash: Dispatch<SetStateAction<PendingBash | null>>;
   setSummarizationRetry: Dispatch<SetStateAction<SummarizationRetry | null>>;
   loadSession: (sid: string) => unknown;
-  onSessionForked?: (newSessionId: string) => void;
+  onSessionForked?: (newSessionId: string, sourceSessionId: string) => void;
 }
 
 export function useForkAgentEvents({
@@ -79,8 +79,13 @@ export function useForkAgentEvents({
       case "session_replaced":
         // An extension command called ctx.newSession / fork / switchSession: the
         // server already created (or resolved) the target, so follow it like a fork.
-        if (typeof event.sessionId === "string" && event.sessionId !== sessionIdRef.current) {
-          onSessionForked?.(event.sessionId);
+        {
+          const sourceSessionId = sessionIdRef.current;
+          if (sourceSessionId && typeof event.sessionId === "string" && event.sessionId !== sourceSessionId) {
+            // This is an unsolicited server replacement, not a browser-started
+            // fork: preserve source identity but do not invent an intent token.
+            onSessionForked?.(event.sessionId, sourceSessionId);
+          }
         }
         break;
     }

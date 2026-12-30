@@ -292,10 +292,11 @@ export function ModelSelector({
         gap: 6,
         width: isMobile ? "100%" : undefined,
         maxWidth: isMobile ? "100%" : 220,
-        height: 32,
+        height: isMobile ? 44 : 32,
+        textAlign: isMobile ? "start" : undefined,
         padding: isMobile ? "8px 10px" : "8px 12px",
         overflow: "hidden",
-        border: "none",
+        border: isMobile ? "var(--hairline) solid var(--border)" : "none",
         borderRadius: "var(--radius-md)",
         background: open ? "var(--bg-hover)" : "none",
         color: "var(--text-muted)",
@@ -375,8 +376,8 @@ export function ModelSelector({
           </svg>
         )}
         <span id={currentNameId} title={value ? `${currentName} · ${value.provider}/${value.modelId}` : currentName} style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{currentDisplayName}</span>
-        {variant === "field" && (
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)" }}>
+        {(variant === "field" || isMobile) && (
+          <svg data-model-selector-chevron width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)" }}>
             <polyline points="6 9 12 15 18 9" />
           </svg>
         )}

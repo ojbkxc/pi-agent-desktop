@@ -281,7 +281,9 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
   if(verifySessionStartup||restart)env.PI_OFFLINE="1";
   if(ownedClosure)env.NODE_OPTIONS+=` --require=${JSON.stringify(join(project,"scripts/independent-owned-closure.cjs"))}`;
   try{await prepareIndependentStorage(isolated,env);}catch(error){throw diagnose(error);}
-  let trap,fixture,runtimeCleaned=false;
+  // Both flags must remain visible during retained-fixture cleanup, including
+  // failure before the child starts. Only completed + reaped may restart.
+  let trap,fixture,runtimeCleaned=false,probeCompleted=false;
   const restartObserved=ownedPromptFixture?{}:null,restartClosure=ownedPromptFixture?{}:null;
   try {
   checkpoint("fixture");
@@ -296,7 +298,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
       {cwd:windowsCustody.root,env:{...env,PIXH_NATIVE_CUSTODY_FIXTURE:"1",PIXH_WINDOWS_STANDALONE_CUSTODY:"1",PIXH_WINDOWS_STANDALONE_BUILD_ROOT:windowsCustody.checkout},
         stdio:["pipe","pipe","pipe"],windowsHide:true})
     :spawn(executable, ["server.js"], { cwd: standalone, env, stdio: ["ignore", "pipe", "pipe",...(ownedClosure?["pipe"]:[])],detached:process.platform!=="win32" });
-  const observed={};let evidenceBytes=0,probeCompleted=false;const chunks=closureChunks;
+  const observed={};let evidenceBytes=0;const chunks=closureChunks;
   const closureEnded=ownedClosure?new Promise(ok=>{const stream=child.stdio[3];stream.on("data",b=>{evidenceBytes+=b.length;if(evidenceBytes>16*1024*1024)closureOverflow=true;else chunks.push(b);});stream.once("end",()=>ok(true));stream.once("error",()=>ok(false));}):null;
   const signal=kind=>{try{if(windowsCustody&&kind==="SIGTERM"){child.stdin.end("stop\n");}else if(child.pid&&process.platform!=="win32")process.kill(-child.pid,kind);else if(child.exitCode===null&&child.signalCode===null)child.kill(kind);}catch(error){if(error?.code!=="ESRCH")throw error;} };
   // Output may contain generated synthetic instance values; never echo it.

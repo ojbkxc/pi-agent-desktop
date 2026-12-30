@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,6 +187,27 @@ test("pinned upstream nested SDK notices enter attribution only when exact origi
  for(const [name,path,bytes,sha256] of cases){
   const row=observed.npm.find(r=>r.name===name);assert.equal(row.installed,"matched-identity");assert.deepEqual(row.notices,[{path,bytes,sha256}]);
  }
+ const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)};
+ const auditOptions={root,cargoHome:resolve(root,"cargo"),source};
+ put("runtime/bin/node","fake executable never invoked");put("runtime/LICENSE","fixture runtime terms");
+ const directory=resolve(root,"pinned-notice-artifact");
+ stageIndependentAttribution({destination:directory,auditOptions,runtimeOptions:{executable:resolve(root,"runtime/bin/node"),nodeVersion:"22.19.0"}});
+ const expectedAudit=createLicenseAudit(auditOptions);
+ expectedAudit.npm=expectedAudit.npm.map(r=>({...r,installed:"not-observed",installedLicense:null,notices:[]}));
+ const verify=()=>verifyIndependentAttribution({directory,expectedAudit});
+ assert.equal(verify().artifactStatus,"verified-source-candidate");
+ const manifestPath=resolve(directory,"manifest.json"),before=readFileSync(manifestPath),[name,path,,sha256]=cases[0];
+ const originalTextPath=resolve(directory,"texts",sha256+".txt"),originalText=readFileSync(originalTextPath);
+ const getRow=m=>m.sourceAudit.npm.find(row=>row.name===name);
+ const restore=()=>{writeFileSync(manifestPath,before);writeFileSync(originalTextPath,originalText);};
+ const alter=fn=>{const m=JSON.parse(before);fn(m,getRow(m));writeFileSync(manifestPath,JSON.stringify(m));return verify().code;};
+ assert.equal(alter((_m,row)=>{row.notices[0].path="THIRD_PARTY_NOTICES/other.txt";}),"pinned-sdk-notice-reference");restore();
+ assert.equal(alter((m,row)=>{row.notices=[];m.files=m.files.filter(f=>f.sha256!==sha256);rmSync(originalTextPath);}),"pinned-sdk-notice-reference");restore();
+ const forged=Buffer.from("altered notice fixture"),forgedSha=createHash("sha256").update(forged).digest("hex"),forgedText=resolve(directory,"texts",forgedSha+".txt");
+ assert.equal(alter((m,row)=>{row.notices=[{path,bytes:forged.length,sha256:forgedSha}];m.files=m.files.filter(f=>f.sha256!==sha256).concat([{path:"texts/"+forgedSha+".txt",sha256:forgedSha,bytes:forged.length}]).sort((a,b)=>a.sha256<b.sha256?-1:a.sha256>b.sha256?1:0);rmSync(originalTextPath);writeFileSync(forgedText,forged);}),"pinned-sdk-notice-reference");
+ rmSync(forgedText);restore();
+ assert.equal(alter((_m,row)=>{row.notices.push({...row.notices[0]});}),"pinned-sdk-notice-reference");restore();
+ assert.equal(verify().artifactStatus,"verified-source-candidate");
  put("node_modules/"+cases[0][0]+"/"+cases[0][1],"wrong notice");
  const changed=audit().npm.find(r=>r.name===cases[0][0]);assert.equal(changed.installed,"not-observed");assert.deepEqual(changed.notices,[]);
 });

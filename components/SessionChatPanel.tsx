@@ -8,7 +8,7 @@ import type { SessionInfo } from "@/lib/types";
 
 type ChatProps = ComponentProps<typeof ChatWindow>;
 
-interface Props extends Pick<ChatProps, "modelsRefreshKey" | "onOpenFile" | "onOpenSession" | "onAgentEnd" | "onSessionEnded" | "initialPrompt" | "onInitialPromptConsumed" | "soundEnabled" | "playDoneSound" | "unlockAudio" | "quoteSelectionEnabled" | "onSessionForked" | "onOpenSettings"> {
+interface Props extends Pick<ChatProps, "modelsRefreshKey" | "onOpenFile" | "onOpenSession" | "onAgentEnd" | "onSessionEnded" | "initialPrompt" | "onInitialPromptConsumed" | "soundEnabled" | "playDoneSound" | "unlockAudio" | "quoteSelectionEnabled" | "onSessionForkStarted" | "onSessionForked" | "onOpenSettings"> {
   sessionId: string;
   running: boolean;
 }

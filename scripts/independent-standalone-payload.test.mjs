@@ -92,6 +92,19 @@ test("actual early-exiting child is diagnosed by fixed stage/code, never raw pro
   assert.ok(report.childDiagnostics.includes("module-missing"));
   assert.doesNotMatch(JSON.stringify(reports),/SYNTHETIC-HIDDEN-DIAGNOSTIC|\/tmp\//);
 });
+test("owned prompt failure retains its original error through trap cleanup and never starts cold readback",{skip:!linux},async t=>{
+  const f=await fixture(t);await mkdir(f.destination,{recursive:true});
+  // An exact owned-prompt path reaches the outer finally even when the child
+  // never completes: on pinned Node the fixture exits explicitly, and on a
+  // different Node version the existing closure preload itself refuses.
+  await writeFile(join(f.destination,"server.js"),"process.exit(7);");
+  const reports=[],previous=console.error;console.error=line=>reports.push(line);
+  try{await assert.rejects(runtimeProbe(f.destination,join(f.dir,"owned-prompt-isolated"),{verifySessionStartup:true,ownedClosure:true,ownedPromptFixture:true}),/standalone-payload-runtime-child-exited/);}
+  finally{console.error=previous;}
+  const failures=reports.map(line=>JSON.parse(line)).filter(x=>x.phase==="standalone-runtime-failure");
+  assert.equal(failures.length,1);assert.equal(failures[0].mode,"owned-prompt");assert.equal(failures[0].stage,"identity");
+  assert.equal(failures[0].code,"standalone-payload-runtime-child-exited");
+});
 test("actual socket timeout has a bounded code and arbitrary message/code are never logged",async t=>{
   const server=createServer((_req,_res)=>{});
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
