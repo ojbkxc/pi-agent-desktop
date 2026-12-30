@@ -24,6 +24,8 @@ const TICKET_STATE_LABEL_KEY: Record<TicketUrgency, string> = {
   completed: "teams.status.completed",
   running: "teams.status.running",
   failed: "teams.status.failed",
+  cancelled: "teams.stats.cancelled",
+  settled: "teams.stats.settled",
   blocked: "teams.stats.blocked",
   assigned: "teams.stats.assigned",
   available: "teams.stats.available",

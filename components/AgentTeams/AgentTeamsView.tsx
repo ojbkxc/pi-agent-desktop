@@ -714,6 +714,14 @@ export function AgentTeamsView({
                       <span className="agent-teams-board-stat-label">{t("teams.urgency.failed")}</span>
                       <span className="agent-teams-board-stat-value">{counts.failed}</span>
                     </div>
+                    {counts.cancelled>0&&<div className="agent-teams-board-stat agent-teams-board-stat--muted">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.cancelled")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.cancelled}</span>
+                    </div>}
+                    {counts.settled>0&&<div className="agent-teams-board-stat agent-teams-board-stat--muted">
+                      <span className="agent-teams-board-stat-label">{t("teams.stats.settled")}</span>
+                      <span className="agent-teams-board-stat-value">{counts.settled}</span>
+                    </div>}
                   </div>
                   {/* C9 Live 指示：仅在实时跟随时显示 following 徽标 + 三态提示 + 已用时长 + 会话时钟。
                       秒级 now 在 AgentTeamsLiveClock 内部推进，本视图只在 isLive 时挂载它；

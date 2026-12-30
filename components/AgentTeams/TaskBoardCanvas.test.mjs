@@ -120,7 +120,7 @@ test("laneTitleKey labels root, intermediate and wrap-up layers", () => {
   assert.equal(laneTitleKey(0, 0), "teams.boardRoot");
 });
 
-test("countTaskStates is mutually exclusive, six-state and treats missing dependencies as resolved", () => {
+test("countTaskStates is mutually exclusive, eight-state and treats missing dependencies as resolved", () => {
   const tickets = [
     ticket("t1", { status: "ended", assignments: [assignment("ended", "completed")] }),
     ticket("t2", { assignments: [assignment("running")] }),
@@ -138,6 +138,8 @@ test("countTaskStates is mutually exclusive, six-state and treats missing depend
     available: 2,
     running: 1,
     completed: 1,
+    cancelled: 0,
+    settled: 0,
   });
   // 互斥性：六态之和等于票数（不多算、不漏算）。
   const counts = countTaskStates(tickets);
@@ -379,4 +381,23 @@ test("成员很少时画布宽度不变（既有宽度断言口径保持）", ()
   assert.match(html, /min-width:900px/);
   // 单行成员不需要下移（既有几何零变化）。
   assert.doesNotMatch(html, /transform="translate\(0 /);
+});
+
+test("cancelled and unverified closed tasks are distinct while a completed replacement counts once in all locales",()=>{
+  const cancelled=ticket("cancelled",{source:"runtime",status:"ended",assignments:[assignment("ended","cancelled")]});
+  const settled=ticket("settled",{source:"runtime",status:"ended",assignments:[assignment("ended",null)]});
+  const replacement=ticket("replacement",{source:"runtime",status:"ended",assignments:[
+    {...assignment("ended","cancelled"),id:"old"},{...assignment("ended","completed"),id:"new"},
+  ]});
+  const tickets=[cancelled,settled,replacement],counts=countTaskStates(tickets);
+  assert.equal(counts.completed,1);assert.equal(counts.cancelled,1);assert.equal(counts.settled,1);assert.equal(counts.failed,0);
+  assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),3);
+  for(const [locale,cancelLabel,settledLabel] of [
+    ["en","Cancelled","Closed · unverified"],["zh-CN","已取消","已结束 · 结果未确认"],["zh-TW","已取消","已結束 · 結果未確認"],
+  ]){
+    const html=renderToStaticMarkup(React.createElement(I18nProvider,{initialLocale:locale},React.createElement(TaskBoardCanvas,{snapshot:snapshot(tickets)})));
+    assert.match(html,/data-state="cancelled"/);assert.match(html,/data-state="settled"/);
+    assert.match(html,/data-state="completed"/);
+    assert.ok(html.includes(cancelLabel),locale);assert.ok(html.includes(settledLabel),locale);
+  }
 });

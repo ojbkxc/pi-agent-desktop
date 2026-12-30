@@ -19,7 +19,7 @@ const snapshot={members:[{id:"mei",name:"Mei"},{id:"dup",name:"First"},{id:"dup"
 test("locator projects only unambiguous snapshot task identities and canonical urgency",()=>{
  const {rows,unavailable}=projectTaskLocator(snapshot);
  assert.equal(unavailable,3);
- assert.deepEqual(rows.map(row=>[row.id,row.urgency]),[["task-alpha-child","blocked"],["task-alpha","running"],["finished","completed"],["unknown-owner","blocked"]]);
+ assert.deepEqual(rows.map(row=>[row.id,row.urgency]),[["task-alpha-child","blocked"],["task-alpha","running"],["finished","settled"],["unknown-owner","blocked"]]);
  assert.equal(rows.find(row=>row.id==="unknown-owner").owner,null);
  assert.deepEqual(rows.find(row=>row.id==="task-alpha").assignees,["Worker 1"]);
  assert.deepEqual(matchTaskLocator(rows,"#task-alpha").map(row=>row.id),["task-alpha","task-alpha-child"]);

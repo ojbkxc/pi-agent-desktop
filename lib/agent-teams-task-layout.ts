@@ -45,14 +45,14 @@ export type TeamTaskState = "completed" | "in_progress" | "blocked" | "assigned"
 
 /**
  * 展示层的紧急度口径——唯一真源，在 TeamTaskState 之上叠加「派活失败」：
- * failed > blocked > assigned > available > running > completed（顺序即优先级）。
- * failed 只在票已 ended 且存在 outcome=failed 的派活时出现；in_progress 映射为
+ * failed > blocked > assigned > available > running > settled > cancelled > completed（顺序即优先级）。
+ * failed/cancelled/settled 区分失败、取消和未确认结果的已结束票；in_progress 映射为
  * running（与 CSS 后缀 `--running` 对齐）。
  *
  * assigned 排在 blocked 之后、available 之前：它是个「停滸信号」——活已经派给人了、
  * 但那人没开工，lead 应该去摧一下；比无人认领的 backlog 更该被看见。
  */
-export type TicketUrgency = "failed" | "blocked" | "assigned" | "available" | "running" | "completed";
+export type TicketUrgency = "failed" | "blocked" | "assigned" | "available" | "running" | "completed" | "cancelled" | "settled";
 
 /** 顺序即优先级（最紧急在前）；排序/择优时按此数组下标判定。 */
 export const URGENCY_ORDER: readonly TicketUrgency[] = [
@@ -61,16 +61,20 @@ export const URGENCY_ORDER: readonly TicketUrgency[] = [
   "assigned",
   "available",
   "running",
+  "settled",
+  "cancelled",
   "completed",
 ];
 
 /** 数值越大越紧急；由 URGENCY_ORDER 语义派生，便于比较与排序。 */
 export const URGENCY_WEIGHT: Record<TicketUrgency, number> = {
-  failed: 6,
-  blocked: 5,
-  assigned: 4,
-  available: 3,
-  running: 2,
+  failed: 8,
+  blocked: 7,
+  assigned: 6,
+  available: 5,
+  running: 4,
+  settled: 3,
+  cancelled: 2,
   completed: 1,
 };
 
@@ -234,11 +238,24 @@ export function getTicketUrgency(
 ): TicketUrgency {
   const state = getTeamTaskState(ticket, ticketsById);
   if (state === "completed") {
-    return ticket.assignments.some((assignment) => assignment.outcome === "failed")
-      ? "failed"
-      : "completed";
+    return closedTicketUrgency(ticket);
   }
   return state === "in_progress" ? "running" : state;
+}
+
+/** Display-only closure classification: do not change dependency admission.
+ * A cancelled superseded assignment plus a genuinely successful replacement
+ * is one completed ticket; failed and unverified history are not success.
+ * Plan-only accepted closure is the existing explicit projection. */
+export function closedTicketUrgency(ticket:WorkbenchTicket):"failed"|"completed"|"cancelled"|"settled"{
+  const assignments=ticket.assignments;
+  if(assignments.some(a=>a.outcome==="failed"))return "failed";
+  if(assignments.some(a=>a.status!=="ended"))return "settled";
+  if(assignments.some(a=>a.outcome==="completed")&&assignments.every(a=>a.outcome==="completed"||a.outcome==="cancelled"))
+    return "completed";
+  if(assignments.length>0&&assignments.every(a=>a.outcome==="cancelled"))return "cancelled";
+  if(ticket.source==="plan"&&assignments.every(a=>a.outcome===null||a.outcome===undefined))return "completed";
+  return "settled";
 }
 
 /**

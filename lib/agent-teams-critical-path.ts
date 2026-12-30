@@ -21,7 +21,7 @@
  *   最小者，等长链端取 rank 最小者。同输入恒同输出，不依赖 Map 迭代顺序。
  *
  * nextCriticalTask：剩余链上第一张未完成的票（过滤后即链的根）。只有
- * getTicketUrgency === "completed" 算完成，failed 视为仍需盯。剩余图为空时返回 null。
+ * completed/cancelled/settled 已退出剩余路径，failed 仍需盯。剩余图为空时返回 null。
  */
 
 import type { WorkbenchTicket } from "./agent-teams-swimlane";
@@ -56,9 +56,12 @@ export function criticalPath(tickets: readonly WorkbenchTicket[]): CriticalPathR
     if (!ticketsById.has(ticket.id)) ticketsById.set(ticket.id, ticket);
   }
 
-  // 2) 只保留剩余工作：urgency !== "completed" 的票。全部完成 → 剩余图为空。
+  // 2) 只保留剩余工作：已明确关闭且无需继续调度的票不进入关键路径。
   const remaining = [...ticketsById.values()].filter(
-    (ticket) => getTicketUrgency(ticket, ticketsById) !== "completed",
+    (ticket) => {
+      const urgency=getTicketUrgency(ticket,ticketsById);
+      return urgency!=="completed"&&urgency!=="cancelled"&&urgency!=="settled";
+    },
   );
   if (remaining.length === 0) return emptyResult();
 

@@ -438,7 +438,9 @@ try {
     assert.equal(await page.getByText("E2E intermediate reasoning", { exact: true }).count(), 0);
     await page.getByRole("button", { name: "Show thinking", exact: true }).click();
     assert.equal(await thinking.count(), 3);
-    assert.equal(await thinking.last().innerText(), "E2E final reasoning");
+    assert.equal(await thinking.last().getAttribute("aria-expanded"), "false");
+    assert.equal(await thinking.last().locator(".message-thinking-title").innerText(), "Thinking");
+    assert.equal(await thinking.last().locator(".message-thinking-preview").innerText(), "E2E final reasoning");
     assert.equal(thinkingRequests.length, 0);
     for (const [index, text] of ["Intermediate thinking details.", "Follow-up thinking details.", "Final thinking details."].entries()) {
       await thinking.nth(index).click();

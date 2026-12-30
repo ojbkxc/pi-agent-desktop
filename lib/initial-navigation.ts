@@ -7,6 +7,8 @@ export interface InitialNavigation {
   sessionId: string | null;
   /** `sessionId` is this tab's memory (`withTabOpen`), not the URL's `?session=`. */
   sessionFromTab?: boolean;
+  /** Shared desktop preference is a fallback, not an explicit deep link. */
+  sessionFromWorkspace?: boolean;
   sidebarCollapsed: boolean;
 }
 
@@ -40,17 +42,25 @@ export function withTabOpen(
   navigation: InitialNavigation,
   tabOpen: TabOpen | null,
 ): InitialNavigation {
-  if (navigation.sessionId || !tabOpen) return navigation;
+  if (!tabOpen || (navigation.sessionId && !navigation.sessionFromWorkspace)) return navigation;
   if (navigation.requestedCwd) {
     if (tabOpen.kind === "new" && tabOpen.cwd === navigation.requestedCwd && tabOpen.draftId && !navigation.requestedDraftId) {
       return { ...navigation, requestedDraftId: tabOpen.draftId };
     }
     return navigation;
   }
-  if (tabOpen.kind === "session") {
-    return { ...navigation, sessionId: tabOpen.sessionId, sessionFromTab: true };
+  // A desktop window may have a shared last-session preference on its first
+  // paint, before its own tab memory can be read. Only then replace that
+  // fallback; never reinterpret an explicit session/cwd URL.
+  const base = { ...navigation };
+  if (base.sessionFromWorkspace) {
+    delete base.sessionFromWorkspace;
+    base.sessionId = null;
   }
-  return { ...navigation, requestedCwd: tabOpen.cwd, ...(tabOpen.draftId ? { requestedDraftId: tabOpen.draftId } : {}) };
+  if (tabOpen.kind === "session") {
+    return { ...base, sessionId: tabOpen.sessionId, sessionFromTab: true };
+  }
+  return { ...base, requestedCwd: tabOpen.cwd, ...(tabOpen.draftId ? { requestedDraftId: tabOpen.draftId } : {}) };
 }
 
 /**
@@ -61,5 +71,5 @@ export function withTabOpen(
  * session that only this tab remembered falls back as a fresh tab does.
  */
 export function linkedSessionId(navigation: InitialNavigation): string | null {
-  return navigation.sessionFromTab ? null : navigation.sessionId;
+  return navigation.sessionFromTab || navigation.sessionFromWorkspace ? null : navigation.sessionId;
 }

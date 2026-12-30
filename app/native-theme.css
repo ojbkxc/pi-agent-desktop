@@ -6570,6 +6570,8 @@ html.dark {
   color: var(--text-dim);
   font-size: var(--fs-caption);
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -6578,10 +6580,16 @@ html.dark {
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-weight: var(--fw-semibold);
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .markdown-code-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 0; max-width: 100%;
+  margin-inline-start: auto;
   gap: 6px;
 }
 .markdown-code-action {
@@ -6594,6 +6602,12 @@ html.dark {
   font: inherit;
   font-size: var(--fs-caption);
   line-height: 1.25;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: normal;
 }
 .markdown-code-action:hover:not(:disabled) {
   color: var(--text);
@@ -6634,6 +6648,17 @@ html.dark {
 }
 .markdown-code-fold:hover {
   color: var(--text);
+}
+.markdown-code-action:focus-visible,
+.markdown-code-fold:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+/* Long language identifiers and translated action labels stay separate.
+   On a phone the complete real actions wrap as controls, not characters. */
+@media (max-width: 640px), (pointer: coarse) {
+  .markdown-code-action { min-height: 44px; min-width: 44px; padding: 6px 8px; }
+  .markdown-code-fold { min-height: 44px; }
 }
 
 /* GitHub alerts (`> [!NOTE]`), see remarkGithubAlerts in lib/markdown.ts. */
@@ -19897,3 +19922,22 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 @media (max-width: 640px), (pointer: coarse) {
   .message-thinking-trigger { min-height: 44px; }
 }
+
+/* Closed tasks with no successful outcome are neutral, not green or failed. */
+.agent-teams-board-task--cancelled,
+.agent-teams-board-task--settled { border-left-color: var(--text-muted); opacity: 0.86; }
+.agent-teams-board-task-terminal {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--fs-micro);
+}
+.agent-teams-formation-seg--cancelled,
+.agent-teams-formation-seg--settled { background: var(--text-muted); }
+.agent-teams-formation-seg--settled { opacity: 0.6; }
+.agent-teams-formation-badge--cancelled,
+.agent-teams-formation-badge--settled { background: var(--bg-hover); color: var(--text-muted); }
+.agent-teams-task-locator-urgency.is-cancelled,
+.agent-teams-task-locator-urgency.is-settled { color: var(--text-muted); }

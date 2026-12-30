@@ -16,9 +16,9 @@ export type PersistedWorkspace = {
 };
 
 /**
- * URL params win. Otherwise fall back to the last session the user had open so
- * desktop cold starts reopen the previous chat instead of Get Started / a blank
- * new session.
+ * URL params win. The shared desktop preference is a cold-start fallback;
+ * post-mount tab memory can supersede it without reading browser storage on
+ * the first render.
  */
 export function resolveInitialNavigation(
   searchParams: Pick<URLSearchParams, "get">,
@@ -27,7 +27,7 @@ export function resolveInitialNavigation(
   const fromUrl = getInitialNavigation(searchParams);
   if (fromUrl.sessionId || fromUrl.requestedCwd) return fromUrl;
   if (workspace?.sessionId) {
-    return { requestedCwd: null, sessionId: workspace.sessionId, sidebarCollapsed: false };
+    return { ...fromUrl, sessionId: workspace.sessionId, sessionFromWorkspace: true };
   }
   return fromUrl;
 }

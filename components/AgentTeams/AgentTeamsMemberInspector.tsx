@@ -41,6 +41,8 @@ const TICKET_STATE_LABEL_KEY: Record<TicketUrgency, string> = {
   completed: "teams.status.completed",
   running: "teams.status.running",
   failed: "teams.status.failed",
+  cancelled: "teams.stats.cancelled",
+  settled: "teams.stats.settled",
   blocked: "teams.stats.blocked",
   assigned: "teams.stats.assigned",
   available: "teams.stats.available",
@@ -92,12 +94,12 @@ function formatMessageTime(timestamp: string, locale: Locale): string {
 // 否则「3/3 完成」里掺了失败票会误导读者的判断。
 // ─────────────────────────────────────────────────────────────────────────────
 
-type TaskGroup = "running" | "upcoming" | "failed" | "completed";
+type TaskGroup = "running" | "upcoming" | "failed" | "completed" | "cancelled" | "settled";
 
 function ticketGroup(urgency: TicketUrgency): TaskGroup {
   if (urgency === "running") return "running";
   if (urgency === "failed") return "failed";
-  if (urgency === "completed") return "completed";
+  if (urgency === "completed" || urgency === "cancelled" || urgency === "settled") return urgency;
   return "upcoming";
 }
 
@@ -105,6 +107,8 @@ const TASK_GROUPS: ReadonlyArray<{ group: TaskGroup; labelKey: string }> = [
   { group: "running", labelKey: ticketStateLabelKey("running") },
   { group: "upcoming", labelKey: ticketStateLabelKey("available") },
   { group: "failed", labelKey: "teams.inspector.failed" },
+  { group: "cancelled", labelKey: ticketStateLabelKey("cancelled") },
+  { group: "settled", labelKey: ticketStateLabelKey("settled") },
   { group: "completed", labelKey: ticketStateLabelKey("completed") },
 ];
 

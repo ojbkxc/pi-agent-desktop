@@ -22,6 +22,7 @@
  * 形态）与设计文档 §7.1 的 `tickets[]/lanes[]/flows[]/taskAnchors[]`，一份数据喂两种渲染。
  */
 
+import { closedTicketUrgency } from "./agent-teams-task-layout";
 import type {PlanLifecycleFrame} from "./team-contract/plan-approval-observation";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1075,9 +1076,7 @@ function deriveTeamStatus(
       // Runtime closure alone does not certify success: failed or unknown
       // assignment outcomes cannot be promoted, and a cancellation is only
       // superseded if another assignment actually completed.
-      const successful=tickets.every(ticket=>ticket.source==="plan"||
-        (ticket.assignments.some(a=>a.outcome==="completed")&&ticket.assignments.every(a=>
-          a.status==="ended"&&(a.outcome==="completed"||a.outcome==="cancelled"))));
+      const successful=tickets.every(ticket=>closedTicketUrgency(ticket)==="completed");
       return successful?"completed":"ended";
     }
     if (plan?.state === "running" && ended > 0) return "finishing";

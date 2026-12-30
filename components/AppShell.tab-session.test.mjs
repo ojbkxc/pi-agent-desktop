@@ -4,8 +4,9 @@ import test from "node:test";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { createJiti } from "jiti";
-import { getTabOpen, setTabOpenNewSession } from "../lib/tab-session.ts";
+import { getTabOpen, setTabOpenNewSession, setTabOpenSession } from "../lib/tab-session.ts";
 import { getInitialNavigation, withTabOpen } from "../lib/initial-navigation.ts";
+import { resolveInitialNavigation } from "../lib/workspace-state.ts";
 
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
 
@@ -26,7 +27,7 @@ test("first paint does not read tab sessionStorage", () => {
 test("applies tab session memory after mount instead of suppressing hydration", () => {
   assert.match(
     source,
-    /useLayoutEffect\(\(\) => \{\s+const next = withTabOpen\(initialNavigation, getTabOpen\(\)\);[\s\S]*?setInitialNavigation\(next\);[\s\S]*?if \(next\.sessionId\) setInitialSessionRestored\(false\);[\s\S]*?\}, \[initialNavigation\]\);/,
+    /useLayoutEffect\(\(\) => \{\s+const next = withTabOpen\(initialNavigation, getTabOpen\(\)\);[\s\S]*?setInitialNavigation\(next\);[\s\S]*?setInitialSessionRestored\(!next\.sessionId && !next\.requestedCwd\);[\s\S]*?\}, \[initialNavigation\]\);/,
   );
   assert.doesNotMatch(source, /suppressHydrationWarning/);
 });
@@ -86,13 +87,14 @@ test("reload of a fresh composer restores its exact persisted text/image draft",
       initialNavigation,AbortController,URLSearchParams,window:{location:{search:`?cwd=${encodeURIComponent(cwd)}`}},
       router:{replace(){}},openSessionRequestRef:{current:0},suppressCwdBumpRef:{current:false},activeNewSessionDraftKeyRef:{current:null},
       fetch:async()=>({ok:true,json:async()=>({cwd,workspaceKind:"project"})}),
-      setInitialCwdStatus(value){state.status=value;},setInitialCwdError(){},setNewSessionDraftId(value){state.draftId=value;},
+      setInitialCwdStatus(value){state.status=value;},setInitialCwdError(){},setInitialSessionRestored(value){state.restored=value;},setNewSessionDraftId(value){state.draftId=value;},
       setNewSessionCwd(value){state.cwd=value;},setNewSessionWorkspaceKind(){},setChatWorkspaceCwd(){},
       useEffect(fn){fn();},
     });
     vm.runInContext(stripTypeScriptTypes(validation),state);
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(state.status,"ready");
+    assert.equal(state.restored,true,"desktop context may restore only after validated cwd is ready");
     assert.equal(state.activeNewSessionDraftKeyRef.current,key);
     const reloaded=await createJiti(import.meta.url,{moduleCache:false}).import("../lib/draft-store.ts");
     assert.deepEqual(reloaded.getDraft(state.activeNewSessionDraftKeyRef.current),{value:original.value,images:original.images});
@@ -145,7 +147,9 @@ test("reload of a fresh composer restores its exact persisted text/image draft",
     persisted.newSessionDraftId=switchedId;
     vm.runInContext(stripTypeScriptTypes(persistence),persisted);
     assert.deepEqual(getTabOpen(),{kind:"new",cwd:switchedCwd,draftId:switchedId});
-    state.initialNavigation=withTabOpen(getInitialNavigation(new URLSearchParams()),getTabOpen());
+    const sharedDesktop={sessionId:"other-window-session",cwd:"/other-window",fileTabs:[],activeFileTabId:null,rightPanelOpen:false};
+    state.initialNavigation=withTabOpen(resolveInitialNavigation(new URLSearchParams(),sharedDesktop),getTabOpen());
+    assert.equal(state.initialNavigation.sessionId,null,"this tab's fresh composer overrides another desktop window's last session");
     state.fetch=async()=>({ok:true,json:async()=>({cwd:switchedCwd,workspaceKind:"project"})});
     vm.runInContext(stripTypeScriptTypes(validation),state);
     await new Promise(resolve=>setImmediate(resolve));
@@ -160,4 +164,45 @@ test("reload of a fresh composer restores its exact persisted text/image draft",
   } finally {
     if(oldWindow)Object.defineProperty(globalThis,"window",oldWindow);else delete globalThis.window;
   }
+});
+
+test("desktop mount uses this tab over shared workspace fallback, never over explicit URL", () => {
+  const start=source.indexOf("  useLayoutEffect(() => {\n    const next = withTabOpen");
+  const end=source.indexOf("  // Suppresses sessionKey",start);
+  assert.ok(start>=0&&end>start);
+  const actualMount=stripTypeScriptTypes(source.slice(start,end));
+  const shared={sessionId:"other-window-session",cwd:"/other-window",fileTabs:[],activeFileTabId:null,rightPanelOpen:false};
+  const remembered=new Map();
+  const storage={getItem:key=>remembered.get(key)??null,setItem:(key,value)=>remembered.set(key,value),removeItem:key=>remembered.delete(key)};
+  function mount(params="") {
+    const initial=resolveInitialNavigation(new URLSearchParams(params),shared);
+    const state=vm.createContext({
+      initialNavigation:initial,restored:!initial.sessionId&&!initial.requestedCwd,withTabOpen,
+      getTabOpen:()=>getTabOpen(storage),
+      useLayoutEffect(fn){fn();},
+      setInitialNavigation(next){state.initialNavigation=next;},
+      setInitialSessionRestored(value){state.restored=value;},
+    });
+    vm.runInContext(actualMount,state);
+    return state;
+  }
+  assert.equal(mount().initialNavigation.sessionId,shared.sessionId,"new desktop window keeps the shared cold-start fallback");
+  assert.equal(mount("sidebar=collapsed").initialNavigation.sidebarCollapsed,true,"explicit sidebar preference survives fallback");
+  setTabOpenSession("this-tab-session",storage);
+  const restored=mount();
+  assert.equal(restored.initialNavigation.sessionId,"this-tab-session","shared other-window session must not override this tab");
+  assert.equal(restored.initialNavigation.sessionFromTab,true);
+  assert.equal(restored.restored,false,"saved session still needs actual session restore");
+  assert.equal(mount("session=linked-session").initialNavigation.sessionId,"linked-session","explicit deep link wins");
+  setTabOpenNewSession("/this-tab-project",storage,"this-tab-draft");
+  const draft=mount();
+  assert.equal(draft.initialNavigation.sessionId,null);
+  assert.equal(draft.initialNavigation.requestedCwd,"/this-tab-project");
+  assert.equal(draft.initialNavigation.requestedDraftId,"this-tab-draft");
+  assert.equal(draft.restored,false,"chosen composer waits for its own cwd validation before desktop context is restored");
+  const exact=mount("cwd=%2Fthis-tab-project");
+  assert.equal(exact.initialNavigation.requestedDraftId,"this-tab-draft");
+  const other=mount("cwd=%2Fexplicit-other");
+  assert.equal(other.initialNavigation.requestedCwd,"/explicit-other");
+  assert.equal(other.initialNavigation.requestedDraftId,undefined);
 });

@@ -65,6 +65,8 @@ export function countTaskStates(tickets: WorkbenchTicket[]): Record<TicketUrgenc
     available: 0,
     running: 0,
     completed: 0,
+    cancelled: 0,
+    settled: 0,
   };
   for (const ticket of tickets) counts[getTicketUrgency(ticket, byId)] += 1;
   return counts;
@@ -425,6 +427,9 @@ export const TaskBoardCanvas = memo(function TaskBoardCanvas({
                       title={t("teams.task.stalledOwner")}
                       aria-label={t("teams.task.stalledOwner")}
                     />
+                  )}
+                  {(task.urgency==="cancelled"||task.urgency==="settled")&&(
+                    <span className="agent-teams-board-task-terminal" title={t(`teams.stats.${task.urgency}`)}>{t(`teams.stats.${task.urgency}`)}</span>
                   )}
                   <span className="agent-teams-board-task-dot" aria-hidden="true" />
                 </span>

@@ -1976,6 +1976,7 @@
     "components/ProjectPickerModal.tsx",
     "e2e/file-tree-action-targets.mjs",
     "e2e/independent-thinking-disclosure.mjs",
+    "e2e/independent-code-reading-controls.mjs",
     "e2e/independent-project-session-start.mjs",
     "e2e/independent-session-identity.mjs",
     "components/SidebarSectionAction.tsx",

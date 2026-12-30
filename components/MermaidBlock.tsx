@@ -529,7 +529,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
   return (
     <div className="markdown-code-block" dir="ltr">
       <div className="markdown-code-header">
-        <span className="markdown-code-lang">{lang || "text"}</span>
+        <span className="markdown-code-lang" title={lang || "text"}>{lang || "text"}</span>
         <div className="markdown-code-actions">
           {headerAction}
           <button

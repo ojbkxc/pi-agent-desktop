@@ -1060,8 +1060,9 @@ export function AppShell() {
     // chat or a project.
     return resetPanel;
   }, [isChatWorkspaceActive, selectedChatSessionId]);
-  // True once the initial ?session= URL param has been resolved (or confirmed absent)
-  const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
+  // Initial navigation is settled once the requested session or cwd is resolved
+  // (or confirmed unavailable), so desktop context cannot restore too early.
+  const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId && !initialNavigation.requestedCwd);
   // sessionStorage is empty during SSR. Applying the tab's remembered session
   // in the useState initializer made the first client tree differ from the
   // server HTML (sidebar "select project" vs ""). Restore after mount instead.
@@ -1069,7 +1070,9 @@ export function AppShell() {
     const next = withTabOpen(initialNavigation, getTabOpen());
     if (next === initialNavigation) return;
     setInitialNavigation(next);
-    if (next.sessionId) setInitialSessionRestored(false);
+    // A tab's remembered composer may supersede a desktop fallback session.
+    // Wait for that cwd's validation before desktop file-tab context restores.
+    setInitialSessionRestored(!next.sessionId && !next.requestedCwd);
   }, [initialNavigation]);
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
   const suppressCwdBumpRef = useRef(false);
@@ -1150,6 +1153,7 @@ export function AppShell() {
           setNewSessionWorkspaceKind("chat");
         }
         setInitialCwdStatus("ready");
+        setInitialSessionRestored(true);
         if (!new URLSearchParams(window.location.search).get("cwd")) {
           router.replace(`?cwd=${encodeURIComponent(data.cwd)}`, { scroll: false });
         }
@@ -1158,6 +1162,7 @@ export function AppShell() {
         if (controller.signal.aborted) return;
         setInitialCwdError(error instanceof Error ? error.message : String(error));
         setInitialCwdStatus("error");
+        setInitialSessionRestored(true);
       });
 
     return () => controller.abort();

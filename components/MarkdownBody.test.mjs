@@ -449,7 +449,7 @@ test("shows a leading YAML block as a code fence instead of dropping it", () => 
 
   assert.match(html, /title/);
   assert.match(html, /Demo/);
-  assert.match(html, /markdown-code-lang">yaml</);
+  assert.match(html, /class="markdown-code-lang" title="yaml">yaml</);
   assert.match(html, /Body text/);
 });
 
