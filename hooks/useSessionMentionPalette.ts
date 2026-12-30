@@ -6,7 +6,7 @@
 
 import React, { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
-  buildSessionMentionText, extractAtQuery, extractHashQuery, filterSessionEntries,
+  buildSessionMentionText, extractAtQuery, extractHashQuery, filterSessionEntries, mentionQueryEnd,
   type AtQueryMatch, type HashQueryMatch, type SessionMentionEntry,
 } from "@/lib/file-fuzzy";
 import type { SessionInfo } from "@/lib/types";
@@ -17,9 +17,10 @@ interface UseSessionMentionPaletteOptions {
   setValue: Dispatch<SetStateAction<string>>;
   setAtQuery: Dispatch<SetStateAction<AtQueryMatch | null>>;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  isCurrentDraft: () => boolean;
 }
 
-export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, textareaRef }: UseSessionMentionPaletteOptions) {
+export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, textareaRef, isCurrentDraft }: UseSessionMentionPaletteOptions) {
   const [hashQuery, setHashQuery] = useState<HashQueryMatch | null>(null);
   const [hashMenuOpen, setHashMenuOpen] = useState(false);
   const [hashActiveIndex, setHashActiveIndex] = useState(0);
@@ -99,9 +100,14 @@ export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, tex
   }, []);
 
   const applyHashCompletion = useCallback((entry: SessionMentionEntry) => {
-    if (!hashQuery) return;
+    if (!hashQuery || !isCurrentDraft()) return;
     const ta = textareaRef.current;
-    const cursor = ta?.selectionStart ?? value.length;
+    const cursor = mentionQueryEnd(value, hashQuery, "#");
+    if (!ta || ta.value !== value || cursor === null) { setHashQuery(null); return; }
+    if (document.activeElement === ta && ta.selectionStart !== cursor) {
+      setHashQuery(extractHashQuery(value.slice(0, ta.selectionStart)));
+      return;
+    }
     const before = value.slice(0, hashQuery.start);
     let after = value.slice(cursor);
     if (hashQuery.quoted && after.startsWith('"')) after = after.slice(1);
@@ -116,13 +122,13 @@ export function useSessionMentionPalette({ cwd, value, setValue, setAtQuery, tex
     setAtQuery(extractAtQuery(newValue.slice(0, newPos)));
     requestAnimationFrame(() => {
       const el = textareaRef.current;
-      if (!el) return;
+      if (!el || el !== ta || el.value !== newValue || !isCurrentDraft()) return;
       el.focus();
       el.setSelectionRange(newPos, newPos);
       el.style.height = "auto";
       el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     });
-  }, [hashQuery, setAtQuery, setValue, textareaRef, value]);
+  }, [hashQuery, setAtQuery, setValue, textareaRef, value, isCurrentDraft]);
 
   useEffect(() => {
     hashItemRefs.current.length = hashMatches.length;

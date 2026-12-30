@@ -1,6 +1,6 @@
 "use client";
 
-import type { KeyboardEvent } from "react";
+import { useId, type KeyboardEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { REPLAY_SPEEDS, type ReplaySpeed } from "@/hooks/useTeamTimeline";
 import { formatClock } from "@/components/AgentTeams/AgentTeamsLiveClock";
@@ -46,6 +46,9 @@ export function AgentTeamsReplayBar({
   const { t, locale } = useI18n();
   const hasFrames = latestIndex > 0;
   const frameTime = frameAt ? formatClock(frameAt, locale) : "--:--:--";
+  const positionLabel = t("teams.replay.position", { index: selectedIndex + 1, total: latestIndex + 1 });
+  const positionId = useId();
+  const timeId = useId();
 
   // ←/→ 在整条控制条上统一跳帧：滑轨聚焦时浏览器默认也会响应方向键，
   // 这里 preventDefault 后只走 timeline.stepBack/stepForward 一条路径，避免双跳。
@@ -87,11 +90,11 @@ export function AgentTeamsReplayBar({
         ))}
       </div>
 
-      <span className="agent-teams-timeline-position agent-teams-replay-position">
-        {t("teams.replay.position", { index: selectedIndex + 1, total: latestIndex + 1 })}
+      <span id={positionId} className="agent-teams-timeline-position agent-teams-replay-position">
+        {positionLabel}
       </span>
 
-      <span className="agent-teams-replay-time" style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
+      <span id={timeId} className="agent-teams-replay-time" style={{ fontFamily: "var(--font-mono)", fontVariantNumeric: "tabular-nums" }}>
         {frameTime}
       </span>
 
@@ -100,6 +103,8 @@ export function AgentTeamsReplayBar({
         className="agent-teams-replay-range"
         data-testid="agent-teams-replay-range"
         aria-label={t("teams.replay.seek")}
+        aria-valuetext={`${positionLabel} · ${frameTime}`}
+        aria-describedby={`${positionId} ${timeId}`}
         min={0}
         max={Math.max(0, latestIndex)}
         step={1}

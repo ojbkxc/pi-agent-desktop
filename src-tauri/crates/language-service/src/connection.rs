@@ -1557,4 +1557,28 @@ mod tests {
         assert_eq!(c.pending_query_count(), 0);
         assert_eq!(c.admitted_phase(), Phase::Ready);
     }
+    #[test]
+    fn invalid_current_diagnostic_range_closes_with_valid_prefix_only() {
+        let mut c = ready();
+        write(&mut c, OPEN, None);
+        let invalid = r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///a","version":1,"diagnostics":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"message":"fixture"}]}}"#;
+        let mut wire = encode(DIAG1).unwrap();
+        wire.extend(encode(invalid).unwrap());
+        wire.extend(encode(DIAG1).unwrap());
+        let batch = c.ingest(e(1), &wire).unwrap();
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                DiagnosticObservation::ObservedCurrent
+            ))]
+        ));
+        let terminal = batch.terminal.unwrap();
+        assert_eq!(
+            terminal.reason,
+            SessionError::Document(SchemaError::InvalidDiagnostics)
+        );
+        assert!(!terminal.closure.after_protocol_exit);
+        assert!(c.is_closed());
+        assert_eq!(c.document_text(e(1), URI), None);
+    }
 }

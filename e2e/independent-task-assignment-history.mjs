@@ -134,8 +134,38 @@ try{
    await close();
    const replay=page.locator(".agent-teams-timeline button").filter({hasText:/^Review history$/i});
    await replay.click();
-   await page.getByTestId("agent-teams-replay-range").focus();
+   const range=page.getByTestId("agent-teams-replay-range"),bar=page.getByTestId("agent-teams-replay-bar");
+   await range.focus();
    await page.keyboard.press("Home"); // real range event pins oldest observed frame
+   const cdp=await page.context().newCDPSession(page);
+   const assertAnnouncedFrame=async()=>{
+     const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:'[data-testid="agent-teams-replay-range"]'});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     const slider=nodes[0],position=await bar.locator(".agent-teams-replay-position").textContent(),time=await bar.locator(".agent-teams-replay-time").textContent();
+     assert.equal(slider.role.value,"slider");
+     assert.equal(await range.getAttribute("aria-valuetext"),position+" · "+time);
+     // Chromium's native range may still expose the underlying numeric
+     // value. The actual accessible description must convey the visible,
+     // localized one-based frame/time independently of that export.
+     assert.equal(slider.description?.value,position+" "+time,"accessible replay description matches the visible frame and time");
+     assert.equal(Number(slider.value?.value),Number(await range.inputValue()),"native seek index contract unchanged");
+   };
+   try{
+     assert.equal(await range.inputValue(),"0");
+     assert.match(await bar.locator(".agent-teams-replay-position").textContent(),/^Frame 1 of /);
+     await assertAnnouncedFrame();
+     await page.keyboard.press("ArrowRight");assert.equal(await range.inputValue(),"1");
+     assert.match(await bar.locator(".agent-teams-replay-position").textContent(),/^Frame 2 of /);
+     await assertAnnouncedFrame();
+     await page.keyboard.press("ArrowLeft");assert.equal(await range.inputValue(),"0");
+     await assertAnnouncedFrame();
+     for(const [locale,label] of [["zh-CN","拖动时间线"],["zh-TW","拖動時間軸"],["en","Seek timeline"]]){
+       await page.evaluate(locale=>window.setFixtureLocale(locale),locale);
+       await bar.getByRole("slider",{name:label,exact:true}).waitFor();
+       await assertAnnouncedFrame();
+     }
+   }finally{await cdp.detach();}
    await open(card);await jump();
    await history.getByText("Historical frame · read-only",{exact:true}).waitFor();
    await attempt.getByText("Recorded outcome: Failed",{exact:true}).waitFor();

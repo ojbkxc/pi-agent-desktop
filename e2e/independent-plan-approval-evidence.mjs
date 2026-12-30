@@ -42,8 +42,8 @@ const when=1700000000000,config={name:"red",description:"Review evidence fixture
 const incarnationId=createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId,config.createdAt])).digest("hex");
 const frame=revision=>({incarnationId,planId:"review-plan",revision,state:revision===3?"review_pending":revision===4?"launching":"launch_failed",
  updatedAt:when+revision,memberCount:1,taskCount:1,approved:revision===3?null:{revision:3,at:when+4},launch:revision===3?null:revision===4?"pending":"failed"});
-function snapshot(revision){
- return projectTeamWorkbench({teamName:"red",generatedAt:new Date().toISOString(),team:config,plan:{incarnationId,members:[],tasks:[]},planLifecycle:frame(revision),
+function snapshot(revision,includeFrame=true){
+ return projectTeamWorkbench({teamName:"red",generatedAt:new Date().toISOString(),team:config,plan:{incarnationId,members:[],tasks:[]},...(includeFrame?{planLifecycle:frame(revision)}:{}),
  lifecycle:{Worker:{name:"Worker",status:"idle",sessionId:"worker"}},
  runtimeTickets:[{id:"review",subject:"Review recorded work",description:"Review fixture",status:"open",createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[]}]});
 }
@@ -54,7 +54,7 @@ try{
  for(const width of widths)for(const colorScheme of (process.env.R26_PLAN_WIDTH?["light"]:["light","dark"])){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
-  const writes=[],errors=[],external=[];let revision=3,failed=false,delivery="unknown",wrong=false,reads=0,heldEvidence=null;
+  const writes=[],errors=[],external=[];let revision=3,failed=false,delivery="unknown",wrong=false,reads=0,heldEvidence=null,includeFrame=true;
   page.on("pageerror",error=>errors.push(error.message));
   await page.route("**/*",async route=>{
    const req=route.request(),url=new URL(req.url());
@@ -62,7 +62,7 @@ try{
    if(req.method()!=="GET"){writes.push(req.method()+" "+url.pathname);return route.abort();}
    if(!url.pathname.startsWith("/api/"))return route.continue();
    if(url.pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"red",displayName:"red",createdAt:"2024-01-01",memberCount:2}]}});
-   if(url.pathname.endsWith("/workbench"))return route.fulfill(failed?{status:503,json:{error:"fixture unavailable"}}:{json:snapshot(revision)});
+   if(url.pathname.endsWith("/workbench"))return route.fulfill(failed?{status:503,json:{error:"fixture unavailable"}}:{json:snapshot(revision,includeFrame)});
    if(url.pathname.endsWith("/plan/evidence")){
     reads++;
     if(heldEvidence)await heldEvidence.promise;
@@ -120,6 +120,30 @@ try{
    for(const [locale,copy] of [["zh-CN","计划审批与启动"],["zh-TW","計畫核准與啟動"],["en","Plan approval & launch"]]){
     await page.evaluate(locale=>window.setFixtureLocale(locale),locale);await summary.filter({hasText:copy}).waitFor();
    }
+   // The current workbench can lose a plan record without changing the
+   // team incarnation. Earlier readback is not evidence of that absent frame.
+   const beforeMissing=reads;
+   includeFrame=false;
+   await panel.locator(".agent-teams-plan-evidence-state").waitFor({state:"detached"});
+   assert.equal(await panel.getByTestId("plan-delivery-observation").count(),0,"old delivered evidence cannot become current when the captured plan frame disappears");
+   assert.equal(await openLead.count(),0);
+   await panel.getByText("No verified plan lifecycle metadata was captured for this frame.",{exact:true}).waitFor();
+   assert.equal(reads,beforeMissing,"a missing snapshot frame does not auto-query evidence");
+   includeFrame=true;
+   await panel.locator(".agent-teams-plan-evidence-state").waitFor();
+   assert.equal(await panel.getByTestId("plan-delivery-observation").count(),0,"frame return alone cannot revive old evidence");
+   await refresh.click();
+   await panel.locator('[data-delivery-state="delivered"]').waitFor();
+   // Independently read current evidence by explicit request while the
+   // workbench has no captured frame. No old readback is carried forward.
+   includeFrame=false;
+   await panel.locator(".agent-teams-plan-evidence-state").waitFor({state:"detached"});
+   assert.equal(await panel.getByTestId("plan-delivery-observation").count(),0);
+   await refresh.click();
+   await panel.locator('[data-delivery-state="delivered"]').waitFor();
+   includeFrame=true;
+   await panel.locator(".agent-teams-plan-evidence-state").waitFor();
+   await panel.locator('[data-delivery-state="delivered"]').waitFor();
    revision=4;
    await panel.getByText("Plan revision changed since the displayed workbench frame. Recheck after the workspace refreshes.",{exact:true}).waitFor();
    await refresh.click();

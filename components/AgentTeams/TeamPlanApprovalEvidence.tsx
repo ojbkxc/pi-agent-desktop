@@ -1,12 +1,12 @@
 "use client";
 
-import {useEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {useI18n} from "@/hooks/useI18n";
 import {decodePlanApprovalObservation,decodePlanLifecycleFrame,type PlanApprovalObservation,type PlanLifecycleFrame,type PlanDeliveryObservation} from "@/lib/team-contract/plan-approval-observation";
 import type {TeamWorkbenchSnapshot} from "@/lib/agent-teams-swimlane";
 
 type Mode="current"|"historical"|"last-known";
-type Result={kind:"loading"|"unavailable"}|{kind:"ready";data:PlanApprovalObservation};
+type Result={kind:"loading"|"unavailable"}|{kind:"ready";data:PlanApprovalObservation;frameBound:boolean};
 const deliveryKeys:Record<PlanDeliveryObservation,string>={
   pending:"teams.planEvidence.pending",delivered:"teams.planEvidence.delivered",unknown:"teams.planEvidence.unknown",
   "not-delivered":"teams.planEvidence.notDelivered",missing:"teams.planEvidence.missing",unreadable:"teams.planEvidence.unreadable",
@@ -49,6 +49,7 @@ export function TeamPlanApprovalEvidence({snapshot,mode,sourceSessionId,onReques
   useEffect(()=>{
     if(!open||!available)return;
     refreshInFlight.current=true;
+    const frameAtAdmission=frameRef.current;
     let active=true;
     const controller=new AbortController();
     const timeout=window.setTimeout(()=>controller.abort(),10_000);
@@ -61,7 +62,7 @@ export function TeamPlanApprovalEvidence({snapshot,mode,sourceSessionId,onReques
         const data=decodePlanApprovalObservation(await response.json(),{teamId,incarnationId,recordedLeadSessionId});
         if(!data||controller.signal.aborted)throw Error("Invalid plan observation");
         if(!active)return;
-        setResult({kind:"ready",data});
+        setResult({kind:"ready",data,frameBound:!!(frameAtAdmission||frameRef.current)});
         expiry=window.setTimeout(()=>setStale(true),30_000);
       }catch{if(active)setResult({kind:"unavailable"});}
       finally{if(active)refreshInFlight.current=false;window.clearTimeout(timeout);}
@@ -76,7 +77,20 @@ export function TeamPlanApprovalEvidence({snapshot,mode,sourceSessionId,onReques
     refreshInFlight.current=true;
     setResult({kind:"loading"});setStale(false);setRequest(n=>n+1);
   };
-  const observed=available&&result.kind==="ready"&&!stale?result.data:null;
+  // A previously captured current plan can disappear in a later workbench
+  // snapshot without a team identity change. Invalidate that readback rather
+  // than letting an absent frame make the old observation "fresh" again.
+  // An explicit GET in an initially frame-less scope is still independent
+  // evidence, until a captured frame appears and subsequently disappears.
+  useLayoutEffect(()=>{
+    if(result.kind!=="ready"||!available)return;
+    if(result.frameBound&&!frame){
+      setResult(current=>current===result?{kind:"unavailable"}:current);
+    }else if(!result.frameBound&&frame){
+      setResult(current=>current===result?{...result,frameBound:true}:current);
+    }
+  },[result,available,frame]);
+  const observed=available&&result.kind==="ready"&&!stale&&(!result.frameBound||frame)?result.data:null;
   // Do not silently combine an explicit GET response with a different current
   // frame. The next workbench refresh may show that exact revision.
   const mismatch=!!(observed&&frame&&(observed.planId!==frame.planId||observed.revision!==frame.revision));

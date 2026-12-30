@@ -94,6 +94,14 @@ try{
      let row=await prepare(scenario);await row.focus();
      assert.equal(await row.evaluate(el=>el===document.activeElement),true,"exact suggestion button focused immediately before native Enter");
      await row.press("Enter");await verify(scenario);
+     if(scenario.kind!=="slash"){
+      // Hosted @ Enter failure: the unfocused textarea reports a caret two
+      // characters earlier than the query captured for the focused option.
+      phase.action="unfocused-caret-drift";row=await prepare(scenario);await row.focus();
+      await input.evaluate(el=>el.setSelectionRange(el.value.length-2,el.value.length-2));
+      assert.equal(await row.evaluate(el=>el===document.activeElement),true);
+      await row.press("Enter");await verify(scenario);
+     }
      phase.action="Space";row=await prepare(scenario);await row.focus();await row.press("Space");await verify(scenario);
      phase.action="assistive-click";row=await prepare(scenario);await row.focus();await row.evaluate(el=>el.click());await verify(scenario);
      // A press that is released outside must not pick or mutate the draft.
@@ -111,6 +119,30 @@ try{
      assert.equal(await input.inputValue(),scenario.query);assert.ok(await menu.isVisible());
      await input.press("Tab");await verify(scenario);
     }
+   }
+   // A deliberate interior caret while the editor remains focused must use
+   // the newly displayed query, preserving the exact rest of the draft.
+   const interiorCases=[
+    {kind:"file",query:"read @fixture-alphaTAIL",caret:"read @fixture-alpha".length,name:/fixture-alpha.txt/,result:"read @fixture-alpha.txt TAIL"},
+    {kind:"file",query:'read @"fixture-alpha" after',caret:'read @"fixture-alpha'.length,name:/fixture-alpha.txt/,result:'read @"fixture-alpha.txt"  after'},
+    {kind:"session",query:"use #FixtureTAIL",caret:"use #Fixture".length,name:/Fixture Alpha/,result:'use #"Fixture Alpha" TAIL'},
+    {kind:"session",query:'use #"Fixture Alpha" after',caret:'use #"Fixture Alpha'.length,name:/Fixture Alpha/,result:'use #"Fixture Alpha"  after'},
+   ];
+   for(const scenario of interiorCases){
+    phase={locale:"zh-TW",kind:scenario.kind,action:"intentional-interior-caret",query:scenario.query,result:scenario.result};
+    await input.fill("");await input.fill(scenario.query);await input.focus();
+    // Use actual editor key movement (and its native onSelect lifecycle),
+    // rather than the unfocused synthetic drift used above.
+    for(let move=scenario.query.length;move>scenario.caret;move--)await input.press("ArrowLeft");
+    const row=menu.getByRole("button",{name:scenario.name});await row.waitFor();
+    assert.equal(await input.evaluate(el=>el.selectionStart),scenario.caret);
+    // The active editor's existing Tab path consumes only the captured token.
+    await input.press("Tab");
+    await page.waitForFunction(expected=>document.querySelector(".chat-input-textarea").value===expected,scenario.result);
+    await menu.waitFor({state:"detached"});
+    const suffix=scenario.result.endsWith("TAIL")?"TAIL":" after";
+    const expectedCaret=scenario.result.length-suffix.length;
+    await page.waitForFunction(expected=>{const el=document.querySelector(".chat-input-textarea");return document.activeElement===el&&el.selectionStart===expected&&el.selectionEnd===expected;},expectedCaret);
    }
    assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);assert.ok(reads.includes("/api/file-index")&&reads.includes("/api/sessions"));
    console.log(`PASS ${width}/${theme}: slash/file/session native keyboard and touch completion, drag-cancel unchanged, IME/Escape/Tab/caret, no sends`);

@@ -196,7 +196,7 @@ test("Windows native standalone diagnostics expose only fixed phases and u32 exi
 
 test("Windows startup diagnostics expose only fixed markers and bounded identity error counts",()=>{
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from("preload-start\nlisten-called\nexpected-loopback-listening\n")),{status:"observed",stages:["preload-start","listen-called","expected-loopback-listening"]});
- const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit","instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end"];
+ const all=["preload-start","listen-called","expected-loopback-listening","connection-accepted","request-received","response-finished","event-loop-tick-1s","event-loop-tick-10s","different-listener","uncaught","process-exit","instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end","instrumentation-register-return"];
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\n")),{status:"observed",stages:all});
  assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(all.join("\n")+"\nprivate-header\n")),{status:"invalid"});
  for(const value of ["secret path\n","preload-start\nlisten-called","preload-start\npreload-start\n","preload-start\nhttp://127.0.0.1/private\n", "x".repeat(1025)])assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(value)),{status:"invalid"});
@@ -222,8 +222,8 @@ test("Windows marker scope rejects foreign roots/binary/argv and actual syntheti
  assert.equal(installWindowsInstrumentationMarker(()=>{throw Error('must not replace');},target),false);
  const descriptor=Object.getOwnPropertyDescriptor(target,key);
  assert.equal(descriptor.enumerable,false);assert.equal(descriptor.writable,false);assert.equal(descriptor.configurable,false);
- for(const phase of ['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','private path',{secret:'hidden'}])target[key](phase);
- assert.deepEqual(phases,['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end']);
+ for(const phase of ['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','instrumentation-register-return','private path',{secret:'hidden'}])target[key](phase);
+ assert.deepEqual(phases,['instrumentation-import-begin','instrumentation-import-end','instrumentation-register-begin','instrumentation-register-end','instrumentation-register-return']);
  // Actual synthetic loopback listener, no marker file or external network.
  const http=require('node:http');
  const first=net.createServer(); first.listen(0,'127.0.0.1',()=>{
@@ -257,4 +257,7 @@ test("instrumentation markers are Node-only, doubly opted-in and bracket origina
   const a=source.indexOf('markPrivateStartup("'+before+'")'),b=source.indexOf(call),c=source.indexOf('markPrivateStartup("'+after+'")');
   assert.ok(a>=0&&a<b&&b<c);
  }
+ const logged=source.indexOf('console.error(`[Pi Agent] instrumentation: register took');
+ const returned=source.indexOf('markPrivateStartup("instrumentation-register-return")');
+ assert.ok(logged>=0&&returned>logged);
 });

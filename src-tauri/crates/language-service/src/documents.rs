@@ -2,7 +2,9 @@
 //! https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/
 //! This validates selected payload schemas, not permission to execute. No filesystem,
 //! process, provider or actual user document integration.
-use crate::positions::{apply_changes, Change, EditError, Position, Range, MAX_CONTENT_CHANGES};
+use crate::positions::{
+    apply_changes, validate_positions, Change, EditError, Position, Range, MAX_CONTENT_CHANGES,
+};
 use crate::{jsonrpc::Message, lifecycle::Flow, MAX_BODY_BYTES};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -198,6 +200,8 @@ pub enum DiagnosticObservation {
     Future,
     Unversioned,
     Uncorrelated,
+    /// Exact current nonempty ranges without negotiated encoding; not retained.
+    UnverifiedEncoding,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentEvent {
@@ -411,9 +415,11 @@ impl Documents {
         if list.get().len() > MAX_DIAGNOSTIC_BYTES {
             return Err(SchemaError::DiagnosticTooLarge);
         }
-        // Shape only: no claim of validated semantic ranges or authoritative diagnostics.
-        serde_json::from_str::<DiagnosticList>(list.get())
+        // Structure is independent of freshness. Only exact current source and
+        // a known immutable encoding may validate primary coordinates.
+        let DiagnosticList(endpoints) = serde_json::from_str::<DiagnosticList>(list.get())
             .map_err(|_| SchemaError::InvalidDiagnostics)?;
+        let encoding = self.encoding;
         let event = match self.identities.get_mut(&key) {
             None => D::Uncorrelated,
             Some(current) => match current.open.as_mut() {
@@ -423,9 +429,15 @@ impl Documents {
                     Some(v) if v < current.version => D::Obsolete,
                     Some(v) if v > current.version => D::Future,
                     Some(_) => {
-                        if open.diagnostics.as_deref() == Some(list.get()) {
+                        if encoding.is_none() && !endpoints.is_empty() {
+                            D::UnverifiedEncoding
+                        } else if open.diagnostics.as_deref() == Some(list.get()) {
                             D::Duplicate
                         } else {
+                            if let Some(encoding) = encoding {
+                                validate_positions(&open.text, &endpoints, encoding)
+                                    .map_err(|_| SchemaError::InvalidDiagnostics)?;
+                            }
                             open.diagnostics = Some(list.get().to_owned());
                             D::ObservedCurrent
                         }
@@ -502,9 +514,9 @@ fn parse_changes(raw: &RawValue) -> Result<Vec<Change>, SchemaError> {
     }
     Ok(edits)
 }
-// Bounded list of minimally structured diagnostic objects. Raw range/content semantic
-// validation and renderer use remain separate future work; no display of unchecked data.
-struct DiagnosticList;
+// Bounded primary diagnostic shape/ordered endpoints. Metadata and related
+// locations remain opaque; only exact current source verifies positions.
+struct DiagnosticList(Vec<Position>);
 impl<'de> Deserialize<'de> for DiagnosticList {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
@@ -514,7 +526,8 @@ impl<'de> Deserialize<'de> for DiagnosticList {
                 f.write_str("bounded diagnostic list")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut count = 0;
+                let mut count = 0usize;
+                let mut endpoints = Vec::new();
                 while let Some(raw) = seq.next_element::<&'de RawValue>()? {
                     count += 1;
                     if count > MAX_DIAGNOSTICS {
@@ -522,18 +535,24 @@ impl<'de> Deserialize<'de> for DiagnosticList {
                     }
                     let doc = Object::parse(raw)
                         .map_err(|_| <A::Error as de::Error>::custom("diagnostic object"))?;
-                    let range = doc
-                        .require("range")
-                        .map_err(|_| <A::Error as de::Error>::custom("diagnostic range"))?;
-                    Object::parse(range)
-                        .map_err(|_| <A::Error as de::Error>::custom("diagnostic range"))?;
+                    let parsed = range(
+                        doc.require("range")
+                            .map_err(|_| <A::Error as de::Error>::custom("diagnostic range"))?,
+                    )
+                    .map_err(|_| <A::Error as de::Error>::custom("diagnostic range"))?;
+                    if (parsed.end.line, parsed.end.character)
+                        < (parsed.start.line, parsed.start.character)
+                    {
+                        return Err(de::Error::custom("diagnostic range order"));
+                    }
                     let message = doc
                         .require("message")
                         .map_err(|_| <A::Error as de::Error>::custom("diagnostic message"))?;
                     string(message, MAX_DIAGNOSTIC_BYTES)
                         .map_err(|_| <A::Error as de::Error>::custom("diagnostic message"))?;
+                    endpoints.extend([parsed.start, parsed.end]);
                 }
-                Ok(DiagnosticList)
+                Ok(DiagnosticList(endpoints))
             }
         }
         d.deserialize_seq(V)
@@ -725,7 +744,7 @@ mod tests {
     fn diagnostics_freshness_exact_duplicate_and_no_old_generation() {
         use DiagnosticObservation as D;
         let e = epoch(1);
-        let mut d = Documents::new(e);
+        let mut d = Documents::with_encoding(e, PositionEncoding::Utf16);
         let first = r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"fixture"}]"#;
         assert_eq!(
             diagnostic(&mut d, e, URI, Some(1), first),
@@ -1003,5 +1022,183 @@ mod tests {
             Ok(DocumentEvent::Changed)
         );
         assert_eq!(d.text(e, URI), Some("éz"));
+    }
+    fn diagnostic_value(sl: u32, sc: u32, el: u32, ec: u32) -> serde_json::Value {
+        serde_json::json!({"range":{"start":{"line":sl,"character":sc},"end":{"line":el,"character":ec}},"message":"fixture"})
+    }
+    #[test]
+    fn current_diagnostics_verify_primary_unicode_and_crlf_ranges_in_selected_encoding() {
+        use DiagnosticObservation as D;
+        let e = epoch(1);
+        for (encoding, emoji_end, line_end) in [
+            (PositionEncoding::Utf8, 5, 6),
+            (PositionEncoding::Utf16, 3, 4),
+            (PositionEncoding::Utf32, 2, 3),
+        ] {
+            let mut d = Documents::with_encoding(e, encoding);
+            open(&mut d, e, URI, 1, "a😀b\r\nc").unwrap();
+            let list = serde_json::json!([
+                diagnostic_value(0, 1, 0, emoji_end),
+                diagnostic_value(0, line_end, 1, 1),
+                diagnostic_value(1, 1, 1, 1)
+            ])
+            .to_string();
+            assert_eq!(
+                diagnostic(&mut d, e, URI, Some(1), &list),
+                Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+            );
+            assert_eq!(
+                diagnostic(&mut d, e, URI, Some(1), &list),
+                Ok(DocumentEvent::Diagnostics(D::Duplicate))
+            );
+            let outside = serde_json::json!([diagnostic_value(0, line_end + 1, 1, 0)]).to_string();
+            assert_eq!(
+                diagnostic(&mut d, e, URI, Some(1), &outside),
+                Err(SchemaError::InvalidDiagnostics)
+            );
+            assert_eq!(
+                diagnostic(&mut d, e, URI, Some(1), &list),
+                Ok(DocumentEvent::Diagnostics(D::Duplicate))
+            );
+        }
+    }
+    #[test]
+    fn malformed_or_out_of_source_primary_range_preserves_exact_previous_receipt() {
+        use DiagnosticObservation as D;
+        let e = epoch(1);
+        let mut d = Documents::with_encoding(e, PositionEncoding::Utf16);
+        open(&mut d, e, URI, 1, "a😀b\r\nc").unwrap();
+        let good = serde_json::json!([diagnostic_value(0, 1, 0, 3)]).to_string();
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &good),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+        let invalid=[
+ serde_json::json!([diagnostic_value(0,1,0,3),diagnostic_value(0,2,0,3)]).to_string(),
+ serde_json::json!([diagnostic_value(0,0,9,0)]).to_string(),
+ serde_json::json!([diagnostic_value(0,3,0,1)]).to_string(),
+ r#"[{"range":{},"message":"fixture"}]"#.to_owned(),
+ r#"[{"range":{"start":{"line":0,"character":-1},"end":{"line":0,"character":1}},"message":"fixture"}]"#.to_owned(),
+ r#"[{"range":{"start":{"line":0,"character":1.0},"end":{"line":0,"character":3}},"message":"fixture"}]"#.to_owned(),
+ r#"[{"range":{"start":{"line":0,"character":1,"characte\u0072":2},"end":{"line":0,"character":3}},"message":"fixture"}]"#.to_owned(),
+ r#"[{"range":{"start":{"line":0,"character":1},"end":null},"message":"fixture"}]"#.to_owned(),
+ ];
+        for list in invalid {
+            assert_eq!(
+                diagnostic(&mut d, e, URI, Some(1), &list),
+                Err(SchemaError::InvalidDiagnostics)
+            );
+            assert_eq!(d.revision(e, URI), Some(1));
+            assert_eq!(d.text(e, URI), Some("a😀b\r\nc"));
+            assert_eq!(
+                diagnostic(&mut d, e, URI, Some(1), &good),
+                Ok(DocumentEvent::Diagnostics(D::Duplicate))
+            );
+        }
+    }
+    #[test]
+    fn noncurrent_receipts_are_not_checked_against_wrong_source_or_stored() {
+        use DiagnosticObservation as D;
+        let e = epoch(1);
+        let mut d = Documents::with_encoding(e, PositionEncoding::Utf16);
+        open(&mut d, e, URI, 1, "old").unwrap();
+        change(&mut d, e, 2, "x").unwrap();
+        let good = serde_json::json!([diagnostic_value(0, 0, 0, 1)]).to_string();
+        let other = serde_json::json!([diagnostic_value(99, 10, 99, 11)]).to_string();
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(2), &good),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &other),
+            Ok(DocumentEvent::Diagnostics(D::Obsolete))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(3), &other),
+            Ok(DocumentEvent::Diagnostics(D::Future))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, None, &other),
+            Ok(DocumentEvent::Diagnostics(D::Unversioned))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, "fixture:///other", Some(2), &other),
+            Ok(DocumentEvent::Diagnostics(D::Uncorrelated))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(2), &good),
+            Ok(DocumentEvent::Diagnostics(D::Duplicate))
+        );
+        close(&mut d, e, URI).unwrap();
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(2), &other),
+            Ok(DocumentEvent::Diagnostics(D::Uncorrelated))
+        );
+        open(&mut d, e, URI, 3, "y").unwrap();
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(2), &other),
+            Ok(DocumentEvent::Diagnostics(D::Obsolete))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(3), &other),
+            Err(SchemaError::InvalidDiagnostics)
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(3), &good),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+    }
+    #[test]
+    fn no_negotiated_encoding_never_guesses_or_retains_nonempty_diagnostics() {
+        use DiagnosticObservation as D;
+        let e = epoch(1);
+        let mut d = Documents::new(e);
+        open(&mut d, e, URI, 1, "a😀b").unwrap();
+        let nonempty = serde_json::json!([diagnostic_value(0, 1, 0, 3)]).to_string();
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &nonempty),
+            Ok(DocumentEvent::Diagnostics(D::UnverifiedEncoding))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &nonempty),
+            Ok(DocumentEvent::Diagnostics(D::UnverifiedEncoding))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), "[]"),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &nonempty),
+            Ok(DocumentEvent::Diagnostics(D::UnverifiedEncoding))
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), "[]"),
+            Ok(DocumentEvent::Diagnostics(D::Duplicate))
+        );
+    }
+    #[test]
+    fn bounded_maximum_diagnostic_count_and_no_partial_receipt_on_excess() {
+        use DiagnosticObservation as D;
+        let e = epoch(1);
+        let mut d = Documents::with_encoding(e, PositionEncoding::Utf16);
+        open(&mut d, e, URI, 1, "x").unwrap();
+        let mut items = vec![diagnostic_value(0, 0, 0, 1); MAX_DIAGNOSTICS];
+        let good = serde_json::to_string(&items).unwrap();
+        assert!(good.len() < MAX_DIAGNOSTIC_BYTES);
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &good),
+            Ok(DocumentEvent::Diagnostics(D::ObservedCurrent))
+        );
+        items.push(diagnostic_value(0, 0, 0, 1));
+        let excessive = serde_json::to_string(&items).unwrap();
+        assert!(excessive.len() < MAX_DIAGNOSTIC_BYTES);
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &excessive),
+            Err(SchemaError::InvalidDiagnostics)
+        );
+        assert_eq!(
+            diagnostic(&mut d, e, URI, Some(1), &good),
+            Ok(DocumentEvent::Diagnostics(D::Duplicate))
+        );
     }
 }

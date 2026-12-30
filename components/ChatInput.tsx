@@ -23,7 +23,7 @@ import {
 } from "@/lib/image-attachments";
 import {
   buildEntriesFromFiles, buildAtInsertText, extractAtQuery, extractHashQuery,
-  filterFileEntries,
+  filterFileEntries, mentionQueryEnd,
   type AtQueryMatch, type FileIndexEntry,
 } from "@/lib/file-fuzzy";
 import { resolveSessionReferences } from "@/lib/session-reference";
@@ -1123,10 +1123,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // d5-11/d5-10：压缩在途时组件可能已卸载（切走后父级卸载、compact 重挂）——
   // 卸载后落地的图片只能回收 blob URL，setState 都是空操作。
   const composerDisposedRef = useRef(false);
+  const isCurrentMentionDraft = useCallback(() => draftKeyRef.current === draftKey, [draftKey]);
   const {
     hashQuery, setHashQuery, hashMenuOpen, setHashMenuOpen, hashActiveIndex, setHashActiveIndex,
     hashMatches, hashItemRefs, sessionIndex, sessionMentionTargetsRef, updateHashQuery, applyHashCompletion,
-  } = useSessionMentionPalette({ cwd: chatOnly ? null : cwd, value, setValue, setAtQuery, textareaRef });
+  } = useSessionMentionPalette({ cwd: chatOnly ? null : cwd, value, setValue, setAtQuery, textareaRef, isCurrentDraft: isCurrentMentionDraft });
   useEffect(() => {
     if (!chatOnly) return;
     setAtQuery(null);
@@ -1944,9 +1945,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [atTokenActive, cwd]);
 
   const applyAtCompletion = useCallback((entry: FileIndexEntry) => {
-    if (!atQuery) return;
+    if (!atQuery || !isCurrentMentionDraft()) return;
     const ta = textareaRef.current;
-    const cursor = ta?.selectionStart ?? value.length;
+    const cursor = mentionQueryEnd(value, atQuery, "@");
+    if (!ta || ta.value !== value || cursor === null) { setAtQuery(null); return; }
+    // A genuine editor caret move may precede the query refresh. Do not apply
+    // the old displayed suggestion at a new caret; refresh and let the user's
+    // next selection use the new token. A focused suggestion owns its snapshot.
+    if (document.activeElement === ta && ta.selectionStart !== cursor) {
+      setAtQuery(extractAtQuery(value.slice(0, ta.selectionStart)));
+      return;
+    }
     const before = value.slice(0, atQuery.start);
     let after = value.slice(cursor);
     // Completing inside a quoted token (@"my dir/… with the caret before the
@@ -1966,13 +1975,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setHashQuery(extractHashQuery(newValue.slice(0, newPos)));
     requestAnimationFrame(() => {
       const el = textareaRef.current;
-      if (!el) return;
+      if (!el || el !== ta || el.value !== newValue || !isCurrentMentionDraft()) return;
       el.focus();
       el.setSelectionRange(newPos, newPos);
       el.style.height = "auto";
       el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
     });
-  }, [atQuery, value, setHashQuery]);
+  }, [atQuery, value, setHashQuery, isCurrentMentionDraft]);
 
   useEffect(() => {
     if (atActiveIndex >= atMatches.length) {

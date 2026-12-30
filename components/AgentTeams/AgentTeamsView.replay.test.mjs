@@ -108,6 +108,11 @@ test("回放控制条：分组 aria-label 用真实文案，位置显示「当�
     second: "2-digit",
   });
   assert.ok(html.includes(time), `帧时间应显示 ${time}`);
+  const positionId=html.match(/<span id="([^"]+)" class="agent-teams-timeline-position agent-teams-replay-position">/)?.[1];
+  const timeId=html.match(/<span id="([^"]+)" class="agent-teams-replay-time"/)?.[1];
+  assert.ok(positionId&&timeId&&positionId!==timeId);
+  assert.ok(html.includes(`aria-valuetext="Frame 3 of 10 · ${time}"`));
+  assert.ok(html.includes(`aria-describedby="${positionId} ${timeId}"`));
 });
 
 test("回放控制条：只有一格历史时滑轨与倍速禁用", () => {

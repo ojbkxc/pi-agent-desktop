@@ -82,6 +82,18 @@ export function extractHashQuery(textBeforeCursor: string): HashQueryMatch | nul
   return null;
 }
 
+/** End of the token represented by the displayed suggestion query. The
+ * unfocused textarea's selection can drift while a suggestion owns focus.
+ * Re-parse the exact captured source prefix, never blindly slice at the live
+ * caret or consume anything after the matched token (including quoted paths). */
+export function mentionQueryEnd(text: string, match: AtQueryMatch | HashQueryMatch, marker: "@" | "#"): number | null {
+  if (!Number.isSafeInteger(match.start) || match.start < 0) return null;
+  const end = match.start + (match.quoted ? 2 : 1) + match.query.length;
+  if (end > text.length) return null;
+  const current = marker === "@" ? extractAtQuery(text.slice(0, end)) : extractHashQuery(text.slice(0, end));
+  return current && current.start === match.start && current.query === match.query && current.quoted === match.quoted ? end : null;
+}
+
 function pathDepth(p: string): number {
   let depth = 0;
   for (let i = 0; i < p.length; i++) {

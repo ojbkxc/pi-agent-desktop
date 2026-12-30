@@ -80,7 +80,7 @@ function observeWindowsStartup(record,expectedPort,schedule=setTimeout){
     return listen.apply(this,args);
   };
 }
-const instrumentationStages=new Set(["instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end"]);
+const instrumentationStages=new Set(["instrumentation-import-begin","instrumentation-import-end","instrumentation-register-begin","instrumentation-register-end","instrumentation-register-return"]);
 function installWindowsInstrumentationMarker(record,target=globalThis){
   const key=Symbol.for("pixh.private.windows-standalone-startup");
   if(Object.hasOwn(target,key))return false;
@@ -97,7 +97,7 @@ function startWindowsStartupEvidence(){
     if(!root||!Number.isInteger(expectedPort)||expectedPort<1||expectedPort>65535)return;
     fd=fs.openSync(path.join(root,evidenceName),"wx",0o600);
     const seen=new Set();
-    const record=stage=>{if(seen.has(stage)||seen.size>=15)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
+    const record=stage=>{if(seen.has(stage)||seen.size>=16)return;seen.add(stage);try{fs.writeSync(fd,stage+"\n");}catch{/* diagnostic never alters application behavior */}};
     record("preload-start");
     installWindowsInstrumentationMarker(record);
     observeWindowsStartup(record,expectedPort);
