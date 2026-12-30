@@ -19,6 +19,8 @@ test("portable custody is architecture-specific and both real preassembly gates 
   const source=await readFile(new URL("../"+fixturePath,import.meta.url),"utf8");
   assert.match(source,/AssignProcessToJobObject/);
   assert.match(source,/flags: 0x2000/);
+  assert.match(source,/detached:process\.platform==='win32',windowsHide:process\.platform!=='win32'/);
+  assert.match(source,/cmd\.creation_flags\(0x00000008\)/);
   assert.match(source,/cmd\.process_group\(0\)/);
   assert.match(source,/stop-descendant/);
   assert.match(source,/scope\.empty\(\)/);

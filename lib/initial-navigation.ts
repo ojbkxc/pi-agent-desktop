@@ -2,6 +2,8 @@ import type { TabOpen } from "./tab-session";
 
 export interface InitialNavigation {
   requestedCwd: string | null;
+  /** Exact fresh-composer identity from the same tab's matching cwd. */
+  requestedDraftId?: string;
   sessionId: string | null;
   /** `sessionId` is this tab's memory (`withTabOpen`), not the URL's `?session=`. */
   sessionFromTab?: boolean;
@@ -22,8 +24,8 @@ export function getInitialNavigation(
 
 /**
  * Apply per-tab memory to a navigation snapshot that was taken from the URL
- * alone. Returns the same object when the URL already chose a cwd or session,
- * or when this tab has nothing stored.
+ * alone. An explicit URL always controls the workspace. Only a remembered
+ * fresh composer for that exact cwd can supplement it with its draft id.
  *
  * A remembered session fills `sessionId` and sets `sessionFromTab`. A
  * remembered new-session composer fills `requestedCwd` so reload shows that
@@ -38,13 +40,17 @@ export function withTabOpen(
   navigation: InitialNavigation,
   tabOpen: TabOpen | null,
 ): InitialNavigation {
-  if (navigation.requestedCwd || navigation.sessionId || !tabOpen) {
+  if (navigation.sessionId || !tabOpen) return navigation;
+  if (navigation.requestedCwd) {
+    if (tabOpen.kind === "new" && tabOpen.cwd === navigation.requestedCwd && tabOpen.draftId && !navigation.requestedDraftId) {
+      return { ...navigation, requestedDraftId: tabOpen.draftId };
+    }
     return navigation;
   }
   if (tabOpen.kind === "session") {
     return { ...navigation, sessionId: tabOpen.sessionId, sessionFromTab: true };
   }
-  return { ...navigation, requestedCwd: tabOpen.cwd };
+  return { ...navigation, requestedCwd: tabOpen.cwd, ...(tabOpen.draftId ? { requestedDraftId: tabOpen.draftId } : {}) };
 }
 
 /**

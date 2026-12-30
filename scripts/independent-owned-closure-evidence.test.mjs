@@ -6,7 +6,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
-import {buildOwnedSdkExecutionTransform} from "./independent-development-assembly.mjs";
+import {buildOwnedSdkExecutionTransform,deriveOwnedInstalledLayout} from "./independent-development-assembly.mjs";
+import {SDK_BUNDLE_ENTRY} from "./sdk-bundle.mjs";
 import {parseOwnedClosureEvidence} from "./independent-owned-closure-evidence.mjs";
 const preload=fileURLToPath(new URL("./independent-owned-closure.cjs",import.meta.url));
 test("actual child observes canonical CJS/ESM files and denies caught foreign, data and bundle imports",async t=>{
@@ -41,4 +42,32 @@ test("actual pinned installed inputs produce only exact owned source transformat
  assert.throws(()=>buildOwnedSdkExecutionTransform(session,core,Buffer.from("{}")),/owned-sdk-manifest/);
  assert.throws(()=>buildOwnedSdkExecutionTransform(Buffer.from("wrong"),core,manifest),/source digest mismatch/);
  assert.throws(()=>buildOwnedSdkExecutionTransform(session,Buffer.from("wrong"),manifest),/source digest mismatch/);
+});
+
+// Real pinned package bytes, not an admitted package or a fabricated runtime
+// receipt: this only exercises layout arithmetic and immutability.
+test("private owned layout plan derives the exact three-file delta and rejects stale or swapped overlays",async()=>{
+ const base=fileURLToPath(new URL("../node_modules/@earendil-works/",import.meta.url)),sha=b=>createHash("sha256").update(b).digest("hex");
+ const session=await readFile(join(base,"pi-coding-agent/dist/core/agent-session.js")),core=await readFile(join(base,"pi-agent-core/dist/agent.js")),manifest=await readFile(join(base,"pi-coding-agent/package.json"));
+ const compat=JSON.parse(manifest);const conditions={...compat.exports["."]};delete conditions.types;
+ compat.exports["."]={...conditions,import:SDK_BUNDLE_ENTRY};compat.main=SDK_BUNDLE_ENTRY;delete compat.types;delete compat.typings;
+ const originals=[Buffer.from(JSON.stringify(compat,null,2)+"\n"),session,core],replacement=buildOwnedSdkExecutionTransform(session,core,manifest);
+ const prefix="resources/server/node_modules/@earendil-works/",paths=[prefix+"pi-coding-agent/package.json",prefix+"pi-coding-agent/dist/core/agent-session.js",prefix+"pi-agent-core/dist/agent.js"];
+ const ordinary=bytes=>({bytes:bytes.length,sha256:sha(bytes),mode:0o600}),unchanged="resources/server/server.js",rows=new Map(paths.map((p,i)=>[p,ordinary(originals[i])]));
+ rows.set(unchanged,ordinary(Buffer.from("fixture unchanged")));
+ const evidence=map=>({overlayLayoutSha256:sha(Buffer.from(JSON.stringify([...map.keys()].sort().map(path=>({path,...map.get(path)}))))),files:map.size,bytes:[...map.values()].reduce((a,b)=>a+b.bytes,0)});
+ const baseProof=evidence(rows),plan=deriveOwnedInstalledLayout(rows,baseProof,originals,replacement);
+ assert.equal(plan.baseLayoutSha256,baseProof.overlayLayoutSha256);assert.equal(plan.files,rows.size);assert.equal(plan.productionExecutionAuthorized,false);
+ assert.deepEqual(plan.changed.map(x=>x.path),paths);assert.deepEqual(plan.rows.find(x=>x.path===unchanged),{path:unchanged,...rows.get(unchanged)});
+ assert.equal(plan.ownedLayoutSha256,sha(Buffer.from(JSON.stringify(plan.rows))));assert.equal(plan.ownedBytes,plan.rows.reduce((n,row)=>n+row.bytes,0));
+ assert.equal(plan.ownedBytes-plan.baseBytes,replacement.reduce((n,b,i)=>n+b.length-originals[i].length,0));
+ assert.notEqual(plan.ownedLayoutSha256,plan.baseLayoutSha256);assert.throws(()=>{plan.rows[0].mode=0o777;},TypeError);
+ for(const bad of [new Map([...rows,["resources/server/extra.js",ordinary(Buffer.from("extra"))]]),new Map([...rows].filter(([p])=>p!==paths[1]))])assert.throws(()=>deriveOwnedInstalledLayout(bad,baseProof,originals,replacement),/owned-layout-plan/);
+ const missing=new Map([...rows].filter(([p])=>p!==paths[1]));assert.throws(()=>deriveOwnedInstalledLayout(missing,evidence(missing),originals,replacement),/owned-layout-plan/);
+ assert.throws(()=>deriveOwnedInstalledLayout(rows,{...baseProof,bytes:baseProof.bytes+1},originals,replacement),/owned-layout-plan/);
+ assert.throws(()=>deriveOwnedInstalledLayout(rows,baseProof,[originals[1],originals[0],originals[2]],replacement),/owned-layout-plan/);
+ assert.throws(()=>deriveOwnedInstalledLayout(rows,baseProof,originals,[replacement[0],replacement[2],replacement[1]]),/owned-layout-plan/);
+ // Mutating the supplied Map/row/Buffer cannot mutate an already derived plan.
+ const saved=JSON.stringify(plan);rows.get(unchanged).mode=0o644;replacement[0][0]^=1;
+ assert.equal(JSON.stringify(plan),saved);assert.throws(()=>deriveOwnedInstalledLayout(rows,baseProof,originals,replacement),/owned-layout-plan/);
 });

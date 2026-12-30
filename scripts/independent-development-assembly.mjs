@@ -14,9 +14,9 @@ import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { runtimeProbe,classifyRuntimeProbeFailure } from "./independent-standalone-probe.mjs";
-import { patchOwnedQueueSdk } from "./fixtures/pinned-owned-queue-sdk-overlay.mjs";
+import { patchOwnedQueueSdk,PINNED_AGENT_SESSION_SHA256 } from "./fixtures/pinned-owned-queue-sdk-overlay.mjs";
 import { patchOwnedNativeQueueSdk,OVERLAY_NATIVE_AGENT_SESSION_SHA256 } from "./fixtures/pinned-owned-native-queue-sdk-overlay.mjs";
-import { patchOwnedNativeQueueCore,OVERLAY_CORE_SHA256 } from "./fixtures/pinned-owned-native-queue-core-overlay.mjs";
+import { patchOwnedNativeQueueCore,PINNED_CORE_SHA256,OVERLAY_CORE_SHA256 } from "./fixtures/pinned-owned-native-queue-core-overlay.mjs";
 
 
 export const developmentLayout=Object.freeze({native:"development-only/native-probe/pi-agent-desktop",node:"resources/node/node",server:"resources/server"});
@@ -311,6 +311,38 @@ export function buildOwnedSdkExecutionTransform(originalSession,originalCore,ori
   if(digest(session)!==OVERLAY_NATIVE_AGENT_SESSION_SHA256||digest(core)!==OVERLAY_CORE_SHA256)throw Error("development-assembly-owned-sdk-transform");
   return [Buffer.from(originalManifest),session,core];
 }
+const ownedTransformPaths=Object.freeze([sdkManifest,modulePrefix+"@earendil-works/pi-coding-agent/dist/core/agent-session.js",modulePrefix+"@earendil-works/pi-agent-core/dist/agent.js"]);
+const ownedBeforePins=Object.freeze(["016810de9087074b501a5b843ba13920e1cf966633672095d136944a26b100f5",PINNED_AGENT_SESSION_SHA256,PINNED_CORE_SHA256]);
+const ownedAfterPins=Object.freeze(["ab92bd8e2927d7e19cae49ab1193430cf8482f924b08aa6f2b670f9d79bfdd7f",OVERLAY_NATIVE_AGENT_SESSION_SHA256,OVERLAY_CORE_SHA256]);
+const layoutInventory=map=>digest(Buffer.from(JSON.stringify([...map.keys()].sort(compare).map(path=>({path,...map.get(path)})))));
+/** Deterministic private staging *plan*, not an execution/staging capability.
+ * It cannot issue an overlay token, copy bytes, activate a runtime or admit a
+ * package. The actual clone still owns artifact/source/run and physical audits.
+ */
+export function deriveOwnedInstalledLayout(baseRows,baseEvidence,originals,replacement){
+  const fail=()=>{throw Error("development-assembly-owned-layout-plan");};
+  if(!(baseRows instanceof Map)||baseRows.size<3||baseRows.size>maxFiles||
+      !Array.isArray(originals)||originals.length!==3||!Array.isArray(replacement)||replacement.length!==3||
+      baseEvidence?.files!==baseRows.size||!sha.test(baseEvidence?.overlayLayoutSha256??""))fail();
+  const expected=new Map();let baseBytes=0;
+  for(const [path,row] of baseRows){
+    if(!safe(path)||!row||!isDeepStrictEqual(Object.keys(row).sort(),["bytes","mode","sha256"])||!same(row,row)||!Number.isSafeInteger(row.mode)||row.mode<0||row.mode>0o777)fail();
+    baseBytes+=row.bytes;if(baseBytes>maxBytes)fail();expected.set(path,Object.freeze({bytes:row.bytes,sha256:row.sha256,mode:row.mode}));
+  }
+  if(baseBytes!==baseEvidence.bytes||layoutInventory(expected)!==baseEvidence.overlayLayoutSha256)fail();
+  const changed=ownedTransformPaths.map((path,i)=>{
+    const before=expected.get(path),from=originals[i],to=replacement[i];
+    if(!before||!Buffer.isBuffer(from)||!Buffer.isBuffer(to)||!from.length||!to.length||from.length>maxFile||to.length>maxFile||
+        before.bytes!==from.length||before.sha256!==ownedBeforePins[i]||digest(from)!==before.sha256||digest(to)!==ownedAfterPins[i])fail();
+    const owned=Object.freeze({bytes:to.length,sha256:ownedAfterPins[i],mode:before.mode});expected.set(path,owned);
+    return Object.freeze({path,before,owned});
+  });
+  const ownedBytes=baseBytes+changed.reduce((n,row)=>n+row.owned.bytes-row.before.bytes,0),ownedLayoutSha256=layoutInventory(expected);
+  if(ownedBytes>maxBytes||ownedBytes<1||ownedLayoutSha256===baseEvidence.overlayLayoutSha256)fail();
+  const rows=Object.freeze([...expected.keys()].sort(compare).map(path=>Object.freeze({path,...expected.get(path)})));
+  return Object.freeze({schemaVersion:1,scope:"private-owned-layout-plan-not-authority",baseLayoutSha256:baseEvidence.overlayLayoutSha256,ownedLayoutSha256,
+    files:rows.length,baseBytes,ownedBytes,changed:Object.freeze(changed),rows,productionExecutionAuthorized:false});
+}
 export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory,before,sdkDirectory,ownedSources,isolated}){
   let phase="scope";
   try{
@@ -328,9 +360,9 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   const originals=await Promise.all(paths.map(p=>readFile(join(runtime,p))));
   const replacement=buildOwnedSdkExecutionTransform(originals[1],originals[2],await readFile(originalManifest));
   if(digest(replacement[0])!==manifestPin.sha256)throw Error("development-assembly-owned-sdk-transform");
-  const expected=new Map(issued.expected);
-  const changed=paths.map((rel,i)=>{const path=prefix+rel,old=issued.expected.get(path);if(!old||old.sha256!==digest(originals[i])||old.bytes!==originals[i].length)throw Error("development-assembly-owned-sdk-original");const next={...old,bytes:replacement[i].length,sha256:digest(replacement[i])};expected.set(path,next);return {path,before:old,owned:next};});
-  const inventory=map=>digest(Buffer.from(JSON.stringify([...map.keys()].sort(compare).map(path=>({path,...map.get(path)})))));
+  const plan=deriveOwnedInstalledLayout(issued.expected,issued.evidence,originals,replacement);
+  const {changed,ownedLayoutSha256}=plan;
+  const expected=new Map(plan.rows.map(({path,...row})=>[path,row]));
   async function replace(i,bytes,previous){
     const dst=join(root,changed[i].path),temp=dst+".owned-sdk-rehearsal-tmp";
     if(await realpath(dirname(dst))!==dirname(dst)||!isDeepStrictEqual(await fileProof(dst),previous))throw Error("development-assembly-owned-sdk-redirect");
@@ -339,7 +371,7 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   phase="transform-write";
   for(let i=0;i<paths.length;i++)await replace(i,replacement[i],changed[i].before);
   await verifyExactRows(root,expected);
-  const ownedLayoutSha256=inventory(expected);
+  if(layoutInventory(expected)!==ownedLayoutSha256)throw Error("development-assembly-owned-layout-plan");
   // Do not restore or reuse an unproven process scope on failure. The caller
   // owns this disposable scratch and the immutable source is separate.
   phase="zero-call-startup";
@@ -379,8 +411,8 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   await removeGenerated(runGenerated);
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
-  if(inventory(issued.expected)!==issued.evidence.overlayLayoutSha256||!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw Error("development-assembly-owned-sdk-restoration");
-  return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:inventory(issued.expected),changed,appSessionStartup:probe.appSessionStartup,
+  if(layoutInventory(issued.expected)!==issued.evidence.overlayLayoutSha256||!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw Error("development-assembly-owned-sdk-restoration");
+  return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:layoutInventory(issued.expected),changed,appSessionStartup:probe.appSessionStartup,
     observedClosure:{resolvedFiles:closure.resolved.length,loadedFiles:closure.loaded.length,requiredLoaded:required,inventorySha256:digest(Buffer.from(JSON.stringify(resolutionRows))),rejected:0,completeFutureDynamicClosure:false},
     generatedOutputs:{files:generated.generatedFiles,bytes:generated.generatedBytes,inventorySha256:generated.outputInventorySha256,removedAfterReap:true},
     ownedPromptExecution:{schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256,appPrompt:runProbe.ownedPrompt,coldReadback:restart,

@@ -26,6 +26,9 @@ test("source inventory is deterministic, hashes fixed inputs and retains ownersh
     assert.equal(input.sha256, createHash("sha256").update(read(input.path)).digest("hex"));
   }
   assert.deepEqual(report.noticeFiles, noticeFiles.map((path) => ({ path, present: true })));
+  const overlayNotice="scripts/fixtures/pinned-owned-queue-sdk-overlay.NOTICE";
+  assert.ok(noticeFiles.includes(overlayNotice));assert.equal(inputFiles.filter(p=>p===overlayNotice).length,1);
+  const row=report.inputs.find(r=>r.path===overlayNotice);assert.equal(row.sha256,"a361a2476dde862bed61987b1939027b5fe293a196a0d60619f843653b755c04");assert.equal(read(overlayNotice).length,1523);
   assert.ok(report.declaredProjectLicenses.every(({ declaration }) => declaration === "MIT"));
   assert.equal(report.dependencyEvidence.cargo.length, 6);
   assert.ok(report.dependencyEvidence.cargo.every(({ licenseMetadata }) => licenseMetadata === "not-in-lockfile"));
@@ -37,6 +40,7 @@ test("source inventory is deterministic, hashes fixed inputs and retains ownersh
 test("dirty source, missing notice, malformed lock or mismatched component baseline cannot be recorded", () => {
   assert.equal(inspect({}, { ...source, status: "dirty" }).sourceStatus, "unverified");
   assert.equal(inspect({ LICENSE: Buffer.alloc(0) }).sourceStatus, "invalid");
+  assert.equal(inspect({"scripts/fixtures/pinned-owned-queue-sdk-overlay.NOTICE":Buffer.alloc(0)}).sourceStatus,"invalid");
   assert.equal(inspect({ "src-tauri/Cargo.lock": Buffer.from("bad-lock") }).sourceStatus, "invalid");
   const manifest = JSON.parse(read("src-tauri/resources/component-versions.json"));
   manifest.appVersion = "999.999.999";

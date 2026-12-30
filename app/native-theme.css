@@ -19855,3 +19855,45 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   }
   .composer-context-controls .composer-goal-button { width: 44px; }
 }
+
+
+/* The recorded thinking detail is a normal disclosure, not a 14px button
+   beside an expanded wall of text. A stable header remains reachable in
+   both states; the reading body gets the full actual conversation width. */
+.message-thinking-disclosure {
+  min-width: 0; max-width: 100%;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md); background: var(--bg);
+}
+.message-thinking-trigger {
+  display: flex; width: 100%; min-width: 0; min-height: 34px;
+  align-items: center; gap: 8px; padding: 6px 10px;
+  border: 0; border-radius: var(--radius-md); background: transparent;
+  color: var(--text-muted); cursor: pointer; text-align: start;
+  font: inherit; font-size: var(--fs-caption);
+}
+.message-thinking-trigger:hover { background: var(--bg-hover); }
+.message-thinking-trigger:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.message-thinking-title { flex: none; font-weight: var(--fw-medium); }
+.message-thinking-preview {
+  flex: 1 1 0%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-family: var(--font-mono); color: var(--text-dim);
+}
+.message-thinking-duration {
+  flex: none; margin-inline-start: auto;
+  font-variant-numeric: tabular-nums; color: var(--text-dim);
+}
+.message-thinking-chevron { flex: none; margin-inline-start: auto; }
+.message-thinking-duration + .message-thinking-chevron { margin-inline-start: 0; }
+.message-thinking-trigger[aria-expanded="true"] .message-thinking-chevron { transform: rotate(180deg); }
+.message-thinking-body {
+  min-width: 0; padding: 8px 12px 12px;
+  border-top: var(--hairline) solid var(--border);
+  color: var(--text-muted); font-family: var(--font-mono);
+  font-size: var(--fs-caption); line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.message-thinking-body[data-error] { color: var(--danger); }
+@media (max-width: 640px), (pointer: coarse) {
+  .message-thinking-trigger { min-height: 44px; }
+}

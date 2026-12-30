@@ -1062,18 +1062,33 @@ function deriveTeamStatus(
   lifecycle: Record<string, LifecycleEntryLike>,
   accepted: readonly AcceptedRecordLike[],
 ): WorkbenchTeam["status"] {
+  const roster = members.filter((member) => !member.isLead);
+  const active = roster.some((member)=>member.status==="running"||member.status==="queued");
   if (tickets.length > 0) {
     const ended = tickets.filter((ticket) => ticket.status === "ended").length;
-    if (ended === tickets.length) return "completed";
+    if (ended === tickets.length) {
+      // The client stops polling on terminal phases. Closing a ticket
+      // does not settle the host run that reported it, nor does it settle
+      // a still-launching plan. Keep the team's live strip alive.
+      if(active||plan?.state==="launching")return "finishing";
+      // Plan-derived closure is backed by the accepted-member projection.
+      // Runtime closure alone does not certify success: failed or unknown
+      // assignment outcomes cannot be promoted, and a cancellation is only
+      // superseded if another assignment actually completed.
+      const successful=tickets.every(ticket=>ticket.source==="plan"||
+        (ticket.assignments.some(a=>a.outcome==="completed")&&ticket.assignments.every(a=>
+          a.status==="ended"&&(a.outcome==="completed"||a.outcome==="cancelled"))));
+      return successful?"completed":"ended";
+    }
     if (plan?.state === "running" && ended > 0) return "finishing";
     if (plan?.state === "draft" || plan?.state === "review_pending") return "forming";
     return "running";
   }
   // 无票：先看成员是否真的被派发过——lifecycle 里没有非 lead 成员，就还是组建中
   // （刚建团队 / 派发失败 / plan 独有成员尚未 launch 都落在这一档）。
-  const roster = members.filter((member) => !member.isLead);
   const dispatched = roster.filter((member) => lifecycle[member.name] !== undefined);
   if (dispatched.length === 0) return "forming";
+  if(plan?.state==="launching")return "running";
   // 全员都停了（idle / parked / aborted 都是「不在跑」）才算收尾；验收过 → completed，
   // 否则（成员自己跑完、lead 还没签收）→ ended。
   const allSettled = dispatched.every((member) => member.status !== "running" && member.status !== "queued");

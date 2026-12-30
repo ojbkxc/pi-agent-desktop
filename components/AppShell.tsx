@@ -1100,8 +1100,12 @@ export function AppShell() {
       setTabOpenSession(selectedSession.id);
       return;
     }
-    if (newSessionCwd) setTabOpenNewSession(newSessionCwd);
-  }, [newSessionCwd, selectedSession]);
+    // Project switching can create a fresh composer in the effective active
+    // cwd without setting newSessionCwd. Do not confuse that generated draft
+    // with the shared, unselected first-render placeholder identity.
+    const freshCwd = newSessionCwd ?? (newSessionDraftId !== "initial" ? activeCwd : null);
+    if (freshCwd) setTabOpenNewSession(freshCwd, undefined, newSessionDraftId);
+  }, [activeCwd, newSessionCwd, newSessionDraftId, selectedSession]);
 
   useEffect(() => {
     const requestedCwd = initialNavigation.requestedCwd;
@@ -1123,6 +1127,9 @@ export function AppShell() {
           error?: string;
           workspaceKind?: SessionWorkspaceKind;
         };
+        // Mount-time tab hydration may replace this effect while response JSON
+        // is still pending. Its cleanup must also fence successful replies.
+        if (controller.signal.aborted) return;
         if (!response.ok || !data.cwd) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
@@ -1130,7 +1137,11 @@ export function AppShell() {
         // The sidebar will notify us when it adopts this cwd. Avoid remounting
         // the just-created empty chat during that initial synchronization.
         suppressCwdBumpRef.current = true;
-        const draftId = `initial:${requestedCwd}`;
+        // The saved tab id applies only when validation confirms the exact cwd
+        // whose draft was stored. Never restore a draft across another path.
+        const draftId = data.cwd === requestedCwd && initialNavigation.requestedDraftId
+          ? initialNavigation.requestedDraftId
+          : `initial:${requestedCwd}`;
         setNewSessionDraftId(draftId);
         activeNewSessionDraftKeyRef.current = `new:${draftId}:${data.cwd}`;
         setNewSessionCwd(data.cwd);

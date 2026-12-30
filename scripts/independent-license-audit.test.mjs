@@ -9,6 +9,8 @@ import { createLicenseAudit, auditBundledRuntime } from "./independent-license-a
 import { stageIndependentAttribution } from "./independent-attribution-stage.mjs";
 import { verifyIndependentAttribution } from "./independent-attribution-verify.mjs";
 
+const overlayNoticePath="scripts/fixtures/pinned-owned-queue-sdk-overlay.NOTICE";
+const overlayNoticeSha="a361a2476dde862bed61987b1939027b5fe293a196a0d60619f843653b755c04";
 function fixture(t) {
   const root = mkdtempSync(resolve(tmpdir(), "independent-license-audit-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -38,6 +40,7 @@ function fixture(t) {
   put("cargo/registry/src/index.crates.io-a123/crate-x-1.0.0/Cargo.toml", '[package]\nname = "crate-x"\nversion = "1.0.0"\nlicense = "MIT OR Apache-2.0"\nlicense-file = "docs/terms.txt"\n');
   put("cargo/registry/src/index.crates.io-a123/crate-x-1.0.0/docs/terms.txt", "original example terms");
   put("LICENSE", "project license");
+  put(overlayNoticePath,readFileSync(new URL("../"+overlayNoticePath,import.meta.url),"utf8"));
   return { root, put, audit: () => createLicenseAudit({ root, cargoHome: resolve(root, "cargo"), source: { status: "clean" } }) };
 }
 
@@ -59,6 +62,9 @@ test("separates direct/transitive/optional/dev dependencies and records exact in
   assert.deepEqual(audit(), report, "deterministic on unchanged inputs");
   assert.equal(report.releaseStatus, "blocked");
   assert.equal(report.licenseStatus, "unverified");
+  const overlay=report.attribution.find(row=>row.component==="PIXH private owned SDK queue overlay");
+  assert.match(overlay.gap,/not verified exact Pi 1.10.0 source revision/);
+  assert.deepEqual(overlay.evidence,[{path:overlayNoticePath,bytes:1523,sha256:overlayNoticeSha}]);
   assert.ok(report.attribution.find(row => row.component.includes("Opensky")).staging.includes("not-explicitly-staged"));
 });
 
@@ -113,6 +119,8 @@ test("candidate stages byte-exact original texts including runtime npm tree, wit
   assert.ok(texts.includes("runtime dependency notice"));
   assert.ok(texts.includes("unchanged example license"));
   assert.ok(texts.includes("project license"));
+  assert.equal(first.files.find(f=>f.sha256===overlayNoticeSha).bytes,1523);
+  assert.deepEqual(readFileSync(resolve(destination,"texts/"+overlayNoticeSha+".txt")),readFileSync(new URL("../"+overlayNoticePath,import.meta.url)));
   assert.equal(texts.filter(text => text === "project license").length, 1, "content-addressed deduplication");
   assert.ok(!texts.some(text => text.includes("secret canary")));
   assert.throws(() => stageIndependentAttribution({ destination, auditOptions, runtimeOptions }), { code: "EEXIST" });
@@ -164,6 +172,7 @@ test("readback verifies staged bytes, exact lock identities and committed notice
   assert.equal(mutate(m => { m.sourceAudit.source.commitSha = "c".repeat(40); }), "source-anchor-mismatch");
   assert.equal(mutate(m => { m.sourceAudit.npm[0].version = "9.0.0"; }), "source-inventory-mismatch");
   assert.equal(mutate(m => { m.sourceAudit.attribution[0].evidence[0].sha256 = "a".repeat(64); }), "source-notice-mismatch");
+  assert.equal(mutate(m=>{m.sourceAudit.attribution.find(row=>row.component==="PIXH private owned SDK queue overlay").evidence[0].sha256="0".repeat(64);}),"source-notice-mismatch");
   assert.equal(mutate(m => { m.files[0].path = "../../outside.txt"; }), "missing-duplicate-or-extra-file-record");
   assert.equal(mutate(m => { m.files.push(m.files[0]); }), "missing-duplicate-or-extra-file-record");
   writeFileSync(resolve(directory, "manifest.json"), originalManifest);

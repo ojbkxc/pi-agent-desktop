@@ -29,7 +29,7 @@ interface StorageLike {
 
 export type TabOpen =
   | { kind: "session"; sessionId: string }
-  | { kind: "new"; cwd: string };
+  | { kind: "new"; cwd: string; draftId?: string };
 
 function getBrowserStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
@@ -40,18 +40,24 @@ function getBrowserStorage(): StorageLike | null {
   }
 }
 
+/** Fresh navigation ids are small generated tokens, not arbitrary draft keys.
+ * Legacy deterministic initial ids remain on their existing fallback path. */
+function isFreshDraftId(value: unknown): value is string {
+  return typeof value === "string" && value !== "initial" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+}
+
 function parseTabOpen(raw: string | null): TabOpen | null {
   if (typeof raw !== "string" || raw.length === 0) return null;
   if (raw.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-      const record = parsed as { kind?: unknown; sessionId?: unknown; cwd?: unknown };
+      const record = parsed as { kind?: unknown; sessionId?: unknown; cwd?: unknown; draftId?: unknown };
       if (record.kind === "session" && typeof record.sessionId === "string" && record.sessionId) {
         return { kind: "session", sessionId: record.sessionId };
       }
       if (record.kind === "new" && typeof record.cwd === "string" && record.cwd.trim()) {
-        return { kind: "new", cwd: record.cwd };
+        return { kind: "new", cwd: record.cwd, ...(isFreshDraftId(record.draftId) ? { draftId: record.draftId } : {}) };
       }
       return null;
     } catch {
@@ -92,11 +98,12 @@ export function setTabOpenSession(
 export function setTabOpenNewSession(
   cwd: string,
   storage: StorageLike | null = getBrowserStorage(),
+  draftId?: string,
 ): void {
   const trimmed = cwd.trim();
   if (!storage || !trimmed) return;
   try {
-    writeTabOpen({ kind: "new", cwd: trimmed }, storage);
+    writeTabOpen({ kind: "new", cwd: trimmed, ...(isFreshDraftId(draftId) ? { draftId } : {}) }, storage);
   } catch {
     // storage unavailable — memory is best-effort
   }

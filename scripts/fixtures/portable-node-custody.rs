@@ -19,7 +19,8 @@ let state=0, child;
 rl.on('line',line=>{
   if(state===0&&line==='start'){
     state=1;
-    child=spawn(process.execPath,['-e','process.stdout.write("descendant-ready\\n");process.stdin.resume();process.stdin.on("end",()=>process.exit(0));setInterval(()=>{},1000)'],{stdio:['pipe','pipe','ignore'],windowsHide:true});
+    // Windows detached requests no console, not a breakaway from the enclosing Job.
+    child=spawn(process.execPath,['-e','process.stdout.write("descendant-ready\\n");process.stdin.resume();process.stdin.on("end",()=>process.exit(0));setInterval(()=>{},1000)'],{stdio:['pipe','pipe','ignore'],detached:process.platform==='win32',windowsHide:process.platform!=='win32'});
     child.once('error',refuse);
     child.stdout.once('data',data=>{
       if(data.toString()!=='descendant-ready\n') return refuse();
@@ -195,7 +196,7 @@ mod containment {
     use std::{
         ffi::c_void,
         mem,
-        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
         ptr,
     };
     type Handle = *mut c_void;
@@ -378,7 +379,12 @@ mod containment {
     }
     pub struct Scope(Handle);
     impl Scope {
-        pub fn configure(_: &mut Command) {}
+        pub fn configure(cmd: &mut Command) {
+            // DETACHED_PROCESS avoids an attached hidden console. It does
+            // not request CREATE_BREAKAWAY_FROM_JOB; exact Job membership
+            // and retained live/reaped handles remain mandatory.
+            cmd.creation_flags(0x00000008);
+        }
         pub fn admit(child: &Child) -> Option<Self> {
             Self::admit_handle(child.as_raw_handle().cast())
         }

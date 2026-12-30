@@ -36,7 +36,7 @@ test("explicit context changes invalidate a pending workspace restore", () => {
 test("all active-session transitions share one persistence effect", () => {
   assert.match(
     source,
-    /useEffect\(\(\) => \{\s+if \(selectedSession\) \{[\s\S]*?setLastOpenSession\(projectKey, selectedSession\.id\);\s+setTabOpenSession\(selectedSession\.id\);\s+return;\s+\}\s+if \(newSessionCwd\) setTabOpenNewSession\(newSessionCwd\);\s+\}, \[newSessionCwd, selectedSession\]\);/,
+    /useEffect\(\(\) => \{\s+if \(selectedSession\) \{[\s\S]*?setLastOpenSession\(projectKey, selectedSession\.id\);\s+setTabOpenSession\(selectedSession\.id\);\s+return;\s+\}[\s\S]*?const freshCwd = newSessionCwd \?\? \(newSessionDraftId !== "initial" \? activeCwd : null\);\s+if \(freshCwd\) setTabOpenNewSession\(freshCwd, undefined, newSessionDraftId\);\s+\}, \[activeCwd, newSessionCwd, newSessionDraftId, selectedSession\]\);/,
   );
 });
 

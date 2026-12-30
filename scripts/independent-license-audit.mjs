@@ -150,6 +150,7 @@ export const attribution = [
   { component: "owned team engine", evidence: [], staging: "server compiled and traced output", gap: "confirm team-engine historical origin and retained third-party notices" },
   { component: "Node and bundled npm", evidence: [], staging: "resources/node or resources/Pi Agent Server.app", gap: "distribution runtime binary, npm package tree and bundled dependency license texts outside project lock" },
   { component: "pi SDK and dynamically staged closure", evidence: [], staging: "resources/server/node_modules", gap: "trace exact emitted bundle, complete dist copies, deduped transitive closures and native/WASM assets; lock is not payload" },
+  { component: "PIXH private owned SDK queue overlay", evidence: ["scripts/fixtures/pinned-owned-queue-sdk-overlay.NOTICE"], staging: "private candidate original attribution texts; owned SDK variant not publicly authorized", gap: "MIT reference is from observed upstream reference, not verified exact Pi 1.10.0 source revision; confirm provenance and redistributed patch/dependency notices before public release" },
   { component: "desktop native binary and OS dependencies", evidence: [], staging: "platform-specific final installer", gap: "linked Rust crates, native libraries, installer and platform-specific assets require built-payload audit" },
 ];
 export function createLicenseAudit({ root = project, cargoHome = process.env.CARGO_HOME || resolve(homedir(), ".cargo"), source = createIndependentInventory().source, capture } = {}) {
