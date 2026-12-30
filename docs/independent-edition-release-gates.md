@@ -670,6 +670,44 @@ approved product identity/feed/signing, and is not a release-grade installer
 or evidence of Windows/macOS support. No real accounts, credentials, providers,
 model calls or signing material are admitted.
 
+#### Verified development directory and relocated no-probe shell
+
+The same candidate readback now rehearses a **private distribution-shaped
+development directory**, not a Tauri package or installer. Instead of copying
+another large server tree it temporarily transfers the exact admitted disposable
+overlay `resources/` directory into an owned sibling directory (same inode),
+then copies only the separately compiled/read-back no-probe native binary to
+`bin/pi-agent-independent-dev`. The original debug probe binary stays outside
+the directory; there is no updater, signed installer or public product identity.
+The private manifest records the exact clean tree, run, original overlay digest,
+actual no-probe artifact digest, every relative admitted file, byte size,
+SHA-256 and mode. The exact file set and full resource content scan must pass;
+the native ELF's separate direct-linkage/source/ACL proof is retained. There
+is no claim of a complete transitive native library or installer secret scan.
+
+The relocated actual no-probe shell is run from that development directory
+against its fixed isolated local WebView ACL fixture and must deny all debug
+commands, verify its own lock and cleanly exit. The package resource bytes,
+manifest and no-probe artifact are rehashed after the run; the original
+verified resource directory is transferred back into its private execution
+clone without copy, the temporary package is removed, and the actual
+SDK/module/Next/debug-WebView combined gates continue on exactly those resource
+bytes. Missing/extra/changed files, redirected paths, unknown package custody,
+a mutated artifact or failed relocated native proof aborts acceptance. Only the
+development directory receipt and digests are retained; no development package
+is installed, distributed or published.
+
+The independent native dev entry still explicitly blocks the stable
+`custom-protocol` packaged launcher. A real independently branded installation
+therefore still requires the owner-approved product/app/package/binary identifiers
+and repository/update feed, separately approved independent signing keys/public
+verification identity, an independent native packaged-server resource launcher
+and profile/collision isolation, full platform payload pruning plus npm/SDK/
+native library inventory, complete distributable notices/license review, actual
+platform-specific packaging/signing (and notarization where required), and
+coexistence/install/upgrade/rollback/updater acceptance. This Linux x64
+development boundary does not approve those changes or unblock packaging.
+
 #### Source publication review and platform-specific negative acceptance
 
 `node scripts/independent-release-review.mjs` is a source-only, machine-readable

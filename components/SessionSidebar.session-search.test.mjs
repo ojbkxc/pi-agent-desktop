@@ -99,3 +99,22 @@ test("fresh content search scope and manually retried error are distinct", () =>
   assert.match(searchSource, /\{failed && \(\s*<button[\s\S]*?data-sidebar-search-retry[\s\S]*?setAttempt\(\(current\) => current \+ 1\)/);
   assert.match(navigation, /"\[data-sidebar-search-result\], \[data-sidebar-search-retry\]"/);
 });
+
+test("catalog recovery is shared by all navigation modes and distinguishes a retained list", () => {
+  const status = source.indexOf("data-sidebar-list-status");
+  const viewport = source.indexOf("<SidebarNavigationViewport>");
+  assert.ok(status >= 0 && status < viewport, "recovery cannot disappear when Projects folds or content search replaces the tree");
+  assert.match(source.slice(status, viewport), /role="status"/);
+  assert.match(source.slice(status, viewport), /hasLoadedSessionList \? "sidebar.listRefreshFailed" : "sidebar.loadFailed"/);
+  assert.match(source.slice(status, viewport), /if \(event.detail === 0\) focusSidebarSearchInput\(event.currentTarget\);\s*void loadSessions\(true, true\)/);
+  assert.match(source, /if \(loadId !== sessionLoadIdRef.current\) return;\s*\/\/[^\n]*\n\s*if \(!Array.isArray\(data\?\.sessions\)\)/);
+  assert.match(source, /setHasLoadedSessionList\(true\);\s*setError\(null\)/);
+  assert.match(source, /hasLoadedSessionList && !loading && !error && chatFamilies.length === 0/);
+  assert.match(source, /hasLoadedSessionList && !loading && !error && <div className="sidebar-project-tree-empty">/);
+  for (const key of ["sidebar.loadingConversations", "sidebar.listRefreshFailed"]) {
+    const translations = forkLocalePlugins.map(({ messages }) => messages[key]);
+    assert.equal(translations.length, 3);
+    assert.ok(translations.every(text => typeof text === "string" && text.trim()));
+    assert.equal(new Set(translations).size, 3);
+  }
+});

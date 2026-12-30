@@ -3,9 +3,11 @@
  * here. Only the already-pinned Node executable starts the partial server. */
 import { createHash } from "node:crypto";
 import { constants,createReadStream } from "node:fs";
-import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename } from "node:fs/promises";
-import { dirname,join,resolve,sep } from "node:path";
+import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFile } from "node:fs/promises";
+import { basename,dirname,join,resolve,sep } from "node:path";
+import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { deniedProbeCommands,nonprobeCapabilities,rehearseRelocatedNonprobe } from "./independent-native-nonprobe.mjs";
 import { nativeProbeFileEvidence } from "./independent-native-binary.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
@@ -264,4 +266,108 @@ export async function applyRuntimePackageOverlay({assemblyInput,directory,before
     overlayLayoutSha256:digest(Buffer.from(JSON.stringify(paths.map(path=>({path,...expected.get(path)}))))),files:paths.length,bytes:total,
     added,deduplicated,rewritten,unknownConflicts:0,baseUnchanged:true,packagedPayloadVerified:false,releaseStatus:"blocked"};
   const overlay=Object.freeze({evidence:Object.freeze(evidence)});issuedOverlays.set(overlay,{directory:target,expected,evidence});return overlay;
+}
+
+// A distribution-shaped development directory rehearsal, not an installer.
+// Move the already admitted disposable resource tree instead of duplicating
+// hundreds of MiB. The immutable source and downloaded artifacts stay separate.
+// The debug probe binary remains in its private execution clone and is never
+// admitted into this development package.
+const issuedPackages=new WeakMap();
+export const developmentPackageLayout=Object.freeze({native:"bin/pi-agent-independent-dev",node:"resources/node/node",server:"resources/server",manifest:"manifest.json"});
+async function verifyExactRows(root,expected,manifest){
+  const paths=[...expected.keys()].sort(compare);
+  if(!isDeepStrictEqual(await walk(root),manifest?[...paths,developmentPackageLayout.manifest].sort(compare):paths))throw new Error("development-assembly-package-file-set");
+  for(let i=0;i<paths.length;i+=16)await Promise.all(paths.slice(i,i+16).map(async path=>{
+    if(!isDeepStrictEqual(await fileProof(join(root,path)),expected.get(path)))throw new Error("development-assembly-package-byte-mismatch");
+  }));
+  if(manifest){
+    const actual=await fileProof(join(root,developmentPackageLayout.manifest));
+    if(actual.mode!==0o600||actual.bytes!==manifest.length||actual.sha256!==digest(manifest))throw new Error("development-assembly-package-manifest");
+  }
+}
+export async function stageDevelopmentPackage({assemblyInput,overlay,executionDirectory,packageDirectory,before,verifiedNonprobeNative,nonprobeDirectory}){
+  const issued=issuedOverlays.get(overlay),execution=resolve(executionDirectory),target=resolve(packageDirectory),parent=dirname(target),artifact=resolve(nonprobeDirectory),tmp=await realpath(tmpdir());
+  if(!issued||issued.directory!==execution||issued.evidence.baseLayoutSha256!==before.layoutInventorySha256||dirname(execution)!==parent||
+    basename(target)!=="development-package"||dirname(parent)!==tmp||!basename(parent).startsWith("independent-standalone-byte-readback-")||
+    await realpath(parent)!==parent||await realpath(artifact)!==artifact||!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-package-scope");
+  const proof=verifiedNonprobeNative;
+  if(proof?.status!=="verified-actual-independent-nonprobe-native-byte-readback"||proof.actualNonprobeBytesVerified!==true||proof.executedInCombinedLayout!==false||
+    proof.identifier!==before.identifier||!isDeepStrictEqual(proof.source,assemblyInput.source)||!sameCandidateRun(proof.candidateRun,assemblyInput.run)||
+    !isDeepStrictEqual(proof.capabilities,nonprobeCapabilities)||!isDeepStrictEqual(proof.graph?.buildFeatures,[])||proof.graph.teamStoreResolved!==false||
+    proof.graph.teamStoreCompilerArtifact!==false||proof.graph.actualBinaryCompilerArtifact!==true||!isDeepStrictEqual(proof.ipc?.deniedCommands,deniedProbeCommands)||
+    proof.ipc.actualWebView!==true||proof.ipc.cleanExit!==true||proof.packagedPayloadVerified!==false||proof.signedVerified!==false||proof.releaseStatus!=="blocked"||
+    !sha.test(proof.manifestSha256)||!same(proof.binary,proof.binary)||proof.binary.sha256===before.nativeProbeSha256||
+    (await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256||
+    !same(await nativeProbeFileEvidence(join(artifact,"native-nonprobe-dev-shell")),proof.binary))throw new Error("development-assembly-package-nonprobe-proof");
+  await verifyExactRows(execution,issued.expected);
+  const expected=new Map([...issued.expected].filter(([path])=>path.startsWith("resources/")));
+  if(expected.size!==issued.expected.size-1||!issued.expected.has(developmentLayout.native)||!expected.has(developmentLayout.node)||!expected.has(developmentLayout.server+"/server.js"))throw new Error("development-assembly-package-resource-closure");
+  expected.set(developmentPackageLayout.native,{...proof.binary,mode:0o700});
+  const rows=[...expected.keys()].sort(compare).map(path=>({path,...expected.get(path)}));
+  const bytes=rows.reduce((n,row)=>n+row.bytes,0);
+  if(rows.length>maxFiles||bytes>maxBytes)throw new Error("development-assembly-package-bound");
+  const inventorySha256=digest(Buffer.from(JSON.stringify(rows)));
+  const manifest=Buffer.from(JSON.stringify({schemaVersion:1,scope:"development-directory-not-installer",source:assemblyInput.source,readbackRun:assemblyInput.run,
+    identifier:before.identifier,layout:developmentPackageLayout,files:rows.length,bytes,inventory:rows,inventorySha256,baseLayoutSha256:before.layoutInventorySha256,
+    overlayLayoutSha256:issued.evidence.overlayLayoutSha256,nonprobeManifestSha256:proof.manifestSha256,nonprobeBinarySha256:proof.binary.sha256,
+    distributionMode:"external-local-development-server-only",probeBinaryIncluded:false,installerVerified:false,signedVerified:false,updateFeedConfigured:false,releaseStatus:"blocked",licenseStatus:"unverified"},null,2)+"\n");
+  if(manifest.length>32*1024*1024)throw new Error("development-assembly-package-manifest-bound");
+  let created=false,moved=false;
+  try{
+    await mkdir(target,{mode:0o700});created=true;
+    await rename(join(execution,"resources"),join(target,"resources"));moved=true;
+    await mkdir(join(target,"bin"),{mode:0o700});
+    const binary=join(target,developmentPackageLayout.native);
+    await copyFile(join(artifact,"native-nonprobe-dev-shell"),binary,constants.COPYFILE_EXCL);await chmod(binary,0o700);
+    await writeFile(join(target,developmentPackageLayout.manifest),manifest,{flag:"wx",mode:0o600});
+    await verifyExactRows(target,expected,manifest);
+    const scan=await scanPayload(join(target,"resources"));
+    if(scan.findings.length||scan.files!==expected.size-1)throw new Error("development-assembly-package-prohibited-resource");
+    // The only file left in the execution clone is the non-executable debug
+    // evidence. It has not moved into the development package.
+    if(!isDeepStrictEqual(await walk(execution),[developmentLayout.native])||
+      !isDeepStrictEqual(await fileProof(join(execution,developmentLayout.native)),issued.expected.get(developmentLayout.native)))throw new Error("development-assembly-package-probe-leak");
+    const evidence=Object.freeze({schemaVersion:1,status:"verified-actual-development-package-directory",scope:"development-directory-not-installer",identifier:before.identifier,
+      source:assemblyInput.source,readbackRun:assemblyInput.run,baseLayoutSha256:before.layoutInventorySha256,overlayLayoutSha256:issued.evidence.overlayLayoutSha256,
+      manifestSha256:digest(manifest),inventorySha256,files:rows.length,bytes,resourceFiles:expected.size-1,resourceBytes:bytes-proof.binary.bytes,
+      nonprobeManifestSha256:proof.manifestSha256,nonprobeBinarySha256:proof.binary.sha256,nodeSha256:before.nodeSha256,
+      resourcesTransferredWithoutCopy:true,prohibitedResourceFindings:0,probeBinaryIncluded:false,distributionMode:"external-local-development-server-only",
+      installerVerified:false,signedVerified:false,updateFeedConfigured:false,packagedLauncherVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"});
+    const handle=Object.freeze({evidence});
+    issuedPackages.set(handle,{target,execution,expected,manifest,issued,assemblyInput,before,artifact,proof});
+    return handle;
+  }catch(error){
+    if(moved)await rename(join(target,"resources"),join(execution,"resources"));
+    if(created)await rm(target,{recursive:true,force:false,maxRetries:5,retryDelay:100});
+    throw error;
+  }
+}
+export async function restoreDevelopmentPackage(handle){
+  const owned=issuedPackages.get(handle);
+  if(!owned)throw new Error("development-assembly-package-custody");
+  const {target,execution,expected,manifest,issued,assemblyInput,before,artifact,proof}=owned;
+  // Only restore admitted bytes. On mutation this throws; the caller's owned
+  // scratch cleanup removes the disposable tree, never the immutable source.
+  await verifyExactRows(target,expected,manifest);
+  if(!same(await nativeProbeFileEvidence(join(artifact,"native-nonprobe-dev-shell")),proof.binary)||
+    (await fileProof(join(artifact,"manifest.json"))).sha256!==proof.manifestSha256)throw new Error("development-assembly-package-artifact-mutation");
+  await rename(join(target,"resources"),join(execution,"resources"));
+  await verifyExactRows(execution,issued.expected);
+  if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw new Error("development-assembly-immutable-source-mutation");
+  await rm(target,{recursive:true,force:false,maxRetries:5,retryDelay:100});
+  issuedPackages.delete(handle);
+  return {resourcesReturnedToExecutionClone:true,immutableSourceUnchanged:true,nonprobeArtifactUnchanged:true,temporaryPackageRemoved:true};
+}
+export async function rehearseDevelopmentPackage(args){
+  const handle=await stageDevelopmentPackage(args);
+  let ipc,cleanup;
+  try{
+    ipc=await rehearseRelocatedNonprobe({packageDirectory:args.packageDirectory,verifiedNonprobeNative:args.verifiedNonprobeNative});
+  }catch(error){
+    const reason=typeof error?.message==="string"&&/^nonprobe-native-[a-z-]{1,40}$/.test(error.message)?error.message:"relocated-native-failed";
+    throw new Error("development-assembly-package-"+reason);
+  }finally{cleanup=await restoreDevelopmentPackage(handle);}
+  if(!ipc?.actualWebView||!ipc.cleanExit||!isDeepStrictEqual(ipc.deniedCommands,deniedProbeCommands))throw new Error("development-assembly-package-relocation-proof");
+  return {...handle.evidence,...cleanup,relocatedNativeAclDenialVerified:true,relocatedNativeCleanExit:true,actualInstallationPerformed:false,packagedLauncherVerified:false};
 }

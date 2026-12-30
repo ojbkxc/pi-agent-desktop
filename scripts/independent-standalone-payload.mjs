@@ -13,7 +13,7 @@ import { verifyRuntimePackagePayload } from "./independent-runtime-package-paylo
 import { verifyOverlayDynamicModules } from "./independent-runtime-module-probe.mjs";
 import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage } from "./independent-development-assembly.mjs";
 
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -211,7 +211,7 @@ export function corroborateStandaloneRuntimeInputs(runtime,trace,source,run){
   if(!shared)throw new Error("standalone-payload-runtime-shared-source-missing");
   return shared;
 }
-export async function verifyStandalonePayloadReadback({directory,assetsDirectory,trace,source,run,lock,runtimeReceipt,verifiedAssets,verifiedNode,verifiedNative,nativeDirectory,executable,verifiedSdkPackages,sdkDirectory}){
+export async function verifyStandalonePayloadReadback({directory,assetsDirectory,trace,source,run,lock,runtimeReceipt,verifiedAssets,verifiedNode,verifiedNative,nativeDirectory,executable,verifiedSdkPackages,sdkDirectory,verifiedNonprobeNative,nonprobeDirectory}){
   let scratch;
   try{
     const tmp=await realpath(tmpdir()),relative=resolve(executable).slice(tmp.length+1);
@@ -220,7 +220,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
       ||await realpath(executable)!==executable||!same(await proof(executable),verifiedNode.binary))throw new Error("standalone-payload-verified-node-required");
     corroborateStandaloneRuntimeInputs(runtimeReceipt,trace,source,run);
     const fs=await statfs(tmp);
-    if(!verifiedNative?.nativeProbeBytesVerified||!Number.isSafeInteger(verifiedNative.binary?.bytes)||Number(fs.bavail)*Number(fs.bsize)<2*(trace.bytes+trace.webAssets.bytes+verifiedNative.binary.bytes+verifiedNode.binary.bytes)+(verifiedSdkPackages?.bytes??0)+256*1024*1024)throw new Error("standalone-payload-disk-or-native-bound");
+    if(!verifiedNative?.nativeProbeBytesVerified||!Number.isSafeInteger(verifiedNative.binary?.bytes)||Number(fs.bavail)*Number(fs.bsize)<2*(trace.bytes+trace.webAssets.bytes+verifiedNative.binary.bytes+verifiedNode.binary.bytes)+(verifiedSdkPackages?.bytes??0)+(verifiedNonprobeNative?.binary?.bytes??0)+256*1024*1024)throw new Error("standalone-payload-disk-or-native-bound");
     scratch=await mkdtemp(join(tmp,"independent-standalone-byte-readback-"));
     const assembly=join(scratch,"candidate"),runtime=join(assembly,developmentLayout.server),isolated=join(scratch,"isolated");
     await mkdir(dirname(runtime),{recursive:true});
@@ -232,6 +232,8 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     const executionDirectory=join(scratch,"disposable-runtime");
     const execution=await cloneDevelopmentAssembly({assemblyInput,destination:executionDirectory,before});
     const overlay=await applyRuntimePackageOverlay({assemblyInput,directory:executionDirectory,before,runtimeReceipt,verifiedSdkPackages,sdkDirectory});
+    const developmentPackage=await rehearseDevelopmentPackage({assemblyInput,overlay,executionDirectory,packageDirectory:join(scratch,"development-package"),before,verifiedNonprobeNative,nonprobeDirectory});
+    console.log("Independent actual development directory verified and relocated nonprobe native ACL refused; resources returned without copy");
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});
     console.log("Independent exact SDK/runtime overlay module imports verified; starting production Next workbench");
     const probe=await runtimeProbe(execution.runtime,isolated,{executable:execution.nodePath,assetChecks});
@@ -246,7 +248,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     if(probe.identity!=="verified-own-child"||probe.compiledIndependentUpdate!=="denied-stable-feed"||probe.servedAssets?.length!==2)throw new Error("standalone-payload-loopback-proof");
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
-      ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
+      ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
       actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){

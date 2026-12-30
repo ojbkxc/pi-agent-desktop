@@ -98,3 +98,90 @@ packaged binaries are changed.
 The next actual runtime layer should consume real observed worker receipts
 through an explicitly authorized single-owner lifecycle service, not treat
 these deterministic synthetic evidence IDs as a model call or settled live run.
+
+## Incremental fixed synthetic transport (R29)
+
+The original fixed executable rehearsal remains unchanged. Linux additionally
+accepts exactly `--synthetic-run-transport` with inherited anonymous FIFO
+or connected unnamed Unix stream socketpair stdin/stdout (including the
+real Node/libuv child pipes). It refuses regular files, TTYs, named/listening
+or network sockets and all extra flags/paths. Explicit `open` creates one
+fresh private synthetic journal; no store is created on mere process launch.
+There is no actual app/provider worker or second active scheduler.
+
+V1 request frame:
+```json
+{"schemaVersion":1,"requestId":"fixture-transport-1","scope":{"sessionId":"fixture-session","incarnationId":"fixture-incarnation"},"command":{"kind":"open"}}
+```
+
+Same fixed scope for every frame; transport, envelope request, run, attempt
+and evidence IDs must have the bounded ASCII `fixture-` prefix, and input is
+only an SHA-256 pin. No arbitrary command payload, prompt or path. Commands:
+`open`, `apply` (strict typed R28 envelope), `inspect`, `stop` (close the
+synthetic journal writer, **not** a worker cancellation), `resume` (exact
+revision/head), and `shutdown`. Transport request IDs are unique in that
+process; durable envelope request IDs remain exact idempotency keys across
+close/reopen. A reply frame carries `schemaVersion`, `requestId`, `phase`
+(fresh/open/stopped/faulted/closed), `status` (reply/rejected/unknown), `code`
+and `data`. Apply ACK includes actual durable receipt plus committed replay
+projection; never synthesizes execution or provider success. Explicit
+shutdown reports temporaryStoreRemoved only after actual cleanup.
+
+Frames: 8 KiB input, 16 KiB output, maximum 64 requests; Linux nonblocking
+poll imposes 5s per-frame read/write deadline including idle/partial input.
+EOF/truncated/oversized/frame exhaustion triggers real shutdown cleanup
+and failure, not a successful closure receipt. Bounded I/O is not a hard
+SQLite/OS deadline. The native owner closes its writer on ambiguous commit or
+post-commit projection failure, reports unknown and enters faulted state;
+another apply is refused. Explicit read-only exact-scope replay is permitted
+while stopped/faulted, and only an exact observed checkpoint can reopen a
+writer. Actual SQLite COMMIT-denial test checks faulted replay and exact
+recovery, without any automatic retry.
+
+`lib/session-runtime-native.ts` is the Node-only explicit synthetic developer
+adapter, not mounted in live routes or normal worker runtime. It requires
+Linux, development/test, `PI_INDEPENDENT_SESSION_RUNTIME_BRIDGE=1` and the
+fixed checkout single-link owned executable + SHA-256 stamp. It validates
+no-follow file identity, mode, ELF header and actual digest from a pinned
+open fd; child execs that inherited fd, sanitized env, no shell, no
+caller/ambient executable path. Local stamp is not signed or a same-UID
+sandbox. Bounded single flight (10s frame, 60s lifetime, 3s close wait),
+canonical transport correlation, known exact accepted envelope IDs,
+revision, chain and projection verification only after Rust ACK. Definite
+domain rejection stays separate from unknown. On transport ambiguity it
+fails closed/terminates and never claims the fixture removed or retries.
+Graceful cleanup is only confirmed by actual shutdown ACK and reaped
+exit zero. A force kill or kernel-stalled I/O may leave temporary state;
+the adapter cannot claim cleanup in this case.
+
+```sh
+cargo build --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+# With shared CARGO_TARGET_DIR, copy the real ELF; don't use a hardlink:
+mkdir -p src-tauri/crates/session-runtime/target/debug
+install -m 0755 "$CARGO_TARGET_DIR/debug/session-runtime" src-tauri/crates/session-runtime/target/debug/session-runtime
+(cd src-tauri/crates/session-runtime/target/debug && sha256sum session-runtime | cut -d' ' -f1 > session-runtime.sha256)
+PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST=1 node --test lib/session-runtime-native.test.mjs
+```
+
+If using the crate's default target, create an ordinary fresh single-link
+copy of Cargo's executable rather than its hard-linked target artifact.
+
+The actual test exercises multiple interactive commands on one persisted
+journal through the real pinned process, malformed/scope/duplicate frame
+refusal, stale CAS, cancel versus late host start, unknown run blocked
+admission, exact stop/reopen, explicit terminal reconciliation, old-attempt
+refusal, durable duplicate, EOF/oversize failure and clean closure. The
+application's existing `readAgentRunActivity` vocabulary distinguishes
+loaded SDK wrapper, active run and streaming. The synthetic projection
+explicitly **does not** offer any of these as real booleans: developer
+evidence marks admitted/host-start/cancel intent/uncertainty/settlement
+separately and SDK loaded/busy/runActive/streaming as unknown (null).
+
+Safe actual cutover still requires an authorized app-owned storage
+capability/lease, real verified host and settlement receipts, one sole
+writer for the selected session, explicit recovery after process loss,
+worker/model/tools/extension interop, trusted identity and dispatch
+boundary, Windows secure storage/transport, evolving session-history
+migration with explicit authorization, and actual application UI/event
+tests. Existing worker and Pi runtime remain unchanged; no real execution,
+production activation or user database access is done here.

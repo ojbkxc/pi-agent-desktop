@@ -1771,6 +1771,11 @@
     }
   },
   "forkOwnedPaths": [
+    "docs/session-html-export-v1.md",
+    "lib/session-export-runtime.ts",
+    "lib/session-export.ts",
+    "lib/session-runtime-native.ts",
+    "lib/session-runtime-native.test.mjs",
     "app/api/sessions/[id]/continue-in-project/route.test.mjs",
     "docs/chat-continuation-v1.md",
     "lib/agent-teams-direct-message-journal.ts",

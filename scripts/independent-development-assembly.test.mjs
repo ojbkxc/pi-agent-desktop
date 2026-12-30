@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod,lstat,mkdir,mkdtemp,realpath,rm,writeFile } from "node:fs/promises";
+import { chmod,lstat,mkdir,mkdtemp,readFile,realpath,rm,writeFile } from "node:fs/promises";
 import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,stageDevelopmentPackage,restoreDevelopmentPackage,developmentPackageLayout } from "./independent-development-assembly.mjs";
+import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
 const linux=process.platform==="linux"&&process.arch==="x64";
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
 const proof=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
 async function fileProof(path){const h=createHash("sha256");let bytes=0;for await(const b of createReadStream(path)){bytes+=b.length;h.update(b);}return{bytes,sha256:h.digest("hex")};}
 test("fixed combined byte boundary runs actual local Node from relative resource layout against small real HTTP fixture (not actual Next/native launch)",{skip:!linux},async t=>{
-  const scratch=await mkdtemp(join(tmpdir(),"independent-development-assembly-test-"));t.after(()=>rm(scratch,{recursive:true,force:true}));
+  const scratch=await mkdtemp(join(tmpdir(),"independent-standalone-byte-readback-test-"));t.after(()=>rm(scratch,{recursive:true,force:true}));
   const directory=join(scratch,"candidate"),nativeDirectory=join(scratch,"native"),assetsDirectory=join(scratch,"assets");
   const serverDir=join(directory,developmentLayout.server);
   await mkdir(serverDir,{recursive:true});await mkdir(nativeDirectory);await mkdir(assetsDirectory);
@@ -93,6 +94,36 @@ test("fixed combined byte boundary runs actual local Node from relative resource
     manifestSha256:proof(artifactManifest).sha256,inventorySha256,files:3,bytes:rows.reduce((n,x)=>n+x.staged.bytes,0)};
   const overlay=await applyRuntimePackageOverlay({assemblyInput:input,directory:overlayDir,before,runtimeReceipt,verifiedSdkPackages,sdkDirectory});
   assert.deepEqual([overlay.evidence.added,overlay.evidence.deduplicated,overlay.evidence.rewritten],[1,1,1]);
+  // Actual private directory assembly moves the physical resource tree; the
+  // synthetic no-probe ELF is never executed by this local boundary test.
+  const packageDirectory=join(scratch,"development-package"),nonprobeDirectory=join(scratch,"nonprobe-artifact");
+  const nonprobeBytes=Buffer.from(nativeBytes);nonprobeBytes[80]^=1;
+  const nonprobeManifest=Buffer.from('{"fixture":"not native proof"}');
+  await put(nonprobeDirectory,"native-nonprobe-dev-shell",nonprobeBytes);
+  await put(nonprobeDirectory,"manifest.json",nonprobeManifest);
+  const verifiedNonprobeNative={status:"verified-actual-independent-nonprobe-native-byte-readback",actualNonprobeBytesVerified:true,executedInCombinedLayout:false,
+    identifier:before.identifier,source,candidateRun:run,capabilities:nonprobeCapabilities,graph:{buildFeatures:[],teamStoreResolved:false,teamStoreCompilerArtifact:false,actualBinaryCompilerArtifact:true},
+    ipc:{deniedCommands:deniedProbeCommands,actualWebView:true,cleanExit:true},binary:proof(nonprobeBytes),manifestSha256:proof(nonprobeManifest).sha256,packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked"};
+  const packageArgs={assemblyInput:input,overlay,executionDirectory:overlayDir,packageDirectory,before,verifiedNonprobeNative,nonprobeDirectory};
+  const nodeInode=(await lstat(join(overlayDir,developmentLayout.node))).ino;
+  await assert.rejects(stageDevelopmentPackage({...packageArgs,verifiedNonprobeNative:{...verifiedNonprobeNative,binary:proof(nativeBytes)}}),/package-nonprobe-proof/);
+  const packageHandle=await stageDevelopmentPackage(packageArgs);
+  assert.equal(packageHandle.evidence.probeBinaryIncluded,false);
+  assert.equal(packageHandle.evidence.resourcesTransferredWithoutCopy,true);
+  assert.equal(packageHandle.evidence.installerVerified,false);
+  assert.equal((await lstat(join(packageDirectory,developmentPackageLayout.node))).ino,nodeInode);
+  assert.deepEqual(await readFile(join(packageDirectory,developmentPackageLayout.native)),nonprobeBytes);
+  await assert.rejects(lstat(join(packageDirectory,developmentLayout.native)),{code:"ENOENT"});
+  await assert.rejects(lstat(join(overlayDir,developmentLayout.node)),{code:"ENOENT"});
+  const packageManifest=JSON.parse(await readFile(join(packageDirectory,developmentPackageLayout.manifest),"utf8"));
+  assert.equal(packageManifest.inventory.length,packageHandle.evidence.files);
+  assert.equal(packageManifest.inventory.some(row=>row.path.includes("native-probe")),false);
+  const restored=await restoreDevelopmentPackage(packageHandle);
+  assert.equal(restored.temporaryPackageRemoved,true);
+  assert.equal((await lstat(join(overlayDir,developmentLayout.node))).ino,nodeInode);
+  await assert.rejects(lstat(packageDirectory),{code:"ENOENT"});
+  await assert.rejects(restoreDevelopmentPackage(packageHandle),/package-custody/);
+
   assert.equal((await lstat(join(overlayDir,"resources/server/node_modules/extra/index.js"))).mode&0o777,0o600);
   const overlayAudit=await auditExecutionClone({assemblyInput:input,directory:overlayDir,before,overlay});
   assert.equal(overlayAudit.preLaunchLayoutSha256,overlay.evidence.overlayLayoutSha256);

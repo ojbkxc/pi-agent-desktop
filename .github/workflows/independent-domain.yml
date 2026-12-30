@@ -75,6 +75,31 @@ jobs:
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 
+      - name: Verify actual pinned Linux Rust session transport and incremental journal
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST: "1"
+        run: |
+          set -euo pipefail
+          target="$PWD/src-tauri/crates/session-runtime/target"
+          binary="$target/debug/session-runtime"
+          test -x "$binary"
+          stage="$(mktemp -d "$target/debug/.session-runtime.XXXXXX")"
+          report="$(mktemp "$RUNNER_TEMP/session-runtime-transport.XXXXXX")"
+          trap 'rm -rf -- "$stage"; rm -f -- "$report"' EXIT
+          install -m 0755 "$binary" "$stage/session-runtime"
+          cmp "$binary" "$stage/session-runtime"
+          test "$(stat -c %h "$stage/session-runtime")" = 1
+          mv -- "$stage/session-runtime" "$binary"
+          test "$(stat -c %h "$binary")" = 1
+          sha256sum "$binary" | cut -d' ' -f1 > "$binary.sha256"
+          node --test --test-reporter=tap lib/session-runtime-native.test.mjs | tee "$report"
+          grep -Fx '# tests 5' "$report"
+          grep -Fx '# pass 5' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
   session-history:
     # Standalone Rust read-only conversation history, bounded synthetic stdin only.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')

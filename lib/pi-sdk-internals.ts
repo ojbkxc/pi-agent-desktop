@@ -11,7 +11,7 @@ import {
   type McpServerEntry,
   type McpTransportFactory,
 } from "@earendil-works/pi-coding-agent";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { findPackageJSON } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -330,6 +330,25 @@ export const llamaCppExtension: InlineExtension = {
     pi.registerProvider(createLlamaProvider().provider);
   },
 };
+
+/** Select only the installed SDK's HTML export entry. This is a compatibility
+ * adapter, not another HTML renderer. The packaged desktop retains bundle/ and
+ * exporter assets, but not the unbundled session manager or CLI.
+ */
+export type PiHtmlExportRuntime = { kind: "module"; url: string } | { kind: "cli"; path: string };
+
+export function resolvePiHtmlExportRuntime(cwd = process.cwd()): PiHtmlExportRuntime | null {
+  let packageDir: string;
+  try { packageDir = resolvedSdkPackageDir(cwd); }
+  catch { return null; }
+  const standalone = join(packageDir, "dist/core/export-html/index.js");
+  if (!usesSdkBundle(packageDir) && existsSync(standalone)) {
+    return { kind: "module", url: pathToFileURL(standalone).href };
+  }
+  const candidates = [join(packageDir, "dist/bundle/cli.js"), join(packageDir, "dist/cli.js")];
+  const path = candidates.find((candidate) => existsSync(candidate));
+  return path ? { kind: "cli", path } : null;
+}
 
 // pi's own single-file build (`dist/bundle/`, built with PI_BUNDLED_NODE so
 // extensions get its embedded packages). Its chunks keep the internals' names

@@ -2,6 +2,8 @@
 //! The durable journal is private to generated synthetic fixtures; no live
 //! path/API, provider, actual user session or automatic recovery is exposed.
 mod journal;
+#[cfg(target_os = "linux")]
+mod transport;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -367,4 +369,15 @@ impl State {
 /// and cleanup. It uses fixed synthetic receipt IDs, not real worker evidence.
 pub fn run_synthetic_fixture() -> Result<Projection, Error> {
     journal::run_synthetic_fixture()
+}
+
+/// Strict fixed synthetic process transport. No filesystem/path argument,
+/// real model, worker, or production writer. Unsupported outside Linux.
+#[cfg(target_os = "linux")]
+pub fn run_synthetic_transport() -> i32 {
+    transport::run()
+}
+#[cfg(not(target_os = "linux"))]
+pub fn run_synthetic_transport() -> i32 {
+    2
 }

@@ -1,6 +1,10 @@
 //! Fixed synthetic persisted run rehearsal: no paths/commands from clients.
 fn main() {
-    if std::env::args_os().skip(1).collect::<Vec<_>>() != ["--synthetic-run-lifecycle"] {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args == ["--synthetic-run-transport"] {
+        std::process::exit(session_runtime::run_synthetic_transport());
+    }
+    if args != ["--synthetic-run-lifecycle"] {
         std::process::exit(2);
     }
     match session_runtime::run_synthetic_fixture() {

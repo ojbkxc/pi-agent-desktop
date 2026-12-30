@@ -39,6 +39,14 @@ function fixture(){
   developmentAssembly.runtimeOverlay={schemaVersion:1,status:"verified-runtime-package-overlay-before-execution",baseLayoutSha256:developmentAssembly.layoutInventorySha256,
     runtimePackageManifestSha256:verifiedSdkPackages.manifestSha256,runtimePackageInventorySha256:verifiedSdkPackages.inventorySha256,overlayLayoutSha256:"d".repeat(64),
     files:developmentAssembly.files,bytes:developmentAssembly.bytes+changed.bytes-digest.bytes,added:0,deduplicated:1,rewritten:1,unknownConflicts:0,baseUnchanged:true,artifactUnchangedAfterExecution:true,packagedPayloadVerified:false,releaseStatus:"blocked"};
+  developmentAssembly.developmentPackage={schemaVersion:1,status:"verified-actual-development-package-directory",scope:"development-directory-not-installer",identifier:developmentAssembly.identifier,source,readbackRun:run,
+    baseLayoutSha256:developmentAssembly.layoutInventorySha256,overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,manifestSha256:"a".repeat(64),inventorySha256:"b".repeat(64),
+    files:developmentAssembly.runtimeOverlay.files,resourceFiles:developmentAssembly.runtimeOverlay.files-1,resourceBytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes,
+    bytes:developmentAssembly.runtimeOverlay.bytes-verifiedNativeBinary.binary.bytes+verifiedNonprobeNative.binary.bytes,
+    nonprobeManifestSha256:verifiedNonprobeNative.manifestSha256,nonprobeBinarySha256:verifiedNonprobeNative.binary.sha256,nodeSha256:developmentAssembly.nodeSha256,
+    resourcesTransferredWithoutCopy:true,prohibitedResourceFindings:0,probeBinaryIncluded:false,distributionMode:"external-local-development-server-only",
+    resourcesReturnedToExecutionClone:true,immutableSourceUnchanged:true,nonprobeArtifactUnchanged:true,temporaryPackageRemoved:true,relocatedNativeAclDenialVerified:true,relocatedNativeCleanExit:true,
+    actualInstallationPerformed:false,installerVerified:false,signedVerified:false,updateFeedConfigured:false,packagedLauncherVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   developmentAssembly.dynamicModules={schemaVersion:1,status:"verified-actual-local-runtime-module-imports",overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,
     checks:runtimeModuleChecks,providerCalls:false,modelCalls:false,wasmExecution:false,cleanExit:true,payloadVerified:false,releaseStatus:"blocked"};
   developmentAssembly.executionClone={schemaVersion:1,scope:"disposable-execution-copy-not-admitted-payload",preLaunchLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,
@@ -84,6 +92,9 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-nonprobe-native-proof-missing",f=>f.verifiedNonprobeNative.graph.teamStoreResolved=true],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],
     ["actual-runtime-overlay-proof-missing",f=>f.verifiedStandalone.developmentAssembly.runtimeOverlay.unknownConflicts=1],
+    ["actual-development-package-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.developmentPackage],
+    ["actual-development-package-proof-missing",f=>f.verifiedStandalone.developmentAssembly.developmentPackage.probeBinaryIncluded=true],
+    ["actual-development-package-proof-missing",f=>f.verifiedStandalone.developmentAssembly.developmentPackage.relocatedNativeAclDenialVerified=false],
     ["actual-runtime-module-import-proof-missing",f=>f.verifiedStandalone.developmentAssembly.dynamicModules.modelCalls=true],
     ["actual-disposable-execution-copy-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.executionClone],
     ["actual-disposable-execution-copy-proof-missing",f=>f.verifiedStandalone.developmentAssembly.executionClone.generatedOutputAdmittedAsPayload=true],

@@ -78,6 +78,8 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "src-tauri/crates/session-runtime/.gitignore", "src-tauri/crates/session-runtime/README.md",
   "src-tauri/crates/session-runtime/src/lib.rs", "src-tauri/crates/session-runtime/src/journal.rs", "src-tauri/crates/session-runtime/src/main.rs",
   "tests/fixtures/session-runtime-lifecycle-v1.json", "lib/session-runtime-rust-rehearsal.test.mjs",
+  "src-tauri/crates/session-runtime/src/transport.rs", "lib/session-runtime-native.ts", "lib/session-runtime-native.test.mjs",
+  "docs/session-html-export-v1.md", "lib/session-export-runtime.ts", "lib/session-export.ts", "app/api/sessions/[id]/export/route.ts",
   "scripts/independent-overlay-session-route.test.mjs",
   "src-tauri/crates/team-store/src/native_v2_event_page.rs",
 ].sort();

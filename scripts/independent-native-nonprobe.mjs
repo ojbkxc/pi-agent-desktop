@@ -6,7 +6,7 @@ import { createHash,randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { access,chmod,copyFile,lstat,mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { dirname,join,resolve } from "node:path";
+import { basename,dirname,join,resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -208,4 +208,20 @@ export async function verifyNonprobeNative({directory,source,run,native}){
       !same(m.binary,await nativeProbeFileEvidence(path))||!isDeepStrictEqual(m.linkage,inspectNativeLinkage(path)))throw fail("binding");
     return {...m,status:"verified-actual-independent-nonprobe-native-byte-readback",manifestSha256:binding.manifestSha256,actualNonprobeBytesVerified:true,executedInCombinedLayout:false};
   }catch(error){return {schemaVersion:1,status:"invalid-nonprobe-native",code:typeof error?.message==="string"&&/^nonprobe-native-[a-z-]{1,40}$/.test(error.message)?error.message:"nonprobe-native-unreadable",releaseStatus:"blocked"};}
+}
+
+// The relocated development-package binary is the exact already-verified
+// nonprobe artifact, not a caller-selected executable or production install.
+export async function rehearseRelocatedNonprobe({packageDirectory,verifiedNonprobeNative}){
+  const root=resolve(packageDirectory),parent=dirname(root),tmp=await realpath(tmpdir());
+  if(process.platform!=="linux"||process.arch!=="x64"||basename(root)!=="development-package"||dirname(parent)!==tmp||
+    !basename(parent).startsWith("independent-standalone-byte-readback-")||await realpath(root)!==root||
+    verifiedNonprobeNative?.status!=="verified-actual-independent-nonprobe-native-byte-readback"||verifiedNonprobeNative.actualNonprobeBytesVerified!==true||
+    verifiedNonprobeNative.ipc?.actualWebView!==true||verifiedNonprobeNative.graph?.teamStoreResolved!==false||!isDeepStrictEqual(verifiedNonprobeNative.graph?.buildFeatures,[])||
+    !isDeepStrictEqual(verifiedNonprobeNative.capabilities,nonprobeCapabilities)||verifiedNonprobeNative.packagedPayloadVerified!==false||verifiedNonprobeNative.releaseStatus!=="blocked")throw fail("relocated-scope");
+  const binary=join(root,"bin","pi-agent-independent-dev"),st=await lstat(binary);
+  if(st.nlink!==1||(st.mode&0o777)!==0o700||!same(verifiedNonprobeNative.binary,await nativeProbeFileEvidence(binary)))throw fail("relocated-byte-proof");
+  const ipc=await launchDenied({binary});
+  if(!same(verifiedNonprobeNative.binary,await nativeProbeFileEvidence(binary)))throw fail("relocated-binary-mutation");
+  return ipc;
 }

@@ -326,6 +326,165 @@ mod unix {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn inspect_existing(path: &Path, scope: &Scope) -> Result<Projection, Error> {
+        let original = metadata(path)?;
+        check_header(path, &original)?;
+        let mut connection = sql(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        ))?;
+        sql(connection.busy_timeout(Duration::from_secs(2)))?;
+        sql(connection.pragma_update(None, "trusted_schema", false))?;
+        same_identity(path, &original)?;
+        let tx = sql(connection.transaction_with_behavior(TransactionBehavior::Deferred))?;
+        let result = replay(&tx, scope).map(|(state, _)| state.projection);
+        match tx.finish() {
+            Ok(()) => {}
+            Err(_) => return Err(Error::StoreUnavailable),
+        }
+        same_identity(path, &original)?;
+        result
+    }
+
+    /// Exclusive synthetic session transport state. Does not expose path or
+    /// Store to the caller; no external worker, model or active app owner.
+    #[cfg(target_os = "linux")]
+    pub(crate) struct SyntheticSession {
+        scratch: Option<Scratch>,
+        store: Option<Store>,
+        phase: &'static str,
+    }
+    #[cfg(target_os = "linux")]
+    impl SyntheticSession {
+        pub(crate) fn new() -> Self {
+            Self {
+                scratch: None,
+                store: None,
+                phase: "fresh",
+            }
+        }
+        pub(crate) fn phase(&self) -> &'static str {
+            self.phase
+        }
+        fn fault(&mut self) {
+            self.store.take();
+            self.phase = "faulted";
+        }
+        pub(crate) fn open(&mut self) -> Result<Projection, Error> {
+            if self.phase != "fresh" {
+                return Err(Error::InvalidTransition);
+            }
+            let scratch = Scratch::create()?;
+            let path = scratch.path();
+            self.scratch = Some(scratch);
+            match Store::create(&path, fixture_scope()) {
+                Ok(mut store) => match store.inspect() {
+                    Ok(p) => {
+                        self.store = Some(store);
+                        self.phase = "open";
+                        Ok(p)
+                    }
+                    Err(_) => {
+                        drop(store);
+                        self.fault();
+                        Err(Error::OutcomeUnknown)
+                    }
+                },
+                Err(e) => {
+                    self.fault();
+                    Err(e)
+                }
+            }
+        }
+        pub(crate) fn apply(&mut self, e: Envelope) -> Result<(Receipt, Projection), Error> {
+            if self.phase != "open" {
+                return Err(Error::InvalidTransition);
+            }
+            let result = self.store.as_mut().ok_or(Error::OutcomeUnknown)?.apply(e);
+            match result {
+                Ok(r) => match self.store.as_mut().ok_or(Error::OutcomeUnknown)?.inspect() {
+                    Ok(p) => Ok((r, p)),
+                    Err(_) => {
+                        self.fault();
+                        Err(Error::OutcomeUnknown)
+                    }
+                },
+                Err(Error::OutcomeUnknown) => {
+                    self.fault();
+                    Err(Error::OutcomeUnknown)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        pub(crate) fn inspect(&mut self) -> Result<Projection, Error> {
+            match self.phase {
+                "open" => match self.store.as_mut().ok_or(Error::OutcomeUnknown)?.inspect() {
+                    Ok(p) => Ok(p),
+                    Err(Error::OutcomeUnknown) => {
+                        self.fault();
+                        Err(Error::OutcomeUnknown)
+                    }
+                    Err(e) => Err(e),
+                },
+                "stopped" | "faulted" => inspect_existing(
+                    &self.scratch.as_ref().ok_or(Error::StoreUnavailable)?.path(),
+                    &fixture_scope(),
+                ),
+                _ => Err(Error::InvalidTransition),
+            }
+        }
+        pub(crate) fn stop(&mut self) -> Result<Projection, Error> {
+            if self.phase != "open" {
+                return Err(Error::InvalidTransition);
+            }
+            let p = self.inspect()?;
+            self.store.take();
+            self.phase = "stopped";
+            Ok(p)
+        }
+        pub(crate) fn resume(&mut self, revision: u64, head: &str) -> Result<Projection, Error> {
+            if !matches!(self.phase, "stopped" | "faulted") {
+                return Err(Error::InvalidTransition);
+            }
+            if revision > MAX_EVENTS || !digest(head) {
+                return Err(Error::InvalidIdentity);
+            }
+            let before = self.inspect()?;
+            if before.revision != revision || before.head_sha256 != head {
+                return Err(Error::RevisionConflict);
+            }
+            let mut store = Store::open(
+                &self.scratch.as_ref().ok_or(Error::StoreUnavailable)?.path(),
+                fixture_scope(),
+            )?;
+            let after = store.inspect()?;
+            if before != after {
+                return Err(Error::RevisionConflict);
+            }
+            self.store = Some(store);
+            self.phase = "open";
+            Ok(after)
+        }
+        pub(crate) fn shutdown(&mut self) -> Result<(), Error> {
+            self.store.take();
+            if let Some(scratch) = self.scratch.as_mut() {
+                if scratch.cleanup().is_err() {
+                    self.phase = "faulted";
+                    return Err(Error::CleanupFailed);
+                }
+            }
+            self.phase = "closed";
+            Ok(())
+        }
+    }
+    #[cfg(target_os = "linux")]
+    impl Drop for SyntheticSession {
+        fn drop(&mut self) {
+            let _ = self.shutdown();
+        }
+    }
+
     struct Scratch {
         root: PathBuf,
         identity: Metadata,
@@ -775,6 +934,51 @@ mod unix {
             }
             rusqlite::ffi::SQLITE_OK
         }
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn faulted_transport_owner_requires_explicit_read_only_checkpoint_reopen() {
+            let mut session = SyntheticSession::new();
+            let initial = session.open().unwrap();
+            let store = session.store.as_ref().unwrap();
+            // SAFETY: isolated synthetic connection's test-only authorizer.
+            assert_eq!(
+                unsafe {
+                    rusqlite::ffi::sqlite3_set_authorizer(
+                        store.connection.as_ref().unwrap().handle(),
+                        Some(deny_commit),
+                        std::ptr::null_mut(),
+                    )
+                },
+                rusqlite::ffi::SQLITE_OK
+            );
+            let request = e(&fixture_scope(), 0, "admit", admit());
+            assert_eq!(session.apply(request.clone()), Err(Error::OutcomeUnknown));
+            assert_eq!(session.phase(), "faulted");
+            assert!(session.store.is_none());
+            assert_eq!(
+                session.apply(request.clone()),
+                Err(Error::InvalidTransition)
+            );
+            assert_eq!(
+                session.resume(1, &initial.head_sha256),
+                Err(Error::RevisionConflict)
+            );
+            assert_eq!(session.phase(), "faulted");
+            let replay = session.inspect().unwrap();
+            assert_eq!(replay, initial);
+            assert_eq!(
+                session.resume(replay.revision, &replay.head_sha256),
+                Ok(initial)
+            );
+            assert_eq!(session.phase(), "open");
+            assert_eq!(
+                session.apply(request).unwrap().0,
+                Receipt::Applied { revision: 1 }
+            );
+            session.shutdown().unwrap();
+            assert_eq!(session.phase(), "closed");
+        }
+
         #[test]
         fn actual_rollback_denial_after_provisional_insert_is_not_definite_rejection() {
             let mut tmp = Scratch::create().unwrap();
@@ -953,3 +1157,6 @@ mod unix {
 pub(super) fn run_synthetic_fixture() -> Result<super::Projection, super::Error> {
     unix::run_synthetic_fixture()
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use unix::SyntheticSession;

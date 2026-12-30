@@ -149,6 +149,16 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       overlay.runtimePackageManifestSha256!==verifiedSdkPackages.manifestSha256||overlay.runtimePackageInventorySha256!==verifiedSdkPackages.inventorySha256||!sha.test(overlay.overlayLayoutSha256)||
       ![overlay.added,overlay.deduplicated,overlay.rewritten,overlay.files,overlay.bytes].every(n=>Number.isSafeInteger(n)&&n>=0)||overlay.rewritten>1||overlay.added+overlay.deduplicated+overlay.rewritten!==verifiedSdkPackages.files||
       overlay.files!==assembly.files+overlay.added||overlay.bytes!==expectedOverlayBytes||overlay.bytes>1536*1024*1024||overlapUnresolved!==0||overlay.added!==expectedAdded.length||overlay.deduplicated!==overlapIdentical||overlay.rewritten!==overlapRewrite||overlay.unknownConflicts!==0||overlay.baseUnchanged!==true||overlay.artifactUnchangedAfterExecution!==true||overlay.packagedPayloadVerified!==false||overlay.releaseStatus!=="blocked")return invalid("actual-runtime-overlay-proof-missing");
+    const pkg=assembly.developmentPackage;
+    if(pkg?.schemaVersion!==1||pkg.status!=="verified-actual-development-package-directory"||pkg.scope!=="development-directory-not-installer"||
+      pkg.identifier!==assembly.identifier||!isDeepStrictEqual(pkg.source,candidate.source)||!isDeepStrictEqual(pkg.readbackRun,run)||pkg.baseLayoutSha256!==assembly.layoutInventorySha256||pkg.overlayLayoutSha256!==overlay.overlayLayoutSha256||
+      !sha.test(pkg.manifestSha256)||!sha.test(pkg.inventorySha256)||pkg.files!==overlay.files||pkg.resourceFiles!==overlay.files-1||
+      pkg.resourceBytes!==overlay.bytes-verifiedNativeBinary.binary.bytes||pkg.bytes!==pkg.resourceBytes+verifiedNonprobeNative.binary.bytes||
+      pkg.nonprobeManifestSha256!==verifiedNonprobeNative.manifestSha256||pkg.nonprobeBinarySha256!==verifiedNonprobeNative.binary.sha256||pkg.nodeSha256!==assembly.nodeSha256||
+      pkg.resourcesTransferredWithoutCopy!==true||pkg.prohibitedResourceFindings!==0||pkg.probeBinaryIncluded!==false||pkg.distributionMode!=="external-local-development-server-only"||
+      pkg.resourcesReturnedToExecutionClone!==true||pkg.immutableSourceUnchanged!==true||pkg.nonprobeArtifactUnchanged!==true||pkg.temporaryPackageRemoved!==true||
+      pkg.relocatedNativeAclDenialVerified!==true||pkg.relocatedNativeCleanExit!==true||pkg.actualInstallationPerformed!==false||pkg.installerVerified!==false||pkg.signedVerified!==false||
+      pkg.updateFeedConfigured!==false||pkg.packagedLauncherVerified!==false||pkg.releaseStatus!=="blocked"||pkg.licenseStatus!=="unverified")return invalid("actual-development-package-proof-missing");
     if(modules?.schemaVersion!==1||modules.status!=="verified-actual-local-runtime-module-imports"||modules.overlayLayoutSha256!==overlay.overlayLayoutSha256||
       !isDeepStrictEqual(modules.checks,runtimeModuleChecks)||modules.providerCalls!==false||modules.modelCalls!==false||modules.wasmExecution!==false||modules.cleanExit!==true||modules.payloadVerified!==false||modules.releaseStatus!=="blocked")return invalid("actual-runtime-module-import-proof-missing");
     const executionClone=assembly.executionClone;

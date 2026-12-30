@@ -553,6 +553,9 @@ export class AgentSessionWrapper {
   private readonly manualCompactionWork = new Set<Promise<void>>();
   private readonly compactWithoutContinuation: AgentSessionLike["compact"] | undefined;
   private promptAdmissionTail: Promise<void> = Promise.resolve();
+  // Stop invalidates preflight admissions even when the SDK still reports idle.
+  private promptStopGeneration = 0;
+  private stopCommandsInFlight = 0;
   private extensionsBound = false;
   private extensionBindingPromise: Promise<void> | null = null;
   private extensionBindingError: unknown = null;
@@ -639,7 +642,7 @@ export class AgentSessionWrapper {
     this.mcpHost = options.mcpHost;
     this.afterSessionStart = options.afterSessionStart;
     this.composerQueue = new ComposerQueue(inner.sessionId, {
-      canDeliver: () => this.isAlive() && !this.isRunning(),
+      canDeliver: () => this.isAlive() && !this.isRunning() && this.stopCommandsInFlight === 0,
       deliver: (item, steer) => this.send({
         type: "prompt", message: item.message, images: item.images,
         streamingBehavior: steer ? "steer" : "followUp",
@@ -1316,7 +1319,13 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
       releaseAdmission();
       return;
     }
+    // Stop's actual queue recall still owns this entry while it is in flight.
+    if (this.stopCommandsInFlight > 0) {
+      releaseAdmission();
+      return;
+    }
     this.parkedDuringCompaction.splice(index, 1);
+    const stopGeneration = this.promptStopGeneration;
     const recallGeneration = this.parkedRecallGeneration;
     this.emitQueueUpdate();
     let released = false;
@@ -1326,6 +1335,7 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
       releaseAdmission();
     };
     let disposition: "handled" | "queued" | "started" | undefined;
+    let releaseStoppedCache: (() => void) | undefined;
     let failure: unknown;
     try {
       await this.inner.prompt(entry.message, {
@@ -1336,7 +1346,14 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
         source: "rpc",
         streamingBehavior: entry.streamingBehavior ?? "steer",
         preflightResult: (result) => {
-          disposition = result;
+          if (disposition === undefined && result === "started" && stopGeneration !== this.promptStopGeneration) {
+            // The SDK has now acknowledged this specific late start. Ask it to
+            // abort before its transport and hold cache suppression to settlement.
+            // Acknowledged/unknown effects are never reconstructed or replayed.
+            releaseStoppedCache ??= this.scheduledCachePolicy?.suppress();
+            try { void this.inner.abort().catch(() => {}); } catch { /* uncertain, never claim cancellation */ }
+          }
+          disposition ??= result;
           release();
         },
       });
@@ -1344,6 +1361,8 @@ this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : eve
       if (continuation) await continuation;
     } catch (error) {
       failure = error;
+    } finally {
+      releaseStoppedCache?.();
     }
     release();
     if (failure !== undefined && disposition === undefined && recallGeneration !== this.parkedRecallGeneration) {
@@ -1915,6 +1934,13 @@ this.emit(this.promptDoneEvent());
 
   async send(command: Record<string, unknown>, scheduledGuard?:ScheduledPromptGuard): Promise<unknown> {
     const type = command.type as string;
+    const promptStopGeneration = this.promptStopGeneration;
+    const assertPromptAdmissionCurrent = () => {
+      if (promptStopGeneration === this.promptStopGeneration && this.stopCommandsInFlight === 0) return;
+      if (scheduledGuard) throw new ScheduledExecutionBlocked();
+      // SDK prompt was not invoked by this admission.
+      throw new Error("Stopped before prompt submission; the message was not sent.");
+    };
     if(scheduledGuard){
       if(type!=="prompt")throw new ScheduledExecutionBlocked();
       await scheduledGuard.verify();
@@ -1973,6 +1999,7 @@ this.emit(this.promptDoneEvent());
         await this.composerQueue.sendNow(command.id as string);
         return { item: null, pending: this.composerQueue.snapshot(), pendingVersion: this.composerQueue.version };
       case "prompt": {
+        assertPromptAdmissionCurrent();
         // A chat's folder keeps a copy of the text files attached to the message.
         if (this.chatFolder && typeof command.message === "string") {
           saveAttachedFilesToFolder(this.cwd, command.message);
@@ -1987,6 +2014,7 @@ this.emit(this.promptDoneEvent());
             scheduledGuard.assertCurrent();
             if(!this.isAlive()||this.isRunning())throw new ScheduledExecutionBlocked();
           }
+          assertPromptAdmissionCurrent();
           if (this.inner.isBashRunning) {
             throw new Error("Cannot send a prompt while a shell command is running");
           }
@@ -2103,6 +2131,7 @@ this.emit(this.promptDoneEvent());
               scheduledGuard.assertCurrent();
               if(!this.isAlive()||this.inner.isStreaming||this.inner.isCompacting||this.inner.isBashRunning||this.inner.isIdle===false||this.pendingPromptCount>1)throw new ScheduledExecutionBlocked();
             }
+            assertPromptAdmissionCurrent();
             prompt = this.inner.prompt(command.message as string, {
               ...(promptImages?.length ? { images: promptImages } : {}),
               ...(streamingBehavior ? { streamingBehavior } : {}),
@@ -2125,7 +2154,7 @@ this.emit(this.promptDoneEvent());
                     rejectPreflight(new ScheduledPromptOutcomeUncertain());
                     return;
                   }
-                  try{if(scheduledWithoutAck)throw new ScheduledExecutionBlocked();scheduledGuard.assertCurrent();scheduledGuard.commitStart?.();}
+                  try{if(scheduledWithoutAck||promptStopGeneration!==this.promptStopGeneration)throw new ScheduledExecutionBlocked();scheduledGuard.assertCurrent();scheduledGuard.commitStart?.();}
                   catch{
                     // Pinned SDK calls this before agent.prompt(). Request its
                     // own abort before agent_start; never throw through callback
@@ -2138,6 +2167,13 @@ this.emit(this.promptDoneEvent());
                     try{void this.inner.abort().catch(()=>{});}catch{/* no definite acceptance or provider cancellation */}
                     return;
                   }
+                }
+                if (!scheduledGuard && !preflightSettled && disposition === "started" && promptStopGeneration !== this.promptStopGeneration) {
+                  // This callback is the SDK's actual start acknowledgement
+                  // for the admission still holding our serialization lock.
+                  // Keep the acknowledgement; cancellation is only requested.
+                  releaseScheduledCacheSuppression ??= this.scheduledCachePolicy?.suppress();
+                  try { void this.inner.abort().catch(() => {}); } catch { /* uncertain, never claim cancellation */ }
                 }
                 acceptPreflight(disposition);
               },
@@ -2166,7 +2202,7 @@ this.emit(this.promptDoneEvent());
             // still runs: the SDK executes commands before it refuses. The parked
             // prompt keeps this admission's count outstanding until it settles,
             // so the wrapper cannot idle out from under it.
-            if (!scheduledGuard && !preflightAccepted && isCompactionInProgressError(error)) {
+            if (!scheduledGuard && !preflightAccepted && promptStopGeneration === this.promptStopGeneration && isCompactionInProgressError(error)) {
               this.parkDuringCompaction({
                 message: command.message as string,
                 images: promptImages,
@@ -2222,6 +2258,10 @@ this.emit(this.promptDoneEvent());
             throw new Error("负责人有待处理消息，请在负责人会话中停止并保留原草稿。");
           }
         }
+        ++this.promptStopGeneration;
+        this.stopCommandsInFlight++;
+        const releaseStopCache = this.scheduledCachePolicy?.suppress();
+        try {
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,
@@ -2279,6 +2319,11 @@ this.emit(this.promptDoneEvent());
           return { steering, followUp, ...(recalled.images ? { images: recalled.images } : {}) };
         } finally {
           if (!this.isRunning()) this.forceShutdownOnIdle = false;
+        }
+        } finally {
+          releaseStopCache?.();
+          this.stopCommandsInFlight--;
+          if (this.stopCommandsInFlight === 0) this.composerQueue.wake();
         }
       }
 

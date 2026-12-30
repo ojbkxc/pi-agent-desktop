@@ -91,10 +91,16 @@ interface SendMark {
   seq: number;
 }
 
+interface WaitScope {
+  team:string;
+  dir:string;
+  assertCurrent:()=>Promise<void>;
+}
 interface BusWaiter {
   filter: BusWaitFilter;
+  scope:WaitScope;
   resolve: (message: BusWaitMessage) => void;
-  cancel: () => void;
+  cancel: (reason:Error) => void;
 }
 
 interface PendingDispatch {
@@ -174,6 +180,7 @@ export class TeamBus {
   }
 
   async send(options: BusSendOptions): Promise<DeliveryReceipt> {
+    if(this.#disposed)throw Error("团队邮箱已关闭。");
     if (options.guard) return this.#sendGuarded(options, options.guard);
     if (options.to === "*") {
       const members = await this.#ctx.members();
@@ -230,15 +237,10 @@ export class TeamBus {
     // 1) 正在等待的收件人直接取走。
     const admission=await teamExecutionDecision(this.#ctx.teamName(),"waiter",{name:options.to});
     if(!admission.allowed&&!admission.bufferable)return {to:options.to,messageId,outcome:"failed",error:admission.reason};
-    const waiter = admission.allowed ? this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress }) : undefined;
-    if (waiter) {
-      waiter.resolve({
-        id: messageId,
-        from: options.from,
-        body: options.body,
-        summary: options.summary,
-        ts: mark.ts,
-      });
+    const delivered = admission.allowed && await this.#deliverMatchingWaiter(options.to,{from:options.from,progress:options.progress},{
+      id:messageId,from:options.from,body:options.body,summary:options.summary,ts:mark.ts,
+    });
+    if (delivered) {
       if (options.progress) this.#record(this.#lastProgress, options.from, options.to, mark);
       else {
         this.#record(this.#lastSent, options.from, options.to, mark);
@@ -248,6 +250,7 @@ export class TeamBus {
     }
 
     // 2) 落盘。
+    if(this.#disposed)throw Error("团队邮箱已关闭。");
     const persisted = await writeToMailbox(
       options.to,
       {
@@ -350,12 +353,8 @@ export class TeamBus {
     // Compatible legacy callers may still inject into a waiter, only after
     // the team/name scope has been checked on this exact bus instance.
     if (!guard.strictTarget) {
-      const injected = await reserve(() => {
-        const waiter = this.#takeMatchingWaiter(options.to, { from: options.from, progress: options.progress });
-        if (!waiter) return false;
-        waiter.resolve({ id:messageId, from:options.from, body:options.body, summary:options.summary, ts:mark.ts });
-        return true;
-      });
+      const injected = await this.#deliverMatchingWaiter(options.to,{from:options.from,progress:options.progress},
+        {id:messageId,from:options.from,body:options.body,summary:options.summary,ts:mark.ts},()=>verify("effect"));
       if (injected) {
         record();
         return { to:options.to, messageId, outcome:"injected" };
@@ -419,20 +418,57 @@ export class TeamBus {
     }
   }
 
+  /** Scope wait consumption to a real directory and, when available, the
+   * actual calling worker session. Reads never authorize a mailbox claim. */
+  async #waitScope(agentName:string,signal?:AbortSignal,expectedSessionId?:string):Promise<WaitScope>{
+    const available=()=>{
+      if(this.#disposed)throw Error("团队邮箱已关闭。");
+      if(signal?.aborted)throw Error("等待被中止。");
+    };
+    available();
+    const team=this.#ctx.teamName();
+    if(!team)throw Error("无法核对团队邮箱身份。");
+    const dir=getTeamDir(team),first=await lstat(dir);
+    if(!first.isDirectory()||first.isSymbolicLink())throw Error("无法核对团队邮箱身份。");
+    const observed=await this.#ctx.lifecycle().get(agentName);
+    if(expectedSessionId&&observed?.sessionId&&observed.sessionId!==expectedSessionId)throw Error("团队成员会话已变化。");
+    if(expectedSessionId!==undefined&&(!expectedSessionId||expectedSessionId==="unknown-session"))throw Error("无法核对团队成员会话。");
+    const sessionId=expectedSessionId??observed?.sessionId;
+    const directory=async()=>{
+      available();
+      const current=await lstat(dir);
+      if(this.#ctx.teamName()!==team||!current.isDirectory()||current.isSymbolicLink()||current.dev!==first.dev||current.ino!==first.ino)
+        throw Error("团队邮箱身份已变化。");
+      available();
+    };
+    const assertCurrent=async()=>{
+      await directory();
+      // Use the gate's existing concrete-session wake proof without
+      // invoking a host wake. Name-only legacy waits remain directory-bound.
+      const decision=await teamExecutionDecision(team,sessionId?"wake":"waiter",{name:agentName,...(sessionId?{sessionId}:{})},dir);
+      if(!decision.allowed)throw Error(decision.reason);
+      await directory();
+    };
+    await assertCurrent();
+    return {team,dir,assertCurrent};
+  }
+
   async wait(
     agentName: string,
     filter: BusWaitFilter,
     timeoutMs: number,
     signal?: AbortSignal,
-    options: { drainPending?: boolean } = {},
+    options: { drainPending?: boolean;expectedSessionId?:string } = {},
   ): Promise<BusWaitMessage | null> {
-    if (signal?.aborted) throw new Error("等待被中止。");
-
+    const scope=await this.#waitScope(agentName,signal,options.expectedSessionId);
     if (options.drainPending !== false) {
-      const pending = await this.#drain(agentName, filter);
+      const pending = await this.#drain(agentName, filter,scope);
       if (pending) return pending;
     }
-
+    // Abort/retirement while the asynchronous inbox read ran must not
+    // register a fresh waiter or leave an unreferenced unresolved Promise.
+    await scope.assertCurrent();
+    if(this.#disposed||signal?.aborted)throw Error("团队邮箱已关闭或等待被中止。");
     return new Promise<BusWaitMessage | null>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
       let onAbort: (() => void) | undefined;
@@ -442,25 +478,16 @@ export class TeamBus {
         if (signal && onAbort) signal.removeEventListener("abort", onAbort);
       };
       const waiter: BusWaiter = {
-        filter,
-        resolve: (message) => {
-          cleanup();
-          resolve(message);
-        },
-        cancel: cleanup,
+        filter,scope,
+        resolve: (message) => {cleanup();resolve(message);},
+        cancel: (reason) => {cleanup();reject(reason);},
       };
       if (signal) {
-        onAbort = () => {
-          cleanup();
-          reject(new Error("等待被中止。"));
-        };
+        onAbort = () => waiter.cancel(Error("等待被中止。"));
         signal.addEventListener("abort", onAbort, { once: true });
       }
       if (timeoutMs > 0) {
-        timer = setTimeout(() => {
-          cleanup();
-          resolve(null);
-        }, timeoutMs);
+        timer = setTimeout(() => {cleanup();resolve(null);}, timeoutMs);
         timer.unref?.();
       }
       let list = this.#waiters.get(agentName);
@@ -469,43 +496,55 @@ export class TeamBus {
         this.#waiters.set(agentName, list);
       }
       list.push(waiter);
+      if(signal?.aborted)waiter.cancel(Error("等待被中止。"));
     });
   }
 
-  async #drain(agentName: string, filter: BusWaitFilter): Promise<BusWaitMessage | null> {
-    const unread = await readDeliverableMessages(agentName, this.#ctx.teamName());
-    if (unread.length === 0) return null;
-    const matched = unread.filter((message) => busWaitAccepts(filter, { from: message.from }));
-    if (matched.length === 0) return null;
-    const claimed = await claimMailboxMessages(agentName, this.#ctx.teamName(), matched);
-    if (!claimed || claimed.length === 0) return null;
-    const first = claimed[0]!;
-    return {
-      id: first.id ?? `drain-${first.timestamp}`,
-      from: first.from,
-      body: first.text,
-      summary: first.summary,
-      ts: Date.parse(first.timestamp) || Date.now(),
-    };
+  async #drain(agentName:string,filter:BusWaitFilter,scope:WaitScope):Promise<BusWaitMessage|null>{
+    await scope.assertCurrent();
+    const unread=await readDeliverableMessages(agentName,scope.team);
+    const matched=unread.filter(message=>busWaitAccepts(filter,{from:message.from}));
+    // The API returns exactly one message. Take at most one currently
+    // eligible candidate under the same inbox lock, not a series of claims.
+    // A competing waiter may win the first one without losing the rest.
+    if(matched.length===0)return null;
+    const claimed=await withTeamExecutionReservation(scope.dir,scope.assertCurrent,async()=>{
+      const result=await claimMailboxMessages(agentName,scope.team,matched,scope.assertCurrent,1);
+      if(result===undefined||result.length>1)throw Error("团队邮箱领取结果待人工核对。");
+      await scope.assertCurrent();
+      return result;
+    });
+    const first=claimed[0];
+    if(first)return {id:first.id??`drain-${first.timestamp}`,from:first.from,body:first.text,summary:first.summary,ts:Date.parse(first.timestamp)||Date.now()};
+    return null;
   }
 
-  #takeMatchingWaiter(to: string, message: { from: string; progress?: boolean }): BusWaiter | undefined {
-    const waiters = this.#waiters.get(to);
-    if (!waiters) return undefined;
-    const index = waiters.findIndex((waiter) =>
-      busWaitAccepts(waiter.filter, { from: message.from, progress: message.progress }),
-    );
-    if (index === -1) return undefined;
-    const [waiter] = waiters.splice(index, 1);
-    if (waiters.length === 0) this.#waiters.delete(to);
-    return waiter;
+  async #deliverMatchingWaiter(to:string,filter:{from:string;progress?:boolean},message:BusWaitMessage,extraGuard?:()=>Promise<void>):Promise<boolean>{
+    const candidates=[...(this.#waiters.get(to)??[])].filter(waiter=>busWaitAccepts(waiter.filter,filter));
+    for(const waiter of candidates){
+      if(!this.#waiters.get(to)?.includes(waiter))continue;
+      try{
+        const delivered=await withTeamExecutionReservation(waiter.scope.dir,async()=>{
+          await extraGuard?.();await waiter.scope.assertCurrent();
+        },()=>{
+          // Another send, timeout or abort may have settled the same waiter
+          // during the directory/runtime awaits; claim it only once.
+          if(this.#disposed||!this.#waiters.get(to)?.includes(waiter))return false;
+          waiter.resolve(message);return true;
+        });
+        if(delivered)return true;
+      }catch(error){
+        if(this.#waiters.get(to)?.includes(waiter))waiter.cancel(error instanceof Error?error:Error("团队邮箱身份已变化。"));
+        // A stale assignment scope cannot fall through to a new mailbox
+        // effect just because the unscoped waiter was not eligible.
+        await extraGuard?.();
+      }
+    }
+    return false;
   }
 
-  deliverSyntheticReply(to: string, from: string, body: string, summary?: string): boolean {
-    const waiter = this.#takeMatchingWaiter(to, { from });
-    if (!waiter) return false;
-    waiter.resolve({ id: `finish-${from}-${++this.#seq}`, from, body, summary, ts: Date.now() });
-    return true;
+  async deliverSyntheticReply(to:string,from:string,body:string,summary?:string):Promise<boolean>{
+    return this.#deliverMatchingWaiter(to,{from},{id:`finish-${from}-${++this.#seq}`,from,body,summary,ts:Date.now()});
   }
 
   #removeWaiter(agentName: string, waiter: BusWaiter): void {
@@ -607,9 +646,9 @@ export class TeamBus {
     this.#disposed = true;
     for (const pending of this.#pending.values()) clearTimeout(pending.timer);
     this.#pending.clear();
-    for (const waiters of this.#waiters.values()) {
-      for (const waiter of waiters) waiter.cancel();
-    }
+    // cancel removes from each list; iterate a snapshot so no waiter is
+    // skipped and every caller settles even when its timeout was unlimited.
+    for(const waiter of [...this.#waiters.values()].flat())waiter.cancel(Error("团队邮箱已关闭。"));
     this.#waiters.clear();
     this.#finishListeners.clear();
   }

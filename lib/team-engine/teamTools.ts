@@ -292,8 +292,15 @@ export function createTeamRuntime(
         : handle.status === "failed"
           ? `成员 ${from} 失败：${handle.error ?? "未知错误"}`
           : `成员 ${from} 已结束（${handle.status}）。`;
-      for (const who of notify) bus.deliverSyntheticReply(who, from, body);
+      // The lifecycle receipt is already committed. Publish completion
+      // evidence before resolving a waiting tool: a caller must not observe
+      // its result ahead of the corresponding bus completion event now that
+      // waiter delivery has an asynchronous scope gate.
       await bus.notifyFinished(handle, notify);
+      for(const who of notify){
+        if(!isCurrent()||peekLifecycle(teamName)!==lifecycle||peekBus(teamName)!==bus)return;
+        await bus.deliverSyntheticReply(who, from, body);
+      }
     },
     subscribeHostFinish(teamName) {
       envFor(teamName);
@@ -969,7 +976,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
       timeout_ms: Type.Optional(Type.Number({ description: "超时毫秒数（默认 120000；<=0 表示一直等）" })),
       team_name: Type.Optional(Type.String({ description: "团队名；缺省用当前团队上下文" })),
     }),
-    async execute(_id, params, signal) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
       try {
         const name = params.team_name || resolveTeamContext(runtime.teamName);
         if (!name) throw new Error("未指定团队名，且当前会话没有团队上下文。");
@@ -988,7 +995,10 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
           filter = { directOnly: true, repliesFrom: owing };
         }
 
-        const message = await env.bus.wait(self, filter, timeout, signal);
+        const sessionId=runtime.getSessionInfo(ctx).sessionId;
+        const message = await env.bus.wait(self, filter, timeout, signal,{
+          ...(sessionId&&sessionId!=="unknown-session"?{expectedSessionId:sessionId}:{})});
+
         if (!message) return toolTextResult(`等待超时（${timeout}ms），尚未收到期待的回复。`);
         return toolTextResult(`来自 ${message.from} 的回复：\n${message.body}`);
       } catch (error) {

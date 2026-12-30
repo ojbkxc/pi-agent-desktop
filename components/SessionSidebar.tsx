@@ -8,7 +8,7 @@ import { ProjectPickerModal } from "./ProjectPickerModal";
 import { SidebarSectionAction } from "./SidebarSectionAction";
 import { SidebarSectionHeading } from "./SidebarSectionHeading";
 import { SidebarSearchControls } from "./SidebarSearchControls";
-import { handleSidebarTreeKeyDown } from "@/lib/sidebar-navigation";
+import { handleSidebarTreeKeyDown, focusSidebarSearchInput } from "@/lib/sidebar-navigation";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -369,6 +369,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const sessionListVersionRef = useRef<number | null>(null);
   const sessionLoadIdRef = useRef(0);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedSessionList, setHasLoadedSessionList] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
   const [homeDir, setHomeDir] = useState<string>("");
@@ -643,6 +644,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         chatWorkspaceCwd?: string | null;
       };
       if (loadId !== sessionLoadIdRef.current) return;
+      // Never replace a retained catalog with an invalid successful response.
+      if (!Array.isArray(data?.sessions)) throw new Error("Invalid session list");
       sessionListVersionRef.current = data.sessionListVersion;
       setAllSessions(data.sessions);
       setChatWorkspaceCwd(data.chatWorkspaceCwd ?? null);
@@ -666,6 +669,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         const next = new Set([...prev].filter((id) => unreadEligibleIds.has(id)));
         return next.size === prev.size ? prev : next;
       });
+      setHasLoadedSessionList(true);
       setError(null);
     } catch (e) {
       if (loadId === sessionLoadIdRef.current) setError(String(e));
@@ -2265,12 +2269,28 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         />
       }
       search={
-        <SidebarSearchControls
-          query={sessionQuery}
-          contentSearch={contentSearch}
-          onChange={setSessionQuery}
-          onContentSearchChange={setContentSearch}
-        />
+        <>
+          <SidebarSearchControls
+            query={sessionQuery}
+            contentSearch={contentSearch}
+            onChange={setSessionQuery}
+            onContentSearchChange={setContentSearch}
+          />
+          {/* The catalog status belongs to all navigation modes, not only the
+              expanded empty Projects section. Keep last loaded rows usable. */}
+          {(error || (loading && !hasLoadedSessionList)) && (
+            <div className="sidebar-list-status" data-sidebar-list-status>
+              <span role="status" data-list-state={loading ? "loading" : hasLoadedSessionList ? "stale" : "failed"}>
+                {loading ? t("sidebar.loadingConversations") : t(hasLoadedSessionList ? "sidebar.listRefreshFailed" : "sidebar.loadFailed")}
+              </span>
+              {error && <button type="button" className="sidebar-list-retry" data-sidebar-list-retry
+                disabled={loading} onClick={(event) => {
+                  if (event.detail === 0) focusSidebarSearchInput(event.currentTarget);
+                  void loadSessions(true, true);
+                }}>{t("common.retry")}</button>}
+            </div>
+          )}
+        </>
       }
     >
       <SidebarNavigationViewport>
@@ -2444,7 +2464,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           {visibleChatFamilies.map((family) => (
             <Fragment key={family.root.id}>{renderChatFamily(family)}</Fragment>
           ))}
-          {!loading && !error && chatFamilies.length === 0 && (
+          {hasLoadedSessionList && !loading && !error && chatFamilies.length === 0 && (
             <div className="sidebar-chats-empty">
               {trimmedSessionQuery ? t("sidebar.noMatchingSessions") : t("sidebar.noChats")}
             </div>
@@ -2510,25 +2530,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           </div>
         </div>
         {!projectsSectionFolded && (activeProjects.length === 0 && !(trimmedSessionQuery && archivedProjects.length > 0) ? (
-          <div className="sidebar-project-tree-empty">
-            {loading
-              ? t("sidebar.loading")
-              : error
-                ? (
-                  // A failed list load must not read as "no projects": that
-                  // offers "Add project" as if the user's sessions were gone.
-                  <div className="sidebar-empty-action" role="alert">
-                    <span className="sidebar-empty-text" title={error}>{t("sidebar.loadFailed")}</span>
-                    <button
-                      type="button"
-                      className="sidebar-empty-add"
-                      onClick={() => void loadSessions(true, true)}
-                    >
-                      <span>{t("common.retry")}</span>
-                    </button>
-                  </div>
-                )
-              : trimmedSessionQuery
+          hasLoadedSessionList && !loading && !error && <div className="sidebar-project-tree-empty">
+            {trimmedSessionQuery
                 ? t("sidebar.noMatchingSessions")
                 : (
                   <div className="sidebar-empty-action">

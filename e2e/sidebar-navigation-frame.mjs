@@ -14,8 +14,10 @@ import {I18nProvider} from "./hooks/useI18n";
 import {SessionSidebar} from "./components/SessionSidebar";
 function Fixture(){
   const [selected,setSelected]=useState("fixture-project");
+  const [refresh,setRefresh]=useState(0);
+  window.__refresh=()=>setRefresh(v=>v+1);
   return <I18nProvider><aside className="app-sidebar" style={{width:innerWidth<=640?"100%":280,height:"100dvh",display:"flex",flexDirection:"column",minWidth:0}}>
-    <SessionSidebar selectedSessionId={selected} selectedCwd="/fixture/project/worktree" skipInitialProjectSelection
+    <SessionSidebar selectedSessionId={selected} selectedCwd="/fixture/project/worktree" refreshKey={refresh} skipInitialProjectSelection
       onSelectSession={(session,restore,entry,block)=>{window.__selected={id:session.id,entry,block};setSelected(session.id);}}
       onNewSession={(id,cwd,kind)=>{window.__created={cwd,kind};}} onOpenTeams={()=>{window.__teams=true;}}
       onOpenTasks={()=>{}} onOpenScheduled={()=>{}} onOpenArtifacts={()=>{}} onOpenAutofix={()=>{}} onOpenCampaigns={()=>{}} onOpenMarket={()=>{}}
@@ -67,15 +69,36 @@ let browser;
 try{
   browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH||undefined});
   await mkdir("test-results/sidebar-navigation-frame",{recursive:true});
-  for(const width of [1280,390])for(const theme of ["light","dark"]){
-    const page=await browser.newPage({viewport:{width,height:800},hasTouch:width===390,reducedMotion:"reduce"});
+  const widths=process.env.SIDEBAR_FRAME_WIDTH?[Number(process.env.SIDEBAR_FRAME_WIDTH)]:[1280,390,320];
+  const themes=process.env.SIDEBAR_FRAME_THEME?[process.env.SIDEBAR_FRAME_THEME]:["light","dark"];
+  assert.ok(widths.every(w=>[1280,390,320].includes(w))&&themes.every(t=>["light","dark"].includes(t)),"invalid fixture viewport/theme");
+  for(const width of widths)for(const theme of themes){
+    const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,reducedMotion:"reduce"});
     const errors=[];
     page.on("pageerror",e=>errors.push(e.message));
     await pinLocale(page,"en");
     await page.route("**/*",route=>route.request().url().startsWith(base)?route.continue():route.abort());
+    let failList=true, listReads=0;
+    await page.route(url=>new URL(url).pathname==="/api/sessions",async route=>{
+      listReads++;
+      if(failList) return route.fulfill({status:503,contentType:"application/json",body:'{"error":"fixture unavailable"}'});
+      return route.continue();
+    });
     try{
       await page.goto(base);
       await page.evaluate(theme=>document.documentElement.classList.toggle("dark",theme==="dark"),theme);
+      const listStatus=page.locator("[data-sidebar-list-status]");
+      const retry=page.locator("[data-sidebar-list-retry]");
+      await listStatus.locator('[data-list-state="failed"]').waitFor({timeout:5000});
+      assert.match(await listStatus.innerText(),/Could not load conversations/);
+      assert.equal(await page.locator(".sidebar-chats-empty").count(),0);
+      assert.equal(await page.locator(".sidebar-empty-action").count(),0);
+      assert.ok((await retry.boundingBox()).height>=44);
+      const field=page.getByRole("searchbox");
+      failList=false;
+      await retry.focus();await page.keyboard.press("Enter");
+      await listStatus.waitFor({state:"hidden"});
+      assert.equal(await field.evaluate(e=>e===document.activeElement),true);
       await page.locator(".sidebar-needs-you-list .session-item").waitFor();
       await page.locator(".sidebar-resident-list .session-item").waitFor();
       await page.locator(".sidebar-chats-list .session-item").first().waitFor();
@@ -86,7 +109,28 @@ try{
       assert.deepEqual(await page.evaluate(()=>window.__created),{cwd:project.cwd,kind:"project"});
       await page.locator(".sidebar-start-chat").click();
       assert.deepEqual(await page.evaluate(()=>window.__created),{cwd:chat.cwd,kind:"chat"});
-      const field=page.getByRole("searchbox");
+      // A refresh with already loaded rows must not silently fail. Fold the
+      // project section and search by title: recovery is still visible.
+      await page.locator(".sidebar-chats-list .session-item").first().waitFor();
+      const projectsHeading=page.locator(".sidebar-project-tree-header .sidebar-chats-title").filter({hasText:"Projects"});
+      await projectsHeading.press("ArrowLeft");
+      assert.equal(await projectsHeading.getAttribute("aria-expanded"),"false");
+      failList=true;
+      const beforeRefresh=listReads;
+      await page.evaluate(()=>window.__refresh());
+      await listStatus.locator('[data-list-state="stale"]').waitFor();
+      assert.ok(listReads>beforeRefresh);
+      assert.match(await listStatus.innerText(),/last loaded/);
+      assert.ok(await page.locator(".sidebar-chats-list .session-item").count()>0);
+      await field.fill("nothing-matches-fixture");
+      assert.equal(await page.locator(".sidebar-chats-empty").count(),0);
+      assert.equal(await page.locator(".sidebar-empty-action").count(),0);
+      assert.equal(await retry.isVisible(),true);
+      failList=false;
+      await retry.click();
+      await listStatus.waitFor({state:"hidden"});
+      assert.equal(await field.inputValue(),"nothing-matches-fixture");
+      await page.locator(".sidebar-chats-empty").waitFor();
       await field.fill("Fixture");
       await field.press("Enter");
       const result=page.locator("[data-sidebar-search-result]");

@@ -286,3 +286,18 @@ test("standalone Rust session runtime CI checks actual MSRV, stable and real jou
   assert.ok(bridge.run.includes("node --test --test-reporter=tap lib/session-runtime-rust-rehearsal.test.mjs"));
   for (const marker of ["# tests 2", "# pass 2", "# fail 0", "# skipped 0"]) assert.ok(bridge.run.includes(marker));
 });
+
+
+test("actual incremental Rust run transport gates fixed single-link binary and all real tests", () => {
+  const {config}=workflow("independent-domain");
+  const job=config.jobs["session-runtime"];
+  const transport=job.steps.find(step=>step.env?.PI_RUST_SESSION_RUNTIME_TRANSPORT_TEST==="1");
+  assert.equal(transport.if,"matrix.toolchain == 'stable'");
+  assert.ok(transport.run.includes('install -m 0755 "$binary" "$stage/session-runtime"'));
+  assert.ok(transport.run.includes('cmp "$binary" "$stage/session-runtime"'));
+  assert.ok(transport.run.includes('test "$(stat -c %h "$binary")" = 1'));
+  assert.ok(transport.run.includes("sha256sum \"$binary\" | cut -d' ' -f1 > \"$binary.sha256\""));
+  assert.ok(transport.run.includes("node --test --test-reporter=tap lib/session-runtime-native.test.mjs"));
+  for(const marker of ["# tests 5","# pass 5","# fail 0","# skipped 0"])assert.ok(transport.run.includes(marker));
+  assert.equal(transport["continue-on-error"],undefined);
+});

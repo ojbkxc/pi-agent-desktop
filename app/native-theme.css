@@ -19429,3 +19429,37 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
   visibility: hidden;
   pointer-events: none;
 }
+
+/* Shared navigation recovery: never confuse an unavailable catalog with empty
+   Chats or Projects. Keep the warning compact and the real retry reachable. */
+.sidebar-list-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 8px 8px;
+  padding: 6px 8px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+.sidebar-list-status > [role="status"] { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sidebar-list-status > [data-list-state="failed"],
+.sidebar-list-status > [data-list-state="stale"] { color: var(--text); }
+.sidebar-list-retry {
+  flex: none;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  background: var(--bg-panel);
+  cursor: pointer;
+}
+.sidebar-list-retry:hover:not(:disabled) { background: var(--bg-selected); }
+.sidebar-list-retry:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.sidebar-list-retry:disabled { opacity: .6; cursor: default; }

@@ -337,16 +337,22 @@ export async function claimMailboxMessages(
   teamName: string | undefined,
   candidates: readonly TeammateMessage[],
   guard?: () => Promise<void>,
+  maxClaims=Number.POSITIVE_INFINITY,
 ): Promise<TeammateMessage[] | undefined> {
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0||maxClaims<=0) return [];
   const identities = new Set(candidates.map(getMailboxMessageIdentity));
   const inboxPath = getInboxPath(agentName, teamName);
   let claimed: TeammateMessage[] = [];
   try {
     await updateInbox(inboxPath, (messages) => {
       claimed = [];
+      const counts=new Map<string,number>();
+      for(const message of messages){const identity=getMailboxMessageIdentity(message);counts.set(identity,(counts.get(identity)??0)+1);}
       return messages.map((message) => {
-        if (message.read || wakeHeld(message) || !identities.has(getMailboxMessageIdentity(message))) {
+        const identity=getMailboxMessageIdentity(message);
+        // Reused/corrupt identities cannot prove a unique claim. Do not
+        // mark either duplicate read or hand one arbitrarily to the caller.
+        if (claimed.length>=maxClaims||message.read || wakeHeld(message) || !identities.has(identity)||counts.get(identity)!==1) {
           return message;
         }
         claimed.push(message);
