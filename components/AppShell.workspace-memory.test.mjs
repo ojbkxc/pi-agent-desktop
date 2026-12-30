@@ -109,6 +109,7 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
         openSessionRequestRef: { current: 0 },
+        abandonInitialCwdRestore() {},
         selectedSessionIdRef: { current: null },
         hydrateSelectedSession() {},
         console,

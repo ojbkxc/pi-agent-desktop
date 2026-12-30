@@ -868,15 +868,18 @@ export async function setAssignmentStatus(
       if (current.status === "ended") throw new TeamTicketError(`Assignment ${assignmentId} 已结束`, 409);
       if (params.status !== "ended" && params.outcome !== undefined)
         throw new TeamTicketError("仅结束派活时可记录最终结果", 400);
-      // Assigning ownership can be done in advance, but beginning actual work
-      // must respect the same durable dependency condition as claim/dispatch.
-      // Keep already-running work and explicit failed/cancelled settlement
-      // possible: don't strand work when a prerequisite changes.
-      if (params.status === "running" && current.status === "pending") {
+      // Ownership may be assigned in advance, but a pending assignment
+      // cannot start OR claim successful completion while prerequisites are
+      // unresolved. Fast direct completion is valid once dependencies close.
+      // Preserve already-running progress and explicit failed/cancelled
+      // settlement rather than strand work when a prerequisite changes.
+      const pendingStartOrSuccess=current.status==="pending"&&
+        (params.status==="running"||(params.status==="ended"&&params.outcome==="completed"));
+      if (pendingStartOrSuccess) {
         for (const id of ticket.dependsOn) {
           const dependency = await readTicket(teamName,id);
           if (!dependency || dependency.id !== id || dependency.teamName !== teamName || dependency.status !== "ended")
-            throw new TeamTicketError("工单仍有未完成或不可确认的依赖，未开始派活。",409);
+            throw new TeamTicketError("工单仍有未完成或不可确认的依赖，不能开始或标记成功完成派活。",409);
         }
       }
       // A lead's administrative status change must not turn an unresolved

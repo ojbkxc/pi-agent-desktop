@@ -85,7 +85,7 @@ test("reload of a fresh composer restores its exact persisted text/image draft",
     const initialNavigation=withTabOpen(getInitialNavigation(new URLSearchParams({cwd})),getTabOpen());
     const state=vm.createContext({
       initialNavigation,AbortController,URLSearchParams,window:{location:{search:`?cwd=${encodeURIComponent(cwd)}`}},
-      router:{replace(){}},openSessionRequestRef:{current:0},suppressCwdBumpRef:{current:false},activeNewSessionDraftKeyRef:{current:null},
+      router:{replace(){}},openSessionRequestRef:{current:0},initialCwdRestoreAbandonedRef:{current:false},suppressCwdBumpRef:{current:false},activeNewSessionDraftKeyRef:{current:null},
       fetch:async()=>({ok:true,json:async()=>({cwd,workspaceKind:"project"})}),
       setInitialCwdStatus(value){state.status=value;},setInitialCwdError(){},setInitialSessionRestored(value){state.restored=value;},setNewSessionDraftId(value){state.draftId=value;},
       setNewSessionCwd(value){state.cwd=value;},setNewSessionWorkspaceKind(){},setChatWorkspaceCwd(){},
@@ -205,4 +205,69 @@ test("desktop mount uses this tab over shared workspace fallback, never over exp
   const other=mount("cwd=%2Fexplicit-other");
   assert.equal(other.initialNavigation.requestedCwd,"/explicit-other");
   assert.equal(other.initialNavigation.requestedDraftId,undefined);
+});
+
+test("late cold cwd validation cannot replace a newer explicit New or selected conversation", async (t) => {
+  const validateStart=source.indexOf("  useEffect(() => {\n    const requestedCwd");
+  const validateEnd=source.indexOf("  // Restore the workspace",validateStart);
+  const newStart=source.indexOf("  const handleNewSession = useCallback");
+  const newEnd=source.indexOf("  const handleProjectsChange = useCallback",newStart);
+  const selectStart=source.indexOf("  const handleSelectSession = useCallback");
+  const cwdStart=source.indexOf("  const handleCwdChange = useCallback");
+  assert.ok(validateStart>=0&&validateEnd>validateStart&&selectStart>=0&&newStart>selectStart&&newEnd>newStart);
+  const validation=source.slice(validateStart,validateEnd);
+  const abandonStart=source.indexOf("  const abandonInitialCwdRestore = useCallback");
+  const abandonEnd=source.indexOf("  const invalidateWorkspaceRestore",abandonStart);
+  assert.ok(abandonStart>=0&&abandonEnd>abandonStart);
+  const callbacks=source.slice(abandonStart,abandonEnd)+source.slice(cwdStart,newEnd);
+  const helpers=source.slice(source.indexOf("function parkedNewSessionDraftKey"),source.indexOf("export function AppShell"));
+  for(const action of ["new","select","project"]){
+    await t.test(action,async()=>{
+      const gate=Promise.withResolvers(),urls=[];
+      const oldCwd="/cold-start-old",cwd="/explicit-new";
+      const draftStore=await createJiti(import.meta.url,{moduleCache:false}).import("../lib/draft-store.ts");
+      const context=vm.createContext({
+        ...draftStore,URLSearchParams,AbortController,crypto:globalThis.crypto,
+        window:{location:{pathname:"/",search:""}},router:{replace(url){urls.push(url);}},
+        initialNavigation:{requestedCwd:oldCwd,requestedDraftId:"old-draft"},
+        openSessionRequestRef:{current:0},workspaceRestoreTokenRef:{current:0},initialCwdRestoreAbandonedRef:{current:false},
+        suppressCwdBumpRef:{current:false},activeProjectKeyRef:{current:null},
+        activeNewSessionDraftKeyRef:{current:null},branchLeafChangeFnRef:{current:null},
+        pageOpenRef:{current:false},isMobile:false,newSessionWorkspaceKind:"project",chatWorkspaceCwd:null,
+        newSessionCwd:null,activeCwd:null,activeFileTabId:null,selectedSession:null,sessionKey:0,
+        initialCwdStatus:"validating",initialSessionRestored:false,
+        fetch:async()=>({ok:true,json:()=>gate.promise}),
+        useCallback:fn=>fn,useEffect(fn){fn();},workspaceKeyOf:session=>session.projectKey??session.cwd,
+        invalidateWorkspaceRestore(){context.workspaceRestoreTokenRef.current++;},
+        restoreWorkspaceContext(){},
+      });
+      for(const [setter] of (validation+callbacks).matchAll(/\bset[A-Z]\w*(?=\()/g)){
+        const state=setter[3].toLowerCase()+setter.slice(4);
+        context[setter]=value=>{context[state]=typeof value==="function"?value(context[state]):value;};
+      }
+      vm.runInContext(stripTypeScriptTypes(`${helpers}\n${callbacks}\nglobalThis.navigate={handleNewSession,handleSelectSession,handleCwdChange};`),context);
+      vm.runInContext(stripTypeScriptTypes(validation),context);
+      await new Promise(resolve=>setImmediate(resolve)); // actual response is waiting on JSON
+      const draft={value:"newer explicit draft",images:[{data:"YWJj",mimeType:"image/png"}],files:[{id:"x",name:"x.txt",size:1,text:"x"}]};
+      if(action==="new"){
+        context.navigate.handleNewSession("new-tab-id",cwd,"project");
+        draftStore.setDraft(context.activeNewSessionDraftKeyRef.current,draft);
+      }else if(action==="select"){
+        context.navigate.handleSelectSession({id:"explicit-session",cwd,projectKey:"explicit-project",workspaceKind:"project"});
+      }else{
+        context.navigate.handleCwdChange(cwd,cwd,"explicit-project","project");
+        draftStore.setDraft(context.activeNewSessionDraftKeyRef.current,draft);
+      }
+      const latestKey=context.activeNewSessionDraftKeyRef.current;
+      gate.resolve({cwd:oldCwd,workspaceKind:"project"});
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(context.activeNewSessionDraftKeyRef.current,latestKey,"late cold restore cannot replace the current draft identity");
+      assert.equal(context.newSessionCwd,action==="new"?cwd:null);
+      assert.equal(context.selectedSession?.id??null,action==="select"?"explicit-session":null);
+      assert.equal(context.initialSessionRestored,true);
+      assert.equal(context.initialCwdStatus,"idle");
+      assert.equal(urls.at(-1),action==="new"?`?cwd=${encodeURIComponent(cwd)}`:action==="select"?"?session=explicit-session":"/");
+      if(action!=="select")assert.deepEqual(draftStore.getDraft(latestKey),draft);
+    });
+  }
 });

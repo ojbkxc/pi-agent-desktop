@@ -6,7 +6,7 @@ import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
 import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets,verifyStandalonePayloadReadback,corroborateStandaloneRuntimeInputs } from "./independent-standalone-payload.mjs";
 import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
-import { runtimeProbe,classifyRuntimeProbeFailure } from "./independent-standalone-probe.mjs";
+import { runtimeProbe,classifyRuntimeProbeFailure,parseWindowsStandaloneDiagnostics } from "./independent-standalone-probe.mjs";
 import { createServer } from "node:http";
 const hash=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
@@ -176,4 +176,14 @@ test("Windows platform-declared exact byte fixture rejects default Linux/Mac and
   const assets=await f.assets({expectedPlatform:"win32"});
   assert.equal(assets.status,"verified-actual-static-public-byte-readback");
   assert.equal((await overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets:assets})).length,2);
+});
+
+test("Windows native standalone diagnostics expose only fixed phases and u32 exit/API codes",()=>{
+  const lines=["secret path","PIXH_STANDALONE_STAGE child-exited","PIXH_STANDALONE_EXIT 3221225477","PIXH_CUSTODY_WIN32 standalone-wait 5","PIXH_STANDALONE_STAGE /private/path","PIXH_CUSTODY_WIN32 unknown 5","PIXH_STANDALONE_EXIT 9999999999"];
+  assert.deepEqual(parseWindowsStandaloneDiagnostics(lines.join("\n")),{stages:["child-exited"],win32:[{operation:"standalone-wait",code:5}],serverExitCode:3221225477});
+  assert.deepEqual(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_STAGE stop-deadline\nPIXH_STANDALONE_STAGE reap"),{stages:["stop-deadline","reap"],win32:[]});
+  assert.deepEqual(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_STAGE private-user\nPIXH_STANDALONE_EXIT -1"),{stages:[],win32:[]});
+  assert.equal(parseWindowsStandaloneDiagnostics(Array(10).fill("PIXH_CUSTODY_WIN32 standalone-wait 5").join("\n")).win32.length,8);
+  assert.deepEqual(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_STAGE scope-path\nPIXH_STANDALONE_EXIT 5",true),{stages:["scope-path"],win32:[]});
+  assert.deepEqual(parseWindowsStandaloneDiagnostics("x".repeat(8192)+"\nPIXH_STANDALONE_EXIT 5"),{stages:[],win32:[]});
 });

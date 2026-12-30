@@ -6302,13 +6302,31 @@ html.dark {
 .markdown-body a:hover { text-decoration-color: var(--accent); }
 /* A display formula's Copy button (MarkdownBody's MathDisplay): on hover or
    keyboard focus where the pointer can hover, always shown on touch screens. */
+/* Keep the copy control in its own column, not over the equation's scroll
+   viewport. Especially on touch screens a 44px button must not obscure the
+   final term or intercept a horizontal scroll gesture. */
 .markdown-math-display {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+.markdown-math-display > .katex-display {
+  min-width: 0;
+  margin: 0.6em 0;
 }
 .markdown-math-copy {
-  position: absolute;
-  top: 2px;
-  right: 0;
+  position: static;
+  align-self: center;
+  justify-self: end;
+  white-space: nowrap;
+}
+@media (max-width: 640px), (hover: none) {
+  .markdown-math-copy {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 @media (hover: hover) {
   .markdown-math-copy {

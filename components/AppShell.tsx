@@ -1082,6 +1082,16 @@ export function AppShell() {
   // A delayed detail/continue response must not override a newer navigation,
   // including direct sidebar selections, blank conversations or workbenches.
   const openSessionRequestRef = useRef(0);
+  // Cold cwd validation is a mount-time restore, not a user navigation.
+  // Its response cannot take over after an explicit conversation/project pick.
+  const initialCwdRestoreAbandonedRef = useRef(false);
+  const abandonInitialCwdRestore = useCallback(() => {
+    if (initialCwdRestoreAbandonedRef.current) return;
+    initialCwdRestoreAbandonedRef.current = true;
+    setInitialCwdStatus("idle");
+    setInitialCwdError(null);
+    setInitialSessionRestored(true);
+  }, []);
 
   const invalidateWorkspaceRestore = useCallback(() => {
     workspaceRestoreTokenRef.current += 1;
@@ -1112,7 +1122,7 @@ export function AppShell() {
 
   useEffect(() => {
     const requestedCwd = initialNavigation.requestedCwd;
-    if (!requestedCwd) return;
+    if (!requestedCwd || initialCwdRestoreAbandonedRef.current) return;
 
     const controller = new AbortController();
     setInitialCwdStatus("validating");
@@ -1132,7 +1142,7 @@ export function AppShell() {
         };
         // Mount-time tab hydration may replace this effect while response JSON
         // is still pending. Its cleanup must also fence successful replies.
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || initialCwdRestoreAbandonedRef.current) return;
         if (!response.ok || !data.cwd) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
@@ -1159,7 +1169,7 @@ export function AppShell() {
         }
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || initialCwdRestoreAbandonedRef.current) return;
         setInitialCwdError(error instanceof Error ? error.message : String(error));
         setInitialCwdStatus("error");
         setInitialSessionRestored(true);
@@ -1277,6 +1287,8 @@ export function AppShell() {
       setRightPanelOpen(false);
       return;
     }
+    // A real project selection supersedes the pending cold-start cwd.
+    abandonInitialCwdRestore();
     // Close any session that belongs to a different project — it no longer
     // matches the selected project directory.
     const previousDraftKey = activeNewSessionDraftKeyRef.current;
@@ -1324,11 +1336,12 @@ export function AppShell() {
     if (!pageOpenRef.current) {
       router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
     }
-  }, [activeCwd, activeFileTabId, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
+  }, [activeCwd, activeFileTabId, abandonInitialCwdRestore, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
     // Picking a session means leaving Scheduled / Artifacts; a cold-start restore must not.
     if (!isRestore) {
+      abandonInitialCwdRestore();
       openSessionRequestRef.current += 1;
       setWorkspaceView(null);
     }
@@ -1402,7 +1415,7 @@ export function AppShell() {
     } else if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
-  }, [activeCwd, activeFileTabId, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
+  }, [activeCwd, activeFileTabId, abandonInitialCwdRestore, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
 
   const handleNewSession = useCallback((
     sessionId: string,
@@ -1411,6 +1424,7 @@ export function AppShell() {
   ) => {
     const resolvedWorkspaceKind = workspaceKind
       ?? (chatWorkspaceCwd && cwd === chatWorkspaceCwd ? "chat" : newSessionWorkspaceKind);
+    abandonInitialCwdRestore();
     openSessionRequestRef.current += 1;
     setWorkspaceView(null);
     invalidateWorkspaceRestore();
@@ -1457,7 +1471,7 @@ export function AppShell() {
     }
     if (isMobile) setSidebarOpen(false);
     router.replace(`?cwd=${encodeURIComponent(cwd)}`, { scroll: false });
-  }, [activeCwd, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, newSessionWorkspaceKind, selectedSession]);
+  }, [activeCwd, abandonInitialCwdRestore, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, newSessionWorkspaceKind, selectedSession]);
 
   const handleProjectsChange = useCallback((projectRoots: string[]) => {
     setAvailableProjectRoots((previous) => (

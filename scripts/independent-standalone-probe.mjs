@@ -138,11 +138,34 @@ const stderrPatterns=Object.freeze({
   "network-guard-refused":"Standalone rehearsal refuses","unsupported-esm-url":"ERR_UNSUPPORTED_ESM_URL_SCHEME",
   "type-error":"TypeError","reference-error":"ReferenceError","syntax-error":"SyntaxError"
 });
-function observeKnownChildFailures(child){
+const standaloneNativeStages=new Set(["scope-path","suspended-start","child-exited","wait-failed","stop-deadline","stop-message-refused","terminate","reap","empty"]);
+const standaloneNativeOperations=new Set(["standalone-create-process","standalone-resume","standalone-child-exit-code","standalone-wait","create-job","set-job-limit","assign-job","open-process","process-membership","open-descendant","query-member-list","query-job","terminate-job"]);
+export function parseWindowsStandaloneDiagnostics(stderr,truncated=false){
+  const raw=String(stderr??"");
+  const lines=raw.slice(0,8192).split(/\r?\n/);
+  if(truncated||raw.length>8192)lines.pop();
+  const result={stages:[],win32:[]};
+  for(const line of lines){
+    const stage=/^PIXH_STANDALONE_STAGE ([a-z-]+)$/.exec(line);
+    if(stage&&standaloneNativeStages.has(stage[1])&&!result.stages.includes(stage[1])&&result.stages.length<8)result.stages.push(stage[1]);
+    const api=/^PIXH_CUSTODY_WIN32 ([a-z-]+) (\d{1,10})$/.exec(line);
+    if(api&&standaloneNativeOperations.has(api[1])&&Number(api[2])<=0xffffffff&&result.win32.length<8)result.win32.push({operation:api[1],code:Number(api[2])});
+    const exit=/^PIXH_STANDALONE_EXIT (\d{1,10})$/.exec(line);
+    if(exit&&Number(exit[1])<=0xffffffff)result.serverExitCode=Number(exit[1]);
+  }
+  return result;
+}
+function observeKnownChildFailures(child,native){
   const known=new Set();let tail="";
   child.stderr.on("data",chunk=>{
     // Keep only a tiny rolling overlap for literals split between chunks.
-    const sample=tail+chunk.toString("utf8");
+    const text=chunk.toString("utf8");
+    if(native){
+      const remaining=8192-native.text.length;
+      if(text.length>remaining)native.truncated=true;
+      if(remaining>0)native.text+=text.slice(0,remaining);
+    }
+    const sample=tail+text;
     for(const [code,literal] of Object.entries(stderrPatterns))if(sample.includes(literal))known.add(code);
     tail=sample.slice(-128);
   });
@@ -262,6 +285,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
   if(windowsCustody&&(process.platform!=="win32"||ownedClosure||verifySessionStartup))throw Error("standalone-payload-windows-custody-scope");
   const mode=restart?"owned-restart":ownedPromptFixture?"owned-prompt":ownedClosure?"owned-startup":verifySessionStartup?"compatible-startup":windowsCustody?"windows-standalone":"standalone";
   let stage="profile",child,closureChunks=[],closureOverflow=false,knownChildFailures=new Set(),reported=false;
+  const nativeDiagnostic=windowsCustody?{text:"",truncated:false}:null;
   const checkpoint=phase=>{stage=phase;};
   const diagnose=error=>{
     const failure=classifyRuntimeProbeFailure(error);
@@ -269,7 +293,8 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
     console.error(JSON.stringify({phase:"standalone-runtime-failure",mode,stage,...failure,
       childExitCode:Number.isInteger(child?.exitCode)?child.exitCode:null,
       childSignalled:!!child?.signalCode,closureStarted:closure?.started??false,closureRejected:closure?.rejected??false,
-      closureOverflow,childDiagnostics:[...knownChildFailures].sort()}));
+      closureOverflow,childDiagnostics:[...knownChildFailures].sort(),
+      ...(nativeDiagnostic?{nativeStandalone:parseWindowsStandaloneDiagnostics(nativeDiagnostic.text,nativeDiagnostic.truncated)}:{})}));
     reported=true;
     return failure.kind==="typed"?error:Error(failure.code);
   };
@@ -307,7 +332,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
     child.stdin.on("error",()=>{custodyOverflow=true;});
     child.stdout.on("data",b=>{if(custodyOutput.length+b.length>8192)custodyOverflow=true;else custodyOutput+=b.toString();});
   }else child.stdout.resume();
-  knownChildFailures=observeKnownChildFailures(child);
+  knownChildFailures=observeKnownChildFailures(child,nativeDiagnostic);
   let spawnFailed=false;
   const exited = new Promise(resolve => { child.once("error", () => {spawnFailed=true;resolve(true);}); child.once(windowsCustody?"close":"exit", () => resolve(true)); });
   try {

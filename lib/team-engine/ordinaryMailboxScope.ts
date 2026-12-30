@@ -15,6 +15,11 @@ async function metadata(dir:string,name:string){
   catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return null;throw error;}
   // Only the initial ENOENT is genuine absence. Disappearance while reading
   // is a changed observation, never an uninitialized runtime.
+  // POSIX lookup/getattr may observe the old regular inode after an
+  // atomic sibling rename unlinks it (nlink=0). Never read that inode;
+  // classify it as interrupted observation so exact completion readback
+  // may revalidate the current pathname. Hardlinks remain invalid.
+  if(before.isFile()&&!before.isSymbolicLink()&&before.nlink===BigInt(0))throw Error("Team metadata changed");
   if(!before.isFile()||before.isSymbolicLink()||before.nlink!==BigInt(1)||before.size>BigInt(1024*1024))throw Error("Invalid team metadata");
   const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
   try{

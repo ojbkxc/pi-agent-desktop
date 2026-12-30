@@ -622,11 +622,21 @@ mod containment {
             )
         } == 0
         {
+            if fixed_server {
+                api_error("standalone-create-process");
+            }
             return None;
         }
         let process = ProcessGuard(process);
         let scope = Scope::admit_handle(process.0.process)?;
-        if !scope.contains(process.0.pid) || unsafe { ResumeThread(process.0.thread) } != 1 {
+        if !scope.contains(process.0.pid) {
+            return None;
+        }
+        let resumed = unsafe { ResumeThread(process.0.thread) };
+        if resumed != 1 {
+            if fixed_server && resumed == u32::MAX {
+                api_error("standalone-resume");
+            }
             return None;
         }
         Some((process, scope))
@@ -650,7 +660,8 @@ mod containment {
         println!("PIXH_NATIVE_WEBVIEW_CUSTODY_VERIFIED");
         Some(())
     }
-    pub fn launch_server(executable: &Path, cwd: &Path) -> Option<()> {
+    pub fn launch_server(executable: &Path, cwd: &Path, stage: &mut &'static str) -> Option<()> {
+        *stage = "suspended-start";
         let (process, scope) = suspended(executable, cwd, true)?;
         // No network or arbitrary command selection in the supervisor. The
         // parent's one fixed stop message is accepted only while the exact
@@ -664,20 +675,46 @@ mod containment {
         });
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
-            if unsafe { WaitForSingleObject(process.0.process, 0) } != 258
-                || Instant::now() >= deadline
-            {
+            let wait = unsafe { WaitForSingleObject(process.0.process, 0) };
+            if wait == 0 {
+                *stage = "child-exited";
+                let mut code = 0;
+                if unsafe { GetExitCodeProcess(process.0.process, &mut code) } != 0 {
+                    eprintln!("PIXH_STANDALONE_EXIT {code}");
+                } else {
+                    api_error("standalone-child-exit-code");
+                }
+                return None;
+            }
+            if wait != 258 {
+                *stage = "wait-failed";
+                if wait == u32::MAX {
+                    api_error("standalone-wait");
+                }
+                return None;
+            }
+            if Instant::now() >= deadline {
+                *stage = "stop-deadline";
                 return None;
             }
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(true) => break,
-                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    *stage = "stop-message-refused";
+                    return None;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-        if !scope.terminate() || unsafe { WaitForSingleObject(process.0.process, 10_000) } != 0 {
+        *stage = "terminate";
+        if !scope.terminate() {
             return None;
         }
+        *stage = "reap";
+        if unsafe { WaitForSingleObject(process.0.process, 10_000) } != 0 {
+            return None;
+        }
+        *stage = "empty";
         let deadline = Instant::now() + Duration::from_secs(10);
         while !scope.empty() {
             if Instant::now() >= deadline {
@@ -924,12 +961,13 @@ fn webview_run() -> Option<()> {
 }
 
 #[cfg(windows)]
-fn standalone_run() -> Option<()> {
+fn standalone_run(stage: &mut &'static str) -> Option<()> {
     if env::var("PIXH_NATIVE_CUSTODY_FIXTURE").ok().as_deref() != Some("1")
         || env::var("PIXH_WINDOWS_STANDALONE_CUSTODY").ok().as_deref() != Some("1")
     {
         return None;
     }
+    *stage = "scope-path";
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() != 4 || args[0] != "--synthetic-standalone-server" {
         return None;
@@ -952,14 +990,18 @@ fn standalone_run() -> Option<()> {
     {
         return None;
     }
-    containment::launch_server(&node, &server)
+    containment::launch_server(&node, &server, stage)
 }
 fn main() {
     #[cfg(windows)]
     if env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--synthetic-standalone-server"))
     {
-        if standalone_run().is_none() {
+        let mut stage = "opt-in";
+        if standalone_run(&mut stage).is_none() {
+            if stage != "opt-in" {
+                eprintln!("PIXH_STANDALONE_STAGE {stage}");
+            }
             eprintln!("PIXH_NATIVE_STANDALONE_CUSTODY_REFUSED");
             std::process::exit(2);
         }
