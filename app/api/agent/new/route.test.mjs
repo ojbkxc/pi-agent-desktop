@@ -172,7 +172,7 @@ test("actual ensure_session private startup wrapper state, no tools or persisted
     const read=await readAgent(new Request(path+"?systemPrompt=0",{headers:{Host:"localhost"}}),args);
     assert.equal(read.status,200);const {running,state}=await read.json();
     assert.equal(running,true);assert.equal(state.sessionId,result.sessionId);assert.deepEqual(state.model,{provider:"synthetic",id:item.modelId});
-    assert.equal(state.thinkingLevel,item.thinking);assert.equal(state.isRunning,false);assert.equal(state.isStreaming,false);assert.equal(state.isAgentRunActive,false);
+    assert.equal(state.thinkingLevel,item.thinking);assert.equal(state.isRunning,false);assert.equal(state.ownedNativeQueueCaptureObserved,false);assert.equal(state.isStreaming,false);assert.equal(state.isAgentRunActive,false);
     assert.equal(state.pendingMessageCount,0);assert.equal(state.queuedMessages.steering.length,0);assert.equal(state.queuedMessages.followUp.length,0);assert.equal(state.queuedMessages.pending.length,0);
     const tools=await agentCommand(new Request(path,{method:"POST",headers:{Host:"localhost","Content-Type":"application/json"},body:JSON.stringify({type:"get_tools"})}),args);
     assert.equal(tools.status,200);const resultTools=await tools.json();

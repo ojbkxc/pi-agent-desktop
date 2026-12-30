@@ -522,6 +522,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   }, [initialPrompt, loading, error, handleSend, onInitialPromptConsumed]);
 
   const outlineSlotRef = useRef<HTMLDivElement>(null);
+  const [findSlot, setFindSlot] = useState<HTMLDivElement | null>(null);
   const conversationTurns = useMemo<ConversationTurnLocation[]>(() => {
     const turns: ConversationTurnLocation[] = [];
     for (let userIdx = 0; userIdx < messages.length; userIdx++) {
@@ -1483,6 +1484,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
           session/request guards. A leaf switch is a new search scope too. */}
       <ConversationFind
         contentRef={messageContentRef}
+        triggerSlot={findSlot}
         scopeKey={`${lazyLoadSessionKey}:${activeLeafId}`}
         onReveal={() => setVisibleCount((count) => Math.max(count, messages.length))}
         hasEarlier={hasEarlierMessages}
@@ -1591,7 +1593,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             各自返回 null，不留空位；这里只负责与消息列一致的居中内边距。 */}
         <div className="conversation-context-column" style={{ flexShrink: 0, padding: `0 ${CHAT_COLUMN_PADDING + scrollbarGutter}px`, display: "flex", flexDirection: "column", gap: 6 }}>
           <div style={{ width: "100%", maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
-            <SessionTitleStrip session={session} compact={isMobile} scope={chatOnly ? "chat" : "project"} onRenamed={onSessionRenamed} outlineSlotRef={outlineSlotRef} />
+            <SessionTitleStrip session={session} compact={isMobile} scope={chatOnly ? "chat" : "project"} onRenamed={onSessionRenamed} outlineSlotRef={outlineSlotRef} findSlotRef={setFindSlot} />
             {!isNew && !loading && !sessionBusy && <IndependentRustHistoryPreview sessionId={session?.id ?? null} leafId={activeLeafId} />}
             <GoalStrip
               goal={goalState.goal}

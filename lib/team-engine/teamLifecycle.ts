@@ -609,6 +609,7 @@ export class TeamLifecycle {
     options: { tombstone?: boolean; strictStop?: boolean;
       expected?: { generation: number; sessionId?: string; executionId?: string };
       stillCurrent?: () => boolean;
+      assertBeforeStop?:()=>Promise<void>;
     } = {},
   ): Promise<ReleaseResult> {
     this.#hostEffects++;
@@ -619,7 +620,7 @@ export class TeamLifecycle {
   async #release(
     name:string,
     options:{tombstone?:boolean;strictStop?:boolean;
-      expected?:{generation:number;sessionId?:string;executionId?:string};stillCurrent?:()=>boolean},
+      expected?:{generation:number;sessionId?:string;executionId?:string};stillCurrent?:()=>boolean;assertBeforeStop?:()=>Promise<void>},
   ):Promise<ReleaseResult> {
     await this.#ensureLoaded();
     const current = this.#members.get(name);
@@ -631,7 +632,10 @@ export class TeamLifecycle {
       options.expected.generation !== generation || options.expected.sessionId !== current?.sessionId ||
       (options.expected.executionId !== undefined && options.expected.executionId !== current?.executionId)
     ))) throw new MemberReleaseScopeChanged();
-    try { await this.#assertDurableCurrent(); } catch { throw new MemberReleaseScopeChanged(); }
+    try {
+      await this.#assertDurableCurrent();
+      if(options.assertBeforeStop){await options.assertBeforeStop();await this.#assertDurableCurrent();}
+    }catch { throw new MemberReleaseScopeChanged(); }
     if (!stillCurrent()) throw new MemberReleaseScopeChanged();
     this.#clearTimer(name);
     let stopError: string | undefined;

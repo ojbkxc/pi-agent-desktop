@@ -623,6 +623,7 @@ impl Admission {
             });
         }
         let mut owned = OwnedServer {
+            cleanup_failed: false,
             lease: Some(self.lease),
             child: Some(
                 command
@@ -755,16 +756,22 @@ fn identity_matches(address: SocketAddr, expected: &str, startup_deadline: Insta
 // between an early exit/monitor observation and our final group cleanup.
 fn observe_child(child: &Child) -> io::Result<Option<ExitStatus>> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let result = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            child.id(),
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
+    loop {
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                child.id(),
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
     if unsafe { info.si_pid() } == 0 {
         return Ok(None);
@@ -778,50 +785,71 @@ fn observe_child(child: &Child) -> io::Result<Option<ExitStatus>> {
     };
     Ok(Some(ExitStatus::from_raw(raw)))
 }
+// The direct child must still be an unreaped child of this process immediately
+// before any numeric group signal. This relies on single-owner wait custody,
+// not on defending against a second thread deliberately reaping our child.
+fn signal_owned_group(child: &Child, signal: libc::c_int) -> io::Result<()> {
+    let exited = observe_child(child)?.is_some();
+    let pid = child.id() as i32;
+    if unsafe { libc::kill(-pid, signal) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // An already-exited retained leader may have no remaining group. ESRCH
+    // while the leader is still running is not proof of successful cleanup.
+    if error.raw_os_error() == Some(libc::ESRCH) && exited {
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
+
+fn stop_owned_child(child: &mut Child) -> io::Result<()> {
+    signal_owned_group(child, libc::SIGTERM)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        match observe_child(child)? {
+            Some(_) => break,
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    // Even if the leader exited early, the retained PID still anchors the
+    // group. Kill any remaining group members before reaping that leader.
+    signal_owned_group(child, libc::SIGKILL)?;
+    child.wait().map(|_| ())
+}
+
 pub struct OwnedServer {
     child: Option<Child>,
     lease: Option<install::LaunchLease>,
+    cleanup_failed: bool,
 }
 impl OwnedServer {
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.cleanup_failed {
+            return Err(reject("independent-launcher-cleanup-unconfirmed"));
+        }
         match self.child.as_ref() {
             Some(child) => observe_child(child),
             None => Ok(None),
         }
     }
     pub fn stop(&mut self) -> io::Result<()> {
+        if self.cleanup_failed {
+            return Err(reject("independent-launcher-cleanup-unconfirmed"));
+        }
         let Some(mut child) = self.child.take() else {
             return Ok(());
         };
-        let pid = child.id() as i32;
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut observation_error = None;
-        while Instant::now() < deadline {
-            match observe_child(&child) {
-                Ok(Some(_)) => break,
-                Ok(None) => thread::sleep(Duration::from_millis(50)),
-                Err(error) => {
-                    observation_error = Some(error);
-                    break;
-                }
-            }
-        }
-        // PID remains owned/unreaped; signal only this process group, then reap.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-        let result = child.wait().map(|_| ());
+        let result = stop_owned_child(&mut child);
         if result.is_ok() {
             self.lease.take();
-        }
-        if let Some(error) = observation_error {
-            Err(error)
         } else {
-            result
+            // A subsequent stop/Drop cannot retry against a potentially stale
+            // PID or report success. Retain the lease while this owner lives.
+            self.cleanup_failed = true;
         }
+        result
     }
 }
 impl Drop for OwnedServer {
@@ -934,6 +962,99 @@ mod tests {
             )
             .0
         );
+    }
+
+    #[test]
+    fn stop_does_not_signal_group_after_direct_child_custody_is_lost() {
+        // Both real processes are our own test children. The sibling remains
+        // in the original group after its leader is reaped, so the stale
+        // numeric group ID is still signalable without risking another app.
+        let mut leader = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut sibling = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(leader.id() as i32)
+            .spawn()
+            .unwrap();
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        let mut server = OwnedServer {
+            child: Some(leader),
+            lease: None,
+            cleanup_failed: false,
+        };
+        let result = server.stop();
+        thread::sleep(Duration::from_millis(100));
+        let sibling_was_alive = sibling.try_wait().unwrap().is_none();
+        // Always clean up our own sibling before assertions.
+        let _ = sibling.kill();
+        sibling.wait().unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(
+            server.stop().unwrap_err().to_string(),
+            "independent-launcher-cleanup-unconfirmed"
+        );
+        assert!(server.try_wait().is_err());
+        assert!(
+            sibling_was_alive,
+            "stop signalled a group after losing direct-child ownership"
+        );
+    }
+
+    #[test]
+    fn stop_signals_remaining_owned_group_before_reaping_leader() {
+        use std::io::{BufRead, BufReader};
+        let leader = Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut sibling = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; printf 'ready\n'; exec /bin/sleep 30"])
+            .process_group(leader.id() as i32)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(sibling.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        let pid = leader.id() as i32;
+        let mut server = OwnedServer {
+            child: Some(leader),
+            lease: None,
+            cleanup_failed: false,
+        };
+        // A historical monitor observation must not reap the leader.
+        assert!(server.try_wait().unwrap().is_none());
+        let result = server.stop();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut exit = None;
+        while Instant::now() < deadline {
+            exit = sibling.try_wait().unwrap();
+            if exit.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Always reap our own fixture child, even if the regression returns.
+        let _ = sibling.kill();
+        sibling.wait().unwrap();
+        result.unwrap();
+        assert_eq!(exit.and_then(|status| status.signal()), Some(libc::SIGKILL));
+        assert_eq!(
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+        assert!(server.stop().is_ok());
     }
 
     struct Fixture {

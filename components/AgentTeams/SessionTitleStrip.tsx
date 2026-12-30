@@ -16,6 +16,7 @@ interface Props {
   onRenamed?: (id: string, name: string) => void;
   /** Real narrow conversation navigation is portaled here only when needed. */
   outlineSlotRef?: Ref<HTMLDivElement>;
+  findSlotRef?: Ref<HTMLDivElement>;
 }
 
 /** The conversation identity belongs to the reading column, beside the
@@ -26,7 +27,7 @@ export function SessionTitleStrip({ session, ...props }: Props) {
   return <SessionTitleEditor key={session.id} session={session} {...props} />;
 }
 
-function SessionTitleEditor({ session, compact = false, scope, onRenamed, outlineSlotRef }: Omit<Props, "session"> & {
+function SessionTitleEditor({ session, compact = false, scope, onRenamed, outlineSlotRef, findSlotRef }: Omit<Props, "session"> & {
   session: NonNullable<Props["session"]>;
 }) {
   const { t } = useI18n();
@@ -143,7 +144,10 @@ function SessionTitleEditor({ session, compact = false, scope, onRenamed, outlin
     >
       <div className="conversation-identity-meta">
         <span className="conversation-identity-scope">{scopeLabel}</span>
-        {outlineSlotRef && <div className="conversation-outline-slot" ref={outlineSlotRef} />}
+        {(outlineSlotRef || findSlotRef) && <div className="conversation-identity-tools">
+          {outlineSlotRef && <div className="conversation-outline-slot" ref={outlineSlotRef} />}
+          {findSlotRef && <div className="conversation-find-slot" ref={findSlotRef} />}
+        </div>}
       </div>
       {editing ? (
         <div

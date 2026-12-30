@@ -3,6 +3,7 @@ import { mkdir, readdir, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { samePath } from "./paths";
+import { assertIndependentChatWorkspacePath } from "./independent-session-storage";
 
 const CHAT_ROOT_DIRNAME = "chats";
 const LEGACY_CHAT_WORKSPACE_DIRNAME = "chat-workspace";
@@ -26,6 +27,7 @@ export function legacyChatWorkspaceDir(agentDir = getAgentDir()): string {
 /** Create the chat root and make sure it is private to the current user. */
 export async function ensureChatWorkspace(agentDir = getAgentDir()): Promise<string> {
   const dir = chatWorkspaceDir(agentDir);
+  assertIndependentChatWorkspacePath(dir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
@@ -62,6 +64,7 @@ export async function createChatFolder(agentDir = getAgentDir(), now = new Date(
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const dir = join(root, `${stamp}-${randomBytes(4).toString("hex")}`);
     try {
+      assertIndependentChatWorkspacePath(dir);
       await mkdir(dir, { mode: 0o700 });
       return dir;
     } catch (error) {
@@ -74,6 +77,7 @@ export async function createChatFolder(agentDir = getAgentDir(), now = new Date(
 /** Make sure the cwd of an existing chat is there (the legacy cwd, or a folder that was pruned while empty). */
 export async function ensureChatCwd(cwd: string, agentDir = getAgentDir()): Promise<void> {
   if (isChatFolderPath(cwd, agentDir) || isLegacyChatWorkspacePath(cwd, agentDir) || isChatRootPath(cwd, agentDir)) {
+    assertIndependentChatWorkspacePath(cwd);
     await mkdir(cwd, { recursive: true, mode: 0o700 });
   }
 }

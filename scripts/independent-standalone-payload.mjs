@@ -14,7 +14,7 @@ import { verifyOverlayDynamicModules } from "./independent-runtime-module-probe.
 import { verifyCombinedWorkbench } from "./independent-combined-workbench.mjs";
 import { runtimeProbe } from "./independent-standalone-probe.mjs";
 import { proveOwnedSdkSourcePrerequisites } from "./owned-sdk-source-prerequisites.mjs";
-import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePixhResources } from "./independent-development-assembly.mjs";
+import { developmentLayout,stageDevelopmentExecutables,verifyDevelopmentAssembly,cloneDevelopmentAssembly,auditExecutionClone,applyRuntimePackageOverlay,rehearseDevelopmentPackage,rehearsePixhResources,rehearseOwnedSdkExecutionClone } from "./independent-development-assembly.mjs";
 
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -73,9 +73,9 @@ async function manifestRead(root){
   const bytes=await readFile(path);
   return {manifest:JSON.parse(bytes),sha256:digest(bytes)};
 }
-function traceProof(trace,source,run,{requireRuntime=true}={}){
+function traceProof(trace,source,run,{requireRuntime=true,expectedPlatform="linux"}={}){
   if(trace?.scope!=="verified-next-standalone-trace-not-final-payload"||(requireRuntime&&(trace.runtimePreflight?.status!=="verified"||trace.runtimePreflight.identity!=="verified-own-child"||trace.runtimePreflight.compiledIndependentUpdate!=="denied-stable-feed"))
-    ||trace.platform!=="linux"||trace.architecture!=="x64"||trace.releaseStatus!=="blocked"||trace.licenseStatus!=="unverified"||!isDeepStrictEqual(trace.source,source)
+    ||!["linux","darwin"].includes(expectedPlatform)||trace.platform!==expectedPlatform||trace.architecture!=="x64"||trace.releaseStatus!=="blocked"||trace.licenseStatus!=="unverified"||!isDeepStrictEqual(trace.source,source)
     ||source?.status!=="clean"||!commit.test(source.commitSha)||!commit.test(source.treeSha)||!sameCandidateRun(trace.candidateRun,run)
     ||!Array.isArray(trace.files)||!trace.files.length||trace.files.length>maxFiles||trace.scan?.files!==trace.files.length||trace.scan?.prohibited!==0)throw new Error("standalone-payload-trace-prerequisite");
   const expected=new Map();let total=0;
@@ -89,11 +89,11 @@ function traceProof(trace,source,run,{requireRuntime=true}={}){
   if(total!==trace.bytes||!expected.get("server.js")?.bytes||!expected.get(".next-desktop/BUILD_ID")?.bytes||!expected.has("package.json")||![...expected.keys()].some(p=>p.startsWith(".next-desktop/server/")))throw new Error("standalone-payload-essential-missing");
   return expected;
 }
-export async function stageStandalonePayload({standalone,destination,trace,source,run}){
+export async function stageStandalonePayload({standalone,destination,trace,source,run,expectedPlatform="linux"}){
   // Capture the exact untouched build tree before the producer launches it.
   // CI uploads only after its existing real startup probe succeeds; consumers
   // always require the verified preflight in the final bound trace receipt.
-  const root=resolve(standalone),expected=traceProof(trace,source,run,{requireRuntime:false});
+  const root=resolve(standalone),expected=traceProof(trace,source,run,{requireRuntime:false,expectedPlatform});
   if(await realpath(root)!==root)throw new Error("standalone-payload-redirected");
   const paths=await walk(root);
   if(!isDeepStrictEqual(paths,[...expected.keys()].sort(compare)))throw new Error("standalone-payload-file-set");
@@ -119,8 +119,8 @@ export async function stageStandalonePayload({standalone,destination,trace,sourc
 // Readback and copy only independently admitted paths. The actual downloaded
 // directory is never modified or executed. Re-verify committed original
 // tracked blobs, package identities and provenance through the clean source.
-export async function prepareStandalonePayloadReadback({directory,destination,trace,source,run,lock,readCommitted=createCommittedBlobReader(source)}){
-  const expected=traceProof(trace,source,run),root=resolve(directory);
+export async function prepareStandalonePayloadReadback({directory,destination,trace,source,run,lock,readCommitted=createCommittedBlobReader(source),expectedPlatform="linux"}){
+  const expected=traceProof(trace,source,run,{expectedPlatform}),root=resolve(directory);
   if(await realpath(root)!==root||!isDeepStrictEqual((await readdir(root)).sort(compare),["manifest.json","standalone"]))throw new Error("standalone-payload-layout");
   const {manifest,sha256}=await manifestRead(root),binding=trace.standalonePayload;
   if(!exact(manifest,fields)||manifest.schemaVersion!==1||manifest.scope!=="actual-independent-standalone-bytes-not-app"||manifest.platform!==trace.platform||manifest.architecture!==trace.architecture
@@ -242,6 +242,9 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     const {pixhResourceStage,packagedLauncher}=await rehearsePixhResources({assemblyInput,overlay,executionDirectory,before,attributionDirectory,verifiedAttribution,readCommitted,verifiedPackagedNative,packagedDirectory,npmSourceHandle});
     console.log("PIXH actual private Linux resource stage consumed by dedicated private materializer and real native/Next launch; byte boundaries verified; public packaging blocked");
 
+    // Private source-owned rehearsal before compatible startup can generate caches.
+    const ownedSdkStartup=await rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory:executionDirectory,before,sdkDirectory,ownedSources,isolated:join(scratch,"owned-sdk-isolated")});
+    console.log("Exact private owned SDK app state and observed source module graph admitted; clone baseline restored");
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});
     console.log("Independent exact SDK/runtime overlay module imports verified; starting production Next workbench");
     const probe=await runtimeProbe(execution.runtime,isolated,{executable:execution.nodePath,assetChecks,verifySessionStartup:true});
@@ -257,7 +260,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     await rm(scratch,{recursive:true,force:false});scratch=null;
     return {schemaVersion:1,status:"verified-actual-standalone-bytes-loopback-runtime",scope:"partial-Next-runtime-not-app",source,candidateRun:trace.candidateRun,platform:trace.platform,architecture:trace.architecture,
       ...actual,developmentAssembly:{...before,verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,combinedWorkbench,executionClone,runtimeOverlay:{...overlay.evidence,artifactUnchangedAfterExecution:true},dynamicModules,developmentPackage,packagedLauncher,pixhResourceStage},staticPublicManifestSha256:verifiedAssets.manifestSha256,nodeManifestSha256:verifiedNode.manifestSha256,nodeSha256:verifiedNode.binary.sha256,
-      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,ownedSdkSourcePrerequisites:ownedSources,
+      actualStandaloneBytesVerified:true,runtimeStartupVerified:true,identity:probe.identity,compiledIndependentUpdate:probe.compiledIndependentUpdate,servedAssets:probe.servedAssets,appSessionStartup:probe.appSessionStartup,ownedSdkSourcePrerequisites:ownedSources,ownedSdkStartup,
       payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   }catch(error){
     const safe=typeof error?.message==="string"&&/^(?:standalone-payload|development-assembly)-[a-z-]{1,65}$/.test(error.message)?error.message:"standalone-payload-unreadable-or-probe-failed";

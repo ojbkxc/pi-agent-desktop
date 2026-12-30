@@ -257,7 +257,7 @@ jobs:
     # Apple Silicon). No physical Intel, WebView, installer or signing claim.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     runs-on: macos-26
-    timeout-minutes: 55
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -279,6 +279,31 @@ jobs:
           path: ${{ runner.temp }}/independent-macos-intel-preassembly.json
           if-no-files-found: error
           retention-days: 14
+      # Continue only after the exact native preassembly gate succeeded. The
+      # x64 Node runner builds its own locked Next payload, not Linux modules.
+      - name: Install exact macOS x64 application dependencies
+        run: npm ci
+      - name: Build and read back actual private x64 Mac standalone bytes
+        run: node scripts/independent-standalone-trace.mjs --macos-intel-private
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-macos-intel-standalone-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-macos-standalone-trace.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-macos-intel-standalone-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-macos-next-standalone-payload/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-macos-intel-web-assets-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-macos-web-asset-payload/
+          if-no-files-found: error
+          retention-days: 7
 
   source-inputs:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')

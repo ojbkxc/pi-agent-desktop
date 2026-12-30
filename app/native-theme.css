@@ -19736,3 +19736,27 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 @media (max-width: 640px) {
   .agent-teams-start-reconciliation-review button, .agent-teams-start-recovery-journal button { min-block-size: 44px; max-inline-size: 100%; }
 }
+
+
+/* Read/search tools share the persisted conversation identity rather than
+   requiring a physical keyboard or mixing sidebar and transcript searches. */
+.conversation-identity-tools {
+  display: flex; flex: 0 1 auto; min-width: 0; align-items: center;
+  gap: 6px; flex-wrap: wrap; margin-left: auto;
+}
+.conversation-identity-tools:empty,
+.conversation-find-slot:empty { display: none; }
+.conversation-find-trigger {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0; flex-shrink: 0;
+  border: var(--hairline) solid var(--border); border-radius: var(--radius-md);
+  color: var(--text-muted); background: transparent; cursor: pointer;
+}
+.conversation-find-trigger:hover,
+.conversation-find-trigger[aria-expanded="true"] { color: var(--text); background: var(--bg-hover); }
+.conversation-find-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 640px), (pointer: coarse) {
+  .conversation-find-trigger { width: 44px; height: 44px; }
+  .conversation-find-row button { width: 44px; height: 44px; }
+  .conversation-find input, .conversation-find-hint button { min-height: 44px; }
+}

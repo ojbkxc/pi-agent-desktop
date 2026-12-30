@@ -69,3 +69,50 @@ foreign write cases; the fixed path refuses them without new files, and
 the original compatible transcript bytes are unchanged. Same-user race
 freedom and direct live SDK session creation/reopen are not claimed by this
 copy/fork slice.
+
+## Direct RPC create, reopen and live admission
+
+The runtime's production `startRpcSession` can also be reached directly,
+without a catalogue lookup (e.g. recovery or an extension host). SDK
+`SessionManager.open()` may rewrite legacy input before returning. Independent
+mode now checks the exact ordinary source path and requested header ID,
+then computes the SDK's default target directory in memory and checks it
+before SDK open. New SDK managers have their generated path and default
+directory checked before any tool pin append or service construction; the
+manager is checked again after async preparation and before/after SDK
+session creation. Ordinary missing project descendants are allowed for a
+registered unflushed session under the verified private root, not redirects.
+Implicit chat roots/folders are also checked before mkdir. Explicit user
+project cwd selection remains distinct from app-owned transcript storage.
+
+The direct cold tool-pin/chat-unlock paths use the same pre-open checks.
+Live rename and wrapper commands verify the actual manager's storage;
+command admission rechecks after extension waits and before prompt
+submission. Existing agent GET/POST/SSE fast paths, chat-access/auto-name
+and the cold/live session-manager read accessor no longer assume that an
+alive registry entry proves independent storage ownership. The raw runtime
+registry remains available for lifecycle cleanup, and abort/abort-retry
+control of already-running work is retained rather than leaving it
+stranded. The compatible edition keeps its prior explicit linked-path
+behavior. Local development-only in-memory wrappers are separate and
+do not gain production write authority.
+
+Actual temporary-profile evidence: before this fix a live command reached
+a foreign wrapper and direct cold SDK open rewrote a synthetic compatible
+v2 transcript to v3 before later refusal. Fixed routes and actual runtime
+calls reject that source, linked default directories and a redirected
+chat root before initialization. A valid private SDK session actually
+starts (without sending a model prompt), reopens, and then refuses commands
+after its directory is redirected. A compatible explicit linked path
+still starts. Existing stable and private fixture bytes are preserved on
+refusal. No actual user profiles or model provider calls are required for
+these new tests.
+
+These checks are application admission and readback boundaries. They do
+not prove safety against an adversarial same-user race inside a subsequent
+SDK persistence operation, or guarantee that an already-started turn
+will never write during abort. Other direct extension-controlled
+`session-replacement` SDK operations, automatic queued-delivery paths,
+subagent internal session setup and all remaining independent profile
+resources are separate follow-up audit surfaces. No actual import/migration
+is enabled by this work.

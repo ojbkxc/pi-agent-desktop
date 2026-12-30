@@ -6,6 +6,7 @@ import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/req
 import { cwdMissingBody, missingCwdFromBody } from "@/lib/missing-cwd";
 import { readRelayMark } from "@/lib/relay/mark";
 import { recordUsage } from "@/lib/telemetry/store";
+import { assertIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -40,6 +41,7 @@ export async function POST(
 
     // Fast path: already-running session
     const existing = getRpcSession(id);
+    if (existing && body.type !== "abort" && body.type !== "abort_retry") assertIndependentSessionStoragePath(existing.sessionFile, { allowMissing: true });
     if (body.type === "set_tools") {
       const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
       if (!existing?.isAlive() && !filePath) {
@@ -86,7 +88,7 @@ export async function POST(
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: reviewRequired ? 409 : status === 404 ? status : 500 });
+    }, { status: reviewRequired || (error as { code?: string })?.code === "independent_storage_unverified" && status === 409 ? 409 : status === 404 ? status : 500 });
   }
 }
 
@@ -104,11 +106,12 @@ export async function GET(
       return NextResponse.json({ running: false, ...(pending.length ? { state: { queuedMessages: { pending, pendingVersion: getComposerQueueVersion(id) } } } : {}) });
     }
 
+    assertIndependentSessionStoragePath(session.sessionFile, { allowMissing: true });
     const state = await session.send({ type: "get_state" }) as Record<string, unknown>;
     // Status reads leave out the system prompt, most of the reply (agentStatusUrl()).
     if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
     return NextResponse.json({ running: true, state });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: (error as { status?: number })?.status === 404 ? 404 : 500 });
   }
 }

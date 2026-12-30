@@ -1462,3 +1462,24 @@ The dormant raw source is **not** proof of executable dependency closure,
 source-owned packaged application startup, provider execution, or public
 release. Future isolated clone activation must verify an actual coherent
 module graph and restore baseline bytes without modifying any reusable package.
+
+### Disposable actual source-owned application rehearsal
+
+The Linux candidate now requires an additional real Next process on the exact
+issued disposable overlay. Only three pinned bytes are changed: original
+coding-agent package manifest (unbundled entry), source-owned AgentSession,
+and source-owned Agent. The immutable admitted source and reusable packages
+are not rewritten. A child-only synchronous Node resolution hook constrains
+observed successful resolutions/loads to ordinary canonical files in the exact
+admitted clone, rejects bundle/foreign resolution, and returns bounded
+process-bound evidence on a separate pipe. The actual existing session startup
+and state route must observe the source-owned queue capabilities on both
+Session and Agent for two synthetic idle sessions, with zero provider trap
+connections, no prompts, no persisted transcripts or changed private config.
+The process must be reaped, exact generated output separately audited, and
+the three original bytes and baseline inventory restored before the compatible
+workbench runs. Any missing dependency, missing receipt, transformed-byte
+drift or unexpected external resolution fails closed. This is a private
+candidate rehearsal, not a production runtime switch or proof of every
+possible future dynamic extension; no release, provider execution, signing,
+or updater authorization is granted.

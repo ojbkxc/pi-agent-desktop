@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { independentEnvironment,prepareIndependentStorage } from "./independent-dev.mjs";
+import { parseOwnedClosureEvidence } from "./independent-owned-closure-evidence.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url));
 
 async function verifyServedAsset(port,asset,token){
@@ -74,7 +75,7 @@ async function countJsonl(root){
   while(pending.length){const dir=pending.pop();for(const e of await readdir(dir,{withFileTypes:true})){if(++seen>1000||e.isSymbolicLink())throw Error("standalone-payload-app-session-inventory-invalid");if(e.isDirectory())pending.push(join(dir,e.name));else if(!e.isFile())throw Error("standalone-payload-app-session-inventory-invalid");else if(e.name.endsWith(".jsonl"))count++;}}
   return count;
 }
-async function verifyActualAppSessionStartup(port,token,fixture,trap){
+async function verifyActualAppSessionStartup(port,token,fixture,trap,owned=false){
   const base=`http://127.0.0.1:${port}`,headers={"x-pi-desktop-token":token,"content-type":"application/json"};const ids=new Set();
   for(const item of [{request:{},id:"default",thinking:"high"},{request:{provider:"synthetic",modelId:"plain",thinkingLevel:"high"},id:"plain",thinking:"off"}]){
     const response=await fetch(base+"/api/agent/new",{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(30000),body:JSON.stringify({cwd:fixture.cwd,type:"ensure_session",toolNames:[],...item.request})});
@@ -84,26 +85,30 @@ async function verifyActualAppSessionStartup(port,token,fixture,trap){
     const stateResponse=await fetch(endpoint+"?systemPrompt=0",{headers,redirect:"error",signal:AbortSignal.timeout(10000)});
     if(stateResponse.status!==200)throw Error("standalone-payload-app-session-state-rejected");
     const live=await boundedStartupJson(stateResponse),state=live.state;
-    if(live.running!==true||state?.sessionId!==created.sessionId||state.isRunning!==false||state.isStreaming!==false||state.isAgentRunActive!==false||state.model?.provider!=="synthetic"||state.model?.id!==item.id||state.thinkingLevel!==item.thinking||state.pendingMessageCount!==0||state.queuedMessages?.steering?.length!==0||state.queuedMessages?.followUp?.length!==0||state.queuedMessages?.pending?.length!==0)throw Error("standalone-payload-app-session-state-mismatch");
+    if(live.running!==true||state?.ownedNativeQueueCaptureObserved!==owned||state?.sessionId!==created.sessionId||state.isRunning!==false||state.isStreaming!==false||state.isAgentRunActive!==false||state.model?.provider!=="synthetic"||state.model?.id!==item.id||state.thinkingLevel!==item.thinking||state.pendingMessageCount!==0||state.queuedMessages?.steering?.length!==0||state.queuedMessages?.followUp?.length!==0||state.queuedMessages?.pending?.length!==0)throw Error("standalone-payload-app-session-state-mismatch");
     const toolsResponse=await fetch(endpoint,{method:"POST",headers,redirect:"error",signal:AbortSignal.timeout(10000),body:JSON.stringify({type:"get_tools"})});
     if(toolsResponse.status!==200)throw Error("standalone-payload-app-session-tools-rejected");
     const tools=await boundedStartupJson(toolsResponse);if(tools.success!==true||!Array.isArray(tools.data)||tools.data.some(t=>t?.active!==false))throw Error("standalone-payload-app-session-tools-mismatch");
   }
   if(!fixture.settings.equals(await readFile(fixture.settingsPath))||!fixture.models.equals(await readFile(fixture.modelsPath))||await countJsonl(fixture.sessions)!==0)throw Error("standalone-payload-app-session-storage-mutation");
   const counts=trap.counts();if(counts.connections!==0||counts.requests!==0)throw Error("standalone-payload-app-session-provider-touched");
-  return {schemaVersion:1,status:"verified-real-compatible-app-session-startup",factory:"pi-compatible-packaged-sdk",freshSessions:ids.size,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:false,productionExecutionAuthorized:false};
+  return {schemaVersion:1,status:owned?"verified-real-owned-app-session-startup":"verified-real-compatible-app-session-startup",factory:owned?"owned-pinned-unbundled-sdk":"pi-compatible-packaged-sdk",freshSessions:ids.size,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:owned,productionExecutionAuthorized:false};
 }
 
-export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false }={}) {
+export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false }={}) {
+  if(ownedClosure&&!verifySessionStartup)throw Error("standalone-payload-owned-probe-options");
   const port = await vacantPort(), token = randomBytes(32).toString("hex"), instance = randomBytes(32).toString("hex");
   const env = rehearsalEnvironment(process.env, isolated, { runtime: true, port, token, instance });
   if(assetChecks.length||verifySessionStartup)env.PI_INDEPENDENT_STRICT_LOOPBACK="1";
   if(verifySessionStartup)env.PI_OFFLINE="1";
+  if(ownedClosure)env.NODE_OPTIONS+=` --require=${JSON.stringify(join(project,"scripts/independent-owned-closure.cjs"))}`;
   await prepareIndependentStorage(isolated,env);
   let trap,fixture;
   try {
   if(verifySessionStartup){trap=await fixtureTrap();fixture=await prepareSessionStartupFixture(isolated,env,trap);}
-  const child = spawn(executable, ["server.js"], { cwd: standalone, env, stdio: ["ignore", "pipe", "pipe"],detached:process.platform!=="win32" });
+  const child = spawn(executable, ["server.js"], { cwd: standalone, env, stdio: ["ignore", "pipe", "pipe",...(ownedClosure?["pipe"]:[])],detached:process.platform!=="win32" });
+  const observed={};let evidenceBytes=0,overflow=false,probeCompleted=false;const chunks=[];
+  const closureEnded=ownedClosure?new Promise(ok=>{const stream=child.stdio[3];stream.on("data",b=>{evidenceBytes+=b.length;if(evidenceBytes>16*1024*1024)overflow=true;else chunks.push(b);});stream.once("end",()=>ok(true));stream.once("error",()=>ok(false));}):null;
   const signal=kind=>{try{if(child.pid&&process.platform!=="win32")process.kill(-child.pid,kind);else if(child.exitCode===null&&child.signalCode===null)child.kill(kind);}catch(error){if(error?.code!=="ESRCH")throw error;} };
   // Output may contain generated synthetic instance values; never echo it.
   child.stdout.resume(); child.stderr.resume();
@@ -120,8 +125,9 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
       if (response.status !== 403 || (await response.json()).error !== "Independent development has no configured release feed") throw new Error("compiled independent update guard did not refuse");
       const served=[];
       for(const asset of assetChecks)served.push(await verifyServedAsset(port,asset,token));
-      const appSessionStartup=fixture?await verifyActualAppSessionStartup(port,token,fixture,trap):undefined;
-      return { ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
+      const appSessionStartup=fixture?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure):undefined;
+      probeCompleted=true;
+      return { ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
     }
     throw new Error("standalone identity probe timed out");
   } finally {
@@ -133,6 +139,10 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
       const alive=()=>{try{process.kill(-child.pid,0);return true;}catch(error){if(error?.code==="ESRCH")return false;throw error;}};
       if(alive()){signal("SIGKILL");for(let i=0;i<20&&alive();i++)await delay(50);}
       if(alive())throw new Error("standalone probe child failed to exit");
+    }
+    if(ownedClosure&&probeCompleted){
+      if(!await Promise.race([closureEnded,delay(5000,false)])||overflow)throw Error("standalone-payload-owned-closure-evidence");
+      Object.assign(observed,parseOwnedClosureEvidence(Buffer.concat(chunks),child.pid));
     }
   }
   }finally{

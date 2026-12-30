@@ -8,6 +8,7 @@ import { getRpcSession, setRpcChatUnlock } from "@/lib/rpc-manager";
 import { openSessionManager, readSessionHeader, resolveSessionPath } from "@/lib/session-reader";
 import { hasJsonContentType, isApiRequestAllowed, readJsonBody } from "@/lib/request-security";
 import type { SessionEntry } from "@/lib/types";
+import { isIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,6 +27,7 @@ interface ChatAccess {
 async function describeChat(id: string, local = true): Promise<{ access: ChatAccess; filePath: string | undefined } | null> {
   const live = getRpcSession(id);
   const filePath = (live?.isAlive() ? live.sessionFile : undefined) || await resolveSessionPath(id) || undefined;
+  if (filePath && !isIndependentSessionStoragePath(filePath, { allowMissing: live?.isAlive() === true })) return null;
   const cwd = live?.isAlive()
     ? live.cwd
     : filePath && existsSync(filePath) ? readSessionHeader(filePath)?.cwd : undefined;

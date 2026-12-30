@@ -52,6 +52,6 @@ export async function POST(req: Request) {
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: 500 });
+    }, { status: (error as { code?: string })?.code === "independent_storage_unverified" ? 409 : 500 });
   }
 }

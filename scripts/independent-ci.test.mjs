@@ -326,6 +326,7 @@ test("dedicated independent launcher performs actual pinned Node custody tests a
   assert.ok(fixture.includes("PI_INDEPENDENT_LAUNCHER_TEST_NODE_SHA256"));
   assert.ok(fixture.includes("cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline -- --nocapture"));
   assert.ok(fixture.includes("owned child cleanup verified"));
+  assert.ok(fixture.includes("5 passed; 0 failed"));
   assert.ok(fixture.includes("independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified"));
   const native=workflow("independent-checks").config.jobs["packaged-launcher-native"];
   const build=commandList(native).join("\n");

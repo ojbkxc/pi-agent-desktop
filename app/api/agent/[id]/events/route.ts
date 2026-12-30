@@ -4,6 +4,7 @@ import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 import { isValidLivenessHolder } from "@/lib/session-liveness";
 import { describeStreamClient } from "@/lib/stream-client";
 import { parseResumePoint } from "@/lib/agent-event-log";
+import { isIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,7 @@ export async function GET(
   const session = getRpcSession(id);
   let sessionPromise;
   if (session?.isAlive()) {
+    if (!isIndependentSessionStoragePath(session.sessionFile, { allowMissing: true })) return new Response("Session not found", { status: 404 });
     sessionPromise = Promise.resolve(session);
   } else {
     const filePath = await resolveSessionPath(id);

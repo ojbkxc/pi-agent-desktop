@@ -17,7 +17,7 @@ import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
 import { checkSessionMembership, listSessionsIncremental, scanSessionFileInfo, type ScannedSessionInfo } from "./session-list-scanner";
 import { isChatFolderPath, isChatWorkspacePath } from "./chat-workspace";
-import { independentSessionStorageEnabled, isIndependentSessionStoragePath } from "./independent-session-storage";
+import { assertIndependentSessionStoragePath, independentSessionStorageEnabled, isIndependentSessionStoragePath } from "./independent-session-storage";
 
 export { getAgentDir };
 
@@ -662,6 +662,7 @@ export function openSessionManager(
   filePath: string,
   options: { mutable?: boolean } = {},
 ): SessionManager {
+  assertIndependentSessionStoragePath(filePath);
   if (options.mutable) return SessionManager.open(filePath, undefined);
 
   const cache = getSmCache();

@@ -6,6 +6,7 @@ import { readLifecycleSnapshot } from "@/lib/agent-teams-team-actions";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   pauseTeamRuntime,
+  assertNoUnresolvedRuntimeMemberEffects,
   readRuntimeControlView,
   readTeamStateForRuntime,
   resumeTeamRuntime,
@@ -142,14 +143,18 @@ export async function POST(
           if(!scopedPause||!expected)return deps.release(rawTeamName,memberName,expected);
           const lifecycle=peekLifecycle(rawTeamName);
           if(!lifecycle)throw Error("团队生命周期实例不可用，无法确认暂停");
-          await lifecycle.refreshScopedSnapshot(async()=>{
+          const assertCurrent=async()=>{
             await verifyTeamMemberOperationScope(teamDirName,identity,planId);
-            const member=(await deps.readLifecycle(teamDirName))[memberName];
-            if(peekLifecycle(rawTeamName)!==lifecycle||member?.sessionId!==expected.sessionId||
+            const state=await deps.readTeamState(teamDirName),recent=await deps.readLifecycle(teamDirName);
+            const member=recent[memberName];
+            if(!state||state.rawName!==rawTeamName||peekLifecycle(rawTeamName)!==lifecycle||member?.sessionId!==expected.sessionId||
               member?.generation!==expected.generation)throw Error("成员生命周期已变化，暂停结果待核对");
-          });
+            assertNoUnresolvedRuntimeMemberEffects(state,recent);
+          };
+          await lifecycle.refreshScopedSnapshot(assertCurrent);
           if(peekLifecycle(rawTeamName)!==lifecycle)throw Error("成员生命周期实例已变化，未发送停止");
-          return lifecycle.release(memberName,{tombstone:false,strictStop:true,expected,stillCurrent:()=>peekLifecycle(rawTeamName)===lifecycle});
+          return lifecycle.release(memberName,{tombstone:false,strictStop:true,expected,
+            stillCurrent:()=>peekLifecycle(rawTeamName)===lifecycle,assertBeforeStop:assertCurrent});
         },
         async ensureLive(rawTeamName,memberName,scope) {
           if(!scopedResume||!scope)throw new RuntimeControlError("必须在已审阅版本的恢复操作中复活成员",409);

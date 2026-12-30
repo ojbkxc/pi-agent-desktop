@@ -10,7 +10,7 @@ import { runtimeProbe } from "./independent-standalone-probe.mjs";
 const hash=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
 const linux=process.platform==="linux"&&process.arch==="x64";
-async function fixture(t){
+async function fixture(t,platform="linux"){
   const dir=await mkdtemp(join(tmpdir(),"independent-standalone-small-fixture-"));t.after(()=>rm(dir,{recursive:true,force:true}));
   const root=join(dir,"build"),standalone=join(root,".next-desktop/standalone"),directory=join(dir,"payload"),assetsDirectory=join(dir,"assets"),destination=join(dir,"private-server");
   const put=async(base,path,value)=>{const file=join(base,path);await mkdir(dirname(file),{recursive:true});await writeFile(file,value);};
@@ -40,19 +40,19 @@ async function fixture(t){
   await put(root,".next-desktop/static/fixture-build/_buildManifest.js","self.__BUILD_MANIFEST={}");
   await put(root,"public/provider-icons.svg",publicBytes);
   const files=Object.keys(data).sort().map(path=>({path,origin:path==="server.js"?"next-generated-standalone-entry":path.startsWith(".next-desktop/")?"next-generated-build-copy":path.startsWith("node_modules/")?"locked-local-package-copy":"tracked-project-source-copy",sourcePath:path==="server.js"?null:path,...hash(data[path])}));
-  const trace={schemaVersion:1,source,candidateRun:run,scope:"verified-next-standalone-trace-not-final-payload",platform:"linux",architecture:"x64",files,bytes:files.reduce((sum,row)=>sum+row.bytes,0),packages:[{path:"node_modules/dependency",name:"dependency",version:"1.0.0"}],scan:{files:files.length,prohibited:0},releaseStatus:"blocked",licenseStatus:"unverified"};
+  const trace={schemaVersion:1,source,candidateRun:run,scope:"verified-next-standalone-trace-not-final-payload",platform,architecture:"x64",files,bytes:files.reduce((sum,row)=>sum+row.bytes,0),packages:[{path:"node_modules/dependency",name:"dependency",version:"1.0.0"}],scan:{files:files.length,prohibited:0},releaseStatus:"blocked",licenseStatus:"unverified"};
   const lock={packages:{"node_modules/dependency":{name:"dependency",version:"1.0.0"}}};
   const publicProof={paths:["provider-icons.svg"],readCommitted:p=>{assert.equal(p,"public/provider-icons.svg");return publicBytes;}};
   const readCommitted=p=>{assert.equal(p,"package.json");return data[p];};
   const stage=async()=>{
     // Producer captures before startup; fixture then declares its synthetic
     // preflight for exercising only the independent byte-reader contract.
-    trace.standalonePayload=await stageStandalonePayload({standalone,destination:directory,trace,source,run});
+    trace.standalonePayload=await stageStandalonePayload({standalone,destination:directory,trace,source,run,expectedPlatform:platform});
     trace.runtimePreflight={status:"verified",identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed"};
-    trace.webAssets=await stageIndependentWebAssets({root,destination:assetsDirectory,source,trace,run,publicProof});
+    trace.webAssets=await stageIndependentWebAssets({root,destination:assetsDirectory,source,trace,run,publicProof,expectedPlatform:platform});
   };
   const readback=extra=>prepareStandalonePayloadReadback({directory,destination,trace,source,run,lock,readCommitted,...extra});
-  const assets=()=>verifyIndependentWebAssets({directory:assetsDirectory,trace,source,run,publicProof});
+  const assets=extra=>verifyIndependentWebAssets({directory:assetsDirectory,trace,source,run,publicProof,...extra});
   return {dir,root,standalone,directory,assetsDirectory,destination,trace,lock,data,publicBytes,staticBytes,stage,readback,assets};
 }
 test("full small fixture actual files roundtrip and serve independently checked static/public bytes over real loopback", {skip:!linux}, async t=>{
@@ -110,4 +110,17 @@ test("independent runtime producer original bytes corroborate shared lock source
   assert.equal(corroborateStandaloneRuntimeInputs(runtime,trace,source,run),1);
   assert.throws(()=>corroborateStandaloneRuntimeInputs({...runtime,files:[{...runtime.files[0],original:hash(Buffer.from("different"))}]},trace,source,run),/original-mismatch/);
   assert.throws(()=>corroborateStandaloneRuntimeInputs({...runtime,files:[]},trace,source,run),/shared-source-missing/);
+});
+
+test("Mac platform-declared byte fixture requires explicit matching readback; Linux default rejects it",async t=>{
+  const f=await fixture(t,"darwin");await f.stage();
+  await assert.rejects(f.readback(),/trace-prerequisite/);
+  assert.notEqual((await f.assets()).status,"verified-actual-static-public-byte-readback");
+  const actual=await f.readback({expectedPlatform:"darwin"});
+  assert.equal(actual.files,Object.keys(f.data).length);
+  const assets=await f.assets({expectedPlatform:"darwin"});
+  assert.equal(assets.status,"verified-actual-static-public-byte-readback");
+  assert.equal((await overlayVerifiedWebAssets({directory:f.assetsDirectory,destination:f.destination,trace:f.trace,verifiedAssets:assets})).length,2);
+  // This checks exact platform/byte admission, not actual Darwin execution.
+  await assert.rejects(f.readback({expectedPlatform:"win32"}),/trace-prerequisite/);
 });

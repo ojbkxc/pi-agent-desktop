@@ -2,20 +2,22 @@
  * stable resource mutation, signing, caller credentials, external requests, or
  * installer. Only a source/trace inventory and loopback capability probes. */
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { isDeepStrictEqual as equal } from "node:util";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, lstat, realpath, readdir, readFile, rm, statfs, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, lstat, realpath, readdir, readFile, rm, statfs, writeFile,copyFile,chmod } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { candidateRun } from "./independent-evidence-run.mjs";
+import { candidateRun,sameCandidateRun } from "./independent-evidence-run.mjs";
 import { createIndependentInventory } from "./independent-release-inventory.mjs";
 import { prepareIndependentStorage } from "./independent-dev.mjs";
 import { rehearsalEnvironment,runtimeProbe } from "./independent-standalone-probe.mjs";
 export { rehearsalEnvironment } from "./independent-standalone-probe.mjs";
 import { scanPayload } from "./packaged-payload.mjs";
-import { stageIndependentWebAssets } from "./independent-web-assets.mjs";
-import { stageStandalonePayload } from "./independent-standalone-payload.mjs";
+import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
+import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets } from "./independent-standalone-payload.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const buildName = ".next-desktop";
@@ -166,14 +168,58 @@ async function buildStandalone(root, isolated) {
   try { await new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", code => code === 0 && !diskPressure ? resolve() : reject(new Error(diskPressure ? "Next standalone build stopped for disk budget" : "Next standalone build failed"))); }); }
   finally { clearInterval(monitor); process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", interrupt); }
 }
+export function standaloneProducerPlatform({portableMac,platform,arch,nodeVersion,githubActions,runnerEnvironment}){
+  if(!portableMac)return "linux";
+  if(platform!=="darwin"||arch!=="x64"||nodeVersion!=="22.19.0"||githubActions!=="true"||runnerEnvironment!=="github-hosted")throw new Error("standalone-payload-portable-mac-scope");
+  return "darwin";
+}
+// Mac producer only: bind the previous actual native preassembly receipt
+// and exact x64 Node bytes from the same runner/source/attempt. Execute only
+// a new verified copy of the generated standalone/static/public payload.
+async function macStandaloneReadback({root,isolated,evidence,source,directory,assetsDirectory,temp}){
+  const nativeReceiptBytes=await readFile(join(temp,"independent-macos-intel-preassembly.json"));
+  if(nativeReceiptBytes.length>32*1024*1024)throw new Error("standalone-payload-portable-mac-native-binding");
+  const native=JSON.parse(nativeReceiptBytes),node=await realpath(process.execPath),before=await digestFile(node);
+  if(!equal(native.source,source)||!sameCandidateRun(native.run,evidence.candidateRun)||native.runner?.executionArchitecture!=="x86_64"||
+    !native.runner?.macSdk?.startsWith("26.")||native.actualIntelMachOCompiled!==true||native.exactExtractedBytesVerified!==true||
+    native.releaseStatus!=="blocked"||native.nodeVersion!=="22.19.0"||native.node?.architecture!=="x86_64"||native.node?.bytes!==before.bytes||native.node?.sha256!==before.sha256||
+    native.signedVerified!==false||native.systemInstallationPerformed!==false)throw new Error("standalone-payload-portable-mac-native-binding");
+  const execution=join(isolated,"private-byte-readback"),nodeCopy=join(isolated,"node-x64");
+  await copyFile(node,nodeCopy,constants.COPYFILE_EXCL);await chmod(nodeCopy,0o700);
+  if(!equal(await digestFile(nodeCopy),before)||!(await lstat(nodeCopy)).isFile()||
+    (await lstat(nodeCopy)).nlink!==1||(await lstat(nodeCopy)).ino===(await lstat(node)).ino)throw new Error("standalone-payload-portable-mac-node");
+  const lock=JSON.parse(await readFile(join(root,"package-lock.json")));
+  const readback=where=>prepareStandalonePayloadReadback({directory,destination:where,trace:evidence,source,run:evidence.candidateRun,lock,expectedPlatform:"darwin"});
+  const beforeReadback=await readback(execution);
+  const verifyAssets=()=>verifyIndependentWebAssets({directory:assetsDirectory,trace:evidence,source,run:evidence.candidateRun,expectedPlatform:"darwin"});
+  const verifiedAssets=await verifyAssets();
+  if(verifiedAssets.status!=="verified-actual-static-public-byte-readback")throw new Error("standalone-payload-portable-mac-assets");
+  const assetChecks=await overlayVerifiedWebAssets({directory:assetsDirectory,destination:execution,trace:evidence,verifiedAssets});
+  const runtime=await runtimeProbe(execution,join(isolated,"private-mac-runtime-home"),{executable:nodeCopy,assetChecks});
+  if(runtime.identity!=="verified-own-child"||runtime.compiledIndependentUpdate!=="denied-stable-feed"||runtime.servedAssets?.length!==2||
+    !equal(await digestFile(nodeCopy),before)||!equal(await digestFile(node),before))throw new Error("standalone-payload-portable-mac-runtime");
+  // Runtime may write in its disposable execution tree. The actual
+  // transported source is never executed or modified; independent re-read
+  // after runtime verifies the original manifest and all original bytes.
+  await rm(execution,{recursive:true,force:false});
+  const afterReadback=await readback(execution);
+  if(!equal(beforeReadback,afterReadback)||!equal(verifiedAssets,await verifyAssets())||!equal(createIndependentInventory().source,source))throw new Error("standalone-payload-portable-mac-mutation");
+  return {schemaVersion:1,status:"verified-actual-macos-x64-standalone-byte-readback-loopback",scope:"partial-macos-next-runtime-not-native-app",
+    source,candidateRun:evidence.candidateRun,nativeReceiptSha256:createHash("sha256").update(nativeReceiptBytes).digest("hex"),
+    nodeSha256:before.sha256,standalone:beforeReadback,assets:verifiedAssets,runtime,
+    actualNativeAppOwnedServer:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked"};
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  if (process.argv.length !== 2) { console.error("Standalone rehearsal accepts no paths or secrets"); process.exitCode = 1; }
+  const portableMac=process.argv.length===3&&process.argv[2]==="--macos-intel-private";
+  if (process.argv.length !== 2&&!portableMac) { console.error("Standalone rehearsal accepts no paths or secrets"); process.exitCode = 1; }
   else {
     const root = await realpath(project);
     const output = join(root, buildName);
-    const isolated = await mkdtemp(join(tmpdir(), "independent-standalone-"));
+    const isolated = await mkdtemp(join(await realpath(tmpdir()), "independent-standalone-"));
     let ownedOutput = false;
     try {
+      const expectedPlatform=standaloneProducerPlatform({portableMac,platform:process.platform,arch:process.arch,nodeVersion:process.versions.node,githubActions:process.env.GITHUB_ACTIONS,runnerEnvironment:process.env.RUNNER_ENVIRONMENT});
+      if(process.platform!==expectedPlatform)throw new Error("standalone-payload-portable-mac-scope");
       const source = createIndependentInventory().source;
       if (source.status !== "clean") throw new Error("dedicated clean source checkout required");
       await refuseLocalConfig(root);
@@ -189,18 +235,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       await buildStandalone(root, isolated);
       const evidence = await inventoryStandaloneTrace({ root, source });
       evidence.candidateRun=candidateRun();
-      if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_TEMP){
-        evidence.standalonePayload=await stageStandalonePayload({standalone:join(output,"standalone"),destination:join(process.env.RUNNER_TEMP,"independent-next-standalone-payload"),source,trace:evidence,run:evidence.candidateRun});
+      const temp=process.env.RUNNER_TEMP?await realpath(process.env.RUNNER_TEMP):null;
+      const directory=temp?join(temp,portableMac?"independent-macos-next-standalone-payload":"independent-next-standalone-payload"):null;
+      const assetsDirectory=temp?join(temp,portableMac?"independent-macos-web-asset-payload":"independent-web-asset-payload"):null;
+      if(process.env.GITHUB_ACTIONS==="true"&&temp){
+        evidence.standalonePayload=await stageStandalonePayload({standalone:join(output,"standalone"),destination:directory,source,trace:evidence,run:evidence.candidateRun,expectedPlatform});
       }
       let runtime;
       try { runtime = { status: "verified", ...await runtimeProbe(join(output, "standalone"), isolated) }; }
       catch (error) { runtime = { status: "blocked", reason: safeReason(error) }; process.exitCode = 1; }
       evidence.runtimePreflight = runtime;
-      if (runtime.status === "verified" && process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) {
-        evidence.webAssets = await stageIndependentWebAssets({root,destination:join(process.env.RUNNER_TEMP,"independent-web-asset-payload"),source,trace:evidence,run:evidence.candidateRun});
+      if (runtime.status === "verified" && process.env.GITHUB_ACTIONS === "true" && temp) {
+        evidence.webAssets = await stageIndependentWebAssets({root,destination:assetsDirectory,source,trace:evidence,run:evidence.candidateRun,expectedPlatform});
+        if(portableMac)evidence.macByteReadback=await macStandaloneReadback({root,isolated,evidence,source,directory,assetsDirectory,temp});
       }
       const receipt = `${JSON.stringify(evidence, null, 2)}\n`;
-      if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(process.env.RUNNER_TEMP, "independent-standalone-trace.json"), receipt, { flag: "wx" });
+      if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(temp, portableMac?"independent-macos-standalone-trace.json":"independent-standalone-trace.json"), receipt, { flag: "wx" });
       console.log(JSON.stringify({ scope: evidence.scope, source, files: evidence.files.length, bytes: evidence.bytes, packages: evidence.packages.length,
         runtimePreflight: runtime, releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
     } catch (error) { console.error(`Independent standalone build/inventory rehearsal blocked: ${safeReason(error)} (no installer attempted)`); process.exitCode = 1; }

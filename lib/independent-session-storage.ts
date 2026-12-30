@@ -53,3 +53,35 @@ export function isIndependentSessionStoragePath(
   }
   return true;
 }
+
+/** Typed refusal for direct server-side SDK admission; stable mode is a no-op. */
+export function assertIndependentSessionStoragePath(
+  path: string,
+  options: { directory?: boolean; allowMissing?: boolean; status?: 404 | 409 } = {},
+): void {
+  if (!isIndependentSessionStoragePath(path, options)) {
+    throw Object.assign(new Error("Independent session storage ownership could not be verified"), { status: options.status ?? 404, code: "independent_storage_unverified" });
+  }
+}
+
+/** The app's implicit chat workspaces are private profile storage too; they
+ * are distinct from a project folder the user explicitly chooses. */
+export function assertIndependentChatWorkspacePath(path: string): void {
+  if (!independentSessionStorageEnabled()) return;
+  const scope = independentRoot();
+  const refuse = () => { throw Object.assign(new Error("Independent session storage ownership could not be verified"), { status: 409, code: "independent_storage_unverified" }); };
+  if (!scope || !isIndependentSessionStoragePath(scope.sessions, { directory: true })) return refuse();
+  const agent = join(scope.root, "home", ".pi", "agent");
+  const relativePath = relative(agent, resolve(path));
+  const parts = relativePath.split(sep);
+  if (!(parts[0] === "chats" && parts.length <= 2 || parts[0] === "chat-workspace" && parts.length === 1)) return refuse();
+  for (let i = 0; i < parts.length; i++) {
+    try {
+      const entry = lstatSync(join(agent, ...parts.slice(0, i + 1)));
+      if (!entry.isDirectory() || entry.isSymbolicLink()) return refuse();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+  }
+}

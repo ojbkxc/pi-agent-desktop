@@ -109,18 +109,24 @@ export interface RuntimeControlIdentity {
   incarnationId: string;
 }
 
+interface RuntimeTeamState {
+  rawName:string;
+  incarnationId:string;
+  members:RosterMember[];
+  /** Every durable start hold, including malformed or hidden roster rows. */
+  pendingStartCount?:number;
+}
+type RuntimeLifeEntry={status?:unknown;sessionId?:unknown;lastError?:unknown;generation?:unknown;
+  scopedReviveIntent?:unknown;scopedReviveIntentInvalid?:unknown};
+
 export interface RuntimeControlDeps {
   /**
    * 按**目录名**读团队状态：原始名 + 合并名册（config ∪ plan，与泳道 buildRoster 一致）
    * + incarnationId（plan 优先，无 plan 用目录名）。团队不存在返回 null。
    */
-  readTeamState: (teamDirName: string) => Promise<{
-    rawName: string;
-    incarnationId: string;
-    members: RosterMember[];
-  } | null>;
+  readTeamState: (teamDirName: string) => Promise<RuntimeTeamState | null>;
   /** 按目录名读 lifecycle.json 成员条目（缺文件返回空表）。status 宽读（磁盘容错）。 */
-  readLifecycle: (teamDirName: string) => Promise<Record<string, { status?: unknown; sessionId?: unknown; lastError?: unknown; generation?: unknown }>>;
+  readLifecycle: (teamDirName: string) => Promise<Record<string, RuntimeLifeEntry>>;
   /** 真实 lead 会话 id（config → desktop-lead 标记 → 成员会话反推）；无证据返回 null。 */
   resolveLead: (teamDirName: string) => Promise<string | null>;
   /** 逐成员 release(tombstone:false)：返回操作后的回执（status/generation/sessionId）。 */
@@ -131,7 +137,7 @@ export interface RuntimeControlDeps {
   /** 逐成员 ensureLive（pi-team 唯一 revive 编排）：返回复活后的会话。 */
   ensureLive: (rawTeamName: string, memberName: string, scope?: {
     expectedSessionId:string; expectedGeneration:number; expectedStatus:"parked"|"aborted";
-    assertCurrent:(entry:{sessionId?:string;generation:number;status:string})=>Promise<void>;
+    assertCurrent:(entry:{sessionId?:string;generation:number;status:string;scopedReviveIntent?:unknown;scopedReviveIntentInvalid?:unknown})=>Promise<void>;
   }) => Promise<{ sessionId?: string }>;
   /** Independent in-process session evidence, not the lifecycle ledger. */
   probeRunning: (sessionId: string) => Promise<boolean>;
@@ -187,6 +193,26 @@ async function readRecord(teamDir: string): Promise<RuntimeControlRecord | null>
 
 type RuntimeLife = Awaited<ReturnType<RuntimeControlDeps["readLifecycle"]>>;
 
+/** An explicit pending start/revive intent is an unknown host effect,
+ * even if it has no registered session or the previous row says parked. */
+function unresolvedMemberEffects(state:RuntimeTeamState,lifecycle:RuntimeLife,admitted?:{name:string;intent:unknown}):Record<string,string>{
+  const conflicts:Record<string,string>={};
+  if(state.pendingStartCount)conflicts["team-pending-start"]=`有 ${state.pendingStartCount} 个成员启动结果未确认，请先核对原启动回执；不能判定已暂停或恢复。`;
+  const revives=Object.entries(lifecycle).filter(([name,entry])=>entry&&typeof entry==="object"&&
+    (Object.hasOwn(entry,"scopedReviveIntent")||Object.hasOwn(entry,"scopedReviveIntentInvalid"))&&
+    !(admitted&&name===admitted.name&&entry.scopedReviveIntent!==undefined&&
+      !Object.hasOwn(entry,"scopedReviveIntentInvalid")&&JSON.stringify(entry.scopedReviveIntent)===JSON.stringify(admitted.intent))).length;
+  if(revives)conflicts["team-pending-revive"]=`有 ${revives} 个成员复活结果未确认，请核对原会话；不能自动重派或判定已暂停。`;
+  return conflicts;
+}
+function assertNoUnresolvedExceptAdmitted(state:RuntimeTeamState,lifecycle:RuntimeLife,admitted?:{name:string;intent:unknown}){
+  if(Object.keys(unresolvedMemberEffects(state,lifecycle,admitted)).length)
+    throw new RuntimeControlError("成员启动或复活结果尚未确认，请先人工核对；不会继续自动暂停、恢复或修改。",409);
+}
+export function assertNoUnresolvedRuntimeMemberEffects(state:RuntimeTeamState,lifecycle:RuntimeLife){
+  assertNoUnresolvedExceptAdmitted(state,lifecycle);
+}
+
 /** A recorded stop is not durable permission to ignore new/active workers. */
 function ledgerPauseConflicts(leadSessionId:string,lifecycle:RuntimeLife) {
   const conflicts:Record<string,string>={};
@@ -196,9 +222,9 @@ function ledgerPauseConflicts(leadSessionId:string,lifecycle:RuntimeLife) {
   }
   return conflicts;
 }
-async function runningPauseConflicts(leadSessionId:string,members:RosterMember[],lifecycle:RuntimeLife,deps:RuntimeControlDeps) {
-  const conflicts=ledgerPauseConflicts(leadSessionId,lifecycle);
-  const sessions=new Set([leadSessionId,...members.map(member=>member.sessionId??""),
+async function runningPauseConflicts(leadSessionId:string,state:RuntimeTeamState,lifecycle:RuntimeLife,deps:RuntimeControlDeps) {
+  const conflicts={...ledgerPauseConflicts(leadSessionId,lifecycle),...unresolvedMemberEffects(state,lifecycle)};
+  const sessions=new Set([leadSessionId,...state.members.map(member=>member.sessionId??""),
     ...Object.values(lifecycle).map(entry=>typeof entry.sessionId==="string"?entry.sessionId:"")]);
   for(const session of sessions) {
     if(session && await deps.probeRunning(session))conflicts[session]="该会话仍在运行，请先核对暂停结果。";
@@ -208,15 +234,17 @@ async function runningPauseConflicts(leadSessionId:string,members:RosterMember[]
 function pauseDriftView(view:RuntimeControlView,conflicts:Record<string,string>):RuntimeControlView {
   if(!Object.keys(conflicts).length)return view;
   return {...view,status:"partial",partialOperation:"pause",resumeBlocked:true,
-    error:"已记录的暂停与当前会话状态不一致，请重新审阅并明确暂停。",
+    error:Object.hasOwn(conflicts,"team-pending-start")||Object.hasOwn(conflicts,"team-pending-revive")
+      ?"已记录的暂停存在未确认成员启动或复活，请人工核对原始回执；不得继续恢复或修改。"
+      :"已记录的暂停与当前会话状态不一致，请重新审阅并明确暂停。",
     memberErrors:{...view.memberErrors,...conflicts}};
 }
 
 /** 视图：record（缺省 running）+ 合并名册 + lifecycle 条目。leadSessionId 缺省用真实解析值。 */
 export function buildView(
   record: RuntimeControlRecord | null,
-  state: { rawName: string; incarnationId: string; members: RosterMember[] },
-  lifecycle: Record<string, { status?: unknown; sessionId?: unknown; lastError?: unknown; generation?: unknown }>,
+  state: RuntimeTeamState,
+  lifecycle: RuntimeLife,
   resolvedLead: string | null,
   now: number = Date.now(),
 ): RuntimeControlView {
@@ -255,7 +283,13 @@ export function buildView(
     ...(record?.status==="partial" ? {partialOperation:record.resume?.epoch===record.epoch?"resume" as const:"pause" as const}:{}),
     ...(record?.resume && record.resume.epoch===record.epoch ? {resumeRequestId:record.resume.requestId}:{}),
   };
-  return record?.status==="paused"?pauseDriftView(view,ledgerPauseConflicts(record.leadSessionId,lifecycle)):view;
+  const unresolved=unresolvedMemberEffects(state,lifecycle);
+  if(record?.status==="paused")return pauseDriftView(view,{...ledgerPauseConflicts(record.leadSessionId,lifecycle),...unresolved});
+  if(Object.keys(unresolved).length)return {...view,
+    error:"存在待人工核对的成员启动或复活回执，请先明确原操作结果。",
+    memberErrors:{...view.memberErrors,...unresolved},
+    ...(record?.status==="partial"?{resumeBlocked:true}:{})};
+  return view;
 }
 
 /**
@@ -279,7 +313,7 @@ export async function readRuntimeControlView(
     throw new RuntimeControlError("团队运行时记录身份已变化或无法确认，请刷新后核对", 409);
   }
   const view=buildView(record,state,lifecycle,resolvedLead);
-  if(record?.status==="paused")return pauseDriftView(view,await runningPauseConflicts(record.leadSessionId,state.members,lifecycle,deps));
+  if(record?.status==="paused")return pauseDriftView(view,await runningPauseConflicts(record.leadSessionId,state,lifecycle,deps));
   return view;
 }
 
@@ -287,14 +321,16 @@ export async function readRuntimeControlView(
 export async function readTeamStateForRuntime(
   teamDirName: string,
   dirFor: (name: string) => string,
-): Promise<{ rawName: string; incarnationId: string; members: RosterMember[] } | null> {
+): Promise<RuntimeTeamState | null> {
   const teamDir = dirFor(teamDirName);
   const config = await readJson<{ name?: unknown; leadSessionId?: unknown; members?: unknown }>(join(teamDir, "config.json"));
   if (!config || !Array.isArray(config.members)) return null;
   const rosterMembers: RosterMember[] = [];
+  let pendingStartCount=0;
   for (const item of config.members) {
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
+    if(Object.hasOwn(record,"scopedStartIntent"))pendingStartCount++;
     const agentId = typeof record.agentId === "string" ? record.agentId : "";
     const name = typeof record.name === "string" ? record.name : "";
     if (!agentId || !name) continue;
@@ -312,6 +348,7 @@ export async function readTeamStateForRuntime(
     rawName: typeof config.name === "string" ? config.name : "",
     incarnationId: typeof planFull?.incarnationId === "string" && planFull.incarnationId ? planFull.incarnationId : teamDirName,
     members: mergeRosterMembers(rosterMembers, plan),
+    ...(pendingStartCount?{pendingStartCount}:{}),
   };
 }
 
@@ -395,7 +432,6 @@ export async function pauseTeamRuntime(
     if (!state) throw new RuntimeControlError("团队不存在", 404);
     if (!state.rawName) throw new RuntimeControlError("团队配置缺少 name，无法定位生命周期实例", 400);
     await assertCurrentIdentity(teamDirName, state, deps, identity, record);
-    if (record?.status === "paused" && !options.abortLead) throw new RuntimeControlError("团队已暂停，无需再暂停", 409);
     if (options.expectedRevision !== undefined && options.expectedRevision !== (record?.revision ?? 1)) {
       throw new RuntimeControlError("团队运行时版本已变化，请刷新后重新审阅",409);
     }
@@ -412,7 +448,17 @@ export async function pauseTeamRuntime(
     };
     await verify();
     const lifecycle = await deps.readLifecycle(teamDirName);
-    if(record?.status==="paused" && !Object.keys(await runningPauseConflicts(identity.leadSessionId,state.members,lifecycle,deps)).length)
+    // Do not close a running epoch or stop a guessed previous session when
+    // reconciliation of its unknown start/revive must happen first.
+    assertNoUnresolvedRuntimeMemberEffects(state,lifecycle);
+    if (record?.status === "paused" && !options.abortLead) throw new RuntimeControlError("团队已暂停，无需再暂停", 409);
+    const readCurrentUnresolved=async()=>{
+      const current=await deps.readTeamState(teamDirName);
+      if(!current||current.rawName!==state.rawName)throw new RuntimeControlError("团队名册已变化，暂停结果待核对",409);
+      await assertCurrentIdentity(teamDirName,current,deps,identity,record);
+      return unresolvedMemberEffects(current,await deps.readLifecycle(teamDirName));
+    };
+    if(record?.status==="paused" && !Object.keys(await runningPauseConflicts(identity.leadSessionId,state,lifecycle,deps)).length)
       throw new RuntimeControlError("团队已暂停，无需再暂停",409);
     const leadName = (options.abortLead?state.members.find(member=>member.sessionId===identity.leadSessionId)?.name:state.members[0]?.name) ?? "";
     const memberErrors: Record<string,string> = {};
@@ -428,14 +474,23 @@ export async function pauseTeamRuntime(
         error:"暂停尚未确认，已关闭新的团队执行准入。",
         ...(record?.resume?{resume:record.resume}:{}),
       };
-      await writeRecordWithRetry(teamDir,closing,verify);
+      await writeRecordWithRetry(teamDir,closing,async()=>{
+        await verify();
+        if(Object.keys(await readCurrentUnresolved()).length)throw new RuntimeControlError("提交暂停前发现待核对成员；未关闭运行准入。",409);
+      });
       record=closing;
       await verify();
       const drain=await drainTeamExecutionReservations(teamDir,1500);
       if(!drain.drained)memberErrors["team-admission"]=`暂停时尚有未确认的准入操作（在途 ${drain.pending}，结果不确定 ${drain.uncertain}），请核对。`;
       await verify();
+      const unresolved=await readCurrentUnresolved();
+      Object.assign(memberErrors,unresolved);
+      if(Object.keys(unresolved).length)leadConfirmed=false;
       try {
-        const result=await deps.abortLead!(identity.leadSessionId,verify);
+        const result=leadConfirmed?await deps.abortLead!(identity.leadSessionId,async()=>{
+          await verify();
+          if(Object.keys(await readCurrentUnresolved()).length)throw new RuntimeControlError("发现待核对成员，未继续停止负责人。",409);
+        }):"already-stopped";
         if(result==="unknown"){leadConfirmed=false;memberErrors[identity.leadSessionId]="负责人暂停结果待确认，请在负责人会话核对。";}
       } catch (error) {
         leadConfirmed=false;
@@ -453,6 +508,8 @@ export async function pauseTeamRuntime(
       const sessionId=(typeof entry?.sessionId==="string"?entry.sessionId:"")||(member.sessionId??"");
       if(sessionId===identity.leadSessionId||!sessionId)continue;
       await verify();
+      const unresolved=await readCurrentUnresolved();
+      if(Object.keys(unresolved).length){Object.assign(memberErrors,unresolved);break;}
       if(options.abortLead){
         if(typeof entry?.generation!=="number" || entry.sessionId!==sessionId){
           if(await deps.probeAlive(sessionId)) memberErrors[sessionId]="缺少成员生命周期身份，未发送停止";
@@ -460,7 +517,12 @@ export async function pauseTeamRuntime(
         }
         const current=await deps.readTeamState(teamDirName);
         const currentMember=current?.members.find(m=>m.agentId===member.agentId&&m.name===member.name);
-        const recent=(await deps.readLifecycle(teamDirName))[member.name];
+        const recentLife=await deps.readLifecycle(teamDirName);
+        if(current){
+          const unresolved=unresolvedMemberEffects(current,recentLife);
+          if(Object.keys(unresolved).length){Object.assign(memberErrors,unresolved);break;}
+        }
+        const recent=recentLife[member.name];
         if((names.has(member.name)&&!currentMember)||recent?.sessionId!==entry?.sessionId||recent?.generation!==entry?.generation||
           (member.sessionId&&currentMember?.sessionId!==member.sessionId)) {
           memberErrors[sessionId]="成员身份已变化；未发送停止";
@@ -481,11 +543,11 @@ export async function pauseTeamRuntime(
     }
     const verifyFinalPause=async()=>{
       await verify();
-      if(!options.abortLead)return {};
       const fresh=await deps.readTeamState(teamDirName);
       if(!fresh)throw new RuntimeControlError("团队名册已变化，暂停结果待核对",409);
       const recent=await deps.readLifecycle(teamDirName);
-      const conflicts=await runningPauseConflicts(identity.leadSessionId,fresh.members,recent,deps);
+      if(!options.abortLead)return unresolvedMemberEffects(fresh,recent);
+      const conflicts=await runningPauseConflicts(identity.leadSessionId,fresh,recent,deps);
       const rosterKey=(members:RosterMember[])=>JSON.stringify(members.map(member=>[member.name,member.agentId,member.sessionId??""]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
       if(rosterKey(state.members)!==rosterKey(fresh.members) || Object.keys(recent).some(name=>!Object.hasOwn(lifecycle,name)))conflicts["team-roster"]="暂停期间团队名册或生命周期发生变化，请核对。";
       for(const [name,receipt] of confirmed) {
@@ -520,7 +582,10 @@ export async function pauseTeamRuntime(
       const recent=await verifyFinalPause();
       if(Object.keys(recent).some(key=>!Object.hasOwn(memberErrors,key)))throw new RuntimeControlError("暂停提交前检测到新活动，结果待核对",409);
     });
-    return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
+    const updated=await deps.readTeamState(teamDirName);
+    if(!updated||updated.rawName!==state.rawName||updated.incarnationId!==state.incarnationId)
+      throw new RuntimeControlError("暂停回执身份已变化，结果待核对。",409);
+    return buildView(next,updated,await deps.readLifecycle(teamDirName),null,now);
   } finally {
     await release().catch(() => undefined);
   }
@@ -574,7 +639,14 @@ export async function resumeTeamRuntime(
     await verify();
 
     const lifecycle = await deps.readLifecycle(teamDirName);
-    if(record.status==="paused" && Object.keys(await runningPauseConflicts(identity.leadSessionId,state.members,lifecycle,deps)).length)
+    assertNoUnresolvedRuntimeMemberEffects(state,lifecycle);
+    const readCurrentUnresolved=async()=>{
+      const current=await deps.readTeamState(teamDirName);
+      if(!current||current.rawName!==state.rawName)throw new RuntimeControlError("团队名册已变化，恢复结果待核对",409);
+      await assertCurrentIdentity(teamDirName,current,deps,identity,record);
+      return unresolvedMemberEffects(current,await deps.readLifecycle(teamDirName));
+    };
+    if(record.status==="paused" && Object.keys(await runningPauseConflicts(identity.leadSessionId,state,lifecycle,deps)).length)
       throw new RuntimeControlError("当前暂停记录与活动会话不一致，请重新核对暂停",409);
     const leadName = (scoped ? state.members.find(m=>m.sessionId===identity.leadSessionId)?.name : state.members[0]?.name) ?? "";
     const memberErrors: Record<string, string> = {};
@@ -587,6 +659,8 @@ export async function resumeTeamRuntime(
       if (sessionId === identity.leadSessionId) continue;
       if (sessionId) eligibleSessionIds.push(sessionId);
       await verify();
+      const unresolved=await readCurrentUnresolved();
+      if(Object.keys(unresolved).length){Object.assign(memberErrors,unresolved);break;}
       try {
         if (!entry || (entry.status !== "parked" && entry.status !== "aborted")) {
           if (sessionId && (!entry || (entry.status !== "idle" && entry.status !== "running") || !await deps.probeAlive(sessionId))) {
@@ -600,11 +674,22 @@ export async function resumeTeamRuntime(
           if(!sessionId || entry.sessionId!==sessionId || typeof beforeGeneration!=="number" || !Number.isSafeInteger(beforeGeneration)){
             throw new Error("缺少已确认的成员会话或生命周期版本，未发出恢复");
           }
-          const assertCurrent=async(actual:{sessionId?:string;generation:number;status:string})=>{
+          const assertCurrent=async(actual:{sessionId?:string;generation:number;status:string;scopedReviveIntent?:unknown;scopedReviveIntentInvalid?:unknown})=>{
             await verify();
             const current=await deps.readTeamState(teamDirName);
             const matches=current?.members.filter(item=>item.name===member.name)??[];
-            const life=(await deps.readLifecycle(teamDirName))[member.name];
+            const recent=await deps.readLifecycle(teamDirName);
+            if(!current)throw new RuntimeControlError("团队名册不可确认",409);
+            // The trusted lifecycle guard receives its own exact persisted
+            // write-ahead intent during this explicit revive. Exempt only
+            // that identical admitted intent, never another/older hold.
+            const intent=actual.scopedReviveIntent as {id?:unknown;sessionId?:unknown;admittedGeneration?:unknown}|undefined;
+            const admitted=intent&&typeof intent==="object"&&!actual.scopedReviveIntentInvalid&&
+              typeof intent.id==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(intent.id)&&
+              intent.sessionId===sessionId&&intent.admittedGeneration===actual.generation&&actual.generation===beforeGeneration+1?
+              {name:member.name,intent}:undefined;
+            assertNoUnresolvedExceptAdmitted(current,recent,admitted);
+            const life=recent[member.name];
             if(matches.length!==1 || matches[0].agentId!==member.agentId || matches[0].sessionId!==member.sessionId ||
               actual.sessionId!==sessionId || life?.sessionId!==actual.sessionId || life?.generation!==actual.generation || life?.status!==actual.status){
               throw new Error("成员身份或生命周期版本已变化，恢复结果待确认");
@@ -631,6 +716,7 @@ export async function resumeTeamRuntime(
     }
 
     await verify();
+    Object.assign(memberErrors,await readCurrentUnresolved());
     const now = Date.now();
     const next: RuntimeControlRecord = {
       schemaVersion: 1,
@@ -657,8 +743,15 @@ export async function resumeTeamRuntime(
         startedSessionIds,
       },
     };
-    await writeRecordWithRetry(teamDir, next, scoped?verify:undefined);
-    return buildView(next, state, await deps.readLifecycle(teamDirName), null, now);
+    await writeRecordWithRetry(teamDir,next,async()=>{
+      await verify();
+      if(Object.keys(await readCurrentUnresolved()).some(key=>!Object.hasOwn(memberErrors,key)))
+        throw new RuntimeControlError("恢复提交前发现待核对成员，结果未确认。",409);
+    });
+    const updated=await deps.readTeamState(teamDirName);
+    if(!updated||updated.rawName!==state.rawName||updated.incarnationId!==state.incarnationId)
+      throw new RuntimeControlError("恢复回执身份已变化，结果待核对。",409);
+    return buildView(next,updated,await deps.readLifecycle(teamDirName),null,now);
   } finally {
     await release().catch(() => undefined);
   }
@@ -724,6 +817,15 @@ async function updateMemberRuntimeInQueue(
     const target = state.members.find((member) => member.agentId === options.agentId);
     if (!target) throw new RuntimeControlError(`成员 ${options.agentId} 不在团队名册中`, 400);
     const lifecycle = await deps.readLifecycle(teamDirName);
+    assertNoUnresolvedRuntimeMemberEffects(state,lifecycle);
+    const verifyEdit=async()=>{
+      const current=await deps.readTeamState(teamDirName);
+      if(!current||current.rawName!==state.rawName)throw new RuntimeControlError("团队名册已变化，未确认运行时修改。",409);
+      await assertCurrentIdentity(teamDirName,current,deps,identity,record);
+      if(JSON.stringify(await readRecord(teamDir))!==JSON.stringify(record))
+        throw new RuntimeControlError("团队运行时版本已变化，请刷新。",409);
+      assertNoUnresolvedRuntimeMemberEffects(current,await deps.readLifecycle(teamDirName));
+    };
     const entry = lifecycle[target.name];
     const memberSessionId = (typeof entry?.sessionId === "string" ? entry.sessionId : "") || (target.sessionId ?? "");
     if (options.sessionId && options.sessionId !== memberSessionId) {
@@ -736,7 +838,9 @@ async function updateMemberRuntimeInQueue(
     // 写 config（锁内重读最新）：成员在 config 里直接改，plan 独有成员补写进名册
     // （与 applyTeamMemberModelChanges 的「阶段二」同口径，幂等由 agentId 命中保证）。
     // Already inside the team queue, so take only the config file lock.
-    await withTeamConfigLock(teamDir, (config) => {
+    await verifyEdit();
+    await withTeamConfigLock(teamDir, async (config) => {
+      await verifyEdit();
       const rawMembers = config.members;
       if (!Array.isArray(rawMembers)) throw new Error("config.json 在保存成员运行时不可读，未写盘");
       let member = rawMembers.find(
@@ -757,7 +861,7 @@ async function updateMemberRuntimeInQueue(
       if (options.effortLevel) member.effortLevel = options.effortLevel;
       else delete member.effortLevel;
       return { value: undefined, next: config };
-    }, "config.json 在保存成员运行时不可读，未写盘");
+    }, "config.json 在保存成员运行时不可读，未写盘",verifyEdit);
 
     const now = Date.now();
     const nextRecord: RuntimeControlRecord = {
@@ -773,7 +877,10 @@ async function updateMemberRuntimeInQueue(
       ...(record?.pausedAt !== undefined ? { pausedAt: record.pausedAt } : {}),
       ...(record?.resume ? { resume: record.resume } : {}),
     };
-    await writeRecordWithRetry(teamDir, nextRecord);
+    await writeRecordWithRetry(teamDir,nextRecord,async()=>{
+      try{await verifyEdit();}
+      catch{throw new RuntimeControlError("成员设置可能已写入，但运行时核对失败，请刷新确认；未自动重试。",409);}
+    });
     const updated = await deps.readTeamState(teamDirName);
     if (!updated) throw new RuntimeControlError("成员设置已写入，但无法读取最新团队状态", 500);
     return buildView(nextRecord, updated, await deps.readLifecycle(teamDirName), null, now);

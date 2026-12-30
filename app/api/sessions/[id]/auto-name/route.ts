@@ -4,6 +4,7 @@ import { generateSessionTitle } from "@/lib/session-title";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 import { invalidateSessionListCache, resolveSessionPath } from "@/lib/session-reader";
 import { isApiRequestAllowed } from "@/lib/request-security";
+import { assertIndependentSessionStoragePath } from "@/lib/independent-session-storage";
 
 export async function POST(
   req: Request,
@@ -25,9 +26,11 @@ export async function POST(
       ? { session: existing }
       : await startRpcSession(id, filePath, undefined);
 
+    assertIndependentSessionStoragePath(session.sessionFile, { allowMissing: true });
     // globalThis keeps wrappers alive across dev hot reloads; older instances
     // may predate waitUntilReady(), but those have already completed startup.
     await session.waitUntilReady?.();
+    assertIndependentSessionStoragePath(session.sessionFile, { allowMissing: true });
     const result = await generateSessionTitle(session.inner as unknown as AgentSession);
 
     if (!session.isAlive()) {
@@ -37,13 +40,14 @@ export async function POST(
       );
     }
 
+    assertIndependentSessionStoragePath(session.sessionFile, { allowMissing: true });
     session.inner.setSessionName(result.title);
     invalidateSessionListCache();
     return NextResponse.json({ title: result.title, usage: result.usage ?? null });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : String(error) },
-      { status: 500 },
+      { status: (error as { code?: string })?.code === "independent_storage_unverified" ? 404 : 500 },
     );
   }
 }

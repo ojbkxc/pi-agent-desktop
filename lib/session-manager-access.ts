@@ -2,6 +2,7 @@ import { existsSync } from "fs";
 import { openSessionManager } from "./session-reader";
 import { getRpcSession } from "./rpc-manager";
 import type { SessionHistorySource } from "./session-history-projection";
+import { isIndependentSessionStoragePath } from "./independent-session-storage";
 
 /**
  * SessionManager to read a session id through.
@@ -16,8 +17,9 @@ export function openSessionManagerForRead(
   sessionId: string,
   filePath: string,
 ): SessionHistorySource | null {
+  if (!isIndependentSessionStoragePath(filePath, { allowMissing: true })) return null;
   if (existsSync(filePath)) return openSessionManager(filePath);
   const live = getRpcSession(sessionId);
-  if (!live?.isAlive()) return null;
+  if (!live?.isAlive() || !isIndependentSessionStoragePath(live.sessionFile, { allowMissing: true })) return null;
   return live.inner.sessionManager;
 }

@@ -1,19 +1,23 @@
 import React, { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { I18nProvider } from "../hooks/useI18n";
+import { I18nProvider, useI18n } from "../hooks/useI18n";
 import { ConversationFind } from "../components/ConversationFind";
+import { SessionTitleStrip } from "../components/AgentTeams/SessionTitleStrip";
+function LocaleControl() { const { setLocale } = useI18n(); Object.assign(window, { fixtureSetLocale: setLocale }); return null; }
 
 function Fixture() {
   const ref = useRef<HTMLDivElement>(null);
   const [scope, setScope] = useState("a");
+  const [findSlot, setFindSlot] = useState<HTMLDivElement | null>(null);
   const [earlier, setEarlier] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [stream, setStream] = useState("");
-  return <I18nProvider><div className="chat-window" style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
+  return <I18nProvider><LocaleControl/><div className="chat-window" style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
     <button onClick={() => setScope("b")}>Switch session</button>
     <button onClick={() => setStream(" streaming needle")}>Stream update</button>
     <button onClick={() => setStream(" unrelated update")}>Unrelated update</button>
-    <ConversationFind contentRef={ref} scopeKey={scope} onReveal={() => {}} busy={false} hasEarlier={!earlier} onLoadEarlier={async () => setEarlier(true)} />
+    <SessionTitleStrip session={{id:scope,name:"Fixture conversation",firstMessage:"Title"}} scope="project" findSlotRef={setFindSlot}/>
+    <ConversationFind triggerSlot={findSlot} contentRef={ref} scopeKey={scope} onReveal={() => {}} busy={false} hasEarlier={!earlier} onLoadEarlier={async () => setEarlier(true)} />
     <div className="chat-scroll-container" style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 20 }}><div ref={ref}>
       {earlier && <p>Earlier needle</p>}
       <p>Needle in <strong>bold text</strong> and needle again.</p>

@@ -86,7 +86,7 @@ function essentials(rows,buildId){
 
 // Called inside the existing exact Next producer before its generated tree is
 // removed. Transport names deliberately avoid hidden .next directories.
-export async function stageIndependentWebAssets({root=project,destination,source,trace,run,publicProof=committedPublicProof(source)}){
+export async function stageIndependentWebAssets({root=project,destination,source,trace,run,publicProof=committedPublicProof(source),expectedPlatform="linux"}){
   root=await realpath(root);
   const staticDir=join(root,".next-desktop","static"),publicDir=join(root,"public");
   if(await realpath(staticDir)!==staticDir||await realpath(publicDir)!==publicDir)throw new Error("redirected asset source");
@@ -95,7 +95,7 @@ export async function stageIndependentWebAssets({root=project,destination,source
   const build=buildIdProof(trace,await boundedBytes(buildFile));
   const sourcePaths=await walk(publicDir);
   if(!isDeepStrictEqual(sourcePaths,publicProof.paths))throw new Error("public source set mismatch");
-  if(!sameCandidateRun(trace.candidateRun,run)||!isDeepStrictEqual(trace.source,source)||trace.runtimePreflight?.status!=="verified"||trace.platform!=="linux")throw new Error("trace evidence prerequisite");
+  if(!sameCandidateRun(trace.candidateRun,run)||!isDeepStrictEqual(trace.source,source)||trace.runtimePreflight?.status!=="verified"||!["linux","darwin"].includes(expectedPlatform)||trace.platform!==expectedPlatform||trace.architecture!=="x64")throw new Error("trace evidence prerequisite");
   await mkdir(destination);await mkdir(join(destination,"next-static"));await mkdir(join(destination,"public"));
   const files=[];let total=0;
   for(const [kind,src,paths] of [["next-static",staticDir,await walk(staticDir)],["public",publicDir,sourcePaths]]){
@@ -123,13 +123,13 @@ export async function stageIndependentWebAssets({root=project,destination,source
 
 // Independently downloads and verifies actual bytes, never trusting path or
 // count claims in the producer receipt. No extraction, execution or app staging.
-export async function verifyIndependentWebAssets({directory,trace,source,run,publicProof=committedPublicProof(source)}){
+export async function verifyIndependentWebAssets({directory,trace,source,run,publicProof=committedPublicProof(source),expectedPlatform="linux"}){
   try{
     const root=resolve(directory);
     if(await realpath(root)!==root||!isDeepStrictEqual((await readdir(root)).sort(compare),["manifest.json","next-static","public"]))return invalid("web-asset-layout");
     const manifestBytes=await boundedBytes(await ordinary(root,"manifest.json")),manifest=JSON.parse(manifestBytes);
     if(!exact(manifest,fields)||manifest.schemaVersion!==1||manifest.scope!=="actual-independent-static-public-bytes-not-app"||manifest.releaseStatus!=="blocked"||manifest.licenseStatus!=="unverified"
-      ||manifest.platform!=="linux"||manifest.architecture!==trace.architecture||!isDeepStrictEqual(manifest.source,source)||!isDeepStrictEqual(trace.source,source)
+      ||!["linux","darwin"].includes(expectedPlatform)||manifest.platform!==expectedPlatform||trace.platform!==expectedPlatform||manifest.architecture!=="x64"||manifest.architecture!==trace.architecture||!isDeepStrictEqual(manifest.source,source)||!isDeepStrictEqual(trace.source,source)
       ||!sameCandidateRun(manifest.candidateRun,run)||!isDeepStrictEqual(manifest.candidateRun,trace.candidateRun))return invalid("web-asset-source-or-scope");
     const binding=trace.webAssets;
     if(!exact(binding,["buildId","bytes","files","manifestSha256"])||!sha.test(binding.manifestSha256)||digest(manifestBytes)!==binding.manifestSha256||binding.buildId!==manifest.buildId

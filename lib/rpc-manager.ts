@@ -25,7 +25,8 @@ import {
   preferUserBashExtension,
   preferUserPowerShellExtension,
 } from "./project-command-env";
-import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
+import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readLatestSessionEntryId, readSessionHeader, resolveSessionPath } from "./session-reader";
+import { assertIndependentSessionStoragePath, independentSessionStorageEnabled, isIndependentSessionStoragePath } from "./independent-session-storage";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { notifySessionEvent } from "./web-push";
@@ -1797,6 +1798,7 @@ this.emit(this.promptDoneEvent());
     const manager = this.inner.sessionManager;
     const sessionFile = manager.getSessionFile();
     if (!sessionFile || existsSync(sessionFile)) return;
+    assertIndependentRpcManager(manager);
 
     const header = manager.getHeader();
     if (!header) return;
@@ -1954,8 +1956,13 @@ this.emit(this.promptDoneEvent());
     if (this.localDevelopment && (type !== "get_state" || scheduledGuard || !this.isAlive())) {
       throw new Error("Local development RPC commands beyond live state are unavailable");
     }
+    const assertStorage = () => {
+      if (!this.localDevelopment && type !== "abort" && type !== "abort_retry") assertIndependentRpcWrapper(this);
+    };
+    assertStorage();
     const promptStopGeneration = this.promptStopGeneration;
     const assertPromptAdmissionCurrent = () => {
+      assertStorage();
       if (promptStopGeneration === this.promptStopGeneration && this.stopCommandsInFlight === 0) return;
       if (scheduledGuard) throw new ScheduledExecutionBlocked();
       // SDK prompt was not invoked by this admission.
@@ -1990,6 +1997,7 @@ this.emit(this.promptDoneEvent());
       if (type !== "get_state") this.resetIdleTimer();
       if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
       else if (type === "get_state") await this.waitForStateRead();
+      assertStorage();
       if (this.sessionReplacement && !allowedDuringReplacement) {
         throw new Error("Session is being copied to a new session");
       }
@@ -2390,7 +2398,12 @@ this.emit(this.promptDoneEvent());
             compactionKeepRecent = null;
           }
         }
+        // Read-only observation, not a permission or a runtime selector. The
+        // private packaged probe verifies these methods on both actual objects.
+        const ownedQueueMethods=["beginOwnedQueueCapture","compareExtractOwnedQueue","inspectOwnedQueueRemovalReceipts","compareRecallOwnedQueue"];
+        const ownedNativeQueueCaptureObserved=[this.inner,this.inner.agent].every(target=>ownedQueueMethods.every(name=>typeof (target as unknown as Record<string,unknown>)?.[name]==="function"));
         return {
+          ownedNativeQueueCaptureObserved,
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
           streamingMessage: this.inner.agent.state?.streamingMessage,
@@ -4000,6 +4013,32 @@ function trackStartingSession(cwd: string): () => void {
   };
 }
 
+/** SDK open() can migrate/write immediately. Check the exact source and
+ * its SDK-computed default write directory before opening a production session. */
+function assertIndependentRpcOpen(sessionId: string, path: string): void {
+  if (!independentSessionStorageEnabled()) return;
+  assertIndependentSessionStoragePath(path);
+  const header = readSessionHeader(path);
+  if (!header || header.id !== sessionId || !header.cwd) {
+    throw Object.assign(new Error("Session not found"), { status: 404 });
+  }
+  // SDK create computes the directory in memory; no first message / disk write.
+  const directory = SessionManager.create(header.cwd).getSessionDir();
+  assertIndependentSessionStoragePath(directory, { directory: true, allowMissing: true, status: 409 });
+}
+
+function assertIndependentRpcManager(manager: SessionManager): void {
+  if (!independentSessionStorageEnabled()) return;
+  assertIndependentSessionStoragePath(manager.getSessionDir(), { directory: true, allowMissing: true, status: 409 });
+  assertIndependentSessionStoragePath(manager.getSessionFile() ?? "", { allowMissing: true });
+}
+
+function assertIndependentRpcWrapper(wrapper: AgentSessionWrapper): void {
+  if (!independentSessionStorageEnabled()) return;
+  assertIndependentSessionStoragePath(wrapper.sessionFile, { allowMissing: true });
+  assertIndependentRpcManager(wrapper.inner.sessionManager);
+}
+
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   return getRegistry().get(sessionId);
 }
@@ -4011,7 +4050,7 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
  */
 export function getLiveRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   const rpc = getRpcSession(sessionId);
-  return rpc?.isAlive() ? rpc : undefined;
+  return rpc?.isAlive() && isIndependentSessionStoragePath(rpc.sessionFile, { allowMissing: true }) ? rpc : undefined;
 }
 
 /**
@@ -4029,6 +4068,7 @@ export async function renameRpcSession(sessionId: string, name: string, writeToD
   for (;;) {
     const wrapper = getRegistry().get(sessionId);
     if (wrapper?.isAlive()) {
+      assertIndependentRpcWrapper(wrapper);
       wrapper.inner.setSessionName(name);
       invalidateSessionListCache();
       return true;
@@ -4082,7 +4122,9 @@ export async function setRpcSessionTools(
       invalidateSessionListCache();
       throw Object.assign(new Error("Session not found"), { status: 404 });
     }
+    assertIndependentRpcOpen(sessionId, sessionFile);
     const manager = SessionManager.open(sessionFile, undefined);
+    assertIndependentRpcManager(manager);
     if (isChatWorkspacePath(manager.getCwd())) {
       throw new Error("Chats have no tools. Open a project to change the tool preset.");
     }
@@ -4100,6 +4142,7 @@ export async function setRpcSessionTools(
     return { session: started.session, sessionId: started.realSessionId, recreated: false };
   }
 
+  assertIndependentRpcWrapper(existing);
   if (existing.isRunning()) throw new Error("Cannot change tools while the session is running");
   if (existing.isChat()) {
     throw new Error("Chats have no tools. Open a project to change the tool preset.");
@@ -4177,7 +4220,9 @@ export async function setRpcChatUnlock(
       await pending.catch(() => undefined);
       return setRpcChatUnlock(sessionId, sessionFile, unlocked);
     }
+    assertIndependentRpcOpen(sessionId, sessionFile);
     const manager = SessionManager.open(sessionFile, undefined);
+    assertIndependentRpcManager(manager);
     if (!isChatFolderPath(manager.getCwd())) throw new Error("Only a chat with its own folder can use the computer.");
     const differs = readChatUnlocked(manager.getEntries() as unknown as SessionEntry[]) !== unlocked;
     const hasHeld = holdPendingComposerInputForReview(sessionId);
@@ -4188,6 +4233,7 @@ export async function setRpcChatUnlock(
     return { session: started.session, sessionId: started.realSessionId, recreated: false };
   }
 
+  assertIndependentRpcWrapper(existing);
   if (existing.isRunning()) throw new Error("Wait for the chat to finish first");
   if (!isChatFolderPath(existing.cwd)) throw new Error("Only a chat with its own folder can use the computer.");
   if (existing.isChatUnlocked() === unlocked) return { session: existing, sessionId, recreated: false };
@@ -4618,8 +4664,12 @@ export async function startRpcSession(
   const registry = getRegistry();
   const locks = getLocks();
 
+  if (sessionFile) assertIndependentSessionStoragePath(sessionFile, { allowMissing: true });
   const existing = registry.get(sessionId);
-  if (existing?.isAlive()) return { session: existing, realSessionId: sessionId };
+  if (existing?.isAlive()) {
+    assertIndependentRpcWrapper(existing);
+    return { session: existing, realSessionId: sessionId };
+  }
 
   const inflight = locks.get(sessionId);
   if (inflight) return inflight;
@@ -4678,9 +4728,11 @@ export async function startRpcSession(
       invalidateSessionListCache();
       throw Object.assign(new Error("Session not found"), { status: 404 });
     }
+    assertIndependentRpcOpen(sessionId, sessionFile);
     sessionManager = SessionManager.open(sessionFile, undefined);
   } else {
     if (!cwd) throw new Error("cwd is required for a new session");
+    if (options.parentSession) assertIndependentSessionStoragePath(options.parentSession, { allowMissing: true });
     // A new chat is requested with the chat root; it gets a folder of its own.
     sessionManager = SessionManager.create(
       isChatRootPath(cwd) ? await createChatFolder() : cwd,
@@ -4688,11 +4740,13 @@ export async function startRpcSession(
       options.parentSession ? { parentSession: options.parentSession } : undefined,
     );
   }
+  assertIndependentRpcManager(sessionManager);
   const sessionCwd = sessionManager.getCwd();
   const sessionEntries = sessionManager.getEntries() as unknown as SessionEntry[];
   const chatWorkspace = isChatWorkspacePath(sessionCwd);
   const chatFolder = isChatFolderPath(sessionCwd);
   if (chatWorkspace) await ensureChatCwd(sessionCwd);
+  assertIndependentRpcManager(sessionManager);
   // Unlocking lets a chat use the computer, so it is a local choice: a server that other
   // machines can reach never honours it.
   const chatUnlocked = chatFolder
@@ -5094,6 +5148,7 @@ export async function startRpcSession(
         ? findDeferredModel(services.modelRuntime, defaultProvider, defaultModelId)
         : undefined)
       : undefined;
+    assertIndependentRpcManager(sessionManager);
     const { session: inner, modelFallbackMessage } = await createAgentSessionFromServices({
       services,
       sessionManager,
@@ -5105,6 +5160,7 @@ export async function startRpcSession(
         : toolsOption !== undefined ? { tools: toolsOption } : {}),
     });
 
+    try { assertIndependentRpcManager(sessionManager); } catch (error) { inner.dispose(); throw error; }
     chatSessionRef.current = inner;
     purgeSessionRef.current = inner;
 

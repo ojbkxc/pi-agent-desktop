@@ -1,21 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { findConversationRanges, isConversationFindActive } from "@/lib/conversation-find";
 
 type HighlightAPI = { set(name: string, value: unknown): void; delete(name: string): void };
 
 /** Search only the conversation, not the sidebar, composer or file workspace. */
-export function ConversationFind({ contentRef, scopeKey, onReveal, hasEarlier, onLoadEarlier, busy }: {
+interface Props {
   contentRef: RefObject<HTMLDivElement | null>;
   scopeKey: string | null;
   onReveal: () => void;
   hasEarlier: boolean;
   onLoadEarlier: () => Promise<void>;
   busy: boolean;
-}) {
+  triggerSlot?: HTMLElement | null;
+}
+
+export function ConversationFind({ scopeKey, ...props }: Props) {
+  return <ScopedConversationFind key={scopeKey} {...props} />;
+}
+
+function ScopedConversationFind({ contentRef, onReveal, hasEarlier, onLoadEarlier, busy, triggerSlot }: Omit<Props, "scopeKey">) {
   const { t } = useI18n();
+  const searchId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Range[]>([]);
@@ -33,17 +42,29 @@ export function ConversationFind({ contentRef, scopeKey, onReveal, hasEarlier, o
   stateRef.current = { matches, index };
   const inputRef = useRef<HTMLInputElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const revealRef = useRef(onReveal);
   revealRef.current = onReveal;
   const close = useCallback(() => {
     setOpen(false);
-    previousFocus.current?.focus({ preventScroll: true });
-  }, []);
+    const target = previousFocus.current;
+    previousFocus.current = null;
+    if (isConversationFindActive(contentRef.current)) {
+      const focus = target?.isConnected && !target.closest('[inert], [hidden], [aria-hidden="true"]') ? target : triggerRef.current;
+      focus?.focus({ preventScroll: true });
+    }
+  }, [contentRef]);
+  const openFind = useCallback((opener: HTMLElement | null) => {
+    if (!isConversationFindActive(contentRef.current) || document.querySelector('[aria-modal="true"]')) return;
+    if (!open) previousFocus.current = opener;
+    revealRef.current();
+    setOpen(true);
+    if (open) { inputRef.current?.focus(); inputRef.current?.select(); }
+  }, [contentRef, open]);
+  useLayoutEffect(() => {
+    if (open) { inputRef.current?.focus({ preventScroll: true }); inputRef.current?.select(); }
+  }, [open]);
 
-  useEffect(() => {
-    setOpen(false); setQuery(""); setMatches([]); setIndex(0);
-    matchesRef.current = []; indexRef.current = 0; queryRef.current = "";
-  }, [scopeKey]);
   useEffect(() => {
     // ChatWindow stays mounted behind Scheduled and full-width workspaces.
     // Check its owning surface on every key, not only the event's target: the
@@ -54,10 +75,7 @@ export function ConversationFind({ contentRef, scopeKey, onReveal, hasEarlier, o
         // Modal dialogs and the file workspace keep their own find behavior.
         if (document.querySelector('[aria-modal="true"]') || (event.target as HTMLElement)?.closest?.('#file-panel')) return;
         event.preventDefault();
-        if (!open) previousFocus.current = document.activeElement as HTMLElement;
-        revealRef.current();
-        setOpen(true);
-        requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.select(); });
+        openFind(document.activeElement as HTMLElement);
       } else if (open && event.key === "Escape") {
         if (document.querySelector('[aria-modal="true"]')) return;
         event.preventDefault();
@@ -67,7 +85,7 @@ export function ConversationFind({ contentRef, scopeKey, onReveal, hasEarlier, o
     };
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
-  }, [close, contentRef, open]);
+  }, [close, contentRef, open, openFind]);
 
   useEffect(() => {
     const root = contentRef.current;
@@ -133,9 +151,18 @@ export function ConversationFind({ contentRef, scopeKey, onReveal, hasEarlier, o
     scrollport.scrollTop += rect.top - container.top - container.height / 2;
   }, [contentRef, navigation, open]);
 
-  if (!open) return null;
-  return (
-    <div className="conversation-find" role="search" aria-label={t("chat.findTitle")}>
+  const trigger = triggerSlot && createPortal(
+    <button ref={triggerRef} type="button" className="conversation-find-trigger"
+      data-testid="conversation-find-trigger"
+      aria-label={t("chat.findTitle")} title={t("chat.findTitle")}
+      aria-expanded={open} aria-controls={open ? searchId : undefined}
+      onClick={(event) => open ? close() : openFind(event.currentTarget)}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+        <circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" />
+      </svg>
+    </button>, triggerSlot);
+  return (<>{trigger}{open && (
+    <div id={searchId} className="conversation-find" role="search" aria-label={t("chat.findTitle")}>
       <div className="conversation-find-row">
         <input ref={inputRef} value={query} placeholder={t("chat.findTitle")} aria-label={t("chat.findTitle")}
           onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
@@ -154,5 +181,5 @@ export function ConversationFind({ contentRef, scopeKey, onReveal, hasEarlier, o
         }}>{t(loading ? "chat.loadingSession" : "chat.findEarlier")}</button>}
       </div>
     </div>
-  );
+  )}</>);
 }

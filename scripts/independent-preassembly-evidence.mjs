@@ -14,6 +14,10 @@ import { verifyPixhStageReceipt } from "./pixh-resource-stage.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
+import { PINNED_AGENT_SESSION_SHA256 } from "./fixtures/pinned-owned-queue-sdk-overlay.mjs";
+import { OVERLAY_NATIVE_AGENT_SESSION_SHA256 } from "./fixtures/pinned-owned-native-queue-sdk-overlay.mjs";
+import { PINNED_CORE_SHA256,OVERLAY_CORE_SHA256 } from "./fixtures/pinned-owned-native-queue-core-overlay.mjs";
+
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -161,6 +165,21 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       ||!Number.isSafeInteger(assembly.bytes)||assembly.bytes<trace.bytes+verifiedNativeBinary.binary.bytes+verifiedNodeBinary.binary.bytes||assembly.nativeProbeSha256!==native.binarySha256||assembly.nodeSha256!==verifiedNodeBinary.binary.sha256
       ||assembly.standaloneManifestSha256!==verifiedStandalone.manifestSha256||assembly.staticPublicManifestSha256!==verifiedAssets.manifestSha256)return invalid("actual-partial-development-assembly-proof-missing");
     const overlay=assembly.runtimeOverlay,modules=assembly.dynamicModules;
+    const owned=verifiedStandalone.ownedSdkStartup,sources=verifiedStandalone.ownedSdkSourcePrerequisites;
+    const coding="node_modules/@earendil-works/pi-coding-agent/",core="node_modules/@earendil-works/pi-agent-core/",ai="node_modules/@earendil-works/pi-ai/",prefix="resources/server/";
+    const required=[coding+"dist/index.js",coding+"dist/core/sdk.js",coding+"dist/core/agent-session.js",coding+"dist/core/agent-session-services.js",core+"dist/index.js",core+"dist/agent.js",ai+"dist/index.js"];
+    const transformPaths=[coding+"package.json",coding+"dist/core/agent-session.js",core+"dist/agent.js"].map(p=>prefix+p);
+    const closure=owned?.observedClosure,outputs=owned?.generatedOutputs,changed=owned?.changed;
+    if(sources?.scope!=="owned-sdk-unbundled-source-prerequisites-not-executable"||sources.sdkVersion!=="1.10.0"||sources.defaultEntry!=="compatible-bundle"||sources.rawFiles!==1077||sources.rawBytes!==10204552||sources.rawInventorySha256!=="b96591e37b1cdeb1cb8d35acb992815a4e6eee619dbb9861c2066246375d87d7"||
+      sources.distFiles!==1170||sources.distBytes!==20474945||sources.distInventorySha256!=="6493599d44ee4ebe24da2952c4ec834573e6410ebfc3794985e01b01f6e2c6b8"||sources.ownedSdkExecutionVerified!==false||sources.productionExecutionAuthorized!==false||!isDeepStrictEqual(runtime.ownedSdkSourcePrerequisites,sources)||!isDeepStrictEqual(verifiedSdkPackages.ownedSdkSourcePrerequisites,sources)||
+      owned?.schemaVersion!==1||owned.status!=="verified-private-owned-sdk-app-startup"||owned.baseLayoutSha256!==overlay?.overlayLayoutSha256||owned.restoredLayoutSha256!==owned.baseLayoutSha256||!sha.test(owned.ownedLayoutSha256)||owned.ownedLayoutSha256===owned.baseLayoutSha256||
+      !isDeepStrictEqual(owned.appSessionStartup,{...expectedAppStartup,status:"verified-real-owned-app-session-startup",factory:"owned-pinned-unbundled-sdk",ownedSdkFactoryVerified:true})||owned.ownedCloneRestored!==true||owned.immutableSourceUnchanged!==true||owned.productionExecutionAuthorized!==false||
+      !Number.isSafeInteger(closure?.resolvedFiles)||closure.resolvedFiles<1||closure.resolvedFiles>100000||!Number.isSafeInteger(closure.loadedFiles)||closure.loadedFiles<required.length||closure.loadedFiles>100000||!isDeepStrictEqual(closure.requiredLoaded,required)||!sha.test(closure.inventorySha256)||closure.rejected!==0||closure.completeFutureDynamicClosure!==false||
+      !Number.isSafeInteger(outputs?.files)||outputs.files<0||outputs.files>2048||!Number.isSafeInteger(outputs.bytes)||outputs.bytes<0||outputs.bytes>128*1024*1024||!sha.test(outputs.inventorySha256)||outputs.removedAfterReap!==true||
+      !Array.isArray(changed)||!isDeepStrictEqual(changed.map(row=>row.path),transformPaths)||changed.some(row=>!ordinary(row.before)||!ordinary(row.owned)||row.before.bytes<1||row.owned.bytes<1||row.before.mode!==row.owned.mode||!Number.isSafeInteger(row.before.mode)||row.before.mode<0||row.before.mode>0o777)||
+      !sameBytes(changed[0].before,runtime.files.find(row=>row.path===transformPaths[0])?.staged)||changed[0].owned.sha256!=="ab92bd8e2927d7e19cae49ab1193430cf8482f924b08aa6f2b670f9d79bfdd7f"||
+      changed[1].before.sha256!==PINNED_AGENT_SESSION_SHA256||changed[1].owned.sha256!==OVERLAY_NATIVE_AGENT_SESSION_SHA256||changed[2].before.sha256!==PINNED_CORE_SHA256||changed[2].owned.sha256!==OVERLAY_CORE_SHA256)return invalid("actual-owned-sdk-startup-proof-missing");
+
     const overlapIdentical=overlaps.filter(x=>x.classification==="identical-source-and-bytes"||x.classification==="distinct-source-identical-bytes").length;
     const overlapRewrite=overlaps.filter(x=>x.classification==="verified-sdk-rewrite-requires-overlay").length;
     const overlapUnresolved=overlaps.length-overlapIdentical-overlapRewrite;
@@ -283,7 +302,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         nodeExecutable:{transport:"actual-binary-bytes",actualPayloadReadback:true,verifiedOfflineExecution:true,manifestSha256:verifiedNodeBinary.manifestSha256,version:verifiedNodeBinary.version,abi:verifiedNodeBinary.abi,binary:verifiedNodeBinary.binary},
         npmRuntime:{transport:"actual-pinned-node-npm-tree-bytes",actualPayloadReadback:true,proof:verifiedNpmRuntime},
         runtime:{transport:"actual-locked-runtime-package-bytes-and-separate-Node",files:runtime.files.length,bytes:runtime.bytes,node:{bytes:node.staged.bytes,sha256:node.staged.sha256},actualPayloadReadback:true,sdkPackages:verifiedSdkPackages},
-        standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets,appSessionStartup:appStartup},
+        standalone:{transport:"actual-standalone-bytes",files:trace.files.length,bytes:trace.bytes,entry:{bytes:server.bytes,sha256:server.sha256},actualPayloadReadback:true,verifiedLoopbackStartup:true,manifestSha256:verifiedStandalone.manifestSha256,servedAssets:verifiedStandalone.servedAssets,appSessionStartup:appStartup,ownedSdkStartup:owned,ownedSdkSourcePrerequisites:sources},
         native:{transport:"actual-native-debug-probe-bytes",binarySha256:native.binarySha256,kind:"synthetic-development-debug-probe",actualPayloadReadback:true,manifestSha256:verifiedNativeBinary.manifestSha256,previousRealWebViewProbeVerified:true,nativeExecutionInAssembly:false},
         nonprobeNative:{transport:"actual-independent-nonprobe-development-binary",actualPayloadReadback:true,proof:verifiedNonprobeNative},
         packagedLauncherNative:{transport:"actual-independent-packaged-launcher-rehearsal-binary",actualPayloadReadback:true,proof:verifiedPackagedNative},

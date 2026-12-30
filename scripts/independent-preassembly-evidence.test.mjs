@@ -151,6 +151,18 @@ function fixture(){
   const verifiedStandalone={developmentAssembly,status:"verified-actual-standalone-bytes-loopback-runtime",source,candidateRun:trace.candidateRun,platform:"linux",architecture:"x64",actualStandaloneBytesVerified:true,runtimeStartupVerified:true,payloadVerified:false,releaseStatus:"blocked",licenseStatus:"unverified",
     manifestSha256:trace.standalonePayload.manifestSha256,traceInventorySha256:trace.standalonePayload.traceInventorySha256,bytes:trace.bytes,files:trace.files.length,nodeManifestSha256:verifiedNodeBinary.manifestSha256,nodeSha256:verifiedNodeBinary.binary.sha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     identity:"verified-own-child",compiledIndependentUpdate:"denied-stable-feed",servedAssets:[{kind:"static",...digest},{kind:"public",...digest}],appSessionStartup:{schemaVersion:1,status:"verified-real-compatible-app-session-startup",factory:"pi-compatible-packaged-sdk",freshSessions:2,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:false,productionExecutionAuthorized:false}};
+  // Explicit synthetic aggregate-evidence shapes: no real startup claim.
+  const sources={scope:"owned-sdk-unbundled-source-prerequisites-not-executable",sdkVersion:"1.10.0",defaultEntry:"compatible-bundle",rawFiles:1077,rawBytes:10204552,rawInventorySha256:"b96591e37b1cdeb1cb8d35acb992815a4e6eee619dbb9861c2066246375d87d7",distFiles:1170,distBytes:20474945,distInventorySha256:"6493599d44ee4ebe24da2952c4ec834573e6410ebfc3794985e01b01f6e2c6b8",ownedSdkExecutionVerified:false,productionExecutionAuthorized:false};
+  runtime.ownedSdkSourcePrerequisites=sources;verifiedSdkPackages.ownedSdkSourcePrerequisites=sources;verifiedStandalone.ownedSdkSourcePrerequisites=sources;
+  const coding="node_modules/@earendil-works/pi-coding-agent/",core="node_modules/@earendil-works/pi-agent-core/",ai="node_modules/@earendil-works/pi-ai/",prefix="resources/server/";
+  const row=(path,before,owned)=>({path:prefix+path,before:{bytes:100,sha256:before,mode:0o600},owned:{bytes:110,sha256:owned,mode:0o600}});
+  verifiedStandalone.ownedSdkStartup={schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,ownedLayoutSha256:"a".repeat(64),restoredLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,
+    changed:[{path:prefix+coding+"package.json",before:{...changed,mode:0o600},owned:{bytes:100,sha256:"ab92bd8e2927d7e19cae49ab1193430cf8482f924b08aa6f2b670f9d79bfdd7f",mode:0o600}},
+      row(coding+"dist/core/agent-session.js","a0468f1cd0ac56c235df4b88d57771c24b44f0088aca2b4c5c1ba7ec1a30496f","3012e5881365d858c7df32953b8cd2e39aa5557bf75fb296b411082c73bbde8a"),
+      row(core+"dist/agent.js","f45ae001e2b14fced8ae151f0a00303b5fbdb5fc4b25418d45de6a5546f48a8c","8508f8537b61ac010abda5c136a01350f9d1c6e09715afb1f813007e78c65242")],
+    appSessionStartup:{...verifiedStandalone.appSessionStartup,status:"verified-real-owned-app-session-startup",factory:"owned-pinned-unbundled-sdk",ownedSdkFactoryVerified:true},
+    observedClosure:{resolvedFiles:10,loadedFiles:8,requiredLoaded:[coding+"dist/index.js",coding+"dist/core/sdk.js",coding+"dist/core/agent-session.js",coding+"dist/core/agent-session-services.js",core+"dist/index.js",core+"dist/agent.js",ai+"dist/index.js"],inventorySha256:"b".repeat(64),rejected:0,completeFutureDynamicClosure:false},
+    generatedOutputs:{files:0,bytes:0,inventorySha256:"c".repeat(64),removedAfterReap:true},ownedCloneRestored:true,immutableSourceUnchanged:true,productionExecutionAuthorized:false};
   return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="package-lock.json")return readFileSync(new URL("../package-lock.json",import.meta.url));if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
@@ -164,6 +176,8 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.components.staticPublic.actualPayloadReadback,true);
   assert.equal(r.components.nodeExecutable.verifiedOfflineExecution,true);
   assert.equal(r.components.standalone.verifiedLoopbackStartup,true);
+  assert.equal(r.components.standalone.ownedSdkStartup.appSessionStartup.ownedSdkFactoryVerified,true);
+  assert.equal(r.components.standalone.ownedSdkStartup.productionExecutionAuthorized,false);
   assert.deepEqual(r.components.standalone.appSessionStartup,{schemaVersion:1,status:"verified-real-compatible-app-session-startup",factory:"pi-compatible-packaged-sdk",freshSessions:2,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:false,productionExecutionAuthorized:false});
   assert.equal(r.components.native.actualPayloadReadback,true);
   assert.equal(r.developmentAssembly.verifiedLoopbackStartup,true);
@@ -186,6 +200,11 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-app-session-startup-proof-missing",f=>f.verifiedStandalone.appSessionStartup.providerTrapConnections=1],
     ["actual-app-session-startup-proof-missing",f=>f.verifiedStandalone.appSessionStartup.ownedSdkFactoryVerified=true],
     ["actual-app-session-startup-proof-missing",f=>f.verifiedStandalone.appSessionStartup.productionExecutionAuthorized=true],
+    ["actual-owned-sdk-startup-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup],
+    ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.observedClosure.rejected=1],
+    ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.changed[1].owned.sha256="0".repeat(64)],
+    ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedCloneRestored=false],
+    ["actual-owned-sdk-startup-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.productionExecutionAuthorized=true],
     ["actual-native-probe-binary-proof-missing",f=>f.verifiedNativeBinary.nativeProbeBytesVerified=false],
     ["actual-nonprobe-native-proof-missing",f=>f.verifiedNonprobeNative.graph.teamStoreResolved=true],
     ["actual-partial-development-assembly-proof-missing",f=>f.verifiedStandalone.developmentAssembly.nativeProbeNonExecutable=false],

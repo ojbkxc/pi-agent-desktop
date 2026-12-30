@@ -68,9 +68,13 @@ impl DesktopServer {
     pub fn stop(&self) {
         #[cfg(feature = "independent-packaged-launch-rehearsal")]
         if let Ok(mut owned) = self.independent.lock() {
-            if let Some(mut server) = owned.take() {
+            if let Some(server) = owned.as_mut() {
                 if server.stop().is_err() {
+                    // Keep the failed owner/lease until the desktop state is
+                    // destroyed. Do not present uncertain cleanup as released.
                     eprintln!("Independent packaged launch rehearsal child cleanup failed");
+                } else {
+                    owned.take();
                 }
             }
         }

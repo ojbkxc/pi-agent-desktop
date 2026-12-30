@@ -233,3 +233,120 @@ test("explicit scoped pause and resume reconcile only newer exact same-roster li
   assert.equal(engine.peekLifecycle("demo"),lifecycle);
   assert.equal((await lifecycle.get("impl")).generation,beforeResume+2);
 });
+
+async function unresolvedRuntimeFixture(t){
+  const {dir}=await setup(t);
+  const configPath=join(dir,"config.json"),lifePath=join(dir,"lifecycle.json"),recordPath=join(dir,"runtime-control.json");
+  const config=JSON.parse(await readFile(configPath,"utf8"));
+  config.leadSessionId="sess-lead";config.members[0].sessionId="sess-lead";
+  config.members.push({name:"pending",agentId:"pending-id",joinedAt:2});
+  await writeFile(configPath,JSON.stringify(config));
+  const incarnationId=createHash("sha256").update(JSON.stringify([config.name,config.leadSessionId,config.createdAt])).digest("hex");
+  const planPath=join(dir,"plan.json"),plan=JSON.parse(await readFile(planPath,"utf8"));
+  plan.incarnationId=incarnationId;plan.sessionId="sess-lead";plan.state="running";
+  await writeFile(planPath,JSON.stringify(plan));
+  await writeFile(lifePath,JSON.stringify({version:1,members:{impl:{name:"impl",sessionId:"sess-impl",status:"running",generation:3,updatedAt:1}}}));
+  const cached=createJiti(import.meta.url,{alias:{"@":process.cwd()},interopDefault:true});
+  const route=await cached.import("./[team]/runtime-control/route.ts");
+  const memberEdit=await cached.import("./[team]/runtime-control/member/route.ts");
+  const members=await cached.import("./[team]/members/route.ts");
+  const engine=await cached.import("@/lib/team-engine/index.ts");
+  const previousHost=engine.getInjectedHost(),previousSessions=globalThis.__piSessions;
+  const previousPersist=process.env.PI_TEAM_PERSIST_LIFECYCLE;
+  process.env.PI_TEAM_PERSIST_LIFECYCLE="1";
+  let alive=true,running=true;
+  const calls={stop:[],revive:[],start:[]};
+  globalThis.__piSessions=new Map([["sess-impl",{isAlive:()=>alive,isRunning:()=>running}]]);
+  const host=engine.createNoopHost();
+  host.stop=async id=>{calls.stop.push(id);alive=false;running=false;};
+  host.revive=async req=>{calls.revive.push(req.sessionId);alive=true;return {sessionId:req.sessionId,status:"idle",teamName:req.teamName,agentName:req.agentName};};
+  host.start=async req=>{calls.start.push(req.name);throw Error("start transport lost");};
+  engine.setInjectedHost(host);engine.dropLifecycle("demo");engine.dropBus("demo");
+  t.after(()=>{engine.dropLifecycle("demo");engine.dropBus("demo");engine.setInjectedHost(previousHost);globalThis.__piSessions=previousSessions;
+    if(previousPersist===undefined)delete process.env.PI_TEAM_PERSIST_LIFECYCLE;else process.env.PI_TEAM_PERSIST_LIFECYCLE=previousPersist;});
+  const registry=engine.getLifecycle("demo",host);
+  await registry.get("impl");
+  const identity={leadSessionId:"sess-lead",incarnationId};
+  const post=body=>route.POST(new Request("http://localhost/api/teams/demo/runtime-control",{
+    method:"POST",headers:{"content-type":"application/json",host:"localhost"},body:JSON.stringify({...identity,...body}),
+  }),params("demo"));
+  const get=()=>route.GET(new Request("http://localhost/api/teams/demo/runtime-control"),params("demo"));
+  const add=()=>members.POST(new Request("http://localhost/api/teams/demo/members",{method:"POST",headers:{"content-type":"application/json",host:"localhost"},
+    body:JSON.stringify({action:"add",identity,newOnly:true,members:[{name:"new-unknown"}]})}),params("demo"));
+  const edit=()=>memberEdit.POST(new Request("http://localhost/api/teams/demo/runtime-control/member",{method:"POST",headers:{"content-type":"application/json",host:"localhost"},
+    body:JSON.stringify({...identity,agentId:"pending-id",providerId:"p",modelId:"changed",expectedRevision:2})}),params("demo"));
+  const markPending=async()=>{
+    const current=JSON.parse(await readFile(configPath,"utf8"));
+    current.members.find(row=>row.name==="pending").scopedStartIntent={version:1,agentId:"pending-id",admittedAt:2};
+    await writeFile(configPath,JSON.stringify(current));
+  };
+  const setPaused=async()=>{
+    const life=JSON.parse(await readFile(lifePath,"utf8"));
+    life.members.impl.status="parked";life.members.impl.generation++;
+    await writeFile(lifePath,JSON.stringify(life));alive=false;running=false;
+    await writeFile(recordPath,JSON.stringify({schemaVersion:1,teamName:"demo",...identity,revision:2,epoch:1,status:"paused",
+      ownerId:"session:sess-lead",updatedAt:2,pausedAt:2}));
+  };
+  return {configPath,lifePath,recordPath,host,calls,identity,post,get,add,edit,markPending,setPaused};
+}
+test("actual pending scoped member start rejects whole-team pause before closing execution admission",async t=>{
+  const f=await unresolvedRuntimeFixture(t);
+  assert.equal((await (await f.add()).json()).results[0].status,"uncertain");
+  const configBefore=await readFile(f.configPath);
+  const pause=await f.post({action:"pause",abortLead:true,expectedRevision:1});
+  assert.equal(pause.status,409);
+  assert.match((await pause.json()).error,/待核对|未确认/);
+  await assert.rejects(readFile(f.recordPath),{code:"ENOENT"});
+  assert.deepEqual(f.calls,{start:["new-unknown"],stop:[],revive:[]});
+  assert.deepEqual(await readFile(f.configPath),configBefore);
+  const view=await (await f.get()).json();
+  assert.equal(view.status,"running");assert.match(view.error,/启动/);
+});
+test("actual paused runtime with unresolved start cannot read as confirmed paused, resume, or edit",async t=>{
+  const f=await unresolvedRuntimeFixture(t);
+  await f.markPending();await f.setPaused();
+  const configBefore=await readFile(f.configPath),recordBefore=await readFile(f.recordPath);
+  const view=await (await f.get()).json();
+  assert.equal(view.status,"partial");assert.equal(view.resumeBlocked,true);
+  const resumed=await f.post({action:"resume",expectedRevision:2,requestId:"pending-start-resume"});
+  assert.equal(resumed.status,409);
+  assert.equal((await f.edit()).status,409);
+  assert.deepEqual(f.calls,{start:[],stop:[],revive:[]});
+  assert.deepEqual(await readFile(f.configPath),configBefore);
+  assert.deepEqual(await readFile(f.recordPath),recordBefore);
+});
+test("actual start hold appearing after pause closes leaves partial rather than false paused",async t=>{
+  const f=await unresolvedRuntimeFixture(t);
+  const stop=f.host.stop;
+  f.host.stop=async id=>{await stop(id);await f.markPending();};
+  const response=await f.post({action:"pause",abortLead:true,expectedRevision:1});
+  assert.equal(response.status,200);
+  const view=await response.json();
+  assert.equal(view.status,"partial");
+  assert.equal(view.resumeBlocked,true);
+  assert.match(JSON.stringify(view.memberErrors),/启动/);
+  const record=JSON.parse(await readFile(f.recordPath,"utf8"));
+  assert.equal(record.status,"partial");
+  assert.equal((await f.post({action:"resume",expectedRevision:record.revision,requestId:"unknown-race"})).status,409);
+  assert.deepEqual(f.calls,{start:[],stop:["sess-impl"],revive:[]});
+});
+
+
+test("actual uncertain scoped revive remains a hold and neither team resume retry nor pause reissues or stops it",async t=>{
+  const f=await unresolvedRuntimeFixture(t);
+  await f.setPaused();
+  f.host.revive=async req=>{f.calls.revive.push(req.sessionId);throw Error("revive transport unknown");};
+  const first=await f.post({action:"resume",expectedRevision:2,requestId:"first-unknown-revive"});
+  assert.equal(first.status,200);
+  const partial=await first.json();
+  assert.equal(partial.status,"partial");assert.equal(partial.resumeBlocked,true);
+  assert.match(JSON.stringify(partial.memberErrors),/复活/);
+  const life=await readFile(f.lifePath),record=await readFile(f.recordPath);
+  assert.ok(JSON.parse(life).members.impl.scopedReviveIntent);
+  assert.equal((await f.get().then(r=>r.json())).resumeBlocked,true);
+  assert.equal((await f.post({action:"resume",expectedRevision:partial.revision,requestId:"duplicate-unknown-revive"})).status,409);
+  assert.equal((await f.post({action:"pause",abortLead:true,expectedRevision:partial.revision})).status,409);
+  assert.deepEqual(await readFile(f.lifePath),life);
+  assert.deepEqual(await readFile(f.recordPath),record);
+  assert.deepEqual(f.calls,{start:[],stop:[],revive:["sess-impl"]});
+});

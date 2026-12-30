@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { inventoryStandaloneTrace, rehearsalEnvironment } from "./independent-standalone-trace.mjs";
+import { inventoryStandaloneTrace, rehearsalEnvironment, standaloneProducerPlatform } from "./independent-standalone-trace.mjs";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "independent-trace-test-"));
@@ -72,4 +72,12 @@ test("Node rehearsal preload blocks non-loopback socket before a request", () =>
   const preload = fileURLToPath(new URL("./independent-standalone-network.cjs", import.meta.url));
   const result = spawnSync(process.execPath, ["--require", preload, "-e", `const net=require('node:net'); try { net.connect({host:'192.0.2.1',port:9}); process.exitCode=1; } catch(e) { if(!e.message.includes('refuses non-loopback')) process.exitCode=2; }`], { encoding: "utf8" });
   assert.equal(result.status, 0);
+});
+
+test("portable Mac producer is actual hosted x64 only; default remains Linux",()=>{
+  const args={portableMac:true,platform:"darwin",arch:"x64",nodeVersion:"22.19.0",githubActions:"true",runnerEnvironment:"github-hosted"};
+  assert.equal(standaloneProducerPlatform(args),"darwin");
+  assert.equal(standaloneProducerPlatform({...args,portableMac:false}),"linux");
+  for(const change of [{platform:"linux"},{arch:"arm64"},{nodeVersion:"24.0.0"},{githubActions:"false"},{runnerEnvironment:"self-hosted"}])
+    assert.throws(()=>standaloneProducerPlatform({...args,...change}),/portable-mac-scope/);
 });

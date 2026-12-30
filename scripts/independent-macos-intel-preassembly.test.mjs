@@ -40,7 +40,11 @@ test("actual macOS26 x64 CI gate and archive custody use no public installer/sig
   const job=y.slice(y.indexOf("  macos-intel-native-preassembly:"),y.indexOf("  source-inputs:"));
   assert.match(job,/runs-on: macos-26/);assert.match(job,/architecture: x64/);assert.match(job,/targets: x86_64-apple-darwin/);
   assert.match(job,/cargo fetch --manifest-path src-tauri\/Cargo.toml --locked --target x86_64-apple-darwin/);
-  assert.match(job,/node scripts\/independent-macos-intel-preassembly\.mjs/);assert.doesNotMatch(job,/tauri build|signing_private_key|publish-release|notarytool/i);
+  assert.match(job,/node scripts\/independent-macos-intel-preassembly\.mjs/);
+  assert.ok(job.indexOf("node scripts/independent-macos-intel-preassembly.mjs")<job.indexOf("npm ci"));
+  assert.match(job,/node scripts\/independent-standalone-trace\.mjs --macos-intel-private/);
+  assert.match(job,/independent-macos-intel-standalone-payload-/);
+  assert.doesNotMatch(job,/tauri build|signing_private_key|publish-release|notarytool/i);
   const script=readFileSync(new URL("./independent-macos-intel-preassembly.mjs",import.meta.url),"utf8");
   assert.match(script,/\/usr\/bin\/arch.*sysctl\.proc_translated/);assert.match(script,/tar\.getmembers\(\)/);assert.match(script,/os\.O_EXCL\|os\.O_NOFOLLOW/);
   assert.match(script,/actualNativeMacWebViewLaunched:false/);assert.match(script,/appOwnedMacServerLaunched:false/);
