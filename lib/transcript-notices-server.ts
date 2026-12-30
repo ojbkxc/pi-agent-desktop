@@ -1,4 +1,4 @@
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentUsage, SessionEntry } from "./types";
@@ -385,7 +385,7 @@ function readSettingFile(path: string): PartialNotices | undefined {
 }
 
 /** pi's `getNotices()` for a folder: each key from project settings over global, off by default. */
-export function readNoticeSettings(cwd: string, agentDir: string = getAgentDir()): NoticeSettings {
+export function readNoticeSettings(cwd: string, agentDir: string = defaultAgentDir()): NoticeSettings {
   return {
     cacheMisses: false,
     cacheWarming: false,

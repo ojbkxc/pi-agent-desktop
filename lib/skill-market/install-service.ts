@@ -18,7 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { clawhubProvider } from "./clawhub-provider";
 import { skillhubProvider } from "./skillhub-provider";
 import { readCache, writeCache, detailCacheKey } from "./market-service";
@@ -75,7 +75,7 @@ interface MarketMeta {
 
 /** 市场安装的根目录。 */
 export function marketSkillsDir(): string {
-  return join(getAgentDir(), "skills");
+  return join(defaultAgentDir(), "skills");
 }
 
 function targetDirFor(source: MarketSource, slug: string): string {

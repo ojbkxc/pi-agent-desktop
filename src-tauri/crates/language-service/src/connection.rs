@@ -258,6 +258,7 @@ impl Connection {
                     | "textDocument/typeDefinition"
                     | "textDocument/implementation"
                     | "textDocument/references"
+                    | "textDocument/documentHighlight"
                     | "textDocument/documentSymbol" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
@@ -269,6 +270,7 @@ impl Connection {
                             "textDocument/typeDefinition" => QueryKind::TypeDefinition,
                             "textDocument/implementation" => QueryKind::Implementation,
                             "textDocument/references" => QueryKind::References,
+                            "textDocument/documentHighlight" => QueryKind::DocumentHighlight,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -2016,5 +2018,197 @@ mod tests {
             ));
             assert_eq!(c.pending_query_count(), 0);
         }
+    }
+    #[test]
+    fn document_highlight_requires_explicit_capability_and_strict_params() {
+        let mut omitted = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        assert_eq!(
+            prepare_nav(&mut omitted, "textDocument/documentHighlight", 2, 0, 1, 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut disabled = nav_ready(r#""documentHighlightProvider":false"#, "utf-16");
+        assert_eq!(
+            prepare_nav(&mut disabled, "textDocument/documentHighlight", 2, 0, 1, 10).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        let mut options = nav_ready(r#""documentHighlightProvider":{}"#, "utf-16");
+        let frame =
+            prepare_nav(&mut options, "textDocument/documentHighlight", 2, 0, 1, 10).unwrap();
+        assert_eq!(
+            options.confirm_written(e(1), frame.ticket()),
+            Ok(WriteConfirmation::Recorded)
+        );
+        assert_eq!(options.pending_query_count(), 1);
+
+        let mut c = nav_ready(r#""documentHighlightProvider":true"#, "utf-16");
+        let extra = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/documentHighlight",
+            "params": {
+                "textDocument": { "uri": URI },
+                "position": { "line": 0, "character": 1 },
+                "extra": true
+            }
+        })
+        .to_string();
+        assert!(matches!(
+            c.prepare_outgoing(e(1), &extra, Some(10)).err(),
+            Some(SessionError::Query(QueryError::Schema(
+                SchemaError::UnknownField
+            )))
+        ));
+        assert!(matches!(
+            prepare_nav(&mut c, "textDocument/documentHighlight", 3, 0, 99, 10).err(),
+            Some(SessionError::Query(QueryError::Position(_)))
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+    #[test]
+    fn document_highlight_validates_kinds_ranges_bounds_and_staleness() {
+        use crate::query::{DocumentHighlightKind, QueryResult, MAX_LOCATIONS};
+        let mut c = nav_ready(r#""documentHighlightProvider":true"#, "utf-16");
+        start_nav(&mut c, "textDocument/documentHighlight", 2, 10);
+        let null_batch = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_batch.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+                ..
+            }]
+        ));
+        start_nav(&mut c, "textDocument/documentHighlight", 3, 10);
+        let empty = query_reply(&mut c, "3", "[]");
+        assert!(matches!(
+            empty.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(3),
+                disposition: QueryDisposition::Fresh(QueryResult::DocumentHighlights(items)),
+                ..
+            }] if items.is_empty()
+        ));
+        start_nav(&mut c, "textDocument/documentHighlight", 4, 10);
+        let valid = query_reply(
+            &mut c,
+            "4",
+            r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":1},{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"kind":2},{"range":{"start":{"line":0,"character":3},"end":{"line":1,"character":1}},"kind":3},{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":1}}}]"#,
+        );
+        match valid.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(4),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::DocumentHighlights(items)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::DocumentHighlight);
+                assert_eq!(items.len(), 4);
+                assert_eq!(items[0].kind, Some(DocumentHighlightKind::Text));
+                assert_eq!(items[1].kind, Some(DocumentHighlightKind::Read));
+                assert_eq!(items[2].kind, Some(DocumentHighlightKind::Write));
+                assert_eq!(items[3].kind, None);
+            }
+            _ => panic!("expected fresh document highlights"),
+        }
+        // Bare object rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 5, 10);
+        let bare = query_reply(
+            &mut c,
+            "5",
+            r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"kind":1}"#,
+        );
+        assert!(matches!(
+            bare.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Invalid kind values rejected.
+        for (idx, bad_kind) in ["0", "4", r#""read""#, "null", "1.0"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = 6 + idx as i32;
+            start_nav(&mut c, "textDocument/documentHighlight", id, 10);
+            let reply = format!(
+                r#"[{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":1}}}},"kind":{bad_kind}}}]"#
+            );
+            let batch = query_reply(&mut c, &id.to_string(), &reply);
+            assert!(matches!(
+                batch.events.as_slice(),
+                [Inbound::Query {
+                    id: Id::Number(actual),
+                    disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                    ..
+                }] if *actual == id
+            ));
+        }
+        // > MAX_LOCATIONS rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 12, 10);
+        let too_many = format!(
+            "[{}]",
+            vec![
+                r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#;
+                MAX_LOCATIONS + 1
+            ]
+            .join(",")
+        );
+        let cap = query_reply(&mut c, "12", &too_many);
+        assert!(matches!(
+            cap.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(12),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // Reversed range rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 13, 10);
+        let reversed = query_reply(
+            &mut c,
+            "13",
+            r#"[{"range":{"start":{"line":1,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            reversed.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(13),
+                disposition: QueryDisposition::InvalidResult(QueryError::ReversedRange),
+                ..
+            }]
+        ));
+        // Half-surrogate range rejected.
+        start_nav(&mut c, "textDocument/documentHighlight", 14, 10);
+        let half = query_reply(
+            &mut c,
+            "14",
+            r#"[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(14),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(_)),
+                ..
+            }]
+        ));
+        // Edit makes pending reply stale.
+        start_nav(&mut c, "textDocument/documentHighlight", 15, 10);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(
+            &mut c,
+            "15",
+            r#"[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(15),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
     }
 }

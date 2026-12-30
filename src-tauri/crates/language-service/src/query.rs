@@ -23,6 +23,7 @@ pub enum QueryKind {
     TypeDefinition,
     Implementation,
     References,
+    DocumentHighlight,
     DocumentSymbol,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,7 @@ pub(crate) struct QueryCapabilities {
     type_definition: bool,
     implementation: bool,
     references: bool,
+    document_highlight: bool,
     document_symbol: bool,
 }
 impl QueryCapabilities {
@@ -62,6 +64,7 @@ impl QueryCapabilities {
             type_definition: provider(caps.field("typeDefinitionProvider"))?,
             implementation: provider(caps.field("implementationProvider"))?,
             references: provider(caps.field("referencesProvider"))?,
+            document_highlight: provider(caps.field("documentHighlightProvider"))?,
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
         })
     }
@@ -73,6 +76,7 @@ impl QueryCapabilities {
             QueryKind::TypeDefinition => self.type_definition,
             QueryKind::Implementation => self.implementation,
             QueryKind::References => self.references,
+            QueryKind::DocumentHighlight => self.document_highlight,
             QueryKind::DocumentSymbol => self.document_symbol,
         }
     }
@@ -174,7 +178,8 @@ pub(crate) fn admit(
         | QueryKind::Definition
         | QueryKind::Declaration
         | QueryKind::TypeDefinition
-        | QueryKind::Implementation => params
+        | QueryKind::Implementation
+        | QueryKind::DocumentHighlight => params
             .only(&["textDocument", "position"])
             .map_err(QueryError::Schema)?,
     }
@@ -255,6 +260,17 @@ pub struct DocumentSymbol {
     pub selection_range: Range,
     pub children: Vec<DocumentSymbol>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentHighlightKind {
+    Text,
+    Read,
+    Write,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentHighlight {
+    pub range: Range,
+    pub kind: Option<DocumentHighlightKind>,
+}
 pub enum QueryResult {
     NoResult,
     Hover(HoverText),
@@ -263,6 +279,7 @@ pub enum QueryResult {
     TypeDefinitions(Vec<OpaqueLocation>),
     Implementations(Vec<OpaqueLocation>),
     References(Vec<OpaqueLocation>),
+    DocumentHighlights(Vec<DocumentHighlight>),
     DocumentSymbols(Vec<DocumentSymbol>),
 }
 pub enum QueryDisposition {
@@ -568,6 +585,26 @@ fn location_or_list(
         .map(|raw| location(raw, context, documents))
         .collect()
 }
+fn document_highlight(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<DocumentHighlight, QueryError> {
+    let value = Object::parse(raw).map_err(QueryError::Schema)?;
+    value.only(&["range", "kind"]).map_err(QueryError::Schema)?;
+    let range = ordered(
+        range(value.require("range").map_err(QueryError::Schema)?).map_err(QueryError::Schema)?,
+    )?;
+    verify_source(range, context, documents)?;
+    let kind = match value.field("kind").map(|raw| raw.get()) {
+        None => None,
+        Some("1") => Some(DocumentHighlightKind::Text),
+        Some("2") => Some(DocumentHighlightKind::Read),
+        Some("3") => Some(DocumentHighlightKind::Write),
+        Some(_) => return Err(QueryError::InvalidResult),
+    };
+    Ok(DocumentHighlight { range, kind })
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -585,6 +622,18 @@ pub(crate) fn validate_result(
     match context.kind {
         QueryKind::Hover => hover(raw, context, documents),
         QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
+        QueryKind::DocumentHighlight => {
+            if !raw.get().starts_with('[') {
+                return Err(QueryError::InvalidResult);
+            }
+            let LocationList(values) =
+                serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+            values
+                .into_iter()
+                .map(|raw| document_highlight(raw, context, documents))
+                .collect::<Result<Vec<_>, _>>()
+                .map(QueryResult::DocumentHighlights)
+        }
         QueryKind::References => {
             if !raw.get().starts_with('[') {
                 return Err(QueryError::InvalidResult);

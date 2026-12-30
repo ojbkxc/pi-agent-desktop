@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir.ts";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 import type { FileOutputRole } from "./file-output-role.ts";
 
@@ -10,7 +10,7 @@ import type { FileOutputRole } from "./file-output-role.ts";
 
 const VERSION = 1;
 
-export function getFileRolesPath(agentDir = getAgentDir()): string {
+export function getFileRolesPath(agentDir = defaultAgentDir()): string {
   return join(agentDir, "pi-web", "artifact-file-roles.json");
 }
 

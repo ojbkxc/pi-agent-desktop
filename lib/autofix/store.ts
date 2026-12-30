@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "../agent-dir";
 import { writePrivateFileAtomicSync } from "../atomic-file";
 import {
   AUTOFIX_DEFAULT_MAX_ROUNDS,
@@ -30,15 +30,15 @@ import {
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function autofixDir(agentDir: string = getAgentDir()): string {
+export function autofixDir(agentDir: string = defaultAgentDir()): string {
   return join(agentDir, "autofix");
 }
 
-export function autofixTasksDir(agentDir: string = getAgentDir()): string {
+export function autofixTasksDir(agentDir: string = defaultAgentDir()): string {
   return join(autofixDir(agentDir), "tasks");
 }
 
-export function autofixTaskPath(id: string, agentDir: string = getAgentDir()): string {
+export function autofixTaskPath(id: string, agentDir: string = defaultAgentDir()): string {
   if (!UUID_PATTERN.test(id)) throw new Error("Invalid autofix task id");
   return join(autofixTasksDir(agentDir), `${id}.json`);
 }
@@ -82,7 +82,7 @@ export function isAutofixTask(value: unknown): value is AutofixTask {
 }
 
 /** 读一个任务；缺文件 / 坏 JSON / 守卫不过一律 undefined。 */
-export function getAutofixTask(id: string, agentDir: string = getAgentDir()): AutofixTask | undefined {
+export function getAutofixTask(id: string, agentDir: string = defaultAgentDir()): AutofixTask | undefined {
   if (!UUID_PATTERN.test(id)) return undefined;
   try {
     const parsed: unknown = JSON.parse(readFileSync(autofixTaskPath(id, agentDir), "utf8"));
@@ -93,7 +93,7 @@ export function getAutofixTask(id: string, agentDir: string = getAgentDir()): Au
 }
 
 /** 全部任务，最新的在前（列表页 / 保活扫描共用）。坏文件跳过但不删除。 */
-export function listAutofixTasks(agentDir: string = getAgentDir()): AutofixTask[] {
+export function listAutofixTasks(agentDir: string = defaultAgentDir()): AutofixTask[] {
   let files: string[];
   try {
     files = readdirSync(autofixTasksDir(agentDir));
@@ -133,7 +133,7 @@ export interface CreateAutofixTaskInput {
  * 建一个排队任务（不做目录存在性校验——那是路由层的事，这里只保证字段合法）。
  * 任务数达到上限时拒绝，防止 autofix 目录无限膨胀。
  */
-export function createAutofixTask(input: CreateAutofixTaskInput, agentDir: string = getAgentDir()): AutofixTask {
+export function createAutofixTask(input: CreateAutofixTaskInput, agentDir: string = defaultAgentDir()): AutofixTask {
   const task = typeof input.task === "string" ? input.task.trim() : "";
   if (!task) throw new AutofixValidationError("Task statement is required", "autofix.error.taskRequired");
   if (task.length > AUTOFIX_TASK_MAX_LENGTH) {
@@ -200,7 +200,7 @@ export function createAutofixTask(input: CreateAutofixTaskInput, agentDir: strin
 export function updateAutofixTask(
   id: string,
   change: (task: AutofixTask) => AutofixTask,
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): AutofixTask | undefined {
   const current = getAutofixTask(id, agentDir);
   if (!current) return undefined;
@@ -219,7 +219,7 @@ export function updateAutofixTask(
 export function touchAutofixTask(
   id: string,
   patch: Partial<Pick<AutofixTask, "status" | "round" | "lastError" | "sessionId" | "pid" | "finishedAt" | "rounds">>,
-  agentDir: string = getAgentDir(),
+  agentDir: string = defaultAgentDir(),
 ): AutofixTask | undefined {
   return updateAutofixTask(id, (task) => ({
     ...task,
@@ -229,7 +229,7 @@ export function touchAutofixTask(
   }), agentDir);
 }
 
-export function deleteAutofixTask(id: string, agentDir: string = getAgentDir()): boolean {
+export function deleteAutofixTask(id: string, agentDir: string = defaultAgentDir()): boolean {
   if (!UUID_PATTERN.test(id)) return false;
   const path = autofixTaskPath(id, agentDir);
   if (!existsSync(path)) return false;

@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import lockfile from "proper-lockfile";
 import { replaceFileAtomicSync } from "./atomic-file";
 import type { ProviderCredentialType } from "@/lib/provider-listing";
@@ -79,7 +79,7 @@ async function updateStoredCredentials<T>(
 export function storeProviderCredential(
   providerId: string,
   credential: Credential,
-  authPath = join(getAgentDir(), "auth.json"),
+  authPath = join(defaultAgentDir(), "auth.json"),
 ): Promise<void> {
   return updateStoredCredentials(authPath, (credentials) => {
     credentials[providerId] = credential;
@@ -96,7 +96,7 @@ export function storeProviderCredential(
 export async function removeStoredCredentialIfType(
   providerId: string,
   expectedType: ProviderCredentialType,
-  authPath = join(getAgentDir(), "auth.json"),
+  authPath = join(defaultAgentDir(), "auth.json"),
 ): Promise<CredentialRemovalResult> {
   return updateStoredCredentials<CredentialRemovalResult>(authPath, (credentials) => {
     if (!Object.hasOwn(credentials, providerId)) {

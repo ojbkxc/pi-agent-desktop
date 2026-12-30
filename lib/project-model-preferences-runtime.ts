@@ -1,7 +1,7 @@
 // The Pi compatibility implementation of the app model-preferences port.
 // Runtime/auth details never cross this boundary into the HTTP handlers.
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "./agent-dir";
 import { createAgentSessionServices } from "./app-session-factory";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { createAppModelRuntime } from "./app-model-runtime";
@@ -16,7 +16,7 @@ import { projectSettingsPath, shadowingProjectKeys, writeDefaultPreferences } fr
 import type { DefaultPreferencesEdit, DefaultPreferencesSaveOutcome, ProjectModelPreferences } from "./project-model-preferences";
 
 async function loadServices(cwd: string) {
-  const agentDir = getAgentDir();
+  const agentDir = defaultAgentDir();
   // Gate untrusted project extensions: enumerating models still imports and
   // runs a repository's .pi/extensions factories, so honor project trust here
   // too (see lib/project-trust.ts, #236).
