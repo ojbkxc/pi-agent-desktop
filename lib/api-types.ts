@@ -604,6 +604,9 @@ export type McpRefusalReason =
   | "trust-unreadable"
   /** The project has no resources that need trust (anymore), so there is nothing to trust (`/api/project-trust`). */
   | "trust-not-required"
+  /** The explicit grant requires a current opaque preview, not just a path. */
+  | "trust-review-required"
+  | "trust-review-changed"
   /** A session in the folder is running, and trusting would rebuild it mid-run (`/api/project-trust`). */
   | "session-busy"
   /** The body is not a request the route can act on. */
@@ -812,7 +815,10 @@ export interface ProjectMcpListing {
  * the folder. Read from the file only, as `/api/mcp` reads it; nothing is
  * resolved or run.
  */
-export interface ProjectTrustResponse extends ProjectTrustStatus, ProjectMcpListing {}
+export interface ProjectTrustResponse extends ProjectTrustStatus, ProjectMcpListing {
+  /** Present only for a complete, current review of an untrusted project; no secret data. */
+  reviewKey?: string;
+}
 
 /**
  * GET /api/project-trust when `trust.json` cannot be read (500): the listing

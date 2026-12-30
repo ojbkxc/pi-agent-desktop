@@ -66,6 +66,7 @@ function loaded({ servers = [], file = {}, status = untrusted } = {}) {
       mcpServers: servers,
     },
     status,
+    reviewKey: "A".repeat(43),
   };
 }
 
@@ -265,16 +266,17 @@ test("a folder trusted meanwhile, or no longer needing trust, is not offered Tru
   assert.doesNotMatch(open, /project-trust-notice/);
 });
 
-test("a trust store that cannot be read is said so, above the servers still listed, and Trust stays offered", () => {
+test("a trust store that cannot be read is said so, above the servers still listed, and Trust is disabled", () => {
   const listing = loaded({ servers: [server({ name: "repo", transport: "stdio", command: "node" })] });
   delete listing.status;
+  delete listing.reviewKey;
   listing.statusError = "Lock file is already being held";
   const html = view({ listing });
   assert.match(
     text(html),
     /Pi Web cannot read the trust store \(trust\.json\), or another program has it locked\. Lock file is already being held MCP servers in \.pi\/mcp\.json .* repo stdio node/,
   );
-  assert.match(html, /class="project-trust-button is-primary">Trust project<\/button>/);
+  assert.match(html, /class="project-trust-button is-primary" disabled="" aria-describedby="project-trust-review-status">Trust project<\/button>/);
 });
 
 test("a GET answer becomes a listing: the status beside it, or only the listing when the trust store failed", () => {
@@ -323,7 +325,7 @@ test("the dialog fetches the listing when it opens, and gives up after a timeout
   assert.match(effect, /window\.setTimeout\(\(\) => \{\s*timedOut = true;\s*controller\.abort\(\);\s*\}, MCP_LISTING_TIMEOUT_MS\)/);
   // A late answer for a closed dialog or an earlier cwd is dropped.
   assert.match(effect, /return \(\) => \{\s*active = false;\s*window\.clearTimeout\(timer\);\s*controller\.abort\(\);\s*\};/);
-  assert.match(source, /disabled=\{busy \|\| loading\}/);
+  assert.match(source, /disabled=\{busy \|\| !canConfirm\}/);
   // The fresh status goes to the page, so its restricted-mode banner follows it.
   assert.match(effect, /if \(next\.state === "loaded" && next\.status\) onStatusRef\.current\?\.\(next\.status\);/);
 });
@@ -416,4 +418,18 @@ test("Tab is trapped via the shared modal stack while the stacked capture Escape
   assert.match(source, /import \{ useModalDismiss \} from "@\/hooks\/useModalDismiss"/);
   assert.match(source, /const modalRef = useModalDismiss<HTMLDivElement>\(\(\) => \{/);
   assert.match(source, /ref=\{\(node\) => \{ dialogRef\.current = node; modalRef\.current = node; \}\}/);
+});
+
+
+test("the reviewed key comes from the actual dialog GET; stale or missing evidence cannot be confirmed", () => {
+  const key = "A".repeat(43);
+  const file = { scope: "project", path: "/repo/.pi/mcp.json", exists: false, problems: [] };
+  const parsed = projectTrustListingFrom(true, 200, { ...untrusted, mcpFile: file, mcpServers: [], reviewKey: key });
+  assert.equal(parsed.reviewKey, key);
+  const missing = projectTrustListingFrom(true, 200, { ...untrusted, mcpFile: file, mcpServers: [], reviewKey: "invalid" });
+  assert.equal(missing.reviewKey, undefined);
+  assert.match(view({ listing: missing }), /class="project-trust-button is-primary" disabled=""/);
+  assert.match(view({ listing: parsed, error: { reason: "trust-review-changed", error: "changed" } }), /class="project-trust-button is-primary" disabled=""/);
+  assert.match(source, /if \(canConfirm && reviewKey\) onConfirm\(reviewKey\)/);
+  assert.match(appShellSource, /body: JSON.stringify\(\{ cwd: projectTrustCwd, reviewKey \}\)/);
 });

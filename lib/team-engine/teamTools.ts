@@ -5,7 +5,8 @@
  * 连续失败熔断提示与证据式 team_accept 防假交付。
  */
 import { assertTeamExecutionAllowed } from "./teamExecutionGate";
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
+import { captureMailboxDirectoryScope, captureOrdinaryMailboxScope, verifyOrdinaryMailboxScope } from "./ordinaryMailboxScope";
 import { hasApprovalAdmission } from "../agent-teams-plan-approval";
 import { desktopApprovalRequestId } from "../agent-teams-plan";
 import { getTeamPlanApprovalMode } from "../agent-teams-settings";
@@ -1119,27 +1120,69 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
         if (params.verdict === "pass" && hasFailedEvidence) {
           return toolErrorResult("验证证据包含失败命令（exit_code !== 0），不能标为 pass。");
         }
-        const verified = evidence.length > 0 && !hasFailedEvidence && params.verdict !== "fail";
+        const verdict = params.verdict ?? (evidence.length > 0 ? (hasFailedEvidence ? "needs_review" : "pass") : undefined);
+        const accepting = verdict === undefined || verdict === "pass";
+        const verified = verdict === "pass" && evidence.length > 0 && !hasFailedEvidence;
+        const directory = await captureMailboxDirectoryScope(name);
+        if (!(await readMergedMemberNames(name)).includes(params.member)) {
+          return toolErrorResult("成员不属于当前团队，不能验收。");
+        }
+        const scope = await captureOrdinaryMailboxScope(directory, params.member);
         const env = runtime.envFor(name);
         const entry = await env.lifecycle.get(params.member);
-        const sessionId = entry?.sessionId ?? params.member;
-        const handle = await host.get(sessionId, ctx as CompatToolContext);
+        if (!entry?.sessionId || await env.lifecycle.hasReadFailure()) {
+          return toolErrorResult("成员运行归属未确认，不能验收。");
+        }
+        const sessionId = entry.sessionId;
+        const receipt = entry.completionReceipt;
+        const current = async () => {
+          await verifyOrdinaryMailboxScope(scope, false);
+          const latest = await env.lifecycle.get(params.member);
+          if (peekLifecycle(name) !== env.lifecycle || await env.lifecycle.hasReadFailure() ||
+              latest?.sessionId !== sessionId || latest.generation !== entry.generation ||
+              latest.executionId !== entry.executionId || latest.sessionFile !== entry.sessionFile) {
+            throw new Error("成员归属或代际已变化，验收未确认。");
+          }
+        };
+        let handle: MemberRunHandle | null = null;
+        try {
+          handle = await host.get(sessionId, ctx as CompatToolContext);
+        } catch (error) {
+          if (!entry.executionId) throw error;
+          // Host access is optional for a committed tracked receipt.
+        }
+        const matchingHandle = handle?.sessionId === sessionId &&
+          (!entry.sessionFile || handle.sessionFile === entry.sessionFile) &&
+          (handle.teamName === undefined || handle.teamName === name) &&
+          (handle.agentName === undefined || handle.agentName === params.member) &&
+          !handle.settlementUnconfirmed && (!entry.executionId || handle.executionId === entry.executionId);
+        // For tracked executions the committed receipt, not a host fallback,
+        // proves completion. A host result is only supplemental if its digest
+        // matches. Legacy executions need a matching completed host handle.
+        const completed = !entry.completionEvidenceInvalid && (entry.executionId
+          ? receipt?.executionId === entry.executionId && receipt?.status === "completed"
+          : matchingHandle && handle?.status === "completed");
+        if (accepting && !completed) return toolErrorResult("成员完成回执未确认或未成功完成，不能标为通过。");
+        const result = matchingHandle && handle?.result !== undefined &&
+          (!entry.executionId || receipt?.resultSha256 === completionDigest(handle.result)) ? handle.result : undefined;
         const self = resolveAgentName(runtime.agentName) || TEAM_LEAD_NAME;
-        env.bus.recordReply(params.member, self);
+        await current();
         await appendAccepted(name, {
           member: params.member,
           sessionId,
+          ...(entry.executionId ? { executionId: entry.executionId } : {}),
           summary: params.summary,
-          result: handle?.result,
-          verdict: params.verdict ?? (evidence.length > 0 ? (verified ? "pass" : "needs_review") : undefined),
+          result,
+          verdict,
           evidence,
           verified,
           at: new Date().toISOString(),
-        });
+        }, current);
+        if (accepting) env.bus.recordReply(params.member, self);
         const warn = evidence.length === 0 ? "\n注意：未附验证证据（unverified）。" : "";
-        const text = handle?.result ? `\n产出：\n${handle.result}` : "";
+        const text = result ? `\n产出：\n${result}` : "";
         return toolTextResult(
-          `已验收成员 ${params.member}${params.verdict ? `（${params.verdict}）` : ""}。${params.summary ? `结论：${params.summary}` : ""}${warn}${text}`,
+          `${accepting ? "已验收" : "已记录审核结论："}成员 ${params.member}${params.verdict ? `（${params.verdict}）` : ""}。${params.summary ? `结论：${params.summary}` : ""}${warn}${text}`,
           { member: params.member, verified, verdict: params.verdict, evidenceCount: evidence.length },
         );
       } catch (error) {
@@ -1547,9 +1590,21 @@ function waitForFinish(
   });
 }
 
-async function appendAccepted(teamName: string, record: Record<string, unknown>): Promise<void> {
-  const { appendFile, mkdir } = await import("node:fs/promises");
+async function appendAccepted(teamName: string, record: Record<string, unknown>, assertCurrent: () => Promise<void>): Promise<void> {
+  const { open } = await import("node:fs/promises");
   const { join } = await import("node:path");
-  await mkdir(getTeamDir(teamName), { recursive: true });
-  await appendFile(join(getTeamDir(teamName), "accepted.jsonl"), `${JSON.stringify(record)}\n`, "utf-8");
+  // Do not recreate a deleted team or follow an acceptance-ledger symlink.
+  await assertCurrent();
+  const file = await open(join(getTeamDir(teamName), "accepted.jsonl"),
+    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error("验收账本无效。");
+    await assertCurrent();
+    await file.appendFile(`${JSON.stringify(record)}\n`, "utf8");
+    await file.sync();
+    await assertCurrent();
+  } finally {
+    await file.close();
+  }
 }

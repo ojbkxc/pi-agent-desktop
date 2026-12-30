@@ -193,9 +193,15 @@ export function TeamWorkspaceNavigation({
     target.focus({ preventScroll: true });
     align();
     // The first scroll may move the nav from natural flow into its sticky
-    // position. Re-align once against the actual new nav edge.
+    // position. Re-align once against the actual new nav edge, but never
+    // overwrite a newer scroll (wheel, scrollbar, keyboard, or another jump).
+    const firstAlignedOffset = container.scrollTop;
     alignFrame.current = window.requestAnimationFrame(() => {
       alignFrame.current = 0;
+      if (Math.abs(container.scrollTop - firstAlignedOffset) > 1) {
+        if (requestedSection.current === id) requestedSection.current = null;
+        return;
+      }
       align();
     });
   };

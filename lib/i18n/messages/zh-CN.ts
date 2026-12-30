@@ -1047,6 +1047,8 @@ export const zhCNLocale: LocalePlugin = {
     "mcp.reason.request-denied": "该请求并非来自此页面，Pi Web 已拒绝。",
     "mcp.reason.content-type": "该请求不是以 JSON 发送的，Pi Web 已拒绝。",
     "mcp.reason.trust-unreadable": "Pi Web 无法读取信任记录（trust.json），或它正被其他程序锁定。",
+    "mcp.reason.trust-review-required": "请先查看当前项目配置再信任。请关闭并重新打开对话框后重试。",
+    "mcp.reason.trust-review-changed": "项目的信任状态或配置已变化。请关闭并重新打开对话框，重新查看当前状态。",
     "mcp.reason.trust-not-required": "此项目已没有需要信任的资源。",
     "mcp.reason.session-busy": "请等此文件夹中正在运行的会话结束后，再信任此项目。",
     "mcp.reason.invalid-request": "该请求没有要求 Pi Web 能够进行的更改，Pi Web 已拒绝。",

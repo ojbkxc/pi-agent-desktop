@@ -28,14 +28,14 @@ mod unix {
     fn io<T>(result: std::io::Result<T>) -> Result<T, Error> {
         result.map_err(|_| Error::StoreUnavailable)
     }
-    fn metadata(path: &Path) -> Result<Metadata, Error> {
+    pub(crate) fn metadata(path: &Path) -> Result<Metadata, Error> {
         let m = io(fs::symlink_metadata(path))?;
         if !m.is_file() || m.nlink() != 1 || m.len() > MAX_DB as u64 {
             return Err(Error::StoreUnavailable);
         }
         Ok(m)
     }
-    fn same_identity(path: &Path, expected: &Metadata) -> Result<(), Error> {
+    pub(crate) fn same_identity(path: &Path, expected: &Metadata) -> Result<(), Error> {
         let current = metadata(path)?;
         if current.dev() != expected.dev() || current.ino() != expected.ino() {
             return Err(Error::StoreUnavailable);
@@ -56,7 +56,7 @@ mod unix {
         }
         same_identity(path, original)
     }
-    fn connect(path: &Path) -> Result<Connection, Error> {
+    pub(crate) fn connect(path: &Path) -> Result<Connection, Error> {
         let conn = sql(Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -485,13 +485,13 @@ mod unix {
         }
     }
 
-    struct Scratch {
+    pub(crate) struct Scratch {
         root: PathBuf,
         identity: Metadata,
         cleaned: bool,
     }
     impl Scratch {
-        fn create() -> Result<Self, Error> {
+        pub(crate) fn create() -> Result<Self, Error> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -514,10 +514,10 @@ mod unix {
                 cleaned: false,
             })
         }
-        fn path(&self) -> PathBuf {
+        pub(crate) fn path(&self) -> PathBuf {
             self.root.join("runs.sqlite")
         }
-        fn cleanup(&mut self) -> Result<(), Error> {
+        pub(crate) fn cleanup(&mut self) -> Result<(), Error> {
             if self.cleaned {
                 return Ok(());
             }
@@ -1160,3 +1160,6 @@ pub(super) fn run_synthetic_fixture() -> Result<super::Projection, super::Error>
 
 #[cfg(target_os = "linux")]
 pub(crate) use unix::SyntheticSession;
+
+#[cfg(unix)]
+pub(crate) use unix::{connect, metadata, same_identity, Scratch};

@@ -657,7 +657,7 @@ establish transitive library distribution/licensing.
 
 The independently compiled binary then launches a real WebView on a fresh
 isolated local fixture with all probe opt-in markers deliberately requested.
-Each of the eight probe commands must be rejected by the actual native ACL,
+Each of the ten probe/packaged-receipt commands must be rejected by the actual native ACL,
 not return a synthetic success or merely fail a request parse. The ordinary
 desktop token and quit command remain usable, and the authenticated fixed
 receipt is accepted only while the app owns its independent instance lock.
@@ -889,9 +889,18 @@ already admitted SDK/standalone/static/Node file rows and committed loopback
 guard. The launcher itself rechecks the exact manifest and owns the bundled
 Node child. The verified real production Next WebView selects the fixed
 synthetic session and observes its actual sidebar, composer, two history
-entries and independently denied stable update API. The native-only observer
-uses one exact synthetic document title receipt checked against the selected
-loopback URL and owned instance lock; it does not grant another IPC command.
+entries and independently denied stable update API. The original R31
+document-title receipt did not arrive in actual CI: the real workbench title
+MutationObserver restores the desired session title whenever the DOM head
+changes, which can coalesce the WebKit native title event. The production
+title behavior remains unchanged. A separate feature/config-bound
+receipt-only capability admits only the exact fixed synthetic read-only
+payload on the selected loopback URL with owned instance lock; one
+receipt is issued, then normal quit executes. Fixed bounded diagnostics
+are available only in the same scoped window and never substitute for
+a successful receipt. Normal, stable and nonprobe configurations do not
+grant this capability, and actual nonprobe denial covers both commands.
+The new actual packaged WebView gate must pass CI before claiming it works.
 
 The caller never starts a substitute server: it verifies the Native-owned
 child's direct parent, distinct process group, executable and cwd, exact
@@ -905,3 +914,49 @@ CI; passing isolated local manifest/contract tests is not native launch proof.
 This remains a Linux x64 development rehearsal, not a signed installed
 application, cross-platform launcher, approved independent brand, or open
 release/update channel. The public package gate stays blocked.
+
+### Protected private directory materialization and removal
+
+The independent launcher crate now owns a concrete **private Linux
+development materializer**, not a system installer. The source must be an
+ordinary owned mode-0700 directory
+`/tmp/pi-independent-packaged-install-source-<nonce>/development-package`
+with the existing exact development manifest/digest. The only destination is
+`/tmp/pi-independent-packaged-launch-<nonce>/development-package`, the
+already-supported launcher layout. No caller-selected system paths, stable
+profile, identity or feed are involved.
+
+The materializer rejects occupied targets, invalid/different manifests,
+unadmitted files, symlink/hardlink redirection, non-portable destination
+names (including Win32 device names, ADS syntax and case-colliding ancestors)
+and unsafe profile paths. It stages the actual ordinary file bytes and
+preserved modes with exclusive/no-follow writes, rehashes both source and
+stage, and promotes with Linux `renameat2(RENAME_NOREPLACE)`. Only after
+validating source bytes does it create missing private independent profile
+directories; it never overwrites existing profile data. A fixed ordinary
+lease inode shared by launcher admission/owned child and exclusive
+materialize/remove prevents modifying a running package. The lock is never
+deleted/replaced to simulate release. Removal refuses any changed byte or
+additional runtime file and any native instance lock. It atomically moves
+only the exact package into its own quarantine, reverifies its contents and
+removes it, retaining the profile. A failed restoration preserves retired
+bytes rather than silently discarding them.
+
+The actual pinned Node fixture now installs the source package, runs the
+app-owned Node launcher from the materialized bytes, refuses removal during
+the active launch lease, checks clean child reap, refuses removal with an
+extra file, removes the exact package and reinstalls while preserving the
+synthetic profile. The existing launcher CI command must require the additional
+exact marker:
+
+```
+independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified
+```
+
+The portable naming checks are not proof of complete Windows/macOS semantics
+(Unicode normalization, ACLs/reparse points, native locks/atomic filesystem
+operations and installation/coexistence remain platform-specific). Runtime
+cache placement must be finalized before uninstalling a real production
+installation; unknown outputs remain blocked in this rehearsal. This code
+does not produce or run a signed installer, add a public product identity,
+enable automatic updates, modify stable packaging, or access real user state.

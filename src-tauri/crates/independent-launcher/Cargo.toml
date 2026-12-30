@@ -11,3 +11,9 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+# The private install/launch tests repeatedly hash the actual pinned Node
+# distribution. Keep the exact same digest algorithm and avoid debug-only
+# compression overhead, without optimizing the tested launcher code.
+[profile.test.package.sha2]
+opt-level = 3

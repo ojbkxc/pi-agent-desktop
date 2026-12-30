@@ -15,7 +15,7 @@ test("owned Linux packaged launcher rehearsal is distinct from stable custom-pro
   assert.equal(overlay.bundle.active,false);
   assert.equal(overlay.bundle.createUpdaterArtifacts,false);
   assert.deepEqual(overlay.plugins.updater.endpoints,[]);
-  assert.deepEqual(overlay.app.security.capabilities,["window-controls","independent-desktop-dialog","independent-team-validation"]);
+  assert.deepEqual(overlay.app.security.capabilities,["window-controls","independent-desktop-dialog","independent-team-validation","independent-packaged-workbench-receipt"]);
   assert.match(native,/independent_launcher::Admission::from_current_process\(\)/);
   assert.match(native,/packaged_admission\s*\.start\(\)/);
   assert.match(native,/DesktopServer::independent\(server\)/);

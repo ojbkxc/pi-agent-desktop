@@ -1,0 +1,1213 @@
+//! App-owned queue admission/custody contract, not an SDK queue bridge.
+//! The only persisted instance is a generated private synthetic SQLite fixture.
+use crate::{canonical, digest, hash, valid_id, Scope};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_ITEMS: usize = 100;
+const MAX_EVENTS: u64 = 512;
+const MAX_PAYLOAD: usize = 64 * 1024;
+const MAX_LOG: usize = 4 * 1024 * 1024;
+const MAX_TEXT: usize = 16 * 1024;
+const MAX_ATTACHMENTS: usize = 8;
+const MAX_ATTACHMENT: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueError {
+    Invalid,
+    WrongScope,
+    StaleOwner,
+    Conflict,
+    RequestConflict,
+    Missing,
+    Transition,
+    Limit,
+    Corrupt,
+    Unavailable,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Attachment {
+    pub id: String,
+    pub media_type: String,
+    pub sha256: String,
+    pub byte_length: usize,
+    /// Actual bounded synthetic bytes. No filename, path, URL or implicit read.
+    pub bytes: Vec<u8>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Input {
+    pub text: String,
+    pub text_sha256: String,
+    pub attachments: Vec<Attachment>,
+}
+impl Input {
+    fn valid(&self) -> bool {
+        self.text.len() <= MAX_TEXT
+            && self.text_sha256 == hash(b"", &[self.text.as_bytes()])
+            && (!self.text.trim().is_empty() || !self.attachments.is_empty())
+            && self.attachments.len() <= MAX_ATTACHMENTS
+            && {
+                let mut ids = BTreeSet::new();
+                self.attachments.iter().all(|a| {
+                    valid_id(&a.id)
+                        && ids.insert(&a.id)
+                        && matches!(
+                            a.media_type.as_str(),
+                            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                        )
+                        && !a.bytes.is_empty()
+                        && a.bytes.len() <= MAX_ATTACHMENT
+                        && a.byte_length == a.bytes.len()
+                        && digest(&a.sha256)
+                        && a.sha256 == hash(b"", &[&a.bytes])
+                })
+            }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Steer,
+    FollowUp,
+    Composer,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Preparing,
+    Queued,
+    HandoffPending,
+    HeldUnsent,
+    HeldUncertain,
+    Accepted,
+    DiscardedUnsent,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Accepted,
+    ConfirmedUnsent,
+    Uncertain,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Entry {
+    pub message_id: String,
+    pub ticket_id: String,
+    pub ticket_generation: u64,
+    pub mode: Mode,
+    pub original: Input,
+    pub normalized: Option<Input>,
+    pub phase: Phase,
+    pub attempt_id: Option<String>,
+    pub evidence_id: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Command {
+    Begin {
+        message_id: String,
+        ticket_id: String,
+        mode: Mode,
+        original: Input,
+    },
+    Enqueue {
+        message_id: String,
+        ticket_id: String,
+        normalized: Input,
+    },
+    Recall {
+        message_id: String,
+        ticket_id: String,
+    },
+    Stop {},
+    BeginHandoff {
+        message_id: String,
+        ticket_id: String,
+        attempt_id: String,
+    },
+    Observe {
+        message_id: String,
+        ticket_id: String,
+        attempt_id: String,
+        evidence_id: String,
+        disposition: Disposition,
+    },
+    /// Explicit owner reconciliation of a persisted uncertain attempt.
+    Reconcile {
+        message_id: String,
+        ticket_id: String,
+        attempt_id: String,
+        evidence_id: String,
+        disposition: Disposition,
+    },
+    /// Explicit review after cancellation/recall/retirement; unknown inputs
+    /// cannot be reviewed into automatic delivery without evidence.
+    ReviewUnsent {
+        message_id: String,
+        ticket_id: String,
+        new_ticket_id: String,
+    },
+    DiscardUnsent {
+        message_id: String,
+        ticket_id: String,
+    },
+    Retire {
+        next_owner_id: String,
+        custody_sha256: String,
+    },
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Envelope {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub expected_revision: u64,
+    pub request_id: String,
+    pub command: Command,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Projection {
+    pub schema_version: u16,
+    pub scope: Scope,
+    pub owner_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub head_sha256: String,
+    pub custody_sha256: String,
+    pub entries: Vec<Entry>,
+    pub execution_authorized: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Effect {
+    Prepared,
+    /// Accepted means insertion into the owned queue only, not model execution.
+    Enqueued,
+    Held {
+        disposition: Disposition,
+    },
+    Stopped,
+    HandoffPending,
+    Observed {
+        disposition: Disposition,
+    },
+    Reviewed,
+    Discarded,
+    Transferred,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub revision: u64,
+    pub duplicate: bool,
+    pub effect: Effect,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Event {
+    revision: u64,
+    envelope: Envelope,
+    effect: Effect,
+}
+
+/// One serial domain owner. No external enqueue callbacks, active worker,
+/// network, model or implicit dispatch. The SQLite fixture exercises this
+/// reducer under BEGIN IMMEDIATE and only acknowledges after COMMIT.
+pub struct QueueState {
+    projection: Projection,
+    requests: BTreeMap<String, Event>,
+    tickets: BTreeSet<String>,
+    attempts: BTreeSet<String>,
+    evidence: BTreeSet<String>,
+    owners: BTreeSet<String>,
+}
+fn json<T: Serialize>(value: &T) -> Result<String, QueueError> {
+    canonical(value).map_err(|_| QueueError::Invalid)
+}
+fn custody(p: &Projection) -> Result<String, QueueError> {
+    // All entries in stable original order, including accepted history. Exact
+    // owner/gen/revision CAS prevents stale transfer with same visible digest.
+    Ok(hash(
+        b"pi-independent-queue-custody-v1\0",
+        &[json(&p.entries)?.as_bytes()],
+    ))
+}
+fn hold(e: &mut Entry) -> Option<Disposition> {
+    match e.phase {
+        Phase::Preparing | Phase::Queued => {
+            e.phase = Phase::HeldUnsent;
+            Some(Disposition::ConfirmedUnsent)
+        }
+        Phase::HandoffPending => {
+            e.phase = Phase::HeldUncertain;
+            Some(Disposition::Uncertain)
+        }
+        Phase::HeldUnsent => Some(Disposition::ConfirmedUnsent),
+        Phase::HeldUncertain => Some(Disposition::Uncertain),
+        Phase::Accepted | Phase::DiscardedUnsent => None,
+    }
+}
+impl QueueState {
+    pub fn new(scope: Scope, owner_id: String) -> Result<Self, QueueError> {
+        if !valid_id(&scope.session_id) || !valid_id(&scope.incarnation_id) || !valid_id(&owner_id)
+        {
+            return Err(QueueError::Invalid);
+        }
+        let mut projection = Projection {
+            schema_version: 1,
+            head_sha256: hash(
+                b"pi-independent-queue-genesis-v1\0",
+                &[json(&scope)?.as_bytes(), owner_id.as_bytes()],
+            ),
+            scope,
+            owner_id: owner_id.clone(),
+            generation: 1,
+            revision: 0,
+            custody_sha256: String::new(),
+            entries: Vec::new(),
+            execution_authorized: false,
+        };
+        projection.custody_sha256 = custody(&projection)?;
+        Ok(Self {
+            projection,
+            requests: BTreeMap::new(),
+            tickets: BTreeSet::new(),
+            attempts: BTreeSet::new(),
+            evidence: BTreeSet::new(),
+            owners: BTreeSet::from([owner_id]),
+        })
+    }
+    pub fn projection(&self) -> Projection {
+        self.projection.clone()
+    }
+    fn entry(&self, message_id: &str, ticket_id: &str) -> Result<usize, QueueError> {
+        self.projection
+            .entries
+            .iter()
+            .position(|e| e.message_id == message_id && e.ticket_id == ticket_id)
+            .ok_or(QueueError::Missing)
+    }
+    /// Pure mutation admission; actual durable queue callers must use a single
+    /// transaction/owner. On any rejection the original reducer is unchanged.
+    fn apply(&mut self, e: Envelope) -> Result<(Receipt, Option<Event>), QueueError> {
+        if e.schema_version != 1
+            || !valid_id(&e.request_id)
+            || !valid_id(&e.owner_id)
+            || json(&e)?.len() > MAX_PAYLOAD
+        {
+            return Err(QueueError::Invalid);
+        }
+        if e.scope != self.projection.scope {
+            return Err(QueueError::WrongScope);
+        }
+        if let Some(prior) = self.requests.get(&e.request_id) {
+            return if prior.envelope == e {
+                Ok((
+                    Receipt {
+                        revision: prior.revision,
+                        duplicate: true,
+                        effect: prior.effect.clone(),
+                    },
+                    None,
+                ))
+            } else {
+                Err(QueueError::RequestConflict)
+            };
+        }
+        if e.owner_id != self.projection.owner_id || e.generation != self.projection.generation {
+            return Err(QueueError::StaleOwner);
+        }
+        if e.expected_revision != self.projection.revision {
+            return Err(QueueError::Conflict);
+        }
+        if self.projection.revision >= MAX_EVENTS {
+            return Err(QueueError::Limit);
+        }
+        let effect = match &e.command {
+            Command::Begin {
+                message_id,
+                ticket_id,
+                mode,
+                original,
+            } => {
+                if !valid_id(message_id) || !valid_id(ticket_id) || !original.valid() {
+                    return Err(QueueError::Invalid);
+                }
+                if self.projection.entries.len() >= MAX_ITEMS {
+                    return Err(QueueError::Limit);
+                }
+                if self
+                    .projection
+                    .entries
+                    .iter()
+                    .any(|x| x.message_id == *message_id)
+                    || self.tickets.contains(ticket_id)
+                {
+                    return Err(QueueError::Transition);
+                }
+                self.tickets.insert(ticket_id.clone());
+                self.projection.entries.push(Entry {
+                    message_id: message_id.clone(),
+                    ticket_id: ticket_id.clone(),
+                    ticket_generation: e.generation,
+                    mode: *mode,
+                    original: original.clone(),
+                    normalized: None,
+                    phase: Phase::Preparing,
+                    attempt_id: None,
+                    evidence_id: None,
+                });
+                Effect::Prepared
+            }
+            Command::Enqueue {
+                message_id,
+                ticket_id,
+                normalized,
+            } => {
+                if !normalized.valid() {
+                    return Err(QueueError::Invalid);
+                }
+                let index = self.entry(message_id, ticket_id)?;
+                let entry = &mut self.projection.entries[index];
+                // Actual queue insertion linearization: generation and ticket
+                // checked here, immediately before transition under the same lock.
+                if entry.ticket_generation != e.generation || entry.phase != Phase::Preparing {
+                    return Err(QueueError::Transition);
+                }
+                // Attachment IDs represent stable original bytes. A hook may
+                // remove/add attachments, but must not silently reuse an ID for
+                // different content/metadata.
+                if normalized.attachments.iter().any(|a| {
+                    entry
+                        .original
+                        .attachments
+                        .iter()
+                        .any(|b| a.id == b.id && a != b)
+                }) {
+                    return Err(QueueError::Invalid);
+                }
+                entry.normalized = Some(normalized.clone());
+                entry.phase = Phase::Queued;
+                Effect::Enqueued
+            }
+            Command::Recall {
+                message_id,
+                ticket_id,
+            } => {
+                let index = self.entry(message_id, ticket_id)?;
+                let disposition =
+                    hold(&mut self.projection.entries[index]).ok_or(QueueError::Transition)?;
+                Effect::Held { disposition }
+            }
+            Command::Stop {} => {
+                self.projection.generation += 1;
+                for entry in &mut self.projection.entries {
+                    hold(entry);
+                }
+                Effect::Stopped
+            }
+            Command::BeginHandoff {
+                message_id,
+                ticket_id,
+                attempt_id,
+            } => {
+                if !valid_id(attempt_id) || self.attempts.contains(attempt_id) {
+                    return Err(QueueError::Invalid);
+                }
+                let index = self.entry(message_id, ticket_id)?;
+                // FIFO: don't skip prior unresolved custody/held rows.
+                if self.projection.entries[..index]
+                    .iter()
+                    .any(|x| !matches!(x.phase, Phase::Accepted | Phase::DiscardedUnsent))
+                {
+                    return Err(QueueError::Transition);
+                }
+                let entry = &mut self.projection.entries[index];
+                if entry.phase != Phase::Queued
+                    || entry.ticket_generation != e.generation
+                    || entry.normalized.is_none()
+                {
+                    return Err(QueueError::Transition);
+                }
+                self.attempts.insert(attempt_id.clone());
+                entry.attempt_id = Some(attempt_id.clone());
+                entry.phase = Phase::HandoffPending;
+                Effect::HandoffPending
+            }
+            Command::Observe {
+                message_id,
+                ticket_id,
+                attempt_id,
+                evidence_id,
+                disposition,
+            }
+            | Command::Reconcile {
+                message_id,
+                ticket_id,
+                attempt_id,
+                evidence_id,
+                disposition,
+            } => {
+                let reconcile = matches!(e.command, Command::Reconcile { .. });
+                if !valid_id(evidence_id) || self.evidence.contains(evidence_id) {
+                    return Err(QueueError::Invalid);
+                }
+                let index = self.entry(message_id, ticket_id)?;
+                let entry = &mut self.projection.entries[index];
+                let phase_allowed = if reconcile {
+                    matches!(entry.phase, Phase::HandoffPending | Phase::HeldUncertain)
+                } else {
+                    entry.phase == Phase::HandoffPending && entry.ticket_generation == e.generation
+                };
+                if !phase_allowed || entry.attempt_id.as_ref() != Some(attempt_id) {
+                    return Err(QueueError::Transition);
+                }
+                // Explicit trusted observation, never derived from timeout,
+                // local promise rejection, or absence of queue content.
+                entry.phase = match disposition {
+                    Disposition::Accepted => Phase::Accepted,
+                    Disposition::ConfirmedUnsent => Phase::HeldUnsent,
+                    Disposition::Uncertain => Phase::HeldUncertain,
+                };
+                entry.evidence_id = Some(evidence_id.clone());
+                self.evidence.insert(evidence_id.clone());
+                Effect::Observed {
+                    disposition: *disposition,
+                }
+            }
+            Command::ReviewUnsent {
+                message_id,
+                ticket_id,
+                new_ticket_id,
+            } => {
+                if !valid_id(new_ticket_id) || self.tickets.contains(new_ticket_id) {
+                    return Err(QueueError::Invalid);
+                }
+                let index = self.entry(message_id, ticket_id)?;
+                let entry = &mut self.projection.entries[index];
+                if entry.phase != Phase::HeldUnsent {
+                    return Err(QueueError::Transition);
+                }
+                self.tickets.insert(new_ticket_id.clone());
+                entry.ticket_id = new_ticket_id.clone();
+                entry.ticket_generation = e.generation;
+                entry.attempt_id = None;
+                entry.evidence_id = None;
+                entry.phase = if entry.normalized.is_some() {
+                    Phase::Queued
+                } else {
+                    Phase::Preparing
+                };
+                Effect::Reviewed
+            }
+            Command::DiscardUnsent {
+                message_id,
+                ticket_id,
+            } => {
+                let index = self.entry(message_id, ticket_id)?;
+                let entry = &mut self.projection.entries[index];
+                if entry.phase != Phase::HeldUnsent {
+                    return Err(QueueError::Transition);
+                }
+                entry.phase = Phase::DiscardedUnsent;
+                Effect::Discarded
+            }
+            Command::Retire {
+                next_owner_id,
+                custody_sha256,
+            } => {
+                if !valid_id(next_owner_id) || self.owners.contains(next_owner_id) {
+                    return Err(QueueError::Invalid);
+                }
+                if custody_sha256 != &self.projection.custody_sha256 {
+                    return Err(QueueError::Conflict);
+                }
+                self.owners.insert(next_owner_id.clone());
+                self.projection.owner_id = next_owner_id.clone();
+                self.projection.generation += 1;
+                for entry in &mut self.projection.entries {
+                    hold(entry);
+                }
+                Effect::Transferred
+            }
+        };
+        let revision = self.projection.revision + 1;
+        let event = Event {
+            revision,
+            envelope: e,
+            effect: effect.clone(),
+        };
+        self.projection.revision = revision;
+        self.projection.head_sha256 = hash(
+            b"pi-independent-queue-event-v1\0",
+            &[
+                self.projection.head_sha256.as_bytes(),
+                json(&event)?.as_bytes(),
+            ],
+        );
+        self.projection.custody_sha256 = custody(&self.projection)?;
+        self.requests
+            .insert(event.envelope.request_id.clone(), event.clone());
+        Ok((
+            Receipt {
+                revision,
+                duplicate: false,
+                effect,
+            },
+            Some(event),
+        ))
+    }
+}
+/// Strict typed request parsing, independent of app/SDK input normalization.
+pub fn decode(raw: &str) -> Result<Envelope, QueueError> {
+    if raw.len() > MAX_PAYLOAD {
+        return Err(QueueError::Limit);
+    }
+    serde_json::from_str(raw).map_err(|_| QueueError::Invalid)
+}
+
+#[cfg(unix)]
+mod persisted {
+    use super::*;
+    use crate::journal::{connect, metadata, same_identity, Scratch};
+    use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+    use std::{
+        fs::{Metadata, OpenOptions},
+        os::unix::fs::OpenOptionsExt,
+        path::PathBuf,
+    };
+    const APP: i64 = 0x50535131;
+    const GEN:&str="CREATE TABLE queue_genesis (singleton INTEGER PRIMARY KEY CHECK(singleton=1), scope TEXT NOT NULL, initial_owner TEXT NOT NULL, revision INTEGER NOT NULL, head TEXT NOT NULL) STRICT";
+    const EVT:&str="CREATE TABLE queue_events (revision INTEGER PRIMARY KEY CHECK(revision>0), request_id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, head TEXT NOT NULL) STRICT";
+    fn sql<T>(r: rusqlite::Result<T>) -> Result<T, QueueError> {
+        r.map_err(|_| QueueError::Unavailable)
+    }
+    fn format(tx: &Transaction<'_>) -> Result<(), QueueError> {
+        let app: i64 = sql(tx.pragma_query_value(None, "application_id", |r| r.get(0)))?;
+        let version: i64 = sql(tx.pragma_query_value(None, "user_version", |r| r.get(0)))?;
+        let sync: i64 = sql(tx.pragma_query_value(None, "synchronous", |r| r.get(0)))?;
+        let mode: String = sql(tx.pragma_query_value(None, "journal_mode", |r| r.get(0)))?;
+        let pages: i64 = sql(tx.pragma_query_value(None, "page_count", |r| r.get(0)))?;
+        let size: i64 = sql(tx.pragma_query_value(None, "page_size", |r| r.get(0)))?;
+        if app != APP
+            || version != 1
+            || sync != 2
+            || mode != "delete"
+            || pages < 1
+            || size < 1
+            || pages.checked_mul(size).is_none_or(|n| n > 16 * 1024 * 1024)
+        {
+            return Err(QueueError::Corrupt);
+        }
+        let mut q=sql(tx.prepare("SELECT type,name,tbl_name,CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql END,sql IS NULL FROM sqlite_schema ORDER BY name LIMIT 4"))?;
+        let rows = sql(q.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        }))?;
+        let mut count = 0;
+        for r in rows {
+            let (kind, name, table, ddl, null) = sql(r)?;
+            match (
+                kind.as_str(),
+                name.as_str(),
+                table.as_str(),
+                ddl.as_deref(),
+                null,
+            ) {
+                ("table", "queue_genesis", "queue_genesis", Some(GEN), false)
+                | ("table", "queue_events", "queue_events", Some(EVT), false)
+                | ("index", "sqlite_autoindex_queue_events_1", "queue_events", None, true) => {}
+                _ => return Err(QueueError::Corrupt),
+            }
+            count += 1;
+        }
+        if count != 3 {
+            return Err(QueueError::Corrupt);
+        }
+        Ok(())
+    }
+    fn replay(
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        initial_owner: &str,
+    ) -> Result<(QueueState, usize), QueueError> {
+        format(tx)?;
+        let mut stmt=sql(tx.prepare("SELECT singleton,CASE WHEN length(CAST(scope AS BLOB))<=1024 THEN scope END,CASE WHEN length(CAST(initial_owner AS BLOB))<=128 THEN initial_owner END,revision,CASE WHEN length(head)=64 THEN head END FROM queue_genesis LIMIT 2"))?;
+        let mut rows = sql(stmt.query([]))?;
+        let row = sql(rows.next())?.ok_or(QueueError::Corrupt)?;
+        let singleton: i64 = sql(row.get(0))?;
+        let stored_scope: Option<String> = sql(row.get(1))?;
+        let owner: Option<String> = sql(row.get(2))?;
+        let revision: i64 = sql(row.get(3))?;
+        let head: Option<String> = sql(row.get(4))?;
+        if singleton != 1
+            || revision < 0
+            || revision > MAX_EVENTS as i64
+            || sql(rows.next())?.is_some()
+        {
+            return Err(QueueError::Corrupt);
+        }
+        if stored_scope.as_deref() != Some(&json(scope)?) || owner.as_deref() != Some(initial_owner)
+        {
+            return Err(QueueError::WrongScope);
+        }
+        let mut state = QueueState::new(scope.clone(), initial_owner.into())?;
+        let mut q=sql(tx.prepare("SELECT revision,CASE WHEN length(request_id)<=128 THEN request_id END,CASE WHEN length(CAST(payload AS BLOB))<=?1 THEN payload END,CASE WHEN length(head)=64 THEN head END FROM queue_events ORDER BY revision LIMIT ?2"))?;
+        let mut rows = sql(q.query(params![MAX_PAYLOAD as i64 + 1024, MAX_EVENTS as i64 + 1]))?;
+        let mut bytes = 0usize;
+        while let Some(r) = sql(rows.next())? {
+            let rev: i64 = sql(r.get(0))?;
+            let request: Option<String> = sql(r.get(1))?;
+            let payload = sql(r.get::<_, Option<String>>(2))?.ok_or(QueueError::Corrupt)?;
+            let stored_head: Option<String> = sql(r.get(3))?;
+            bytes = bytes
+                .checked_add(payload.len())
+                .filter(|n| *n <= MAX_LOG)
+                .ok_or(QueueError::Corrupt)?;
+            let event: Event = serde_json::from_str(&payload).map_err(|_| QueueError::Corrupt)?;
+            if json(&event)? != payload
+                || request.as_deref() != Some(&event.envelope.request_id)
+                || rev != event.revision as i64
+                || event.revision != state.projection.revision + 1
+            {
+                return Err(QueueError::Corrupt);
+            }
+            let (_, actual) = state
+                .apply(event.envelope.clone())
+                .map_err(|_| QueueError::Corrupt)?;
+            if actual.as_ref() != Some(&event)
+                || stored_head.as_deref() != Some(&state.projection.head_sha256)
+            {
+                return Err(QueueError::Corrupt);
+            }
+        }
+        if revision != state.projection.revision as i64
+            || head.as_deref() != Some(&state.projection.head_sha256)
+        {
+            return Err(QueueError::Corrupt);
+        }
+        Ok((state, bytes))
+    }
+    struct Store {
+        connection: Option<Connection>,
+        scope: Scope,
+        initial_owner: String,
+        path: PathBuf,
+        original: Metadata,
+    }
+    impl Store {
+        fn create(scratch: &Scratch, scope: Scope, owner: String) -> Result<Self, QueueError> {
+            let path = scratch.path();
+            let state = QueueState::new(scope.clone(), owner.clone())?;
+            let reserved = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|_| QueueError::Unavailable)?;
+            let original = reserved.metadata().map_err(|_| QueueError::Unavailable)?;
+            same_identity(&path, &original).map_err(|_| QueueError::Unavailable)?;
+            let mut conn = connect(&path).map_err(|_| QueueError::Unavailable)?;
+            let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
+            sql(tx.pragma_update(None, "application_id", APP))?;
+            sql(tx.pragma_update(None, "user_version", 1))?;
+            sql(tx.execute_batch(&format!("{GEN};{EVT};")))?;
+            sql(tx.execute(
+                "INSERT INTO queue_genesis VALUES(1,?1,?2,0,?3)",
+                params![json(&scope)?, owner, state.projection.head_sha256],
+            ))?;
+            tx.commit().map_err(|_| QueueError::Unknown)?;
+            let mut store = Self {
+                connection: Some(conn),
+                scope,
+                initial_owner: owner,
+                path,
+                original,
+            };
+            store.inspect()?;
+            Ok(store)
+        }
+        fn reopen(scratch: &Scratch, scope: Scope, owner: String) -> Result<Self, QueueError> {
+            let path = scratch.path();
+            let original = metadata(&path).map_err(|_| QueueError::Unavailable)?;
+            let conn = connect(&path).map_err(|_| QueueError::Unavailable)?;
+            same_identity(&path, &original).map_err(|_| QueueError::Unavailable)?;
+            let mut store = Self {
+                connection: Some(conn),
+                scope,
+                initial_owner: owner,
+                path,
+                original,
+            };
+            store.inspect()?;
+            Ok(store)
+        }
+        fn checked<T>(
+            &mut self,
+            behavior: TransactionBehavior,
+            work: impl FnOnce(&Transaction<'_>, &Scope, &str) -> Result<T, QueueError>,
+        ) -> Result<T, QueueError> {
+            if same_identity(&self.path, &self.original).is_err() {
+                self.connection.take();
+                return Err(QueueError::Unknown);
+            }
+            let conn = self.connection.as_mut().ok_or(QueueError::Unknown)?;
+            let result = if !conn.is_autocommit() {
+                Err(QueueError::Unknown)
+            } else {
+                match conn.transaction_with_behavior(behavior) {
+                    Ok(tx) => match work(&tx, &self.scope, &self.initial_owner) {
+                        Ok(value) => tx.commit().map(|_| value).map_err(|_| QueueError::Unknown),
+                        Err(error) => match tx.finish() {
+                            Ok(()) => Err(error),
+                            Err(_) => Err(QueueError::Unknown),
+                        },
+                    },
+                    Err(_) => Err(QueueError::Unavailable),
+                }
+            };
+            if !conn.is_autocommit()
+                || result.as_ref().err() == Some(&QueueError::Unknown)
+                || same_identity(&self.path, &self.original).is_err()
+            {
+                self.connection.take();
+                return Err(QueueError::Unknown);
+            }
+            result
+        }
+        fn inspect(&mut self) -> Result<Projection, QueueError> {
+            self.checked(TransactionBehavior::Deferred, |tx, scope, owner| {
+                Ok(replay(tx, scope, owner)?.0.projection)
+            })
+        }
+        fn apply(&mut self, e: Envelope) -> Result<Receipt, QueueError> {
+            if json(&e)?.len() > MAX_PAYLOAD {
+                return Err(QueueError::Limit);
+            }
+            self.checked(TransactionBehavior::Immediate,|tx,scope,owner|{
+                let(mut state,bytes)=replay(tx,scope,owner)?;
+                let (receipt,event)=state.apply(e)?;
+                if let Some(event)=event{
+                    let payload=json(&event)?;
+                    if payload.len()>MAX_PAYLOAD+1024||bytes.checked_add(payload.len()).is_none_or(|n|n>MAX_LOG){return Err(QueueError::Limit);}
+                    sql(tx.execute("INSERT INTO queue_events VALUES(?1,?2,?3,?4)",params![event.revision as i64,event.envelope.request_id,payload,state.projection.head_sha256]))?;
+                    if sql(tx.execute("UPDATE queue_genesis SET revision=?1,head=?2 WHERE singleton=1 AND revision=?3",params![event.revision as i64,state.projection.head_sha256,(event.revision-1) as i64]))?!=1{return Err(QueueError::Corrupt);}
+                }
+                Ok(receipt)
+            })
+        }
+    }
+    fn scope() -> Scope {
+        Scope {
+            session_id: "fixture-session".into(),
+            incarnation_id: "fixture-incarnation".into(),
+        }
+    }
+    fn input(n: u8) -> Input {
+        let bytes = vec![n, 0, 1, 255];
+        let text = format!("fixture input {n}");
+        Input {
+            text_sha256: hash(b"", &[text.as_bytes()]),
+            text,
+            attachments: vec![Attachment {
+                id: format!("fixture-attachment-{n}"),
+                media_type: "image/png".into(),
+                sha256: hash(b"", &[&bytes]),
+                byte_length: bytes.len(),
+                bytes,
+            }],
+        }
+    }
+    fn envelope(p: &Projection, request: &str, command: Command) -> Envelope {
+        Envelope {
+            schema_version: 1,
+            scope: p.scope.clone(),
+            owner_id: p.owner_id.clone(),
+            generation: p.generation,
+            expected_revision: p.revision,
+            request_id: request.into(),
+            command,
+        }
+    }
+    fn begin(n: u8) -> Command {
+        Command::Begin {
+            message_id: format!("fixture-message-{n}"),
+            ticket_id: format!("fixture-ticket-{n}"),
+            mode: Mode::Steer,
+            original: input(n),
+        }
+    }
+    fn enqueue(n: u8) -> Command {
+        let mut normalized = input(n);
+        normalized.text.push_str(" normalized");
+        normalized.text_sha256 = hash(b"", &[normalized.text.as_bytes()]);
+        Command::Enqueue {
+            message_id: format!("fixture-message-{n}"),
+            ticket_id: format!("fixture-ticket-{n}"),
+            normalized,
+        }
+    }
+    fn apply(store: &mut Store, id: &str, command: Command) -> Result<Receipt, QueueError> {
+        let p = store.inspect()?;
+        store.apply(envelope(&p, id, command))
+    }
+    pub(super) fn fixture() -> Result<Projection, QueueError> {
+        let mut scratch = Scratch::create().map_err(|_| QueueError::Unavailable)?;
+        let result = (|| {
+            let owner = "fixture-owner-1".to_string();
+            let mut store = Store::create(&scratch, scope(), owner.clone())?;
+            apply(&mut store, "begin-one", begin(1))?;
+            apply(&mut store, "enqueue-one", enqueue(1))?;
+            apply(&mut store, "begin-two", begin(2))?;
+            apply(
+                &mut store,
+                "start-handoff",
+                Command::BeginHandoff {
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                    attempt_id: "fixture-attempt-1".into(),
+                },
+            )?;
+            let before = store.inspect()?;
+            let late = envelope(&before, "late-enqueue", enqueue(2));
+            apply(
+                &mut store,
+                "retire",
+                Command::Retire {
+                    next_owner_id: "fixture-owner-2".into(),
+                    custody_sha256: before.custody_sha256,
+                },
+            )?;
+            if store.apply(late) != Err(QueueError::StaleOwner) {
+                return Err(QueueError::Corrupt);
+            }
+            let final_state = store.inspect()?;
+            drop(store);
+            let mut reopened = Store::reopen(&scratch, scope(), owner)?;
+            if reopened.inspect()? != final_state {
+                return Err(QueueError::Corrupt);
+            }
+            drop(reopened);
+            Ok(final_state)
+        })();
+        scratch.cleanup().map_err(|_| QueueError::Unavailable)?;
+        result
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn real_durable_transfer_fences_old_tickets_preserves_exact_bytes() {
+            let p = fixture().unwrap();
+            assert_eq!(p.owner_id, "fixture-owner-2");
+            assert_eq!(p.generation, 2);
+            assert_eq!(p.revision, 5);
+            assert_eq!(p.entries[0].phase, Phase::HeldUncertain);
+            assert_eq!(p.entries[1].phase, Phase::HeldUnsent);
+            assert_eq!(p.entries[0].original, input(1));
+            assert_eq!(
+                p.entries[0].normalized.as_ref().unwrap().attachments,
+                input(1).attachments
+            );
+            assert_eq!(p.entries[1].original, input(2));
+            assert!(!p.execution_authorized);
+        }
+        #[test]
+        fn recall_individual_keeps_unrelated_and_stop_fences_late_normalization() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            apply(&mut store, "begin2", begin(2)).unwrap();
+            apply(
+                &mut store,
+                "recall1",
+                Command::Recall {
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                apply(&mut store, "bad-late", enqueue(1)),
+                Err(QueueError::Transition)
+            );
+            assert_eq!(
+                apply(&mut store, "enqueue2", enqueue(2)).unwrap().effect,
+                Effect::Enqueued
+            );
+            let before = store.inspect().unwrap();
+            assert_eq!(before.entries[0].phase, Phase::HeldUnsent);
+            assert_eq!(before.entries[1].phase, Phase::Queued);
+            apply(&mut store, "stop", Command::Stop {}).unwrap();
+            assert_eq!(
+                store.apply(envelope(&before, "stale", enqueue(2))),
+                Err(QueueError::StaleOwner)
+            );
+            let after = store.inspect().unwrap();
+            assert_eq!(after.entries[1].phase, Phase::HeldUnsent);
+            assert_eq!(after.entries[1].normalized, before.entries[1].normalized);
+        }
+        #[test]
+        fn exact_cas_two_real_connections_enqueue_vs_stop() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            let p = store.inspect().unwrap();
+            let mut second = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let gate2 = gate.clone();
+            let stop = envelope(&p, "stop", Command::Stop {});
+            let enqueue = envelope(&p, "enqueue", enqueue(1));
+            let handle = std::thread::spawn(move || {
+                gate2.wait();
+                second.apply(stop)
+            });
+            gate.wait();
+            let a = store.apply(enqueue);
+            let b = handle.join().unwrap();
+            assert_ne!(a.is_ok(), b.is_ok());
+            let p = store.inspect().unwrap();
+            assert_eq!(p.revision, 2);
+            if b.is_ok() {
+                assert_eq!(p.entries[0].phase, Phase::HeldUnsent);
+            } else {
+                assert_eq!(p.entries[0].phase, Phase::Queued);
+            }
+        }
+        #[test]
+        fn uncertain_handoff_cannot_replay_until_exact_reconciliation() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            apply(&mut store, "enqueue1", enqueue(1)).unwrap();
+            let handoff = Command::BeginHandoff {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "attempt1".into(),
+            };
+            let request = envelope(&store.inspect().unwrap(), "handoff", handoff.clone());
+            let receipt = store.apply(request.clone()).unwrap();
+            drop(store);
+            let mut store = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();
+            assert_eq!(
+                store.inspect().unwrap().entries[0].phase,
+                Phase::HandoffPending
+            );
+            assert!(store.apply(request).unwrap().duplicate);
+            assert_eq!(receipt.effect, Effect::HandoffPending);
+            assert!(apply(&mut store, "repeat", handoff).is_err());
+            apply(&mut store, "stop", Command::Stop {}).unwrap();
+            let review = Command::ReviewUnsent {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                new_ticket_id: "ticket2".into(),
+            };
+            assert_eq!(
+                apply(&mut store, "review", review.clone()),
+                Err(QueueError::Transition)
+            );
+            let late = Command::Observe {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: "attempt1".into(),
+                evidence_id: "late-auto".into(),
+                disposition: Disposition::ConfirmedUnsent,
+            };
+            assert_eq!(
+                apply(&mut store, "late-auto", late),
+                Err(QueueError::Transition)
+            );
+            let observe = |attempt: &str| Command::Reconcile {
+                message_id: "fixture-message-1".into(),
+                ticket_id: "fixture-ticket-1".into(),
+                attempt_id: attempt.into(),
+                evidence_id: "receipt1".into(),
+                disposition: Disposition::ConfirmedUnsent,
+            };
+            assert_eq!(
+                apply(&mut store, "wrong-evidence", observe("wrong")),
+                Err(QueueError::Transition)
+            );
+            apply(&mut store, "confirmed", observe("attempt1")).unwrap();
+            apply(&mut store, "reviewed", review).unwrap();
+            let p = store.inspect().unwrap();
+            assert_eq!(p.entries[0].phase, Phase::Queued);
+            assert_eq!(p.entries[0].ticket_id, "ticket2");
+            assert_eq!(p.entries[0].original, input(1));
+        }
+        unsafe extern "C" fn deny_commit(
+            _: *mut std::ffi::c_void,
+            action: std::ffi::c_int,
+            value: *const std::ffi::c_char,
+            _: *const std::ffi::c_char,
+            _: *const std::ffi::c_char,
+            _: *const std::ffi::c_char,
+        ) -> std::ffi::c_int {
+            if action==rusqlite::ffi::SQLITE_TRANSACTION&&!value.is_null()
+                // SAFETY: SQLite provides a NUL-terminated action.
+                && unsafe {std::ffi::CStr::from_ptr(value)}.to_bytes()==b"COMMIT"
+            {
+                return rusqlite::ffi::SQLITE_DENY;
+            }
+            rusqlite::ffi::SQLITE_OK
+        }
+        #[test]
+        fn real_failed_enqueue_commit_closes_owner_no_automatic_replay() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            let request = envelope(&store.inspect().unwrap(), "enqueue1", enqueue(1));
+            // SAFETY: isolated test connection; callback has no userdata/unwind.
+            assert_eq!(
+                unsafe {
+                    rusqlite::ffi::sqlite3_set_authorizer(
+                        store.connection.as_ref().unwrap().handle(),
+                        Some(deny_commit),
+                        std::ptr::null_mut(),
+                    )
+                },
+                rusqlite::ffi::SQLITE_OK
+            );
+            assert_eq!(store.apply(request.clone()), Err(QueueError::Unknown));
+            assert!(store.connection.is_none());
+            assert_eq!(store.apply(request), Err(QueueError::Unknown));
+            drop(store);
+            let mut recovered = Store::reopen(&scratch, scope(), "owner1".into()).unwrap();
+            let p = recovered.inspect().unwrap();
+            assert_eq!(p.revision, 1);
+            assert_eq!(p.entries[0].phase, Phase::Preparing);
+            // Explicit Stop resolves the never-committed owned enqueue. No
+            // automatic retry even after confirmed replay.
+            apply(&mut recovered, "stop", Command::Stop {}).unwrap();
+            assert_eq!(
+                recovered.inspect().unwrap().entries[0].phase,
+                Phase::HeldUnsent
+            );
+        }
+        #[test]
+        fn explicit_known_unsent_discard_does_not_drop_unrelated_attachments() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            apply(&mut store, "begin2", begin(2)).unwrap();
+            apply(&mut store, "enqueue2", enqueue(2)).unwrap();
+            apply(
+                &mut store,
+                "recall1",
+                Command::Recall {
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                },
+            )
+            .unwrap();
+            let handoff = Command::BeginHandoff {
+                message_id: "fixture-message-2".into(),
+                ticket_id: "fixture-ticket-2".into(),
+                attempt_id: "fixture-attempt-2".into(),
+            };
+            assert_eq!(
+                apply(&mut store, "blocked", handoff.clone()),
+                Err(QueueError::Transition)
+            );
+            apply(
+                &mut store,
+                "discard1",
+                Command::DiscardUnsent {
+                    message_id: "fixture-message-1".into(),
+                    ticket_id: "fixture-ticket-1".into(),
+                },
+            )
+            .unwrap();
+            apply(&mut store, "handoff2", handoff).unwrap();
+            let p = store.inspect().unwrap();
+            assert_eq!(p.entries[0].phase, Phase::DiscardedUnsent);
+            assert_eq!(p.entries[0].original, input(1));
+            assert_eq!(p.entries[1].original, input(2));
+            assert_eq!(
+                p.entries[1].normalized.as_ref().unwrap().attachments,
+                input(2).attachments
+            );
+        }
+        #[test]
+        fn wrong_scope_tamper_attachment_reuse_and_stale_transfer_refused() {
+            let scratch = Scratch::create().unwrap();
+            let mut store = Store::create(&scratch, scope(), "owner1".into()).unwrap();
+            apply(&mut store, "begin1", begin(1)).unwrap();
+            let p = store.inspect().unwrap();
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "transfer",
+                    Command::Retire {
+                        next_owner_id: "owner2".into(),
+                        custody_sha256: "0".repeat(64)
+                    }
+                ),
+                Err(QueueError::Conflict)
+            );
+            let mut altered = input(1);
+            altered.attachments[0].bytes.push(1);
+            altered.attachments[0].byte_length = altered.attachments[0].bytes.len();
+            altered.attachments[0].sha256 = hash(b"", &[&altered.attachments[0].bytes]);
+            assert_eq!(
+                apply(
+                    &mut store,
+                    "alter",
+                    Command::Enqueue {
+                        message_id: "fixture-message-1".into(),
+                        ticket_id: "fixture-ticket-1".into(),
+                        normalized: altered
+                    }
+                ),
+                Err(QueueError::Invalid)
+            );
+            assert_eq!(store.inspect().unwrap(), p);
+            let mut wrong = scope();
+            wrong.incarnation_id = "other".into();
+            assert!(matches!(
+                Store::reopen(&scratch, wrong, "owner1".into()),
+                Err(QueueError::WrongScope)
+            ));
+            store
+                .connection
+                .as_ref()
+                .unwrap()
+                .execute(
+                    "UPDATE queue_events SET head=?1 WHERE revision=1",
+                    params!["0".repeat(64)],
+                )
+                .unwrap();
+            assert_eq!(store.inspect(), Err(QueueError::Corrupt));
+        }
+    }
+}
+
+/// Fixed synthetic queue custody rehearsal: no caller-selected path/content.
+pub fn run_synthetic_queue_custody() -> Result<Projection, QueueError> {
+    #[cfg(unix)]
+    {
+        persisted::fixture()
+    }
+    #[cfg(not(unix))]
+    {
+        Err(QueueError::Unavailable)
+    }
+}

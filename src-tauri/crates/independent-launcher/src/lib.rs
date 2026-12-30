@@ -9,11 +9,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
-    fs::{self, File},
+    fs::{self, OpenOptions},
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     os::unix::{
-        fs::MetadataExt,
+        fs::{MetadataExt, OpenOptionsExt},
         process::{CommandExt, ExitStatusExt},
     },
     path::{Path, PathBuf},
@@ -21,6 +21,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+pub mod install;
 
 pub const IDENTIFIER: &str = "com.ojbkxc.pi-agent-independent-dev";
 pub const PORT: u16 = 30142;
@@ -88,7 +90,18 @@ fn file_hash(path: &Path, max: u64) -> io::Result<(u64, String, u32)> {
     if meta.len() > max {
         return Err(reject("independent-launcher-file-bound"));
     }
-    let mut file = File::open(path)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if opened.dev() != meta.dev()
+        || opened.ino() != meta.ino()
+        || opened.nlink() != 1
+        || opened.len() != meta.len()
+    {
+        return Err(reject("independent-launcher-file-replaced"));
+    }
     let mut hash = Sha256::new();
     let mut bytes = 0;
     let mut buffer = [0_u8; 64 * 1024];
@@ -103,7 +116,13 @@ fn file_hash(path: &Path, max: u64) -> io::Result<(u64, String, u32)> {
         }
         hash.update(&buffer[..n]);
     }
-    if bytes != meta.len() {
+    let named = owner_metadata(path, false)?;
+    if bytes != meta.len()
+        || named.dev() != opened.dev()
+        || named.ino() != opened.ino()
+        || named.len() != opened.len()
+        || named.mode() != opened.mode()
+    {
         return Err(reject("independent-launcher-file-changed"));
     }
     Ok((bytes, format!("{:x}", hash.finalize()), meta.mode() & 0o777))
@@ -175,7 +194,13 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
     if bytes == 0 || digest != expected_hash || mode != 0o600 {
         return Err(reject("independent-launcher-manifest-digest"));
     }
-    let raw = fs::read(&path)?;
+    let mut raw = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)?
+        .take(MAX_MANIFEST + 1)
+        .read_to_end(&mut raw)?;
     if raw.len() as u64 != bytes || format!("{:x}", Sha256::digest(&raw)) != digest {
         return Err(reject("independent-launcher-manifest-changed"));
     }
@@ -226,7 +251,11 @@ fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
     // The fixed Node distribution must be a native Linux x64 ELF, never
     // a script, host Node override or arbitrary executable path.
     let mut header = [0_u8; 64];
-    File::open(root.join(NODE))?.read_exact(&mut header)?;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root.join(NODE))?
+        .read_exact(&mut header)?;
     if &header[..4] != b"\x7fELF"
         || header[4] != 2
         || header[5] != 1
@@ -269,6 +298,7 @@ pub struct Admission {
     manifest_hash: String,
     token: String,
     instance: String,
+    lease: install::LaunchLease,
 }
 impl Admission {
     // Only current_exe and the fixed environment are used in the native app.
@@ -374,6 +404,7 @@ impl Admission {
             .filter(|s| hex(s))
             .ok_or_else(|| reject("independent-launcher-manifest-digest"))?
             .to_owned();
+        let lease = install::LaunchLease::shared(parent)?;
         verify_manifest(package, &manifest_hash)?;
         Ok(Self {
             package: package.to_path_buf(),
@@ -381,6 +412,7 @@ impl Admission {
             manifest_hash,
             token,
             instance,
+            lease,
         })
     }
     pub fn start(self) -> io::Result<OwnedServer> {
@@ -446,6 +478,7 @@ impl Admission {
             });
         }
         let mut owned = OwnedServer {
+            lease: Some(self.lease),
             child: Some(
                 command
                     .spawn()
@@ -545,6 +578,7 @@ fn observe_child(child: &Child) -> io::Result<Option<ExitStatus>> {
 }
 pub struct OwnedServer {
     child: Option<Child>,
+    lease: Option<install::LaunchLease>,
 }
 impl OwnedServer {
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -578,6 +612,9 @@ impl OwnedServer {
             libc::kill(-pid, libc::SIGKILL);
         }
         let result = child.wait().map(|_| ());
+        if result.is_ok() {
+            self.lease.take();
+        }
         if let Some(error) = observation_error {
             Err(error)
         } else {
@@ -643,7 +680,8 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         );
-        let parent = PathBuf::from("/tmp").join(format!("pi-independent-packaged-launch-{nonce}"));
+        let parent =
+            PathBuf::from("/tmp").join(format!("pi-independent-packaged-install-source-{nonce}"));
         fs::create_dir(&parent).unwrap();
         permissions(&parent, 0o700);
         let package = parent.join(PACKAGE);
@@ -719,7 +757,83 @@ mod tests {
             .expect("set explicit test-only Node digest");
         let node = fs::canonicalize(node).unwrap();
         assert!(hex(&hash));
-        let mut f = fixture(&node, &hash);
+        let source = fixture(&node, &hash);
+        let suffix = source
+            .parent
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix("pi-independent-packaged-install-source-")
+            .unwrap();
+        let parent = PathBuf::from("/tmp").join(format!("pi-independent-packaged-launch-{suffix}"));
+        fs::create_dir(&parent).unwrap();
+        permissions(&parent, 0o700);
+        let profile = parent.join(PROFILE);
+        let mut env = source.env.clone();
+        for (key, path) in profile_paths(&profile) {
+            env.insert(key.into(), path.into_os_string());
+        }
+        let mut f = Fixture {
+            package: parent.join(PACKAGE),
+            parent,
+            profile,
+            env,
+        };
+        let manifest = f.env[OsStr::new("PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256")]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let portable_cases = [
+            ["resources/server/Readme", "resources/server/README"],
+            ["resources/server/Foo/a", "resources/server/foo/b"],
+            ["resources/server/CON.txt", "resources/server/x"],
+            ["resources/server/x.", "resources/server/y"],
+            ["resources/server/x:stream", "resources/server/y"],
+            ["resources/server/.env", "resources/server/y"],
+        ];
+        for pair in portable_cases {
+            assert!(
+                install::verify_portable_names(&pair.into_iter().map(str::to_owned).collect())
+                    .is_err()
+            );
+        }
+        let no_replace_a = f.parent.join("atomic-a");
+        let no_replace_b = f.parent.join("atomic-b");
+        fs::create_dir(&no_replace_a).unwrap();
+        fs::create_dir(&no_replace_b).unwrap();
+        fs::write(no_replace_a.join("a"), b"a").unwrap();
+        fs::write(no_replace_b.join("b"), b"b").unwrap();
+        assert!(install::rename_no_replace(&no_replace_a, &no_replace_b).is_err());
+        assert_eq!(fs::read(no_replace_a.join("a")).unwrap(), b"a");
+        assert_eq!(fs::read(no_replace_b.join("b")).unwrap(), b"b");
+        fs::remove_dir_all(no_replace_a).unwrap();
+        fs::remove_dir_all(no_replace_b).unwrap();
+        let install =
+            || install::materialize_development_package(&source.parent, &f.parent, &manifest);
+        assert!(install::materialize_development_package(
+            &source.parent,
+            &f.parent,
+            &"0".repeat(64)
+        )
+        .is_err());
+        assert!(!f.package.exists() && !f.profile.exists());
+        let unadmitted = source.package.join("resources/server/extra.js");
+        fs::write(&unadmitted, b"not in manifest").unwrap();
+        assert!(install().is_err());
+        fs::remove_file(&unadmitted).unwrap();
+        symlink(&source.profile, &f.profile).unwrap();
+        assert!(install().is_err());
+        fs::remove_file(&f.profile).unwrap();
+        let installed = install().unwrap();
+        assert_eq!(installed.files, 5);
+        assert!(installed.bytes > 0);
+        assert_ne!(
+            fs::metadata(source.package.join(NODE)).unwrap().ino(),
+            fs::metadata(f.package.join(NODE)).unwrap().ino()
+        );
+        assert!(install().is_err());
+        verify_manifest(&source.package, &manifest).unwrap();
         let executable = f.package.join(NATIVE);
         let admitted = || Admission::admit(&executable, &f.env);
         // No raw provider configuration may influence launch.
@@ -782,6 +896,12 @@ mod tests {
             json!({"isolated":true,"noStableFallback":true,"fixedPort":true,"noCredentialInheritance":true})
         );
         let owned_pid = child.child.as_ref().unwrap().id() as i32;
+        assert_eq!(
+            install::remove_development_package(&f.parent, &manifest)
+                .unwrap_err()
+                .to_string(),
+            "independent-install-busy"
+        );
         child.stop().unwrap();
         assert!(child.child.is_none());
         assert_eq!(
@@ -794,6 +914,40 @@ mod tests {
         );
         child.stop().unwrap();
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).is_ok());
+        let retained = fs::read(f.profile.join("home/receipt.json")).unwrap();
+        let native_lock_dir = f.profile.join("home/.runtime").join(IDENTIFIER);
+        fs::create_dir(&native_lock_dir).unwrap();
+        permissions(&native_lock_dir, 0o700);
+        let native_lock = native_lock_dir.join("pi-agent.lock");
+        fs::write(&native_lock, b"synthetic stale lock").unwrap();
+        assert_eq!(
+            install::remove_development_package(&f.parent, &manifest)
+                .unwrap_err()
+                .to_string(),
+            "independent-install-native-lock"
+        );
+        assert_eq!(fs::read(&native_lock).unwrap(), b"synthetic stale lock");
+        fs::remove_file(native_lock).unwrap();
+        fs::remove_dir(native_lock_dir).unwrap();
+        // An unadmitted runtime output cannot trigger recursive removal.
+        let extra = f.package.join("resources/server/generated.txt");
+        fs::write(&extra, b"unadmitted local output").unwrap();
+        assert!(install::remove_development_package(&f.parent, &manifest).is_err());
+        assert!(extra.exists() && f.package.exists());
+        fs::remove_file(&extra).unwrap();
+        install::remove_development_package(&f.parent, &manifest).unwrap();
+        assert!(!f.package.exists());
+        assert_eq!(
+            fs::read(f.profile.join("home/receipt.json")).unwrap(),
+            retained
+        );
+        assert_eq!(install().unwrap(), installed);
+        assert_eq!(
+            fs::read(f.profile.join("home/receipt.json")).unwrap(),
+            retained
+        );
+        verify_manifest(&source.package, &manifest).unwrap();
+        println!("independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified");
         // Correct files but wrong HTTP server identity can never satisfy startup.
         put(&f.package,SERVER,b"require('node:http').createServer((q,s)=>{s.writeHead(204,{'x-pi-desktop-instance':'wrong'});s.end()}).listen(30142,'127.0.0.1');",0o600);
         refresh_manifest(&mut f);

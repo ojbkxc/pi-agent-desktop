@@ -16,6 +16,7 @@ import {
 } from "@/lib/agent-teams-swimlane";
 import { AppSelect } from "@/components/AppSelect";
 import { TaskBoardCanvas, countTaskStates } from "@/components/AgentTeams/TaskBoardCanvas";
+import { TeamTaskLocator } from "./TeamTaskLocator";
 import { FormationBand } from "@/components/AgentTeams/FormationBand";
 import { TeamMemberModelPanel } from "@/components/AgentTeams/TeamMemberModelPanel";
 import { DispatchPanel } from "@/components/AgentTeams/DispatchPanel";
@@ -490,7 +491,9 @@ export function AgentTeamsView({
       if (active && active !== doc?.body && active !== rightDockRef.current && active !== origin) return;
       if (scope === teamIdentity && origin?.isConnected) origin.focus({ preventScroll: true });
       else if (scope === teamIdentity && rail) commRailRef.current?.focus({ preventScroll: true });
-      else if (doc?.activeElement === doc?.body) rootRef.current?.focus({ preventScroll: true });
+      else if (scope === teamIdentity && origin?.matches("[data-task-locator-result]")) {
+        (rootRef.current?.querySelector<HTMLInputElement>("[data-team-task-locator-input]:not(:disabled)") ?? rootRef.current)?.focus({ preventScroll: true });
+      } else if (doc?.activeElement === doc?.body) rootRef.current?.focus({ preventScroll: true });
       return;
     }
     if (previous === null || panelFocusRef.current.scope !== teamIdentity || evidenceOpener.current) {
@@ -794,6 +797,9 @@ export function AgentTeamsView({
             </TeamWorkspaceSection>
             <TeamWorkspaceSection id="tasks" label={t("teams.ticketsHeading")} className="agent-teams-section">
               <h3 className="agent-teams-section-title">{t("teams.ticketsHeading")}</h3>
+              <TeamTaskLocator key={teamIdentity ?? ""} snapshot={snapshot}
+                disabled={!selectionCurrent || snapshot.team.id !== selected}
+                onSelectTask={(id,opener)=>navigateEvidence("task",id,true,opener)}/>
               {/* #58 一键调度：建议只展示，执行需用户两段式确认；workload 拉取失败
                   只降级面板本身，不阻断泳道/编队带/统计头。 */}
               {canControlTeam && selected && (

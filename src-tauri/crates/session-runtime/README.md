@@ -318,3 +318,95 @@ credential redaction and lifecycle, provider-specific request contracts and
 provider/account/model admission, actual authorized run/attempt binding,
 durable settlement and recovery, transport and provider compatibility tests.
 There is no plaintext fallback or live credential/API path here.
+
+## App-owned queue custody (synthetic, not SDK migration)
+
+The standalone `queue_custody` module sketches the app-owned admission
+boundary needed by the unresolved **legacy SDK steer/follow_up** cancellation
+problem (see `docs/native-legacy-queue-custody.md` in the app). Its fixed
+Unix-only SQLite fixture is real durable queue custody: an ordered journal
+owns the original and normalized inputs, not a text-only cache or a
+reconstruction of the SDK's native queue. Inputs have a stable message ID,
+mode (steer/follow_up/composer), a one-use ticket, exact session/incarnation,
+owner ID/generation and revision. Both original and accepted normalized text
+are pinned by UTF-8 SHA-256. Attachments retain ordered IDs, media type,
+decoded byte length, content SHA-256 and bounded actual fixture bytes
+(no path/URL/read); a normalization cannot silently reuse an original
+attachment ID with different bytes or metadata. These are synthetic bytes,
+not image validation or live content storage.
+
+Commands are serialized at a real SQLite BEGIN IMMEDIATE boundary, with
+immutable bounded canonical events, exact scope/owner/gen/revision CAS,
+unique request IDs and hash-chain replay on reopening. Identical durable
+request duplicates return the original effect + duplicate=true, never new
+authority to deliver. Changed request reuse is conflict. Event insertion
+and head update are atomic; acknowledgements follow FULL synchronous commit.
+Unknown commit/rollback/path-identity failures close the owner, with no
+automatic replay. Store shares the lifecycle journal's generated private
+scratch, no-follow connect, metadata/identity and cleanup helpers, using a
+separate isolated SQLite file/application ID, not the real runtime writer.
+Schema, genesis, exact event history, chain and page bounds are checked.
+This is a trusted synthetic directory, not a same-UID filesystem sandbox
+or production capability against hostile rename/rollback.
+
+* Begin records original input custody before asynchronous normalization.
+  Enqueue checks the same current ticket/generation immediately before the
+  actual queued transition under one transaction. A late normalization after
+  Stop (global generation rollover) or Recall (target fence) cannot enqueue.
+  The old original stays known-unsent/held; unadmitted late hook output is
+  not assumed valid normalized content. Recall preserves all unrelated rows.
+* BeginHandoff reserves a unique attempt durably **before** any future
+  external effect. A nonduplicate fresh HandoffPending receipt is not yet
+  remote acceptance; after restart pending is unresolved/unknown and must
+  never auto replay. The fixture never calls an external SDK or worker.
+  Observe is only the current pending attempt and current owner generation.
+  Stopped/retired/held uncertainty requires explicit Reconcile of the exact
+  attempt with a fresh evidence ID, not rewriting a stale callback into the
+  replacement's current scope. A real bridge must independently authenticate
+  these observations; this synthetic state machine does not authenticate an
+  SDK receipt. Accepted means recipient custody, never model execution or
+  run settlement. Confirmed-unsent requires affirmative known pre-effect
+  custody or trusted explicit reconciliation; timeout, local failure, CAS
+  refusal/duplicate and absence of input alone do not establish unsent.
+* Stop/Recall hold known app-owned inputs as confirmed-unsent and unresolved
+  handoffs as uncertain. Held items prevent FIFO overtaking. Explicit
+  ReviewUnsent creates a fresh ticket for only known-unsent inputs;
+  DiscardUnsent archives their dispatch disposition (not a physical content
+  deletion) to unblock unrelated FIFO inputs. Uncertain rows require
+  evidence and cannot be automatically reviewed/discarded into a retry.
+* Retire compares a digest over the entire ordered custody (including
+  original/normalized bytes, IDs, phases and attempt/evidence identities),
+  exact scope/owner/gen/revision, then records a fresh nonreusable owner
+  ID and generation atomically without clearing or reconstructing any SDK
+  queue. Existing queued/normalizing inputs become held unsent; unresolved
+  handoffs become held uncertain. Retirement is allowed despite held or
+  unresolved input. A capability revocation remains independently required
+  even if custody persistence is ambiguous; this prototype does not itself
+  revoke a capability or block policy changes.
+
+The standalone limits are 100 retained entries (including archived history),
+512 events, 64 KiB per canonical command, 4 MiB total event payload, 16 KiB
+text, 8 attachments each up to 4096 bytes, and 16 MiB database. These are
+fixture limits, not product limits; actual history retention/compaction,
+separate SDK delivery priority semantics, production storage lease,
+identity/attempt and generation reconciliation, attachment ownership,
+explicit review UI, and an end-to-end single writer protocol are required
+before live integration. No production path/credential/user input is
+accepted. The known legacy SDK late-queue bug remains unresolved: this
+fixture owns its own queue admission, not the SDK's hidden native queue.
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml queue_custody
+cargo run --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml -- --synthetic-queue-custody
+```
+
+The fixed CLI creates the scratch, admits two messages, queues one, records
+an unresolved handoff, retires ownership with the full custody digest,
+refuses stale normalization, reopens exact scope and verifies all retained
+bytes/state, then removes the generated database before acknowledging.
+Non-Unix platforms explicitly refuse; no current claim of Windows storage
+support. Tests use real two-connection CAS contention, stale generation,
+individual Recall, exact transfer/reopen, unknown handoff/reconcile,
+attachment mismatch/corrupt chain, explicit known-unsent disposition and
+actual injected SQLite COMMIT failure. No model, worker, SDK call or
+production migration occurs.

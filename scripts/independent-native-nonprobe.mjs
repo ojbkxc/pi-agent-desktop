@@ -23,6 +23,7 @@ export const deniedProbeCommands=[
   "query_independent_team_probe","command_independent_team_probe","command_independent_team_v2_probe",
   "preflight_independent_team_v2_probe","command_independent_team_v2_session_probe","preflight_independent_team_v2_session_probe",
   "report_independent_combined_workbench_probe","report_independent_combined_workbench_phase",
+  "report_independent_packaged_workbench_receipt","report_independent_packaged_workbench_phase",
 ];
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 const sha=/^[a-f0-9]{64}$/,commit=/^[a-f0-9]{40,64}$/;

@@ -20,7 +20,25 @@ fn main() {
     }
     // This is a distinct app-owned development rehearsal, not the stable
     // custom-protocol packaged launcher. The original refusal above stands.
-    if std::env::var_os("CARGO_FEATURE_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL").is_some() {
+    let packaged_feature =
+        std::env::var_os("CARGO_FEATURE_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL").is_some();
+    let packaged_capability = std::env::var("TAURI_CONFIG")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|config| {
+            config
+                .pointer("/app/security/capabilities")
+                .and_then(|value| value.as_array())
+                .map(|caps| {
+                    caps.iter()
+                        .any(|cap| cap.as_str() == Some("independent-packaged-workbench-receipt"))
+                })
+        })
+        .unwrap_or(false);
+    if packaged_feature != packaged_capability {
+        panic!("Independent packaged receipt capability/build mismatch");
+    }
+    if packaged_feature {
         let expected_config: serde_json::Value = serde_json::from_str(include_str!(
             "tauri.independent.packaged-rehearsal.conf.json"
         ))

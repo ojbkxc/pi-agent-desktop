@@ -23,11 +23,6 @@
       "kind": "runtime"
     },
     {
-      "path": "app/api/project-trust/route.ts",
-      "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
-    },
-    {
       "path": "app/api/sessions/[id]/auto-name/route.ts",
       "specifier": "@earendil-works/pi-coding-agent",
       "kind": "type"

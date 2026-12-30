@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-nonprobe.mjs";
+import {packagedCapabilities} from "./independent-packaged-native.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
 const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
@@ -56,11 +57,11 @@ function fixture(){
     nativeSha256:developmentAssembly.nativeProbeSha256,nodeSha256:developmentAssembly.nodeSha256,ownLoopbackIdentity:true,actualProductionAssets:true,
     actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanExit:true,packagedNativeServerLaunchVerified:false,installerVerified:false,releaseStatus:"blocked"};
   const verifiedPackagedNative={status:"verified-actual-packaged-launcher-byte-readback",source,candidateRun:native.candidateRun,identifier:developmentAssembly.identifier,
-    manifestSha256:"e".repeat(64),binary:{bytes:192,sha256:"f".repeat(64)},graph:{buildFeatures:["independent-packaged-launch-rehearsal"],teamStoreResolved:false,launcherResolved:true,actualBinaryCompilerArtifact:true},
+    manifestSha256:"e".repeat(64),binary:{bytes:192,sha256:"f".repeat(64)},capabilities:packagedCapabilities,graph:{buildFeatures:["independent-packaged-launch-rehearsal"],teamStoreResolved:false,launcherResolved:true,actualBinaryCompilerArtifact:true},
     installerVerified:false,signedVerified:false,releaseStatus:"blocked"};
   developmentAssembly.packagedLauncher={schemaVersion:1,status:"verified-real-app-owned-independent-development-workbench",source,readbackRun:run,identifier:developmentAssembly.identifier,port:30142,
     overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,launcherManifestSha256:verifiedPackagedNative.manifestSha256,launcherBinarySha256:verifiedPackagedNative.binary.sha256,
-    nodeSha256:developmentAssembly.nodeSha256,packageManifestSha256:"9".repeat(64),actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,
+    nodeSha256:developmentAssembly.nodeSha256,packageManifestSha256:"9".repeat(64),receiptObserver:"dedicated-packaged-read-only-ipc",observerAdmitted:true,actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,
     syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true,immutableSourceUnchanged:true,
     probeBinaryIncluded:false,actualInstallationPerformed:false,signedVerified:false,installerVerified:false,releaseStatus:"blocked",
     byteAudit:{...developmentAssembly.executionClone,preLaunchLayoutSha256:"9".repeat(64)}};
@@ -111,6 +112,7 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-packaged-launcher-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.packagedLauncher],
     ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.ownedChildReaped=false],
     ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedPackagedNative.graph.teamStoreResolved=true],
+    ["actual-packaged-launcher-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.packagedLauncher.receiptObserver="title-marker"],
     ["actual-combined-workbench-proof-missing",f=>delete f.verifiedStandalone.developmentAssembly.combinedWorkbench],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.nativeSha256="0".repeat(64)],
     ["actual-combined-workbench-proof-missing",f=>f.verifiedStandalone.developmentAssembly.combinedWorkbench.cleanExit=false],

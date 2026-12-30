@@ -321,6 +321,7 @@ test("dedicated independent launcher performs actual pinned Node custody tests a
   assert.ok(fixture.includes("PI_INDEPENDENT_LAUNCHER_TEST_NODE_SHA256"));
   assert.ok(fixture.includes("cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline -- --nocapture"));
   assert.ok(fixture.includes("owned child cleanup verified"));
+  assert.ok(fixture.includes("independent-development-install-v1: exact portable source and atomic no-replace materialization, shared launch lease, byte-scoped removal, preserved profile and reinstall verified"));
   const native=workflow("independent-checks").config.jobs["packaged-launcher-native"];
   const build=commandList(native).join("\n");
   assert.ok(build.includes("node scripts/independent-packaged-native.mjs stage"));
@@ -351,4 +352,13 @@ test("optional native HTTP feature is actually tested; default CLI refuses it be
   assert.ok(steps[cli].run.includes("-- --synthetic-provider-http"));
   assert.ok(steps[cli].run.includes(".executionAuthorized == false"));
   assert.equal(steps[cli]["continue-on-error"],undefined);
+});
+
+test("durable synthetic queue custody requires the real CLI and exact held-state receipt", () => {
+  const {config}=workflow("independent-domain");
+  const step=config.jobs["session-runtime"].steps.find(s=>s.name==="Verify durable queue custody from the actual default native CLI");
+  assert.equal(step.if,"matrix.toolchain == 'stable'");
+  assert.equal(step["continue-on-error"],undefined);
+  for(const marker of ['"$binary" --synthetic-queue-custody','r.executionAuthorized,false','r.temporaryStoreRemoved,true','held_uncertain','held_unsent','snapshot.textSha256','a.sha256','a.byteLength'])assert.ok(step.run.includes(marker));
+  assert.ok(config.jobs["session-runtime"].steps.indexOf(step)<config.jobs["session-runtime"].steps.findIndex(s=>s.name==="Verify real opt-in native loopback provider HTTP framing and cancellation"));
 });

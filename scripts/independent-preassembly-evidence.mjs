@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { deniedProbeCommands,nonprobeCapabilities } from "./independent-native-nonprobe.mjs";
+import { packagedCapabilities } from "./independent-packaged-native.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
 import { sourceGitEnvironment } from "./independent-release-inventory.mjs";
@@ -176,13 +177,14 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
     if(verifiedPackagedNative?.status!=="verified-actual-packaged-launcher-byte-readback"||!isDeepStrictEqual(verifiedPackagedNative.source,candidate.source)||
       !sameCandidateRun(verifiedPackagedNative.candidateRun,run)||verifiedPackagedNative.identifier!==assembly.identifier||!sha.test(verifiedPackagedNative.manifestSha256)||
       !sha.test(verifiedPackagedNative.binary?.sha256)||[native.binarySha256,verifiedNonprobeNative.binary.sha256].includes(verifiedPackagedNative.binary.sha256)||
-      !isDeepStrictEqual(verifiedPackagedNative.graph?.buildFeatures,["independent-packaged-launch-rehearsal"])||verifiedPackagedNative.graph.teamStoreResolved!==false||
+      !isDeepStrictEqual(verifiedPackagedNative.capabilities,packagedCapabilities)||!isDeepStrictEqual(verifiedPackagedNative.graph?.buildFeatures,["independent-packaged-launch-rehearsal"])||verifiedPackagedNative.graph.teamStoreResolved!==false||
       verifiedPackagedNative.graph.launcherResolved!==true||verifiedPackagedNative.graph.actualBinaryCompilerArtifact!==true||
       verifiedPackagedNative.installerVerified!==false||verifiedPackagedNative.signedVerified!==false||verifiedPackagedNative.releaseStatus!=="blocked"||
       launcher?.schemaVersion!==1||launcher.status!=="verified-real-app-owned-independent-development-workbench"||
       !isDeepStrictEqual(launcher.source,candidate.source)||!isDeepStrictEqual(launcher.readbackRun,run)||launcher.identifier!==assembly.identifier||launcher.port!==30142||
       launcher.overlayLayoutSha256!==overlay.overlayLayoutSha256||launcher.launcherManifestSha256!==verifiedPackagedNative.manifestSha256||
       launcher.launcherBinarySha256!==verifiedPackagedNative.binary.sha256||launcher.nodeSha256!==assembly.nodeSha256||!sha.test(launcher.packageManifestSha256)||
+      launcher.receiptObserver!=="dedicated-packaged-read-only-ipc"||launcher.observerAdmitted!==true||
       !["actualOwnedChild","ownLoopbackIdentity","actualProductionAssets","actualNativeSidebarComposerHistory","syntheticReadOnlySession","updateDenied","cleanNativeExit","ownedChildReaped","portReleased","lockReleased","immutableSourceUnchanged"].every(key=>launcher[key]===true)||
       !["probeBinaryIncluded","actualInstallationPerformed","signedVerified","installerVerified"].every(key=>launcher[key]===false)||launcher.releaseStatus!=="blocked"||
       launcherAudit?.schemaVersion!==1||launcherAudit.scope!=="disposable-execution-copy-not-admitted-payload"||launcherAudit.preLaunchLayoutSha256!==launcher.packageManifestSha256||

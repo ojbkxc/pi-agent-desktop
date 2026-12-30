@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {launcherManifest} from "./independent-packaged-workbench.mjs";
-import {verifyPackagedCargoGraph} from "./independent-packaged-native.mjs";
+import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
 const rows=()=>new Map([["resources/server/server.js",makeRow()],["resources/node/node",makeRow(0o700)],["bin/pi-agent-independent-dev",makeRow(0o700)],["resources/server/independent-standalone-network.cjs",makeRow()]]);
@@ -27,11 +27,35 @@ test("actual compiler metadata must resolve only the exact dedicated root featur
   assert.throws(()=>verifyPackagedCargoGraph(store),/features/);
   const missing=structuredClone(meta);missing.resolve.nodes.pop();assert.throws(()=>verifyPackagedCargoGraph(missing),/features/);
 });
-test("packaged native observer reads actual production UI and uses no new debug IPC or fake HTML",async()=>{
+test("packaged receipt observer reads actual production UI, never rewrites document title or uses debug authority",async()=>{
   const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
   const native=await readFile(new URL("../src-tauri/src/combined_workbench_probe.rs",import.meta.url),"utf8");
-  for(const required of ["get_desktop_api_token","/api/sessions","/api/updates?refresh=1",".sidebar-project-tree",".chat-input-textarea","combined-assistant","INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1"])assert.ok(observer.includes(required),required);
-  assert.doesNotMatch(observer,/report_independent_|innerHTML|createElement|submit\(/);
-  assert.match(native,/window\.url\(\)\.is_ok_and\(\|url\| exact_url\(&url, true\)\)/);
-  assert.match(native,/crate::shell::quit_application\(window\.app_handle\(\)\)/);
+  for(const required of ["get_desktop_api_token","/api/sessions","/api/updates?refresh=1",".sidebar-project-tree",".chat-input-textarea","combined-assistant","report_independent_packaged_workbench_receipt","report_independent_packaged_workbench_phase","real-independent-packaged-workbench","quit_app"])assert.ok(observer.includes(required),required);
+  assert.doesNotMatch(observer,/document\.title\s*=|report_independent_combined_|innerHTML|createElement|submit\(/);
+  assert.match(native,/packaged_window_admitted\(&webview, true\)/);
+  assert.match(native,/serialized\.len\(\) > 1024/);
+  assert.match(native,/phase\.len\(\) > 64/);
+  assert.match(native,/read_lock_pid/);
+});
+test("only the exact dedicated launcher capability grants the two fixed receipt IPC commands",async()=>{
+  const json=async path=>JSON.parse(await readFile(new URL("../src-tauri/"+path,import.meta.url),"utf8"));
+  const overlay=await json("tauri.independent.packaged-rehearsal.conf.json");
+  assert.equal(checkPackagedConfig(overlay),true);
+  assert.deepEqual(overlay.app.security.capabilities,packagedCapabilities);
+  for(const file of ["tauri.conf.json","tauri.independent.dev.conf.json","tauri.independent.nonprobe.conf.json"]){
+    const config=await json(file);
+    assert.ok(!config.app.security.capabilities.includes("independent-packaged-workbench-receipt"));
+    assert.throws(()=>checkPackagedConfig(config),/receipt-capability/);
+  }
+  const cap=await json("capabilities/independent-packaged-workbench-receipt.json");
+  assert.deepEqual(cap.windows,["main"]);assert.deepEqual(cap.remote.urls,["http://127.0.0.1:30142/*"]);
+  assert.deepEqual(cap.permissions,["allow-report-independent-packaged-workbench-receipt","allow-report-independent-packaged-workbench-phase"]);
+  const permission=await readFile(new URL("../src-tauri/permissions/independent-packaged-workbench-receipt.toml",import.meta.url),"utf8");
+  assert.deepEqual([...permission.matchAll(/commands\.allow\s*=\s*\["([^"]+)"\]/g)].map(match=>match[1]),["report_independent_packaged_workbench_receipt","report_independent_packaged_workbench_phase"]);
+  const build=await readFile(new URL("../src-tauri/build.rs",import.meta.url),"utf8");
+  assert.match(build,/packaged_feature != packaged_capability/);
+  const title=await readFile(new URL("../lib/document-title.ts",import.meta.url),"utf8");
+  assert.match(title,/new MutationObserver\(sync\)/);
+  assert.match(title,/doc\.title = title/);
+
 });

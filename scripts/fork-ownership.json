@@ -1771,6 +1771,14 @@
     }
   },
   "forkOwnedPaths": [
+    "src-tauri/capabilities/independent-packaged-workbench-receipt.json",
+    "src-tauri/permissions/independent-packaged-workbench-receipt.toml",
+    "src-tauri/crates/independent-launcher/src/install.rs",
+    "docs/project-trust-review-v1.md",
+    "lib/project-trust-review.ts",
+    "src-tauri/crates/session-runtime/src/queue_custody.rs",
+    "lib/owned-input-admission.ts",
+    "lib/owned-input-admission.test.mjs",
     "docs/native-legacy-queue-custody.md",
     "docs/mcp-control-admission-v1.md",
     "lib/mcp-control-scope.ts",

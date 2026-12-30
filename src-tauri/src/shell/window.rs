@@ -89,10 +89,6 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
             NewWindowResponse::Deny
         })
         .on_document_title_changed(|window, title| {
-            #[cfg(feature = "independent-packaged-launch-rehearsal")]
-            if crate::combined_workbench_probe::packaged_title_receipt(&window, &title) {
-                return;
-            }
             #[cfg(target_os = "macos")]
             set_title_keeping_traffic_lights(&window, title);
             #[cfg(not(target_os = "macos"))]

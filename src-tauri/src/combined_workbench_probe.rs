@@ -45,10 +45,10 @@ pub(crate) fn initialization_script(app: &AppHandle, url: &Url) -> Option<&'stat
     (enabled(app) && exact_url(url, false)).then_some(include_str!("combined_workbench_probe.js"))
 }
 
-// The dedicated launcher rehearsal has no debug IPC permission. Its observer
-// uses one fixed document title in the authenticated, synthetic local window.
+// The dedicated launcher uses a narrowly scoped receipt-only capability;
+// ordinary title behavior and existing debug query permissions are unchanged.
 #[cfg(feature = "independent-packaged-launch-rehearsal")]
-pub(crate) const PACKAGED_MARKER: &str = "INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1";
+const PACKAGED_MARKER: &str = "INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1";
 
 #[cfg(feature = "independent-packaged-launch-rehearsal")]
 fn packaged_enabled(app: &AppHandle) -> bool {
@@ -68,29 +68,96 @@ fn packaged_enabled(app: &AppHandle) -> bool {
 
 #[cfg(feature = "independent-packaged-launch-rehearsal")]
 pub(crate) fn packaged_initialization_script(app: &AppHandle, url: &Url) -> Option<&'static str> {
-    (packaged_enabled(app) && exact_url(url, false))
-        .then_some(include_str!("packaged_workbench_observer.js"))
+    if packaged_enabled(app) && exact_url(url, false) {
+        println!("INDEPENDENT_PACKAGED_OBSERVER_ADMITTED_V1");
+        Some(include_str!("packaged_workbench_observer.js"))
+    } else {
+        None
+    }
 }
 
 #[cfg(feature = "independent-packaged-launch-rehearsal")]
-pub(crate) fn packaged_title_receipt(window: &WebviewWindow, title: &str) -> bool {
-    if title != PACKAGED_MARKER
-        || !packaged_enabled(window.app_handle())
-        || window.label() != crate::shell::WINDOW_LABEL
-        || !window.url().is_ok_and(|url| exact_url(&url, true))
-        || crate::instance_lock_path()
+fn packaged_window_admitted(webview: &WebviewWindow, require_selected: bool) -> bool {
+    packaged_enabled(webview.app_handle())
+        && webview.label() == crate::shell::WINDOW_LABEL
+        && webview
+            .url()
+            .is_ok_and(|url| exact_url(&url, true) || (!require_selected && exact_url(&url, false)))
+        && crate::instance_lock_path()
             .as_deref()
             .and_then(crate::read_lock_pid)
-            != Some(std::process::id() as i32)
+            == Some(std::process::id() as i32)
+}
+
+// These two commands have their own capability (not the debug probe
+// capability); unselected, non-rehearsal, wrong-origin or lockless windows
+// cannot emit a receipt. Diagnostics do not change the runtime or authorize
+// success. No store, model, tool, filesystem or external URL arguments.
+#[tauri::command]
+pub(crate) fn report_independent_packaged_workbench_phase(
+    webview: WebviewWindow,
+    phase: String,
+) -> serde_json::Value {
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
     {
-        return false;
+        if !packaged_window_admitted(&webview, false) {
+            return serde_json::json!({"status":"unsupported"});
+        }
+        if phase.len() > 64 {
+            return serde_json::json!({"status":"rejected"});
+        }
+        let Some(index) = PHASES.iter().position(|allowed| *allowed == phase.as_str()) else {
+            return serde_json::json!({"status":"rejected"});
+        };
+        static REPORTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let bit = 1_u64 << index;
+        if REPORTED.fetch_or(bit, std::sync::atomic::Ordering::AcqRel) & bit == 0 {
+            println!("INDEPENDENT_PACKAGED_PHASE_V1:{}", PHASES[index]);
+        }
+        serde_json::json!({"status":"diagnostic"})
     }
-    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !REPORTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+    #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
+    {
+        let _ = (webview, phase);
+        serde_json::json!({"status":"unsupported"})
+    }
+}
+
+#[tauri::command]
+pub(crate) fn report_independent_packaged_workbench_receipt(
+    webview: WebviewWindow,
+    serialized: String,
+) -> serde_json::Value {
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+    {
+        if !packaged_window_admitted(&webview, true) {
+            return serde_json::json!({"status":"unsupported"});
+        }
+        let expected = serde_json::json!({
+            "schemaVersion":1, "kind":"real-independent-packaged-workbench",
+            "nativeMarker":true,"productionAssets":true,"sidebar":true,
+            "composer":true,"syntheticHistory":true,"readOnlySession":true,"updateDenied":true
+        });
+        if serialized.len() > 1024
+            || serde_json::from_str::<serde_json::Value>(&serialized)
+                .ok()
+                .as_ref()
+                != Some(&expected)
+        {
+            return serde_json::json!({"status":"rejected"});
+        }
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if REPORTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return serde_json::json!({"status":"rejected"});
+        }
         println!("{PACKAGED_MARKER}");
-        crate::shell::quit_application(window.app_handle());
+        serde_json::json!({"status":"verified"})
     }
-    true
+    #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
+    {
+        let _ = (webview, serialized);
+        serde_json::json!({"status":"unsupported"})
+    }
 }
 
 // Bounded diagnostics only. Each fixed checkpoint may be emitted once from

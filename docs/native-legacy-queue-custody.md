@@ -32,3 +32,20 @@ Until the contract exists, do not advertise complete Stop cancellation of
 these legacy SDK methods or exact preservation of their native queue across
 wrapper retirement. Do not enable a partial fence that silently discards
 unrelated messages or attachments.
+
+## Independent development experiment: owned input admission
+
+The process-local `lib/owned-input-admission.ts` fixture binds session,
+incarnation, generation, message ID and requested delivery kind to an
+immutable original/normalized snapshot, with ordered attachment IDs and
+SHA-256 byte evidence. Pure preparation is separated from a synchronous
+one-shot owner claim and immediate SDK invocation. The queue owner must
+retain the original item until an authoritative receipt; failed claims
+are uncertain, even when this call did not invoke anything, because a
+different attempt might already have claimed it. An observed late SDK
+acceptance after revocation is also not completion or authority to mutate
+a newer incarnation. Tests use the actual paused ComposerQueue and a
+pinned faux SDK session, not live providers. The adapter's receipts describe
+only its invocation, not durable authority or permission to replay. It is
+not imported by production transport or legacy queue admission. The existing
+legacy asynchronous SDK hook limitation is unchanged.

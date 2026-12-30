@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
@@ -16,9 +16,13 @@ const agentDir = join(root, "agent");
 const cwd = join(root, "project");
 const fresh = join(root, "fresh");
 const outside = join(root, "outside");
-const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-const previousHostKey = process.env.HOST_API_KEY;
-process.env.PI_CODING_AGENT_DIR = agentDir;
+const previous = Object.fromEntries(["PI_CODING_AGENT_DIR", "PI_AGENT_HOME", "PI_OFFLINE", "HOME", "USERPROFILE", "HOST_API_KEY"].map((name) => [name, process.env[name]]));
+const home = join(root, "home");
+await mkdir(home);
+Object.assign(process.env, { PI_CODING_AGENT_DIR: agentDir, PI_AGENT_HOME: root, PI_OFFLINE: "1", HOME: home, USERPROFILE: home });
+const originalFetch = globalThis.fetch;
+let fetches = 0;
+globalThis.fetch = async () => { fetches++; throw new Error("unexpected fixture network call"); };
 // A host variable the project's entry references: its name is listed, never its value.
 process.env.HOST_API_KEY = "host-variable-secret";
 await mkdir(agentDir, { recursive: true });
@@ -34,10 +38,12 @@ allowFileRoot(cwd);
 allowFileRoot(fresh);
 
 after(async () => {
-  if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  if (previousHostKey === undefined) delete process.env.HOST_API_KEY;
-  else process.env.HOST_API_KEY = previousHostKey;
+  assert.equal(fetches, 0);
+  globalThis.fetch = originalFetch;
+  for (const [name, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   await rm(root, { recursive: true, force: true });
 });
 
@@ -77,6 +83,7 @@ test("an untrusted project's MCP servers are listed from the file, and nothing r
   assert.equal(body.requiresTrust, true);
   assert.equal(body.trusted, false);
   assert.equal(body.decision, null);
+  assert.match(body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(body.mcpError, undefined);
   assert.deepEqual(body.mcpFile, { scope: "project", path: projectPath, exists: true, problems: [] });
   // Only the project's entries, in file order; the global file is read only to tell what they replace.
@@ -239,7 +246,13 @@ test("POST refuses a foreign origin, a body that is not JSON, and a folder with 
 
 test("POST trusts the folder, and GET then lists it as trusted", async (t) => {
   t.after(() => rm(trustPath, { force: true }));
-  const response = await post({ cwd });
+  const refused = await post({ cwd });
+  assert.equal(refused.status, 409);
+  assert.equal((await refused.json()).reason, "trust-review-required");
+  assert.equal(existsSync(trustPath), false);
+  const reviewed = await get(cwd);
+  assert.match(reviewed.body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
+  const response = await post({ cwd, reviewKey: reviewed.body.reviewKey });
   assert.equal(response.status, 200);
   const status = await response.json();
   assert.equal(status.trusted, true);
@@ -249,4 +262,126 @@ test("POST trusts the folder, and GET then lists it as trusted", async (t) => {
   assert.equal(body.trusted, true);
   assert.equal(body.mcpServers.length, 4);
   assert.equal(existsSync(marker), false, "trusting runs nothing either");
+});
+
+test("a newer explicit denial cannot be overwritten by the previously reviewed grant", async (t) => {
+  const store = new ProjectTrustStore(agentDir);
+  t.after(() => store.set(cwd, null));
+  const reviewed = await get(cwd);
+  store.set(cwd, false);
+  const response = await post({ cwd, reviewKey: reviewed.body.reviewKey });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).reason, "trust-review-changed");
+  assert.equal(store.get(cwd), false);
+  const renewed = await get(cwd);
+  assert.notEqual(renewed.body.reviewKey, reviewed.body.reviewKey);
+  assert.equal((await post({ cwd, reviewKey: renewed.body.reviewKey })).status, 200);
+});
+
+test("changed project MCP contents cannot be trusted from the old reviewed listing", async (t) => {
+  const store = new ProjectTrustStore(agentDir);
+  t.after(async () => { store.set(cwd, null); await writeFile(projectPath, projectConfig); });
+  const reviewed = await get(cwd);
+  const changed = JSON.parse(projectConfig);
+  changed.mcpServers.repo.env.KEY = "different-fixture-secret";
+  changed.mcpServers.repo.args = ["new-server.js"];
+  await writeFile(projectPath, JSON.stringify(changed));
+  const response = await post({ cwd, reviewKey: reviewed.body.reviewKey });
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).reason, "trust-review-changed");
+  assert.equal(store.get(cwd), null);
+  const renewed = await get(cwd);
+  assert.notEqual(renewed.body.reviewKey, reviewed.body.reviewKey);
+  assert.equal((await post({ cwd, reviewKey: renewed.body.reviewKey })).status, 200);
+});
+
+
+test("review keys are folder-bound and a concurrent second grant cannot replay the first", async (t) => {
+  const store = new ProjectTrustStore(agentDir);
+  t.after(async () => { store.set(cwd, null); store.set(fresh, null); await rm(join(fresh, ".pi"), { recursive: true, force: true }); });
+  await mkdir(join(fresh, ".pi"), { recursive: true });
+  await writeFile(join(fresh, ".pi", "mcp.json"), projectConfig);
+  const first = await get(cwd);
+  const other = await get(fresh);
+  assert.match(first.body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(first.body.reviewKey, other.body.reviewKey);
+  assert.equal((await post({ cwd: fresh, reviewKey: first.body.reviewKey })).status, 409);
+  assert.equal(store.get(fresh), null);
+  const [a, b] = await Promise.all([post({ cwd, reviewKey: first.body.reviewKey }), post({ cwd, reviewKey: first.body.reviewKey })]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  assert.equal(store.get(cwd), true);
+  assert.equal((await get(cwd)).body.reviewKey, undefined, "already-trusted scope issues no grant token");
+});
+
+test("review of a hidden MCP secret or changed link target cannot authorize changed evidence", async (t) => {
+  const store = new ProjectTrustStore(agentDir);
+  t.after(async () => { store.set(cwd, null); await rm(projectPath, { force: true }); await writeFile(projectPath, projectConfig); });
+  const first = await get(cwd);
+  const changed = JSON.parse(projectConfig);
+  changed.mcpServers.repo.env.KEY = "unseen-new-fixture-value";
+  await writeFile(projectPath, JSON.stringify(changed));
+  const response = await post({ cwd, reviewKey: first.body.reviewKey });
+  assert.equal(response.status, 409);
+  assert.doesNotMatch(await response.text(), /unseen-new-fixture-value/);
+  assert.equal(store.get(cwd), null);
+  if (process.platform !== "win32") {
+    const targetA = join(cwd, "fixture-a.json");
+    const targetB = join(cwd, "fixture-b.json");
+    await writeFile(targetA, projectConfig);
+    await writeFile(targetB, projectConfig);
+    await rm(projectPath);
+    await symlink(targetA, projectPath);
+    const linked = await get(cwd);
+    assert.match(linked.body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
+    await rm(projectPath);
+    await symlink(targetB, projectPath);
+    assert.equal((await post({ cwd, reviewKey: linked.body.reviewKey })).status, 409);
+    assert.equal(store.get(cwd), null);
+  }
+});
+
+test("unlistable project MCP file cannot issue a review token; a project without MCP may still be reviewed", async (t) => {
+  const store = new ProjectTrustStore(agentDir);
+  t.after(async () => { store.set(cwd, null); await writeFile(projectPath, projectConfig); await rm(join(cwd, ".pi", "settings.json"), { force: true }); });
+  const prior = await get(cwd);
+  await writeFile(projectPath, JSON.stringify({ mcpServers: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`fixture-${i}`, { command: "fixture" }])) }));
+  const unlistable = await get(cwd);
+  assert.equal(unlistable.status, 200);
+  assert.equal(unlistable.body.reviewKey, undefined);
+  assert.equal(unlistable.body.mcpFile.problems[0].reason, "too-many-servers");
+  assert.equal((await post({ cwd, reviewKey: prior.body.reviewKey })).status, 409);
+  assert.equal(store.get(cwd), null);
+  await rm(projectPath);
+  await writeFile(join(cwd, ".pi", "settings.json"), "{}");
+  const noMcp = await get(cwd);
+  assert.equal(noMcp.body.mcpFile.exists, false);
+  assert.match(noMcp.body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal((await post({ cwd, reviewKey: noMcp.body.reviewKey })).status, 200);
+});
+
+test("process key rotation invalidates old reviewed grant instead of treating it as authorization", async (t) => {
+  const store = new ProjectTrustStore(agentDir);
+  t.after(() => store.set(cwd, null));
+  const prior = await get(cwd);
+  // Same in-memory secret boundary that is lost on server restart.
+  delete globalThis[Symbol.for("pi-web:project-trust-review-secret")];
+  assert.equal((await post({ cwd, reviewKey: prior.body.reviewKey })).status, 409);
+  assert.equal(store.get(cwd), null);
+  const fresh = await get(cwd);
+  assert.match(fresh.body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(fresh.body.reviewKey, prior.body.reviewKey);
+});
+
+test("an unreadable trust store cannot be granted from a formerly valid key or expose source text", async (t) => {
+  t.after(() => rm(trustPath, { force: true }));
+  const prior = await get(cwd);
+  assert.match(prior.body.reviewKey, /^[A-Za-z0-9_-]{43}$/);
+  const malformed = '{ "fixture": secret-content-never-echoed }';
+  await writeFile(trustPath, malformed);
+  const refused = await post({ cwd, reviewKey: prior.body.reviewKey });
+  assert.equal(refused.status, 409);
+  const body = await refused.json();
+  assert.equal(body.reason, "trust-unreadable");
+  assert.doesNotMatch(JSON.stringify(body), /secret-content-never-echoed/);
+  assert.equal(await readFile(trustPath, "utf8"), malformed);
 });

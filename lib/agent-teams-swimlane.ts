@@ -94,6 +94,7 @@ export interface LifecycleEntryLike {
   sessionFile?: string;
   status: LifecycleStatus;
   generation?: number;
+  executionId?: string;
   parkedAt?: number;
   updatedAt?: number;
   lastError?: string;
@@ -118,6 +119,8 @@ export interface MailboxMessageLike {
 export interface AcceptedRecordLike {
   member: string;
   sessionId?: string;
+  executionId?: string;
+  verdict?: string;
   summary?: string;
   result?: string;
   at: string;
@@ -559,8 +562,21 @@ function isoFromMillis(value: number | undefined): string {
  * 把「成员名 → 该成员是否有验收记录」建成集合，用于判定 ticket 是否 ended。
  * accepted.jsonl 的 member 是成员名。
  */
-function acceptedMembers(accepted: readonly AcceptedRecordLike[]): Set<string> {
-  return new Set(accepted.map((record) => record.member));
+function acceptedMembers(
+  accepted: readonly AcceptedRecordLike[],
+  lifecycle: Record<string, LifecycleEntryLike>,
+): Set<string> {
+  const names = new Set<string>();
+  for (const record of accepted) {
+    const current = lifecycle[record.member];
+    // Older name-only records remain a display approximation, but an
+    // explicitly scoped receipt cannot certify a different current session.
+    if (record.sessionId !== undefined && record.sessionId !== current?.sessionId) continue;
+    if (record.executionId !== current?.executionId) continue;
+    if (record.verdict === undefined || record.verdict === "pass") names.add(record.member);
+    else names.delete(record.member); // Latest relevant non-pass supersedes.
+  }
+  return names;
 }
 
 /**
@@ -718,7 +734,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
   const memberById = new Map(members.map((member) => [member.id, member]));
   const memberByName = new Map(members.map((member) => [member.name, member]));
   const planMemberIds = buildPlanMemberIdMap(members, plan);
-  const acceptedNames = acceptedMembers(accepted);
+  const acceptedNames = acceptedMembers(accepted, lifecycle);
 
   // ── tickets[]：plan.tasks 派生 + pi-team 运行时工单（tickets/<id>.json）合并 ──
   // 派生票在前；运行时独有的票（id 不与 plan 任务重复）按 createdAt 升序追加在后；
@@ -914,7 +930,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
       from: record.member,
       to: team.leadAgentId,
       at: record.at,
-      text: record.summary ?? record.result ?? "已交付",
+      text: record.summary ?? record.result ?? (record.verdict && record.verdict !== "pass" ? record.verdict : "已交付"),
       kind: "report",
       ...(fromId && ticketIdByMember.has(fromId) ? { ticketId: ticketIdByMember.get(fromId) } : {}),
     });
@@ -945,7 +961,7 @@ export function projectTeamWorkbench(input: SwimlaneInput): TeamWorkbenchSnapsho
     }
     for (const record of accepted) {
       if (record.member !== member.name) continue;
-      events.push({ at: record.at, type: "report", detail: record.summary ?? record.result ?? "已交付", from: member.name, to: team.leadAgentId, text: record.result ?? "" });
+      events.push({ at: record.at, type: "report", detail: record.summary ?? record.result ?? (record.verdict && record.verdict !== "pass" ? record.verdict : "已交付"), from: member.name, to: team.leadAgentId, text: record.result ?? "" });
     }
     const sorted = events
       .map((event, index) => ({ ...event, index }))
@@ -1062,7 +1078,8 @@ function deriveTeamStatus(
   // 否则（成员自己跑完、lead 还没签收）→ ended。
   const allSettled = dispatched.every((member) => member.status !== "running" && member.status !== "queued");
   if (!allSettled) return plan?.state === "draft" || plan?.state === "review_pending" ? "forming" : "running";
-  return accepted.length > 0 ? "completed" : "ended";
+  const names = acceptedMembers(accepted, lifecycle);
+  return dispatched.some(member => names.has(member.name)) ? "completed" : "ended";
 }
 
   // 先组出除 generatedAt / contentHash 外的快照，再补指绞——

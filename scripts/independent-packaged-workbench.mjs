@@ -9,9 +9,12 @@ import {join,dirname} from "node:path";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
-import {seedCombinedSession} from "./independent-combined-workbench.mjs";
+import {seedCombinedSession,combinedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
 const guard=fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url));
 const marker="INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1";
+const admittedMarker="INDEPENDENT_PACKAGED_OBSERVER_ADMITTED_V1";
+const phasePrefix="INDEPENDENT_PACKAGED_PHASE_V1:";
+const knownPhases=new Set(combinedDiagnosticPhases);
 const rootUrl="http://127.0.0.1:30142";
 const digest=b=>createHash("sha256").update(b).digest("hex");
 const fail=code=>new Error("development-assembly-packaged-"+code);
@@ -59,13 +62,16 @@ async function launch({base,binary,node,runtime,manifestHash}){
   Object.assign(env,{PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1",PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256:manifestHash});
   for(const key of ["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS"])if(process.env[key])env[key]=process.env[key];
   const lock=join(env.XDG_RUNTIME_DIR,independentIdentifier,"pi-agent.lock");
-  let child,exited,serverPid,identity=false,markers=0,overflow=false,remaining="",outcome;
+  let child,exited,serverPid,identity=false,markers=0,admissions=0,overflow=false,remaining="",outcome;
+  const phases=new Set();
   try{
     child=spawn(binary,[],{cwd:base,env,stdio:["ignore","pipe","pipe"],detached:true});
     exited=new Promise(ok=>{child.once("error",()=>ok({code:null,signal:"spawn-error"}));child.once("close",(code,signal)=>ok({code,signal}));});
     child.stdout.on("data",chunk=>{
       remaining+=chunk.toString("utf8");if(remaining.length>65536){overflow=true;remaining="";return;}
       const lines=remaining.split("\n");remaining=lines.pop();markers+=lines.filter(line=>line.trim()===marker).length;
+      admissions+=lines.filter(line=>line.trim()===admittedMarker).length;
+      for(const line of lines)if(line.startsWith(phasePrefix)&&knownPhases.has(line.slice(phasePrefix.length)))phases.add(line.slice(phasePrefix.length));
     });child.stderr.resume();
     // No external Node is ever started here. Verify a direct, distinct process
     // group child with the actual relocated Node exe and server cwd.
@@ -83,14 +89,22 @@ async function launch({base,binary,node,runtime,manifestHash}){
       await delay(100);
     }
     outcome=await Promise.race([exited,delay(2000,null,{ref:false})]);
-    if(outcome?.code!==0||outcome.signal!==null||!serverPid||!identity||markers!==1||overflow){
-      console.error(JSON.stringify({phase:"packaged-native-workbench",nativeExit:outcome?.code??null,ownedChild:!!serverPid,identity,markers,overflow}));
+    if(outcome?.code!==0||outcome.signal!==null||!serverPid||!identity||markers!==1||admissions!==1||overflow){
+      // Only diagnose the exact synthetic child after the normal WebView
+      // path has failed. Recheck the direct child/executable/cwd and instance;
+      // never print response contents, tokens, raw errors, or user paths.
+      let serverApi={status:"own-server-no-longer-verified"};
+      if(child.exitCode===null&&child.signalCode===null&&serverPid&&await ownChild(child.pid,node,runtime)===serverPid){
+        const response=await fetch(rootUrl+"/api/desktop/identity",{redirect:"error",signal:AbortSignal.timeout(1500)}).catch(()=>null);
+        if(response?.status===204&&response.headers.get("x-pi-desktop-instance")===instance)serverApi=await diagnoseCombinedApi(token);
+      }
+      console.error(JSON.stringify({phase:"packaged-native-workbench",nativeExit:outcome?.code??null,ownedChild:!!serverPid,identity,markers,admissions,phases:[...phases],overflow,serverApi}));
       throw fail("actual-workbench");
     }
     if(!await waitForQuiescence(child.pid,child.pid)||!await waitForQuiescence(serverPid,child?.pid)||await access("/proc/"+serverPid).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;})||
       await access(lock).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;}))throw fail("clean-process-exit");
     await freePort();
-    return {actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true};
+    return {receiptObserver:"dedicated-packaged-read-only-ipc",observerAdmitted:true,actualOwnedChild:true,ownLoopbackIdentity:true,actualProductionAssets:true,actualNativeSidebarComposerHistory:true,syntheticReadOnlySession:true,updateDenied:true,cleanNativeExit:true,ownedChildReaped:true,portReleased:true,lockReleased:true};
   }finally{
     // Only kill a group that was verified to be our exact owned child. Parent
     // has a kernel death signal for its Node child if the parent fails.

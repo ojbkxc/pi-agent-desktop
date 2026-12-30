@@ -5,6 +5,7 @@ mod journal;
 #[cfg(feature = "synthetic-http")]
 pub mod provider_http;
 pub mod provider_stream;
+pub mod queue_custody;
 #[cfg(target_os = "linux")]
 mod transport;
 

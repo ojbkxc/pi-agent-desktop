@@ -2147,7 +2147,9 @@ pub fn run() {
             command_independent_team_v2_session_probe,
             preflight_independent_team_v2_session_probe,
             combined_workbench_probe::report_independent_combined_workbench_probe,
-            combined_workbench_probe::report_independent_combined_workbench_phase
+            combined_workbench_probe::report_independent_combined_workbench_phase,
+            combined_workbench_probe::report_independent_packaged_workbench_receipt,
+            combined_workbench_probe::report_independent_packaged_workbench_phase
         ])
         .setup(move |app| {
             desktop_log(

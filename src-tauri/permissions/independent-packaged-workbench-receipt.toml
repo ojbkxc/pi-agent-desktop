@@ -1,0 +1,9 @@
+[[permission]]
+identifier = "allow-report-independent-packaged-workbench-receipt"
+description = "Return the fixed synthetic read-only workbench receipt, only on the exact isolated packaged-rehearsal selected session with owned lock."
+commands.allow = ["report_independent_packaged_workbench_receipt"]
+
+[[permission]]
+identifier = "allow-report-independent-packaged-workbench-phase"
+description = "Report a fixed allowlisted packaged-rehearsal diagnostic checkpoint; no success receipt or runtime authority."
+commands.allow = ["report_independent_packaged_workbench_phase"]

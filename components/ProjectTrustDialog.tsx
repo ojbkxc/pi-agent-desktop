@@ -45,10 +45,12 @@ export type ProjectTrustMcpListing =
       /** Absent when `trust.json` could not be read; see `statusError`. */
       status?: ProjectTrustStatus;
       statusError?: string;
+      reviewKey?: string;
     };
 
 const STATUS_ID = "project-trust-mcp-status";
 const NOTICE_ID = "project-trust-notice";
+const REVIEW_ID = "project-trust-review-status";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -80,7 +82,10 @@ export function projectTrustListingFrom(
       }
     : undefined;
   if (ok && !data.error && listing && typeof data.requiresTrust === "boolean") {
-    return { state: "loaded", listing, status: trustStatusFrom(data as ProjectTrustResponse) };
+    return {
+      state: "loaded", listing, status: trustStatusFrom(data as ProjectTrustResponse),
+      ...(typeof data.reviewKey === "string" && /^[A-Za-z0-9_-]{43}$/.test(data.reviewKey) ? { reviewKey: data.reviewKey } : {}),
+    };
   }
   if (data.reason === "trust-unreadable" && listing) {
     return { state: "loaded", listing, statusError: data.error ?? `HTTP ${status}` };
@@ -102,7 +107,7 @@ function settledTrustNotice(status: ProjectTrustStatus | undefined): string | un
  * approval). The listing is fetched when the dialog opens, not taken from the
  * status the page loaded with: the file can change in between. Trust waits for
  * it, so the list cannot appear under a click already on its way, but a
- * listing that fails or takes too long stops holding Trust back. The same
+ * listing that fails or takes too long cannot authorize Trust. The same
  * answer carries the folder's trust as it is now, which goes to `onStatus`;
  * a folder trusted meanwhile, or no longer needing trust, is no longer offered
  * Trust. It opens from the page's restricted-mode banner and from Settings ›
@@ -120,7 +125,7 @@ export function ProjectTrustDialog({
   busy: boolean;
   error: ProjectTrustFailure | null;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (reviewKey: string) => void;
   /** The fresh status the dialog read, so the page's restricted-mode banner can follow it. */
   onStatus?: (status: ProjectTrustStatus) => void;
 }) {
@@ -186,11 +191,14 @@ export function ProjectTrustDialogView({
   error: ProjectTrustFailure | null;
   listing: ProjectTrustMcpListing;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (reviewKey: string) => void;
 }) {
   const { t } = useI18n();
   const loading = listing.state === "loading";
   const notice = listing.state === "loaded" ? settledTrustNotice(listing.status) : undefined;
+  const reviewKey = listing.state === "loaded" ? listing.reviewKey : undefined;
+  const reviewStale = error?.reason === "trust-review-changed" || error?.reason === "trust-review-required";
+  const canConfirm = !loading && !notice && !reviewStale && reviewKey !== undefined;
   const dialogRef = useRef<HTMLDivElement>(null);
   // Read through refs, so the Escape listener registered once sees the current props.
   const busyRef = useRef(busy);
@@ -269,6 +277,9 @@ export function ProjectTrustDialogView({
               </div>
             )}
             <ProjectTrustMcpSection listing={listing} />
+            {!loading && !notice && !reviewStale && !canConfirm && (
+              <p id={REVIEW_ID} role="status" className="project-trust-mcp-line is-warning">{t("mcp.reason.trust-review-required")}</p>
+            )}
           </div>
         </div>
         {/* Outside the scrolling body, so a long server list cannot hide it. */}
@@ -286,10 +297,10 @@ export function ProjectTrustDialogView({
             <button
               type="button"
               className="project-trust-button is-primary"
-              onClick={onConfirm}
-              disabled={busy || loading}
+              onClick={() => { if (canConfirm && reviewKey) onConfirm(reviewKey); }}
+              disabled={busy || !canConfirm}
               aria-busy={busy || undefined}
-              aria-describedby={loading ? STATUS_ID : undefined}
+              aria-describedby={loading ? STATUS_ID : !canConfirm && !reviewStale ? REVIEW_ID : undefined}
             >
               {busy ? t("trust.trusting") : t("trust.trustProject")}
             </button>

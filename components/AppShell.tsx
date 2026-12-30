@@ -2253,7 +2253,7 @@ export function AppShell() {
     return () => controller.abort();
   }, [projectTrustCwd, workspaceAvailability]);
 
-  const handleTrustProject = useCallback(async () => {
+  const handleTrustProject = useCallback(async (reviewKey: string) => {
     if (!projectTrustCwd || projectTrustBusy) return;
     setProjectTrustBusy(true);
     setProjectTrustError(null);
@@ -2261,7 +2261,7 @@ export function AppShell() {
       const response = await fetch("/api/project-trust", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: projectTrustCwd }),
+        body: JSON.stringify({ cwd: projectTrustCwd, reviewKey }),
       });
       const data = await response.json() as ProjectTrustStatus & Partial<McpErrorResponse>;
       if (!response.ok || data.error) {
@@ -3734,7 +3734,7 @@ export function AppShell() {
         onCancel={() => {
           if (!projectTrustBusy) setProjectTrustDialogOpen(false);
         }}
-        onConfirm={() => void handleTrustProject()}
+        onConfirm={(reviewKey) => void handleTrustProject(reviewKey)}
         onStatus={setProjectTrust}
       />
     )}

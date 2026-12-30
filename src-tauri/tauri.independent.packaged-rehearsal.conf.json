@@ -11,7 +11,8 @@
       "capabilities": [
         "window-controls",
         "independent-desktop-dialog",
-        "independent-team-validation"
+        "independent-team-validation",
+        "independent-packaged-workbench-receipt"
       ]
     }
   },

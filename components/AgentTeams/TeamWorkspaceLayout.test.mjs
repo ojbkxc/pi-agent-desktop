@@ -35,3 +35,10 @@ test("current-link reveal is horizontal only, does not steal focus, and keyboard
  assert.match(keys,/next\?\.focus\(\{ preventScroll: true \}\)/);
  assert.doesNotMatch(keys,/\.click\(|navigate\(|onCommunication\(/);
 });
+
+
+test("deferred sticky navigation alignment never overwrites newer scroll intent",()=>{
+  const navigate=source.slice(source.indexOf("const navigate ="));
+  assert.match(navigate,/const firstAlignedOffset = container.scrollTop;/);
+  assert.match(navigate,/Math.abs\(container.scrollTop - firstAlignedOffset\) > 1[\s\S]*?requestedSection.current = null;[\s\S]*?return;[\s\S]*?align\(\);/);
+});

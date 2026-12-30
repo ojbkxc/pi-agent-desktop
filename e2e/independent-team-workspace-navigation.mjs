@@ -37,7 +37,7 @@ function snapshot(seq,incarnation){
  const projected=projectTeamWorkbench({teamName:"red",generatedAt:new Date(when).toISOString(),team:{
   name:"red",description:"Verify the fixture changes and hand off a reviewed result.",createdAt:when-60000,leadAgentId:"lead",leadSessionId:"lead-session",members},
   plan:{incarnationId:incarnation},lifecycle:{"Worker 1":{name:"Worker 1",status:"running",sessionId:"worker-session"}},
-  runtimeTickets:Array.from({length:8},(_,i)=>({id:"task-"+i,subject:"Fixture task "+(i+1),status:"open",createdBy:"Lead",createdAt:when,updatedAt:when,assignments:[]}))});
+  runtimeTickets:Array.from({length:8},(_,i)=>({id:"task-"+i,subject:"Fixture task "+(i+1),status:"open",createdBy:"Lead",createdAt:when,updatedAt:when,dependsOn:i>0?["task-"+(i-1)]:[],assignments:i===0?[{id:"assignment-0",assignee:"Worker 1",status:"running",createdAt:when-2000,updatedAt:when}]:[]}))});
  return {...projected,messages:[{id:"m1",from:"Lead",to:"Worker 1",recipients:["Worker 1"],kind:"direct",text:"Fixture communication",timestamp:new Date(when).toISOString()}]};
 }
 const copies={
@@ -118,15 +118,48 @@ try{
    assert.equal(await shell.evaluate(el=>el.scrollTop),beforeKeyboard);
    await page.keyboard.press("Home");
    assert.equal(await link("overview").evaluate(el=>document.activeElement===el),true);
-   await jump("overview");
-   // Passive vertical scrolling must reveal the active section horizontally,
-   // but must not move focus, open the communication pane or scroll the page.
-   await shell.evaluate(el=>el.scrollTop=el.scrollHeight);
+   // Explicit navigation schedules one alignment frame. Simulate the reader
+   // scrolling immediately, before that frame runs; it must not overwrite
+   // newer viewport intent. Then reveal the actual settings chip horizontally.
+   await link("overview").evaluate(button=>{
+    button.click();
+    const element=button.closest(".agent-teams-shell");
+    element.scrollTop=element.scrollHeight;
+   });
    await page.waitForFunction(()=>document.querySelector('[data-team-workspace-link="settings"]')?.getAttribute("aria-current")==="location");
    await page.waitForFunction(()=>{const link=document.querySelector('[data-team-workspace-link="settings"]'),scroller=link?.parentElement;const a=link?.getBoundingClientRect(),b=scroller?.getBoundingClientRect();return a&&b&&a.left>=b.left-1&&a.right<=b.right+1});
    assert.equal(await section("overview").evaluate(el=>document.activeElement===el),true);
    assert.ok(await inside(communication,nav));
    await jump("tasks");
+   const locator=page.getByTestId("agent-teams-task-locator");
+   await locator.waitFor({timeout:5000});
+   const taskQuery=locator.getByRole("searchbox");
+   assert.equal(await taskQuery.getAttribute("aria-label"),"Find tasks");
+   await taskQuery.fill("task-7");
+   const result=locator.locator('[data-task-locator-result="task-7"]');
+   await result.waitFor();
+   assert.match(await result.innerText(),/Fixture task 8/);
+   assert.match(await result.innerText(),/Blocked/);
+   assert.equal(await card.getAttribute("data-fixture-retained"),"yes","task locator never filters or remounts DAG");
+   await taskQuery.press("ArrowDown");
+   assert.equal(await result.evaluate(el=>document.activeElement===el),true);
+   await page.keyboard.press("Enter");
+   const detail=page.getByTestId("agent-teams-task-detail");
+   await detail.waitFor();
+   assert.equal(await detail.getAttribute("data-task-id"),"task-7");
+   await page.keyboard.press("Escape");await detail.waitFor({state:"detached"});
+   await page.waitForFunction(()=>document.activeElement?.getAttribute("data-task-locator-result")==="task-7");
+   assert.equal(await taskQuery.inputValue(),"task-7");
+   await page.keyboard.press("Escape");
+   assert.equal(await taskQuery.evaluate(el=>document.activeElement===el),true);
+   await taskQuery.fill("Worker 1");
+   await locator.locator('[data-task-locator-result="task-0"]').waitFor();
+   assert.equal(await locator.locator("[data-task-locator-result]").count(),1);
+   await taskQuery.fill("no-such-task-in-fixture");
+   assert.equal(await locator.locator("[data-task-locator-result]").count(),0);
+   assert.match(await locator.getByRole("status").innerText(),/No matching tasks/);
+   await taskQuery.press("Escape");assert.equal(await taskQuery.inputValue(),"");
+   await taskQuery.fill("task-7");
    await page.screenshot({path:`${out}/${width}-${colorScheme}-tasks.png`});
    await jump("members");
    await jump("activity");
@@ -150,6 +183,7 @@ try{
    await page.waitForFunction(()=>document.querySelector('[data-team-workspace-link="overview"]')?.getAttribute("aria-current")==="location");
    assert.ok(await page.locator(".agent-teams-shell").evaluate(el=>el.scrollTop)<=1,"new incarnation resets section scroll, not stale active");
    await page.waitForFunction(()=>{const link=document.querySelector('[data-team-workspace-link="overview"]'),scroller=link?.parentElement;const a=link?.getBoundingClientRect(),b=scroller?.getBoundingClientRect();return a&&b&&a.left>=b.left-1&&a.right<=b.right+1});
+   assert.equal(await taskQuery.inputValue(),"","a newly observed team incarnation cannot retain the old task query");
    assert.ok(await inside(communication,nav));
    assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
    console.log(`${width}/${colorScheme}: three locales, keyboard navigation, mounted board, real comm return, scope reset, zero writes`);

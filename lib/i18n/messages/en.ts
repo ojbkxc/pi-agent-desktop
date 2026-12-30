@@ -1047,6 +1047,8 @@ export const enLocale: LocalePlugin = {
     "mcp.reason.request-denied": "Pi Web refused the request because it did not come from this page.",
     "mcp.reason.content-type": "Pi Web refused the request because it was not sent as JSON.",
     "mcp.reason.trust-unreadable": "Pi Web cannot read the trust store (trust.json), or another program has it locked.",
+    "mcp.reason.trust-review-required": "Review the current project configuration before trusting it. Close and reopen this dialog to try again.",
+    "mcp.reason.trust-review-changed": "The project trust or configuration changed. Close and reopen this dialog to review the current state.",
     "mcp.reason.trust-not-required": "This project has no resources that need trust anymore.",
     "mcp.reason.session-busy": "Wait for the running session in this folder to finish, then trust the project.",
     "mcp.reason.invalid-request": "Pi Web refused the request because it does not ask for a change Pi Web can make.",
