@@ -12,6 +12,8 @@ use std::{
 
 pub struct DesktopServer {
     child: Mutex<Option<Child>>,
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+    independent: Mutex<Option<independent_launcher::OwnedServer>>,
 }
 
 /// When true, closing the main window quits the app; otherwise it hides to tray.
@@ -27,16 +29,33 @@ impl DesktopServer {
     pub fn empty() -> Self {
         Self {
             child: Mutex::new(None),
+            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            independent: Mutex::new(None),
         }
     }
 
     pub fn running(child: Child) -> Self {
         Self {
             child: Mutex::new(Some(child)),
+            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            independent: Mutex::new(None),
         }
     }
 
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+    pub fn independent(server: independent_launcher::OwnedServer) -> Self {
+        Self {
+            child: Mutex::new(None),
+            independent: Mutex::new(Some(server)),
+        }
+    }
     pub fn try_wait_child(&self) -> io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(feature = "independent-packaged-launch-rehearsal")]
+        if let Ok(mut owned) = self.independent.lock() {
+            if let Some(server) = owned.as_mut() {
+                return server.try_wait();
+            }
+        }
         let Ok(mut guard) = self.child.lock() else {
             return Ok(None);
         };
@@ -47,6 +66,14 @@ impl DesktopServer {
     }
 
     pub fn stop(&self) {
+        #[cfg(feature = "independent-packaged-launch-rehearsal")]
+        if let Ok(mut owned) = self.independent.lock() {
+            if let Some(mut server) = owned.take() {
+                if server.stop().is_err() {
+                    eprintln!("Independent packaged launch rehearsal child cleanup failed");
+                }
+            }
+        }
         let Ok(mut guard) = self.child.lock() else {
             return;
         };

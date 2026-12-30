@@ -1,0 +1,823 @@
+//! Linux x64 explicitly isolated development launcher. This is not the stable
+//! packaged launcher, a public installer, or a production runtime authority.
+//! All resources and profile paths derive from one owned temporary directory.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env,
+    ffi::{OsStr, OsString},
+    fs::{self, File},
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    os::unix::{
+        fs::MetadataExt,
+        process::{CommandExt, ExitStatusExt},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const IDENTIFIER: &str = "com.ojbkxc.pi-agent-independent-dev";
+pub const PORT: u16 = 30142;
+const PACKAGE: &str = "development-package";
+const PROFILE: &str = ".pi-agent-independent-development";
+const NATIVE: &str = "bin/pi-agent-independent-dev";
+const NODE: &str = "resources/node/node";
+const SERVER: &str = "resources/server/server.js";
+const NETWORK_GUARD: &str = "resources/server/independent-standalone-network.cjs";
+const MAX_FILES: usize = 50_000;
+const MAX_TOTAL: u64 = 1536 * 1024 * 1024;
+const MAX_FILE: u64 = 512 * 1024 * 1024;
+const MAX_MANIFEST: u64 = 32 * 1024 * 1024;
+
+fn reject(code: &'static str) -> io::Error {
+    io::Error::other(code)
+}
+fn hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn safe_path(value: &str) -> bool {
+    value.len() <= 4096
+        && value.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.chars().any(|c| c == '\\' || c.is_control())
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    ".git"
+                        | ".pi"
+                        | ".npmrc"
+                        | ".netrc"
+                        | ".ssh"
+                        | ".aws"
+                        | ".credentials"
+                        | "credentials.json"
+                        | "auth.json"
+                )
+                && !part.to_ascii_lowercase().starts_with(".env")
+        })
+}
+fn owner_metadata(path: &Path, directory: bool) -> io::Result<fs::Metadata> {
+    if fs::canonicalize(path)? != path {
+        return Err(reject("independent-launcher-redirected-path"));
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o7022 != 0
+        || if directory {
+            !meta.is_dir()
+        } else {
+            !meta.is_file() || meta.nlink() != 1
+        }
+    {
+        return Err(reject("independent-launcher-ordinary-owned-path-required"));
+    }
+    Ok(meta)
+}
+fn file_hash(path: &Path, max: u64) -> io::Result<(u64, String, u32)> {
+    let meta = owner_metadata(path, false)?;
+    if meta.len() > max {
+        return Err(reject("independent-launcher-file-bound"));
+    }
+    let mut file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut bytes = 0;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        bytes += n as u64;
+        if bytes > max {
+            return Err(reject("independent-launcher-file-bound"));
+        }
+        hash.update(&buffer[..n]);
+    }
+    if bytes != meta.len() {
+        return Err(reject("independent-launcher-file-changed"));
+    }
+    Ok((bytes, format!("{:x}", hash.finalize()), meta.mode() & 0o777))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Row {
+    path: String,
+    bytes: u64,
+    sha256: String,
+    mode: u32,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Manifest {
+    schema_version: u32,
+    scope: String,
+    identifier: String,
+    inventory: Vec<Row>,
+    installer_verified: bool,
+    signed_verified: bool,
+    update_feed_configured: bool,
+    release_status: String,
+}
+
+fn walk(root: &Path, rel: &str, files: &mut BTreeSet<String>) -> io::Result<()> {
+    let dir = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    owner_metadata(&dir, true)?;
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| reject("independent-launcher-path-encoding"))?;
+        let path = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        if !safe_path(&path) || item.file_type()?.is_symlink() {
+            return Err(reject("independent-launcher-path-admission"));
+        }
+        if item.file_type()?.is_dir() {
+            walk(root, &path, files)?;
+        } else if item.file_type()?.is_file() {
+            owner_metadata(&root.join(&path), false)?;
+            files.insert(path);
+        } else {
+            return Err(reject("independent-launcher-nonordinary-entry"));
+        }
+        if files.len() > MAX_FILES + 1 {
+            return Err(reject("independent-launcher-file-count"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_manifest(root: &Path, expected_hash: &str) -> io::Result<()> {
+    if !hex(expected_hash) {
+        return Err(reject("independent-launcher-manifest-digest"));
+    }
+    let path = root.join("manifest.json");
+    let (bytes, digest, mode) = file_hash(&path, MAX_MANIFEST)?;
+    if bytes == 0 || digest != expected_hash || mode != 0o600 {
+        return Err(reject("independent-launcher-manifest-digest"));
+    }
+    let raw = fs::read(&path)?;
+    if raw.len() as u64 != bytes || format!("{:x}", Sha256::digest(&raw)) != digest {
+        return Err(reject("independent-launcher-manifest-changed"));
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(&raw).map_err(|_| reject("independent-launcher-manifest-schema"))?;
+    if manifest.schema_version != 1
+        || manifest.scope != "independent-packaged-launch-rehearsal"
+        || manifest.identifier != IDENTIFIER
+        || manifest.installer_verified
+        || manifest.signed_verified
+        || manifest.update_feed_configured
+        || manifest.release_status != "blocked"
+        || manifest.inventory.is_empty()
+        || manifest.inventory.len() > MAX_FILES
+    {
+        return Err(reject("independent-launcher-manifest-scope"));
+    }
+    let mut expected = BTreeSet::new();
+    let mut total = 0_u64;
+    for row in manifest.inventory {
+        if !safe_path(&row.path)
+            || !(row.path == NATIVE || row.path.starts_with("resources/"))
+            || !expected.insert(row.path.clone())
+            || !hex(&row.sha256)
+            || row.mode > 0o777
+        {
+            return Err(reject("independent-launcher-manifest-file"));
+        }
+        if matches!(row.path.as_str(), NATIVE | NODE) && row.mode != 0o700 {
+            return Err(reject("independent-launcher-executable-mode"));
+        }
+        let proof = file_hash(&root.join(&row.path), MAX_FILE)?;
+        if proof != (row.bytes, row.sha256, row.mode) {
+            return Err(reject("independent-launcher-manifest-byte-mismatch"));
+        }
+        total = total
+            .checked_add(row.bytes)
+            .ok_or_else(|| reject("independent-launcher-total-bound"))?;
+        if total > MAX_TOTAL {
+            return Err(reject("independent-launcher-total-bound"));
+        }
+    }
+    for required in [NATIVE, NODE, SERVER, NETWORK_GUARD] {
+        if !expected.contains(required) {
+            return Err(reject("independent-launcher-resource-missing"));
+        }
+    }
+    // The fixed Node distribution must be a native Linux x64 ELF, never
+    // a script, host Node override or arbitrary executable path.
+    let mut header = [0_u8; 64];
+    File::open(root.join(NODE))?.read_exact(&mut header)?;
+    if &header[..4] != b"\x7fELF"
+        || header[4] != 2
+        || header[5] != 1
+        || u16::from_le_bytes([header[18], header[19]]) != 62
+    {
+        return Err(reject("independent-launcher-node-format"));
+    }
+    expected.insert("manifest.json".into());
+    let mut actual = BTreeSet::new();
+    walk(root, "", &mut actual)?;
+    if expected != actual {
+        return Err(reject("independent-launcher-file-set"));
+    }
+    Ok(())
+}
+
+fn profile_paths(root: &Path) -> BTreeMap<&'static str, PathBuf> {
+    let home = root.join("home");
+    let agent = home.join(".pi/agent");
+    BTreeMap::from([
+        ("PI_INDEPENDENT_DATA_ROOT", root.to_path_buf()),
+        ("HOME", home.clone()),
+        ("PI_AGENT_HOME", home.clone()),
+        ("PI_CODING_AGENT_DIR", agent.clone()),
+        ("PI_TEAM_DIR", agent.join("teams")),
+        ("TMP", home.join("tmp")),
+        ("TEMP", home.join("tmp")),
+        ("TMPDIR", home.join("tmp")),
+        ("XDG_CONFIG_HOME", home.join(".config")),
+        ("XDG_DATA_HOME", home.join(".local/share")),
+        ("XDG_STATE_HOME", home.join(".local/state")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+        ("XDG_RUNTIME_DIR", home.join(".runtime")),
+    ])
+}
+
+pub struct Admission {
+    package: PathBuf,
+    profile: PathBuf,
+    manifest_hash: String,
+    token: String,
+    instance: String,
+}
+impl Admission {
+    // Only current_exe and the fixed environment are used in the native app.
+    pub fn from_current_process() -> io::Result<Self> {
+        // Do not enumerate or read the caller's unrelated credentials. The
+        // admission gate needs only these fixed path/identity/opt-in values.
+        let keys = [
+            "PI_AGENT_INDEPENDENT_DEV",
+            "PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL",
+            "PI_INDEPENDENT_QUERY_PROBE",
+            "PI_INDEPENDENT_V2_PROBE",
+            "PI_INDEPENDENT_V2_SESSION_PROBE",
+            "PI_INDEPENDENT_COMBINED_WORKBENCH_PROBE",
+            "PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256",
+            "PI_DESKTOP_API_TOKEN",
+            "PI_DESKTOP_INSTANCE_ID",
+            "PI_INDEPENDENT_DATA_ROOT",
+            "HOME",
+            "PI_AGENT_HOME",
+            "PI_CODING_AGENT_DIR",
+            "PI_TEAM_DIR",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_RUNTIME_DIR",
+        ];
+        let values: BTreeMap<OsString, OsString> = keys
+            .into_iter()
+            .filter_map(|key| env::var_os(key).map(|value| (key.into(), value)))
+            .collect();
+        Self::admit(&env::current_exe()?, &values)
+    }
+    fn admit(executable: &Path, env: &BTreeMap<OsString, OsString>) -> io::Result<Self> {
+        let value = |key: &str| env.get(OsStr::new(key)).map(OsString::as_os_str);
+        if value("PI_AGENT_INDEPENDENT_DEV") != Some(OsStr::new("1"))
+            || value("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL") != Some(OsStr::new("1"))
+            || [
+                "PI_INDEPENDENT_QUERY_PROBE",
+                "PI_INDEPENDENT_V2_PROBE",
+                "PI_INDEPENDENT_V2_SESSION_PROBE",
+                "PI_INDEPENDENT_COMBINED_WORKBENCH_PROBE",
+            ]
+            .iter()
+            .any(|name| value(name).is_some())
+        {
+            return Err(reject("independent-launcher-opt-in-required"));
+        }
+        let package = executable
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| reject("independent-launcher-layout"))?;
+        if executable != package.join(NATIVE) || package.file_name() != Some(OsStr::new(PACKAGE)) {
+            return Err(reject("independent-launcher-layout"));
+        }
+        let parent = package
+            .parent()
+            .ok_or_else(|| reject("independent-launcher-layout"))?;
+        let name = parent
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| reject("independent-launcher-layout"))?;
+        let suffix = name
+            .strip_prefix("pi-independent-packaged-launch-")
+            .ok_or_else(|| reject("independent-launcher-owned-root"))?;
+        if parent.parent() != Some(fs::canonicalize("/tmp")?.as_path())
+            || suffix.is_empty()
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(reject("independent-launcher-owned-root"));
+        }
+        if owner_metadata(parent, true)?.mode() & 0o777 != 0o700 {
+            return Err(reject("independent-launcher-owned-root"));
+        }
+        owner_metadata(package, true)?;
+        let profile = parent.join(PROFILE);
+        for (key, path) in profile_paths(&profile) {
+            if value(key) != Some(path.as_os_str()) {
+                return Err(reject("independent-launcher-profile-mismatch"));
+            }
+            owner_metadata(&path, true)?;
+        }
+        let token = value("PI_DESKTOP_API_TOKEN")
+            .and_then(OsStr::to_str)
+            .filter(|s| hex(s))
+            .ok_or_else(|| reject("independent-launcher-identity"))?
+            .to_owned();
+        let instance = value("PI_DESKTOP_INSTANCE_ID")
+            .and_then(OsStr::to_str)
+            .filter(|s| hex(s))
+            .ok_or_else(|| reject("independent-launcher-identity"))?
+            .to_owned();
+        if token == instance {
+            return Err(reject("independent-launcher-identity"));
+        }
+        let manifest_hash = value("PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256")
+            .and_then(OsStr::to_str)
+            .filter(|s| hex(s))
+            .ok_or_else(|| reject("independent-launcher-manifest-digest"))?
+            .to_owned();
+        verify_manifest(package, &manifest_hash)?;
+        Ok(Self {
+            package: package.to_path_buf(),
+            profile,
+            manifest_hash,
+            token,
+            instance,
+        })
+    }
+    pub fn start(self) -> io::Result<OwnedServer> {
+        self.start_with_timeout(Duration::from_secs(90))
+    }
+    fn start_with_timeout(self, timeout: Duration) -> io::Result<OwnedServer> {
+        // Revalidate after admission and before spawning the exact bundled Node.
+        verify_manifest(&self.package, &self.manifest_hash)?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
+        drop(
+            TcpListener::bind(address)
+                .map_err(|_| reject("independent-launcher-port-unavailable"))?,
+        );
+        let node = self.package.join(NODE);
+        let mut command = Command::new(&node);
+        command
+            .env_clear()
+            .arg(self.package.join(SERVER))
+            .current_dir(self.package.join("resources/server"))
+            .env(
+                "PATH",
+                node.parent()
+                    .ok_or_else(|| reject("independent-launcher-layout"))?,
+            )
+            .env("HOSTNAME", "127.0.0.1")
+            .env("PORT", PORT.to_string())
+            .env("NODE_ENV", "production")
+            .env("NEXT_TELEMETRY_DISABLED", "1")
+            .env("PI_WEB_DESKTOP_BUILD", "1")
+            .env("PI_WEB_DISABLE_RELAY", "1")
+            .env("PI_WEB_DISABLE_SCHEDULER", "1")
+            .env("PI_WEB_DISABLE_KEEPALIVE", "1")
+            .env("PI_WEB_DISABLE_TEAMS_FALLBACK", "1")
+            .env("PI_WEB_TELEMETRY", "0")
+            .env("PI_WEB_DISABLE_TELEMETRY_UPLOAD", "1")
+            .env("PI_WEB_DISABLE_TUNNEL", "1")
+            .env("PI_INDEPENDENT_STRICT_LOOPBACK", "1")
+            .env(
+                "NODE_OPTIONS",
+                format!("--require={}", self.package.join(NETWORK_GUARD).display()),
+            )
+            .env("PI_DESKTOP_API_TOKEN", &self.token)
+            .env("PI_DESKTOP_INSTANCE_ID", &self.instance)
+            .env("PI_WEB_PARENT_PID", std::process::id().to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        for (key, path) in profile_paths(&self.profile) {
+            command.env(key, path);
+        }
+        let parent = std::process::id() as i32;
+        // The child cannot outlive a sudden parent death in the synthetic mode.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+        let mut owned = OwnedServer {
+            child: Some(
+                command
+                    .spawn()
+                    .map_err(|_| reject("independent-launcher-spawn"))?,
+            ),
+        };
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if owned.try_wait()?.is_some() {
+                return Err(reject("independent-launcher-child-exited"));
+            }
+            if identity_matches(address, &self.instance) && owned.try_wait()?.is_none() {
+                return Ok(owned);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Err(reject("independent-launcher-identity-timeout"))
+    }
+}
+fn identity_matches(address: SocketAddr, expected: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(500)) else {
+        return false;
+    };
+    let timeout = Some(Duration::from_millis(500));
+    if stream.set_read_timeout(timeout).is_err()
+        || stream.set_write_timeout(timeout).is_err()
+        || write!(
+            stream,
+            "GET /api/desktop/identity HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        )
+        .is_err()
+    {
+        return false;
+    }
+    let mut response = Vec::new();
+    let mut buf = [0_u8; 512];
+    while response.len() < 8192 {
+        let Ok(n) = stream.read(&mut buf) else {
+            return false;
+        };
+        if n == 0 {
+            break;
+        }
+        response.extend_from_slice(&buf[..n]);
+        if response.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let Ok(text) = std::str::from_utf8(&response) else {
+        return false;
+    };
+    let Some((headers, _)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let mut lines = headers.lines();
+    if !lines
+        .next()
+        .is_some_and(|line| line.starts_with("HTTP/1.1 204 ") || line.starts_with("HTTP/1.0 204 "))
+    {
+        return false;
+    }
+    let matches: Vec<_> = lines
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case("x-pi-desktop-instance"))
+        .map(|(_, v)| v.trim())
+        .collect();
+    matches == [expected]
+}
+
+// Observe exit without reaping: the owned child PID stays allocated until
+// shutdown, so its process-group ID cannot be recycled by another process
+// between an early exit/monitor observation and our final group cleanup.
+fn observe_child(child: &Child) -> io::Result<Option<ExitStatus>> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { info.si_pid() } == 0 {
+        return Ok(None);
+    }
+    let status = unsafe { info.si_status() };
+    let raw = match info.si_code {
+        libc::CLD_EXITED => status << 8,
+        libc::CLD_KILLED => status,
+        libc::CLD_DUMPED => status | 0x80,
+        _ => return Err(reject("independent-launcher-unexpected-child-status")),
+    };
+    Ok(Some(ExitStatus::from_raw(raw)))
+}
+pub struct OwnedServer {
+    child: Option<Child>,
+}
+impl OwnedServer {
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self.child.as_ref() {
+            Some(child) => observe_child(child),
+            None => Ok(None),
+        }
+    }
+    pub fn stop(&mut self) -> io::Result<()> {
+        let Some(mut child) = self.child.take() else {
+            return Ok(());
+        };
+        let pid = child.id() as i32;
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut observation_error = None;
+        while Instant::now() < deadline {
+            match observe_child(&child) {
+                Ok(Some(_)) => break,
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(error) => {
+                    observation_error = Some(error);
+                    break;
+                }
+            }
+        }
+        // PID remains owned/unreaped; signal only this process group, then reap.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        let result = child.wait().map(|_| ());
+        if let Some(error) = observation_error {
+            Err(error)
+        } else {
+            result
+        }
+    }
+}
+impl Drop for OwnedServer {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct Fixture {
+        parent: PathBuf,
+        package: PathBuf,
+        profile: PathBuf,
+        env: BTreeMap<OsString, OsString>,
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.parent);
+        }
+    }
+    fn permissions(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fn put(root: &Path, path: &str, bytes: &[u8], mode: u32) {
+        let target = root.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, bytes).unwrap();
+        permissions(&target, mode);
+    }
+    fn refresh_manifest(f: &mut Fixture) {
+        let paths = [NATIVE, NODE, SERVER, NETWORK_GUARD];
+        let rows: Vec<_> = paths
+            .iter()
+            .map(|p| {
+                let (bytes, sha256, mode) = file_hash(&f.package.join(p), MAX_FILE).unwrap();
+                json!({"path":p,"bytes":bytes,"sha256":sha256,"mode":mode})
+            })
+            .collect();
+        let manifest=serde_json::to_vec(&json!({"schemaVersion":1,"scope":"independent-packaged-launch-rehearsal","identifier":IDENTIFIER,
+            "inventory":rows,"installerVerified":false,"signedVerified":false,"updateFeedConfigured":false,"releaseStatus":"blocked"})).unwrap();
+        put(&f.package, "manifest.json", &manifest, 0o600);
+        f.env.insert(
+            "PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256".into(),
+            format!("{:x}", Sha256::digest(&manifest)).into(),
+        );
+    }
+    fn fixture(node: &Path, expected: &str) -> Fixture {
+        let nonce = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let parent = PathBuf::from("/tmp").join(format!("pi-independent-packaged-launch-{nonce}"));
+        fs::create_dir(&parent).unwrap();
+        permissions(&parent, 0o700);
+        let package = parent.join(PACKAGE);
+        let profile = parent.join(PROFILE);
+        fs::create_dir(&package).unwrap();
+        permissions(&package, 0o700);
+        for path in profile_paths(&profile).values() {
+            fs::create_dir_all(path).unwrap();
+            permissions(path, 0o700);
+        }
+        // Native fixture denotes the fixed path only; it is never executed.
+        put(
+            &package,
+            NATIVE,
+            b"synthetic native path fixture, not an executable",
+            0o700,
+        );
+        fs::create_dir_all(package.join("resources/node")).unwrap();
+        fs::copy(node, package.join(NODE)).unwrap();
+        permissions(&package.join(NODE), 0o700);
+        assert_eq!(
+            file_hash(&package.join(NODE), MAX_FILE).unwrap().1,
+            expected
+        );
+        put(
+            &package,
+            NETWORK_GUARD,
+            include_bytes!("../../../../scripts/independent-standalone-network.cjs"),
+            0o600,
+        );
+        let script = r#"
+          const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
+          const receipt={isolated:process.env.HOME===process.env.PI_AGENT_HOME&&process.env.PI_CODING_AGENT_DIR===path.join(process.env.HOME,'.pi','agent'),
+            noStableFallback:!process.env.PI_DESKTOP_NODE&&!process.env.GITHUB_TOKEN&&process.env.PATH===path.dirname(process.execPath),
+            fixedPort:process.env.PORT==='30142',noCredentialInheritance:!process.env.OPENAI_API_KEY};
+          fs.writeFileSync(path.join(process.env.HOME,'receipt.json'),JSON.stringify(receipt));
+          http.createServer((req,res)=>{if(req.url==='/api/desktop/identity'){res.writeHead(204,{'x-pi-desktop-instance':process.env.PI_DESKTOP_INSTANCE_ID});res.end();}else{res.writeHead(404);res.end();}}).listen(30142,'127.0.0.1');
+        "#;
+        put(&package, SERVER, script.as_bytes(), 0o600);
+        let mut env: BTreeMap<OsString, OsString> = profile_paths(&profile)
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into_os_string()))
+            .collect();
+        for (key, value) in [
+            ("PI_AGENT_INDEPENDENT_DEV", "1"),
+            ("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL", "1"),
+            ("PI_DESKTOP_API_TOKEN", &"a".repeat(64)),
+            ("PI_DESKTOP_INSTANCE_ID", &"b".repeat(64)),
+            ("GITHUB_TOKEN", "synthetic-canary"),
+            ("OPENAI_API_KEY", "synthetic-canary"),
+            ("PI_DESKTOP_NODE", "/usr/bin/node"),
+        ] {
+            env.insert(key.into(), value.into());
+        }
+        let mut f = Fixture {
+            parent,
+            package,
+            profile,
+            env,
+        };
+        refresh_manifest(&mut f);
+        f
+    }
+
+    #[test]
+    fn actual_owned_node_launch_and_fail_closed_boundaries() {
+        // Explicit test-only pin, never guesses an installed Node or uses a
+        // user's runtime configuration. CI supplies the separately pinned Node
+        // runner executable and its expected digest.
+        let node = env::var("PI_INDEPENDENT_LAUNCHER_TEST_NODE")
+            .expect("set explicit test-only Node executable");
+        let hash = env::var("PI_INDEPENDENT_LAUNCHER_TEST_NODE_SHA256")
+            .expect("set explicit test-only Node digest");
+        let node = fs::canonicalize(node).unwrap();
+        assert!(hex(&hash));
+        let mut f = fixture(&node, &hash);
+        let executable = f.package.join(NATIVE);
+        let admitted = || Admission::admit(&executable, &f.env);
+        // No raw provider configuration may influence launch.
+        let mut wrong = f.env.clone();
+        wrong.insert("HOME".into(), "/".into());
+        assert!(Admission::admit(&executable, &wrong).is_err());
+        let mut wrong = f.env.clone();
+        wrong.remove(OsStr::new("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL"));
+        assert!(Admission::admit(&executable, &wrong).is_err());
+        let mut wrong = f.env.clone();
+        wrong.insert(
+            "PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256".into(),
+            "0".repeat(64).into(),
+        );
+        assert!(Admission::admit(&executable, &wrong).is_err());
+        let fixture_path = f.package.join(SERVER);
+        let original = fs::read(&fixture_path).unwrap();
+        fs::remove_file(&fixture_path).unwrap();
+        symlink("/tmp", &fixture_path).unwrap();
+        assert!(admitted().is_err());
+        fs::remove_file(&fixture_path).unwrap();
+        put(&f.package, SERVER, &original, 0o600);
+        let extra = f.package.join("resources/server/extra.js");
+        fs::hard_link(&fixture_path, &extra).unwrap();
+        assert!(admitted().is_err());
+        fs::remove_file(&extra).unwrap();
+        put(
+            &f.package,
+            "resources/server/extra.js",
+            b"unadmitted",
+            0o600,
+        );
+        assert!(admitted().is_err());
+        fs::remove_file(&extra).unwrap();
+        assert!(Admission::admit(Path::new("/usr/bin/pi-agent"), &f.env).is_err());
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).unwrap();
+        assert_eq!(
+            admitted()
+                .unwrap()
+                .start_with_timeout(Duration::from_secs(1))
+                .err()
+                .unwrap()
+                .to_string(),
+            "independent-launcher-port-unavailable"
+        );
+        drop(occupied);
+        let mut child = admitted()
+            .unwrap()
+            .start_with_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert!(identity_matches(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, PORT)),
+            &"b".repeat(64)
+        ));
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(f.profile.join("home/receipt.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            receipt,
+            json!({"isolated":true,"noStableFallback":true,"fixedPort":true,"noCredentialInheritance":true})
+        );
+        let owned_pid = child.child.as_ref().unwrap().id() as i32;
+        child.stop().unwrap();
+        assert!(child.child.is_none());
+        assert_eq!(
+            unsafe { libc::waitpid(owned_pid, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+        child.stop().unwrap();
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).is_ok());
+        // Correct files but wrong HTTP server identity can never satisfy startup.
+        put(&f.package,SERVER,b"require('node:http').createServer((q,s)=>{s.writeHead(204,{'x-pi-desktop-instance':'wrong'});s.end()}).listen(30142,'127.0.0.1');",0o600);
+        refresh_manifest(&mut f);
+        let result = Admission::admit(&executable, &f.env)
+            .unwrap()
+            .start_with_timeout(Duration::from_secs(1));
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "independent-launcher-identity-timeout"
+        );
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).is_ok());
+        // Exact manifest admits the script but immediate exit is still failure.
+        put(&f.package, SERVER, b"process.exit(2);", 0o600);
+        refresh_manifest(&mut f);
+        assert_eq!(
+            Admission::admit(&executable, &f.env)
+                .unwrap()
+                .start_with_timeout(Duration::from_secs(2))
+                .err()
+                .unwrap()
+                .to_string(),
+            "independent-launcher-child-exited"
+        );
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).is_ok());
+        println!("independent-packaged-launcher-v1: actual pinned Node fixture, isolated environment, fixed port, exact identity, symlink/digest/occupancy/early-exit refusal, owned child cleanup verified");
+    }
+}

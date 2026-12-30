@@ -148,6 +148,37 @@ jobs:
           fi
           grep -F "Independent packaging is blocked" <<<"$output"
 
+  packaged-launcher-native:
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libayatana-appindicator3-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev
+      - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+      - name: Compile the actual dedicated independent launcher, not a signed installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TAURI_CONFIG="$(node -p 'JSON.stringify(require("./src-tauri/tauri.independent.packaged-rehearsal.conf.json"))')"
+          export PI_AGENT_INDEPENDENT_DEV=1
+          export PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL_BUILD=1
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/independent-packaged-launcher-target"
+          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_UPDATER_PUBLIC_KEY PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY
+          cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features independent-packaged-launch-rehearsal --offline --locked
+          test -x "$CARGO_TARGET_DIR/debug/pi-agent-desktop"
+
   native-smoke:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     runs-on: ubuntu-latest
@@ -233,6 +264,7 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked
+      - run: cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked
       - name: Record locked dependency source-license and attribution evidence (not packaging)
         run: node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"
       - name: Stage original candidate attribution texts in isolated runner temp directory

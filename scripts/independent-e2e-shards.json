@@ -29,6 +29,7 @@
         "e2e/independent-message-presentation.mjs",
         "e2e/composer-support-shelf.mjs",
         "e2e/independent-composer-disclosure.mjs",
+        "e2e/independent-compaction-scope.mjs",
         "e2e/independent-team-communication-search.mjs",
         "e2e/independent-team-task-owner-drill.mjs",
         "e2e/independent-workspace-overlay.mjs",

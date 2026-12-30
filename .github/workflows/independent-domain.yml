@@ -32,6 +32,39 @@ jobs:
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --offline --locked
       - run: cargo test --manifest-path src-tauri/crates/team-domain/Cargo.toml --features wire --offline --locked
 
+  independent-launcher:
+    # Actual isolated Linux packaged-launcher fixture; no installation or signing.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.85.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: rustfmt
+      - run: cargo fmt --manifest-path src-tauri/crates/independent-launcher/Cargo.toml -- --check
+      - run: cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked
+      - name: Verify actual pinned Node child ownership, identity and cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PI_INDEPENDENT_LAUNCHER_TEST_NODE="$(node -p 'process.execPath')"
+          export PI_INDEPENDENT_LAUNCHER_TEST_NODE_SHA256="$(sha256sum "$PI_INDEPENDENT_LAUNCHER_TEST_NODE" | cut -d' ' -f1)"
+          report="$(mktemp "$RUNNER_TEMP/independent-launcher.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline -- --nocapture | tee "$report"
+          grep -Fx 'independent-packaged-launcher-v1: actual pinned Node fixture, isolated environment, fixed port, exact identity, symlink/digest/occupancy/early-exit refusal, owned child cleanup verified' "$report"
+          grep -F 'test result: ok. 1 passed; 0 failed' "$report"
+
   session-runtime:
     # Standalone Rust run-lifecycle journal; no model, worker, or production store.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
@@ -97,6 +130,23 @@ jobs:
           node --test --test-reporter=tap lib/session-runtime-native.test.mjs | tee "$report"
           grep -Fx '# tests 5' "$report"
           grep -Fx '# pass 5' "$report"
+          grep -Fx '# fail 0' "$report"
+          grep -Fx '# skipped 0' "$report"
+
+      - name: Verify native provider stream step through actual application reducer
+        if: matrix.toolchain == 'stable'
+        shell: bash
+        env:
+          PI_RUST_PROVIDER_STREAM_TEST: "1"
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$PWD/src-tauri/crates/session-runtime/target"
+          test -x "$CARGO_TARGET_DIR/debug/session-runtime"
+          report="$(mktemp "$RUNNER_TEMP/provider-stream.XXXXXX")"
+          trap 'rm -f -- "$report"' EXIT
+          node --test --test-reporter=tap lib/session-runtime-provider-stream.test.mjs | tee "$report"
+          grep -Fx '# tests 2' "$report"
+          grep -Fx '# pass 2' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

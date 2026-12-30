@@ -1,5 +1,6 @@
-import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { getPiWebSettingsPath, readStored } from "./artifact-settings";
+import type { CompactionModeSummary } from "./compaction-settings-port";
+export type { CompactionModeSummary } from "./compaction-settings-port";
 
 /**
  * Pi Web's own compaction policy (v0.8.2), stored under `compactionPolicy` in
@@ -221,22 +222,13 @@ export function computeCompactionThresholds(
   return { mode: policy.mode, trigger, reserveTokens: reserve, keepRecentTokens: keepRecentEff };
 }
 
-/** One tier's effective numbers for a model, `applied: false` when it fell back to native. */
-export interface CompactionModeSummary {
-  trigger: number;
-  /** Share of the model's window the trigger fires at. */
-  percent: number;
-  /** False when the window is too small (or pi settings override the tier). */
-  applied: boolean;
-}
-
 /**
  * Every tier's effective trigger for one model. The settings UI shows these so
  * the mode labels ("balanced 50%") describe what actually happens, and a window
  * that forced a native fallback says so instead of repeating the label.
  */
 export function compactionThresholdsByMode(
-  base: SettingsManager,
+  base: CompactionSettingsManager,
   policy: CompactionPolicy,
   model: { provider: string; id: string; contextWindow?: number },
 ): Record<CompactionMode, CompactionModeSummary> {
@@ -286,7 +278,7 @@ export interface ExplicitCompactionSettings {
  * the default (16384 / 20000) indistinguishably.
  */
 export function readExplicitCompactionSettings(
-  settingsManager: Pick<SettingsManager, "getSettings">,
+  settingsManager: Pick<CompactionSettingsManager, "getSettings">,
   model?: { provider: string; id: string },
 ): ExplicitCompactionSettings {
   let settings: unknown;
@@ -320,14 +312,24 @@ function firstTokenCount(...values: unknown[]): number | undefined {
   return undefined;
 }
 
-export type CompactionSettingsManager = SettingsManager;
-
-/**
- * The SDK declares `getCompactionSettings(model)` as `Pick<Model, "provider" |
- * "id">`, but every call site passes the session's real model, which carries
- * `contextWindow`. Read it structurally instead of widening the SDK type.
+/** Structural settings port used by both the Pi compatibility adapter and
+ * the application's pure threshold policy. The generic wrapper below retains
+ * every other method of the caller's concrete manager, without requiring the
+ * policy to import the upstream class.
  */
-type CompactionSettingsModelArg = Parameters<SettingsManager["getCompactionSettings"]>[0];
+export interface CompactionSettingsManager {
+  getSettings(): unknown;
+  getCompactionSettings(model?: { provider: string; id: string }): {
+    enabled: boolean;
+    reserveTokens: number;
+    keepRecentTokens: number;
+  };
+}
+
+// Real session models additionally carry contextWindow, while the upstream
+// accessor is callable with just a model ref. Read that optional capability
+// structurally, not through a widened or invented SDK field.
+type CompactionSettingsModelArg = Parameters<CompactionSettingsManager["getCompactionSettings"]>[0];
 
 function contextWindowOf(model: CompactionSettingsModelArg): number | undefined {
   const window = (model as { contextWindow?: unknown } | undefined)?.contextWindow;
@@ -355,10 +357,10 @@ function modelRefOf(model: CompactionSettingsModelArg): { provider: string; id: 
  * it replaces the policy default, and the quarter-window clamp still applies
  * because a tail larger than the window cannot be kept.
  */
-export function createCompactionSettingsManager(
-  base: SettingsManager,
+export function createCompactionSettingsManager<T extends CompactionSettingsManager>(
+  base: T,
   policy?: CompactionPolicy,
-): CompactionSettingsManager {
+): T {
   // A caller that pins a policy (tests, explicit call sites) keeps it; one that
   // passes nothing reads the stored policy on every `getCompactionSettings`, so
   // a settings change reaches a running session without a restart. A fixed
@@ -387,7 +389,7 @@ export function createCompactionSettingsManager(
     };
   };
 
-  const override = ((model: CompactionSettingsModelArg) => settingsFor(model)) as SettingsManager["getCompactionSettings"];
+  const override = ((model: CompactionSettingsModelArg) => settingsFor(model)) as CompactionSettingsManager["getCompactionSettings"];
   // Binding on every read would hand out a fresh function each time and break
   // `wrapper.method === wrapper.method`; cache them so identity is stable.
   const bound = new Map<PropertyKey, unknown>();
@@ -406,7 +408,7 @@ export function createCompactionSettingsManager(
     },
     has: (target, property) => Reflect.has(target, property),
     getPrototypeOf: (target) => Reflect.getPrototypeOf(target),
-  }) as SettingsManager;
+  });
 }
 
 /**
@@ -414,7 +416,7 @@ export function createCompactionSettingsManager(
  * Convenience for diagnostics and tests; the wrapper uses the same maths.
  */
 export function compactionThresholdsFor(
-  base: SettingsManager,
+  base: CompactionSettingsManager,
   policy: CompactionPolicy,
   model?: { provider: string; id: string; contextWindow?: number },
 ): CompactionThresholds {

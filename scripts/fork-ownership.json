@@ -1771,6 +1771,14 @@
     }
   },
   "forkOwnedPaths": [
+    "e2e/independent-compaction-scope.mjs",
+    "lib/history-page-merge.test.mjs",
+    "lib/history-page-merge.ts",
+    "docs/compaction-settings-v1.md",
+    "lib/compaction-settings-port.test.mjs",
+    "lib/compaction-settings-port.ts",
+    "lib/compaction-settings-runtime.ts",
+    "lib/session-runtime-provider-stream.test.mjs",
     "docs/session-html-export-v1.md",
     "lib/session-export-runtime.ts",
     "lib/session-export.ts",

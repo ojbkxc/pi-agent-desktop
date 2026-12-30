@@ -9,6 +9,10 @@ import { join } from "node:path";
 import { createAppModelRuntime } from "./app-model-runtime";
 import { rememberProviderModels } from "./deferred-provider-models";
 import { serializeByKey } from "./key-serializer";
+import { filterProvidersWithoutStoredCredential } from "./model-scope";
+import { toCompactionModelCandidates, type CompactionPolicy } from "./compaction-settings-api";
+import { compactionThresholdsByMode } from "./compaction-policy";
+import type { CompactionCatalogObservation, CompactionTriggerSummary } from "./compaction-settings-port";
 import { llamaCppExtension } from "./pi-sdk-internals";
 
 /**
@@ -39,6 +43,10 @@ export async function createModelRuntimeWithExtensions(
     services = await createAgentSessionServices({
       cwd: agentDir,
       agentDir,
+      // This is the app-wide catalog, not a project session. The agent
+      // directory may itself contain a nested .pi project or ancestor skills.
+      // Preserve global extensions/packages while excluding project resources.
+      settingsManager: SettingsManager.create(agentDir, agentDir, { projectTrusted: false }),
       modelRuntime: runtime,
       resourceLoaderOptions: { noPromptTemplates: true, noThemes: true, extensionFactories: [llamaCppExtension] },
     });
@@ -48,6 +56,37 @@ export async function createModelRuntimeWithExtensions(
   }
   await rememberProviderModels(services.modelRuntime);
   return services.modelRuntime;
+}
+
+/** Actual global compaction settings read model defaults, per-model
+ * overrides and available models from the same global-only scope. This
+ * operation exposes only the app's scalar observation DTO.
+ */
+export async function readGlobalCompactionCatalog(policy: CompactionPolicy): Promise<CompactionCatalogObservation> {
+  const modelRuntime = await createModelRuntimeWithExtensions();
+  const models = await filterProvidersWithoutStoredCredential(await modelRuntime.getAvailable(), modelRuntime);
+  const candidates = toCompactionModelCandidates(models);
+  let thresholds: CompactionTriggerSummary | null = null;
+  try {
+    const agentDir = getAgentDir();
+    const settings = SettingsManager.create(agentDir, agentDir, { projectTrusted: false });
+    if (settings.drainErrors().length === 0) {
+      const provider = settings.getDefaultProvider();
+      const modelId = settings.getDefaultModel();
+      const model = provider && modelId ? modelRuntime.getModel(provider, modelId) : undefined;
+      const contextWindow = model?.contextWindow ?? 0;
+      if (provider && modelId && model && Number.isSafeInteger(contextWindow) && contextWindow > 0) {
+        thresholds = {
+          model: `${provider}/${modelId}`,
+          contextWindow,
+          modes: compactionThresholdsByMode(settings, policy, model),
+        };
+      }
+    }
+  } catch {
+    // An invalid SDK threshold is not an unavailable model catalog.
+  }
+  return { candidates, thresholds };
 }
 
 /**

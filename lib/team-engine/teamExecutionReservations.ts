@@ -54,7 +54,10 @@ export class TeamExecutionReservationClosed extends Error {
 export async function withTeamExecutionReservation<T>(
   teamDir: string,
   assertAllowed: () => Promise<void>,
-  effect: () => Promise<T> | T,
+  // A multi-stage effect may recheck its still-live epoch immediately
+  // before a later external call or durable commit. Single-stage callers
+  // continue to ignore this argument.
+  effect: (assertEffectEpoch:()=>void) => Promise<T> | T,
 ): Promise<T> {
   const key = keyFor(teamDir);
   const state = stateFor(key), epoch = state.epoch;
@@ -65,6 +68,11 @@ export async function withTeamExecutionReservation<T>(
   let reservation: Reservation | undefined;
   let finish: ((outcome: ReservationOutcome) => void) | undefined;
   let started = false;
+  let effectLive=false;
+  const assertEffectEpoch=()=>{
+    if(!effectLive)throw new TeamExecutionReservationClosed();
+    checkEpoch();
+  };
   let outcome: ReservationOutcome = "not-started";
   try {
     await assertAllowed();
@@ -78,13 +86,15 @@ export async function withTeamExecutionReservation<T>(
     await assertAllowed();
     checkEpoch();
     started = true;
-    const result = await effect();
+    effectLive=true;
+    const result = await effect(assertEffectEpoch);
     outcome = "settled";
     return result;
   } catch (error) {
     if (started) outcome = "uncertain";
     throw error;
   } finally {
+    effectLive=false;
     if (reservation) {
       reservation.outcome = outcome;
       finish!(outcome);

@@ -421,7 +421,11 @@ test("uses server pagination state instead of guessing from rendered rows", () =
   assert.match(source, /const \[hasEarlierMessages, setHasEarlierMessages\] = useState\(false\)/);
   assert.match(source, /setHasEarlierMessages\(d\.context\.hasMore\)/);
   assert.match(source, /setHistoryCursor\(d\.context\.oldestEntryId\)/);
-  assert.match(loadContextSource, /setData\(\(prev\) => \{[\s\S]*messages: \[\.\.\.d\.context\.messages, \.\.\.prev\.context\.messages\]/);
+  assert.match(loadContextSource, /uniqueHistoryPrefix\(entryIdsRef.current, d.context\)/);
+  assert.match(loadContextSource, /uniqueHistoryPrefix\(prev.context.entryIds, d.context\)/);
+  assert.match(loadContextSource, /messages: \[\.\.\.added.messages, \.\.\.prev.context.messages\]/);
+  assert.match(loadContextSource, /before && historyCursorRef.current !== before/);
+  assert.match(loadContextSource, /historyCursorRef.current = d.context.oldestEntryId[\s\S]*setEntryIds\(\(prev\) => \[\.\.\.prefix.entryIds, \.\.\.prev\]\)/);
   assert.match(chatWindowSource, /const oldestId = historyCursor/);
   assert.doesNotMatch(chatWindowSource, /const oldestId = entryIds\[0\]/);
   assert.match(chatWindowSource, /if \(!hasEarlierMessages\) return/);

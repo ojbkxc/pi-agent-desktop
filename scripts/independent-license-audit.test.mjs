@@ -29,8 +29,8 @@ function fixture(t) {
   put("node_modules/direct/NOTICE", "unchanged example notice");
   put("node_modules/direct/node_modules/other/package.json", { name: "other", version: "2.0.0", license: "Apache-2.0" });
   put("node_modules/wrong/package.json", { name: "wrong", version: "2.0.0" });
-  for (const name of ["shell", "domain", "store", "session-history", "session-runtime"]) {
-    const dir = name === "shell" ? "src-tauri" : name.startsWith("session-") ? `src-tauri/crates/${name}` : `src-tauri/crates/team-${name}`;
+  for (const name of ["shell", "domain", "store", "session-history", "session-runtime", "independent-launcher"]) {
+    const dir = name === "shell" ? "src-tauri" : (name.startsWith("session-") || name === "independent-launcher") ? `src-tauri/crates/${name}` : `src-tauri/crates/team-${name}`;
     put(`${dir}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "1.0.0"\nlicense = "MIT"\n`);
     put(`${dir}/Cargo.lock`, `version = 4\n\n[[package]]\nname = "${name}"\nversion = "1.0.0"\ndependencies = [\n "crate-x 1.0.0",\n]\n\n[[package]]\nname = "crate-x"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n\n[[package]]\nname = "crate-x"\nversion = "2.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`);
   }

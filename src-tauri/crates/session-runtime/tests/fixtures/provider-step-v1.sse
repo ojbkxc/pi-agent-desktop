@@ -1,0 +1,14 @@
+: synthetic provider heartbeat
+
+data: {"id":"fixture-response","model":"fixture-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"思考。"},"finish_reason":null}],"usage":null}
+
+data: {"id":"fixture-response","model":"fixture-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"查看 🌍"},"finish_reason":null}],"usage":null}
+
+data: {"id":"fixture-response","model":"fixture-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"fixture-read","type":"function","function":{"name":"read","arguments":"{\"path\":"}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"fixture-response","model":"fixture-model","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"fixture.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":null}
+
+data: {"id":"fixture-response","model":"fixture-model","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":3,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":2}}}
+
+data: [DONE]
+

@@ -2262,6 +2262,13 @@ this.emit(this.promptDoneEvent());
         this.stopCommandsInFlight++;
         const releaseStopCache = this.scheduledCachePolicy?.suppress();
         try {
+        // Stop also owns the session's already armed idle warmer. Reconcile
+        // through the public SDK API without persisting a temporary setting.
+        try {
+          this.scheduledCachePolicy?.reconcileSuppressedMode?.(this.inner);
+        } catch (error) {
+          console.error("[pi-web] cache warmer reconciliation failed during Stop; continuing with abort:", error instanceof Error ? error.message : String(error));
+        }
         this.composerQueue.pause();
         this.forceShutdownOnIdle = true;
         // Arm the forced cleanup now: the reset above ran before this flag,

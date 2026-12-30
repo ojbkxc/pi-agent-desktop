@@ -185,3 +185,77 @@ boundary, Windows secure storage/transport, evolving session-history
 migration with explicit authorization, and actual application UI/event
 tests. Existing worker and Pi runtime remain unchanged; no real execution,
 production activation or user database access is done here.
+
+## Native provider-response step normalization
+
+`provider_stream` is a reusable Rust IO-independent response boundary for a
+future independent runtime. It currently accepts a deliberately narrow
+OpenAI-compatible **chat completions** data-only SSE body: one choice index
+zero, stable non-empty response ID/model, assistant role, text and
+`reasoning_content`, interleaved function tool-call argument fragments,
+finish reasons stop/length/tool_calls/content_filter, optional exact token
+usage (one observation, optionally a post-finish usage-only chunk), and a
+`[DONE]` frame. Other response formats, named/reconnecting SSE events,
+multiple choices, refusals, modalities, unknown semantic fields and malformed
+JSON are explicitly unsupported. No provider SDK, HTTP client, request factory,
+credentials, tool executor, pricing or actual runtime scheduling is in this
+module. An eventual adapter must own the selected response scope, validate
+HTTP status/content type and transport, maintain real request identity, and
+implement additional providers against the same normalized output types.
+
+Call `decode_chat_completion` for a caller-owned `Read` body and synchronous
+delta callback (backpressure is the caller's); or incrementally feed
+`ChatCompletionStream::push` across arbitrary network chunk boundaries.
+A strict data-only SSE parser handles LF/CRLF/CR, heartbeat comments,
+multi-line data and split multibyte UTF-8 without loss. Limits: 4 MiB total
+input, 64 KiB line, 128 KiB event, 8192 data events, 1 MiB cumulative
+content, 64 KiB per tool argument, 128 content blocks. Duplicate keys at
+any JSON depth and unsafe JS integer values are rejected. There is no
+automatic reconnection or recovery. A first fault is sticky; owner must
+stop feeding. Explicit cancellation records local cancellation/unknown remote
+outcome, not verified provider cancellation. The synchronous convenience
+reader polls cancellation between reads; the owner must interrupt a blocked
+read and enforce its own time/idle limits. For an incremental network owner,
+call `transport_failed` on a read error (even after [DONE]) and
+`finish_clean_eof` only at clean body EOF.
+
+The public `Delta` vocabulary matches the app's existing
+`ClientAssistantMessageEvent` start/text/thinking/toolcall subset; the
+provider-neutral `Step` separately carries actual response identity and
+observed usage (no guessed cost/cache write). Usage may be present on a
+partial/unknown response and is not an authoritative accounting result.
+Stop or tool_use is only a form of **provider-step** terminal evidence,
+not whole run/agent/task completion. Length/content_filter are explicitly
+incomplete/filtered finishes. No app done/error/agent_end/agent_settled or
+prompt_done is manufactured. Invalid transport, EOF before an explicit
+finish + complete [DONE] frame, or data after [DONE] retain partial evidence
+with unknown termination. Structured error frames preserve error category
+without copying raw provider messages. All tool arguments must be valid
+strict JSON objects and tool identities consistent; only a clean
+tool_calls finish can emit toolcall_end, and all tool calls are validated
+before any end is emitted. Even these calls are requests, not authorized
+execution. On truncation/length/filter/invalid tool response, tool
+fragments stay distinctly `partialToolCall` and are never executable
+arguments. A later owner must separately authorize tool execution,
+persist normalized events, verify attempt provenance and settlement, and
+reconcile ambiguous provider or worker effects; no live route, model or
+agent journal writes are enabled here.
+
+To reproduce the native parsing/app contract path using only fixed synthetic
+data (no network, filesystem path argument or user input):
+
+```sh
+cargo test --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+cargo build --offline --locked --manifest-path src-tauri/crates/session-runtime/Cargo.toml
+PI_RUST_PROVIDER_STREAM_TEST=1 node --test lib/session-runtime-provider-stream.test.mjs
+```
+
+The actual subprocess reads a compiled-in SSE fixture from
+`tests/fixtures/provider-step-v1.sse` in this crate, and emits a report for
+both full and truncated body. The Node test feeds actual Rust deltas through
+the existing app wire parser and streaming reducer: Unicode thinking/text,
+final tool arguments vs display-only raw arguments, and no manufactured
+agent completion. This fixed rehearsal is not exposed to stable users or
+the live provider stack. Additional Rust tests split the true SSE byte
+stream at all chunk sizes, verify malformed identity/JSON/limits,
+interleaved tool fragments, EOF, network errors and cancellation.

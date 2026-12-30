@@ -32,7 +32,17 @@ test("busy sessions disable in-session edits without hiding the action", () => {
 test("rename and delete failures surface an error instead of being swallowed", () => {
   assert.match(sidebarSource, /sidebar\.renameFailed/);
   assert.match(sidebarSource, /sidebar\.deleteFailed/);
-  assert.match(sidebarSource, /role="alert"/);
+  // Mutation errors belong to the actual notification shelf or delete
+  // confirmation dialog, not the unrelated session-list load status.
+  assert.match(sidebarSource, /reportActionError = useCallback\(\(message: string\) => \{\s*appNotify\.error\(\{ message \}\)/);
+  assert.match(sidebarSource, /reportActionError\(t\("sidebar\.renameFailed"/);
+  assert.match(sidebarSource, /if \(confirmDelete \|\| folderDeleteOpen\) setDeleteError\(message\);\s*else reportActionError\(message\)/);
+  assert.match(sidebarSource, /<ChatConfirmDialog[\s\S]*?error=\{deleteError\}/);
+  const shelf = readFileSync(new URL("./AppNoticeShelf.tsx", import.meta.url), "utf8");
+  assert.match(shelf, /role="status"\s+aria-live="polite"/);
+  assert.match(shelf, /\{notice\.message\}/);
+  const confirmDialog = readFileSync(new URL("./ChatConfirmDialog.tsx", import.meta.url), "utf8");
+  assert.match(confirmDialog, /error && <div role="alert"[^>]*>\{error\}/);
   assert.doesNotMatch(sidebarSource, /\/\* ignore \*\//);
 });
 

@@ -1,6 +1,30 @@
 //! Fixed synthetic persisted run rehearsal: no paths/commands from clients.
 fn main() {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args == ["--synthetic-provider-stream"] {
+        // Fixed fixture, no stdin/path/provider selection or actual HTTP.
+        let fixture = include_bytes!("../tests/fixtures/provider-step-v1.sse");
+        let report = |bytes: &[u8]| {
+            let mut events = Vec::new();
+            let step = session_runtime::provider_stream::decode_chat_completion(
+                std::io::Cursor::new(bytes),
+                || false,
+                |event| events.push(event),
+            );
+            serde_json::json!({"events":events,"step":step})
+        };
+        let partial = fixture
+            .strip_suffix(b"data: [DONE]\n\n")
+            .expect("fixture terminal");
+        println!(
+            "{}",
+            serde_json::json!({
+                "schemaVersion":1,"complete":report(fixture),"truncated":report(partial),
+                "executionAuthorized":false
+            })
+        );
+        return;
+    }
     if args == ["--synthetic-run-transport"] {
         std::process::exit(session_runtime::run_synthetic_transport());
     }

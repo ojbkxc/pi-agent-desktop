@@ -31,6 +31,8 @@ import type { MemberRunHandle, TeamHost } from "./teamHost";
 import { teamExecutionDecision } from "./teamExecutionGate";
 import { getTeamDir } from "./teamHelpers";
 import { withTeamExecutionReservation } from "./teamExecutionReservations";
+import {captureMailboxDirectoryScope,captureOrdinaryMailboxScope,verifyMailboxDirectoryScope,verifyOrdinaryMailboxScope,
+  type MailboxDirectoryScope,type OrdinaryMailboxScope} from "./ordinaryMailboxScope";
 import type { MemberLifecycleEntry, MemberLifecycleStatus } from "./teamLifecycle";
 
 export type DeliveryOutcome = "injected" | "woken" | "revived" | "buffered" | "failed";
@@ -77,7 +79,7 @@ export interface BusWaitMessage {
 export interface BusContext {
   host(): TeamHost;
   lifecycle(): {
-    get(name: string): Promise<{ sessionId?: string; status: MemberLifecycleStatus; circuitBroken?: boolean; generation?: number } | undefined>;
+    get(name: string): Promise<{ sessionId?: string; status: MemberLifecycleStatus; circuitBroken?: boolean; generation?: number; executionId?:string } | undefined>;
     ensureLive(name: string, options?: { resetCircuit?: boolean }): Promise<MemberLifecycleEntry>;
     markIdle(name: string): Promise<unknown>;
   };
@@ -103,9 +105,20 @@ interface BusWaiter {
   cancel: (reason:Error) => void;
 }
 
+type WakeOutcome="woken"|"buffered"|"uncertain";
+interface OrdinaryWakeScope{
+  mailbox:OrdinaryMailboxScope;
+  sessionId:string;
+  generation:number|null;
+  status:MemberLifecycleStatus;
+  executionId:string|null;
+  key:string;
+}
+interface FlushReceipt{scopeKey:string;outcome:WakeOutcome;messageIds:string[]}
 interface PendingDispatch {
   firstAt: number;
   timer: NodeJS.Timeout;
+  scopeKey:string;
 }
 
 export function busWaitAccepts(
@@ -125,7 +138,10 @@ export class TeamBus {
   readonly #lastProgress = new Map<string, Map<string, SendMark>>();
   readonly #lastJobReply = new Map<string, Map<string, SendMark>>();
   readonly #pending = new Map<string, PendingDispatch>();
-  readonly #flushes = new Map<string, Promise<"woken"|"buffered"|"uncertain">>();
+  readonly #flushes = new Map<string, Promise<FlushReceipt>>();
+  // Bounded in-memory acknowledgement aid for overlapping human sends.
+  // Durable held markers (not this cache) prevent unknown host replay.
+  readonly #lastFlushReceipt=new Map<string,FlushReceipt>();
   readonly #finishListeners = new Set<(handle: MemberRunHandle) => void>();
   #seq = 0;
   #disposed = false;
@@ -173,7 +189,7 @@ export class TeamBus {
   #aggregateOutcome(targets: Array<{ to: string; outcome: DeliveryOutcome; error?: string }>): DeliveryOutcome {
     if (targets.length === 0) return "failed";
     if (targets.some((t) => t.outcome === "failed")) return "failed";
-    if (targets.every((t) => t.outcome === "buffered")) return "buffered";
+    if (targets.some((t) => t.outcome === "buffered")) return "buffered";
     if (targets.some((t) => t.outcome === "revived")) return "revived";
     if (targets.some((t) => t.outcome === "injected")) return "injected";
     return "woken";
@@ -182,12 +198,34 @@ export class TeamBus {
   async send(options: BusSendOptions): Promise<DeliveryReceipt> {
     if(this.#disposed)throw Error("团队邮箱已关闭。");
     if (options.guard) return this.#sendGuarded(options, options.guard);
+    const team=this.#ctx.teamName();
+    let scope:MailboxDirectoryScope;
+    try{
+      if(!team)throw Error("Missing team identity");
+      scope=await captureMailboxDirectoryScope(team);
+      await this.#assertDirectory(scope,false);
+    }catch{return {to:options.to,messageId:createMailboxMessageId(),outcome:"failed",error:"无法核对团队邮箱身份，未发出消息。"};}
+    return this.#sendOrdinary(options,scope);
+  }
+
+  async #assertDirectory(scope:MailboxDirectoryScope,requireRuntime:boolean){
+    if(this.#disposed||this.#ctx.teamName()!==scope.team)throw Error("Team mailbox scope retired");
+    await verifyMailboxDirectoryScope(scope,requireRuntime);
+    if(this.#disposed||this.#ctx.teamName()!==scope.team)throw Error("Team mailbox scope retired");
+  }
+  async #assertMailbox(scope:OrdinaryMailboxScope,requireRuntime:boolean){
+    if(this.#disposed||this.#ctx.teamName()!==scope.team)throw Error("Team mailbox scope retired");
+    await verifyOrdinaryMailboxScope(scope,requireRuntime);
+    if(this.#disposed||this.#ctx.teamName()!==scope.team)throw Error("Team mailbox scope retired");
+  }
+  async #sendOrdinary(options:BusSendOptions,origin:MailboxDirectoryScope):Promise<DeliveryReceipt>{
+    await this.#assertDirectory(origin,false);
     if (options.to === "*") {
       const members = await this.#ctx.members();
       const targets: Array<{ to: string; outcome: DeliveryOutcome; error?: string }> = [];
       for (const member of members) {
         if (member === options.from) continue;
-        const receipt = await this.send({ ...options, to: member });
+        const receipt = await this.#sendOrdinary({ ...options, to: member },origin);
         targets.push({ to: member, outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) });
       }
       const outcome = this.#aggregateOutcome(targets);
@@ -208,7 +246,7 @@ export class TeamBus {
         const entry = await this.#ctx.lifecycle().get(member);
         if (!entry || entry.circuitBroken) continue;
         if (entry.status !== "idle" && entry.status !== "parked") continue;
-        const receipt = await this.send({ ...options, to: member });
+        const receipt = await this.#sendOrdinary({ ...options, to: member },origin);
         targets.push({ to: member, outcome: receipt.outcome, ...(receipt.error ? { error: receipt.error } : {}) });
       }
       if (targets.length === 0) {
@@ -230,16 +268,17 @@ export class TeamBus {
       };
     }
 
-    const messageId = `bus-${++this.#seq}-${options.to}`;
-    const mark: SendMark = { ts: Date.now(), seq: this.#seq };
+    const scope=await captureOrdinaryMailboxScope(origin,options.to);
+    const messageId=createMailboxMessageId();
+    const mark: SendMark = { ts: Date.now(), seq: ++this.#seq };
     const isDirect = !options.progress && options.to !== "*";
 
     // 1) 正在等待的收件人直接取走。
-    const admission=await teamExecutionDecision(this.#ctx.teamName(),"waiter",{name:options.to});
+    const admission=await teamExecutionDecision(scope.team,"waiter",{name:options.to},scope.dir);
     if(!admission.allowed&&!admission.bufferable)return {to:options.to,messageId,outcome:"failed",error:admission.reason};
     const delivered = admission.allowed && await this.#deliverMatchingWaiter(options.to,{from:options.from,progress:options.progress},{
       id:messageId,from:options.from,body:options.body,summary:options.summary,ts:mark.ts,
-    });
+    },()=>this.#assertMailbox(scope,true));
     if (delivered) {
       if (options.progress) this.#record(this.#lastProgress, options.from, options.to, mark);
       else {
@@ -254,15 +293,22 @@ export class TeamBus {
     const persisted = await writeToMailbox(
       options.to,
       {
+        id:messageId,
         from: options.from,
         text: options.body,
         summary: options.summary,
         timestamp: new Date(mark.ts).toISOString(),
       },
-      this.#ctx.teamName(),
+      scope.team,
+      {assertCurrent:async()=>{
+        await this.#assertMailbox(scope,false);
+        const gate=await teamExecutionDecision(scope.team,"waiter",{name:options.to},scope.dir);
+        if(!gate.allowed&&!gate.bufferable)throw Error(gate.reason);
+        await this.#assertMailbox(scope,false);
+      }},
     );
     if (!persisted) {
-      const unread = await readUnreadMessages(options.to, this.#ctx.teamName()).catch(() => []);
+      const unread = await readUnreadMessages(options.to, scope.team).catch(() => []);
       const limit = getMaxUnread();
       const full = limit > 0 && unread.length >= limit;
       return {
@@ -276,9 +322,19 @@ export class TeamBus {
     }
 
     // 3) 判定投递结果并调度唤醒。暂停期间邮件仅落盘，不交给 waiter 或宿主。
-    const effect=await teamExecutionDecision(this.#ctx.teamName(),"wake",{name:options.to});
+    await this.#assertMailbox(scope,false);
+    if(!admission.allowed)return {to:options.to,messageId,outcome:"buffered",error:admission.reason};
+    const effect=await teamExecutionDecision(scope.team,"wake",{name:options.to},scope.dir);
     if(!effect.allowed)return {to:options.to,messageId,outcome:"buffered",error:effect.reason};
+    try{await this.#assertMailbox(scope,true);}
+    catch{await this.#assertMailbox(scope,false);return {to:options.to,messageId,outcome:"buffered",error:"运行时代际已变化；消息已落盘，未唤醒。"};}
     const entry = await this.#ctx.lifecycle().get(options.to);
+    await this.#assertMailbox(scope,false);
+    const wakeAllowed=async()=>{
+      try{await this.#assertMailbox(scope,true);return true;}
+      catch{await this.#assertMailbox(scope,false);return false;}
+    };
+    if(!await wakeAllowed())return {to:options.to,messageId,outcome:"buffered",error:"运行时代际已变化；消息已落盘，未唤醒。"};
     let outcome: DeliveryOutcome;
     let error: string | undefined;
     if (!entry) {
@@ -286,16 +342,28 @@ export class TeamBus {
       error = `成员 ${options.to} 尚未登记运行态；消息已落盘，待其会话恢复后 drain。`;
     } else if (entry.status === "parked" || entry.status === "aborted") {
       // A9 修复：复活成功后立即投递触发复活的那条消息，不再滞留邮箱。
-      const revivedResult = await this.#revive(options.to);
+      const reviveGuard=async()=>{
+        await this.#assertMailbox(scope,true);
+        const gate=await teamExecutionDecision(scope.team,"revive",{name:options.to,sessionId:entry.sessionId},scope.dir);
+        if(!gate.allowed)throw Error(gate.reason);
+        const current=await this.#ctx.lifecycle().get(options.to);
+        if(!current||current.sessionId!==entry.sessionId||current.generation!==entry.generation||current.status!==entry.status)
+          throw Error("Mailbox revival target changed");
+        await this.#assertMailbox(scope,true);
+      };
+      const revivedResult=await withTeamExecutionReservation(scope.dir,reviveGuard,()=>this.#revive(options.to));
+      await this.#assertMailbox(scope,false);
       if (revivedResult.entry) {
         outcome = "revived";
         if (revivedResult.entry.sessionId) {
           if (this.#isHumanPriority(options)) {
-            const flushed=await this.#flush(options.to,revivedResult.entry.sessionId);
+            const flushed=await this.#flush(this.#wakeScope(scope,revivedResult.entry),messageId);
+            await this.#assertMailbox(scope,false);
             if(flushed==="buffered"){outcome="buffered";error="成员已恢复，但消息仍在邮箱等待投递。";}
             if(flushed==="uncertain")throw Error("成员唤醒或邮箱回执待人工核对，未自动重发。");
           } else {
-            this.#scheduleWake(options.to, revivedResult.entry.sessionId);
+            this.#scheduleWake(this.#wakeScope(scope,revivedResult.entry));
+            outcome="buffered";error="成员已恢复；消息已落盘，等待合并唤醒确认。";
           }
         }
       } else {
@@ -305,10 +373,14 @@ export class TeamBus {
     } else if (entry.sessionId) {
       outcome = "woken";
       if(this.#isHumanPriority(options)){
-        const flushed=await this.#flush(options.to,entry.sessionId);
+        const flushed=await this.#flush(this.#wakeScope(scope,entry),messageId);
+        await this.#assertMailbox(scope,false);
         if(flushed==="buffered"){outcome="buffered";error="消息已落盘，当前未确认唤醒。";}
         if(flushed==="uncertain")throw Error("成员唤醒或邮箱回执待人工核对，未自动重发。");
-      }else this.#scheduleWake(options.to,entry.sessionId);
+      }else{
+        this.#scheduleWake(this.#wakeScope(scope,entry));
+        outcome="buffered";error="消息已落盘，等待合并唤醒确认。";
+      }
     } else {
       outcome = "buffered";
       error = `成员 ${options.to} 无活跃会话 ID；消息已落盘，待其恢复后 drain。`;
@@ -559,74 +631,105 @@ export class TeamBus {
     return isHumanPriorityEnabled() && options.from === HUMAN_SENDER_NAME && !options.progress;
   }
 
-  #scheduleWake(to: string, sessionId: string): void {
-    const quiet = getDispatchQuietWindowMs();
-    const maxWait = getDispatchMaxWaitMs();
-    const existing = this.#pending.get(to);
-    if (existing) {
-      clearTimeout(existing.timer);
-      const elapsed = Date.now() - existing.firstAt;
-      const remainingMax = Math.max(0, maxWait - elapsed);
-      const delay = Math.min(quiet, remainingMax);
-      existing.timer = setTimeout(() => void this.#flush(to, sessionId), delay);
-      existing.timer.unref?.();
-      return;
-    }
-    const timer = setTimeout(() => void this.#flush(to, sessionId), quiet);
-    timer.unref?.();
-    this.#pending.set(to, { firstAt: Date.now(), timer });
+  #wakeScope(mailbox:OrdinaryMailboxScope,entry:{sessionId?:string;generation?:number;status:MemberLifecycleStatus;executionId?:string}):OrdinaryWakeScope{
+    if(!entry.sessionId)throw Error("Missing mailbox wake session");
+    const evidence={mailbox,sessionId:entry.sessionId,generation:entry.generation??null,status:entry.status,executionId:entry.executionId??null};
+    return {...evidence,key:JSON.stringify(evidence)};
   }
 
-  async #flush(to:string,sessionId:string):Promise<"woken"|"buffered"|"uncertain">{
-    const pending=this.#pending.get(to);
-    if(pending)clearTimeout(pending.timer);
-    this.#pending.delete(to);
-    if(this.#disposed)return "buffered";
-    const team=this.#ctx.teamName();
-    if(!team)return "buffered";
-    const dir=getTeamDir(team);
-    const before=await lstat(dir).catch(()=>null);
-    if(!before?.isDirectory()||before.isSymbolicLink()||this.#disposed)return "buffered";
+  async #assertWake(scope:OrdinaryWakeScope,phase:"effect"|"receipt"){
+    const mailbox=scope.mailbox;
+    await this.#assertMailbox(mailbox,true);
+    const gate=await teamExecutionDecision(mailbox.team,"wake",{name:mailbox.recipient,sessionId:scope.sessionId},mailbox.dir);
+    if(!gate.allowed)throw Error(gate.reason);
+    const current=await this.#ctx.lifecycle().get(mailbox.recipient);
+    if(!current||current.sessionId!==scope.sessionId||(current.executionId??null)!==scope.executionId||
+      (phase==="effect"&&((current.generation??null)!==scope.generation||current.status!==scope.status)))throw Error("Mailbox worker scope changed");
+    await this.#assertMailbox(mailbox,true);
+  }
+
+  #scheduleWake(scope:OrdinaryWakeScope):void{
+    const to=scope.mailbox.recipient,quiet=getDispatchQuietWindowMs(),maxWait=getDispatchMaxWaitMs();
+    const existing=this.#pending.get(to);
+    if(existing)clearTimeout(existing.timer);
+    const firstAt=existing?.scopeKey===scope.key?existing.firstAt:Date.now();
+    const delay=Math.min(quiet,Math.max(0,maxWait-(Date.now()-firstAt)));
+    const timer=setTimeout(()=>void this.#flush(scope),delay);
+    timer.unref?.();
+    this.#pending.set(to,{firstAt,timer,scopeKey:scope.key});
+  }
+
+  async #flush(scope:OrdinaryWakeScope,requestedMessageId?:string):Promise<WakeOutcome>{
+    const {mailbox,sessionId,key}=scope,{recipient:to,team,dir}=mailbox;
+    const scheduled=this.#pending.get(to);
+    // A late stale timer must not cancel a newer incarnation/epoch timer.
+    if(scheduled?.scopeKey===key){clearTimeout(scheduled.timer);this.#pending.delete(to);}
     const previous=this.#flushes.get(to);
-    const flush=async():Promise<"woken"|"buffered"|"uncertain">=>{
-      const stillCurrent=async()=>{
-        const now=await lstat(dir).catch(()=>null);
-        return !this.#disposed&&this.#ctx.teamName()===team&&!!now?.isDirectory()&&!now.isSymbolicLink()&&
-          now.dev===before.dev&&now.ino===before.ino&&
-          (await teamExecutionDecision(team,"wake",{name:to,sessionId},dir)).allowed&&!this.#disposed;
-      };
-      let intentRecorded=false;
+    const result=(outcome:WakeOutcome,messageIds:string[]=[]):FlushReceipt=>({scopeKey:key,outcome,messageIds});
+    const guard=()=>this.#assertWake(scope,"effect"),receiptGuard=()=>this.#assertWake(scope,"receipt");
+    const flush=async():Promise<FlushReceipt>=>{
+      let intentRecorded=false,ids:string[]=[];
       try{
         const prior=await previous;
-        if(!await stillCurrent())return "buffered";
-        const unread=await readDeliverableMessages(to,team);
-        if(!unread.length)return prior==="woken"||prior==="uncertain"?prior:"buffered";
-        const guard=async()=>{if(!await stillCurrent())throw Error("Team mailbox scope changed");};
-        // Even an interrupted admission write may have persisted the marker.
-        // Treat uncertainty conservatively, never auto-drain a held message.
-        intentRecorded=true;
-        const reservation=await reserveMailboxWake(to,team,unread,guard);
-        if(!reservation.messages.length)return prior==="uncertain"?"uncertain":"buffered";
+        // An overlapping human flush may already have acknowledged or held
+        // this exact message. A subsequent pause or another recipient's
+        // success must not erase its unknown outcome or authorize replay.
+        const known=requestedMessageId?[prior,this.#lastFlushReceipt.get(to)].find(record=>record?.scopeKey===key
+          &&record.messageIds.includes(requestedMessageId)&&record.outcome!=="buffered"):undefined;
+        if(known){
+          if(known.outcome==="uncertain")return known;
+          try{await this.#assertMailbox(mailbox,false);return known;}
+          catch{return result("uncertain",[requestedMessageId!]);}
+        }
         await guard();
-        const accepted=await this.#ctx.host().wake({
-          sessionId,text:formatTeammateMessages(reservation.messages),teamName:team,agentName:to,
+        // One registered operation covers the durable marker, actual host
+        // call and final receipt, including hosts without their own gate.
+        // It is an admission reservation, not a global lock around awaits.
+        return await withTeamExecutionReservation(dir,guard,async assertEffectEpoch=>{
+          // A drain invalidates this already admitted token even if its
+          // persistent gate later happens to look open again.
+          const admissionGuard=async()=>{assertEffectEpoch();await guard();assertEffectEpoch();};
+          const settlementGuard=async()=>{assertEffectEpoch();await receiptGuard();assertEffectEpoch();};
+          const unread=await readDeliverableMessages(to,team);
+          if(!unread.length)return result("buffered");
+          ids=unread.flatMap(message=>message.id?[message.id]:[]);
+          // Before any host effect, persist the exact held batch. A torn
+          // admission may have persisted a marker; keep that result unknown.
+          intentRecorded=true;
+          const reservation=await reserveMailboxWake(to,team,unread,admissionGuard);
+          ids=reservation.messages.flatMap(message=>message.id?[message.id]:[]);
+          if(!reservation.messages.length)return result("buffered");
+          await admissionGuard();
+          const accepted=await this.#ctx.host().wake({
+            sessionId,text:formatTeammateMessages(reservation.messages),teamName:team,agentName:to,
+          });
+          if(accepted!==true&&accepted!==false)throw Error("Host wake receipt unknown");
+          await settlementGuard();
+          if(!await settleMailboxWake(to,team,reservation,accepted,settlementGuard))throw Error("Mailbox wake receipt could not be reconciled");
+          await settlementGuard();
+          return result(accepted?"woken":"buffered",ids);
         });
-        if(accepted!==true&&accepted!==false)throw Error("Host wake receipt unknown");
-        await guard();
-        const settled=await settleMailboxWake(to,team,reservation,accepted,guard);
-        return settled?(accepted?"woken":"buffered"):"uncertain";
       }catch(error){
         if(process.env.PI_TEAM_DEBUG)console.error(`[team-engine:bus] 合并派发给 ${to} 失败: ${error}`);
-        return intentRecorded?"uncertain":"buffered";
+        return result(intentRecorded?"uncertain":"buffered",ids);
       }
     };
-    // Serialize the read→wake→claim window for this recipient only. Human
-    // priority callers await it, so the response and cleanup cannot precede
-    // the mailbox's final acknowledged write. Unrelated recipients proceed.
+    // Serialize only this recipient's flushes. Other recipients and teams
+    // proceed independently; no filesystem lock is held over the host call.
     const operation=flush();
     this.#flushes.set(to,operation);
-    try{return await operation;}
-    finally{if(this.#flushes.get(to)===operation)this.#flushes.delete(to);}
+    try{
+      const receipt=await operation;
+      if(!this.#disposed&&receipt.outcome!=="buffered"&&receipt.messageIds.length){
+        this.#lastFlushReceipt.delete(to);
+        this.#lastFlushReceipt.set(to,receipt);
+        if(this.#lastFlushReceipt.size>128){
+          const oldest=this.#lastFlushReceipt.keys().next().value;
+          if(oldest!==undefined)this.#lastFlushReceipt.delete(oldest);
+        }
+      }
+      return !requestedMessageId||receipt.messageIds.includes(requestedMessageId)?receipt.outcome:"buffered";
+    }finally{if(this.#flushes.get(to)===operation)this.#flushes.delete(to);}
   }
 
   async notifyFinished(handle: MemberRunHandle, notify: string[]): Promise<void> {
@@ -646,6 +749,7 @@ export class TeamBus {
     this.#disposed = true;
     for (const pending of this.#pending.values()) clearTimeout(pending.timer);
     this.#pending.clear();
+    this.#lastFlushReceipt.clear();
     // cancel removes from each list; iterate a snapshot so no waiter is
     // skipped and every caller settles even when its timeout was unlimited.
     for(const waiter of [...this.#waiters.values()].flat())waiter.cancel(Error("团队邮箱已关闭。"));

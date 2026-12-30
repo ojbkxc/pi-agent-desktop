@@ -65,8 +65,11 @@ test("the sidebar scrollbar hides again and a failed list load is reported", asy
   const sidebar = await read("./SessionSidebar.tsx");
   // Without the ref the hide timer finds no element and `is-scrolling` sticks.
   assert.match(sidebar, /<div\s+ref=\{listScrollRef\}\s+className="sidebar-project-tree"\s+role="tree"\s+aria-label=\{`\$\{t\("sidebar\.chats"\)\} \/ \$\{t\("sidebar\.projects"\)\}`\}\s+onScroll=\{handleListScroll\}\s*>/);
-  assert.match(sidebar, /t\("sidebar\.loadFailed"\)/);
-  assert.match(sidebar, /onClick=\{\(\) => void loadSessions\(true, true\)\}/);
+  // A list failure belongs to the shared navigation surface even when the
+  // project tree is folded or holds cached rows. Its two states are distinct.
+  assert.match(sidebar, /role="status" data-list-state=\{loading \? "loading" : hasLoadedSessionList \? "stale" : "failed"\}/);
+  assert.match(sidebar, /t\(hasLoadedSessionList \? "sidebar\.listRefreshFailed" : "sidebar\.loadFailed"\)/);
+  assert.match(sidebar, /data-sidebar-list-retry[\s\S]*?void loadSessions\(true, true\)/);
 });
 
 // Lost in merges because the fork owns these components; found by an import

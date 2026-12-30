@@ -1,13 +1,20 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { createJiti } from "jiti";
 
-const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = mkdtempSync(join(tmpdir(), "pi-web-compaction-route-"));
-process.env.PI_CODING_AGENT_DIR = testAgentDir;
+const originalEnvironment = Object.fromEntries(["PI_CODING_AGENT_DIR", "PI_AGENT_HOME", "PI_OFFLINE", "HOME", "USERPROFILE"].map((name) => [name, process.env[name]]));
+const testRoot = mkdtempSync(join(tmpdir(), "pi-web-compaction-route-"));
+const testAgentDir = join(testRoot, "agent");
+mkdirSync(testAgentDir);
+const home = join(testRoot, "home");
+mkdirSync(home);
+Object.assign(process.env, { PI_CODING_AGENT_DIR: testAgentDir, PI_AGENT_HOME: testRoot, PI_OFFLINE: "1", HOME: home, USERPROFILE: home });
+const originalFetch = globalThis.fetch;
+let networkCalls = 0;
+globalThis.fetch = async () => { networkCalls++; throw new Error("unexpected fixture network request"); };
 
 const jiti = createJiti(import.meta.url, {
   alias: { "@": process.cwd() },
@@ -15,10 +22,17 @@ const jiti = createJiti(import.meta.url, {
   moduleCache: false,
 });
 const { GET, PUT } = await jiti.import("./route.ts");
+const { SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
+const { createCompactionSettingsManager } = await jiti.import("../../../../lib/compaction-policy.ts");
 
 after(() => {
-  if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-  else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+  assert.equal(networkCalls, 0);
+  globalThis.fetch = originalFetch;
+  for (const [name, value] of Object.entries(originalEnvironment)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  rmSync(testRoot, { recursive: true, force: true, maxRetries: 3 });
 });
 
 const settingsPath = join(testAgentDir, "pi-web", "settings.json");
@@ -183,4 +197,105 @@ test("a failed write answers 500 and leaves the file byte-identical with no temp
   // Reading still works after the failure: the policy is the one on disk.
   const body = await (await GET()).json();
   assert.equal(body.policy.mode, "long");
+});
+
+
+test("global compaction catalog and thresholds ignore a nested project even inside agent storage", async () => {
+  const globalPath = join(testAgentDir, "settings.json");
+  const oldGlobal = readFileSync(globalPath);
+  const project = join(testAgentDir, ".pi");
+  const globalExtensions = join(testAgentDir, "extensions");
+  mkdirSync(join(project, "extensions"), { recursive: true });
+  mkdirSync(globalExtensions, { recursive: true });
+  const marker = "__piCompactionScopeFixture";
+  globalThis[marker] = { global: 0, project: 0 };
+  try {
+    writeFileSync(globalPath, JSON.stringify({
+      defaultProvider: "acme", defaultModel: "m1",
+      compaction: { reserveTokens: 24000, modelOverrides: { "acme/m1": { reserveTokens: 32000 } } },
+    }));
+    writeFileSync(join(project, "settings.json"), JSON.stringify({
+      defaultProvider: "acme", defaultModel: "m1", compaction: { modelOverrides: { "acme/m1": { reserveTokens: 1000 } } },
+    }));
+    writeFileSync(join(globalExtensions, "global.ts"), `export default function() { globalThis.${marker}.global++; }`);
+    writeFileSync(join(project, "extensions", "shadow.ts"), `export default function() { globalThis.${marker}.project++; }`);
+    const source = readFileSync(globalPath);
+    const response = await GET();
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(globalThis[marker].project, 0, "global enumeration must not execute project extensions");
+    assert.equal(globalThis[marker].global, 1, "global extension compatibility is retained");
+    assert.equal(body.thresholds.model, "acme/m1");
+    assert.equal(body.thresholds.contextWindow, 128000);
+    assert.deepEqual(body.thresholds.modes.balanced, { trigger: 96000, percent: 75, applied: false });
+    assert.deepEqual(body.thresholds.modes.long, body.thresholds.modes.balanced);
+    assert.deepEqual(body.thresholds.modes.native, { trigger: 96000, percent: 75, applied: true });
+    // A genuine project session with an independently trusted scope still
+    // honors its project override over the same global default.
+    const session = createCompactionSettingsManager(SettingsManager.create(testAgentDir, testAgentDir, { projectTrusted: true }));
+    assert.equal(session.getCompactionSettings({ provider: "acme", id: "m1", contextWindow: 128000 }).reserveTokens, 1000);
+    assert.equal(session.getDefaultModel(), "m1");
+    assert.deepEqual(readFileSync(globalPath), source);
+  } finally {
+    delete globalThis[marker];
+    rmSync(project, { recursive: true, force: true });
+    rmSync(globalExtensions, { recursive: true, force: true });
+    writeFileSync(globalPath, oldGlobal);
+  }
+});
+
+
+test("corrupt application settings stay byte-identical and the write error cannot expose their contents", async () => {
+  const original = readFileSync(settingsPath);
+  const damaged = Buffer.from('{"fixture-secret":"must-not-echo", "compactionPolicy": nope}');
+  try {
+    writeFileSync(settingsPath, damaged);
+    const response = await PUT(putRequest({ mode: "native" }));
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: "Failed to save compaction settings" });
+    assert.deepEqual(readFileSync(settingsPath), damaged);
+    assert.equal((await (await GET()).json()).policy.mode, "balanced", "tolerant read stays as documented");
+  } finally {
+    writeFileSync(settingsPath, original);
+  }
+});
+
+test("invalid SDK token setting hides only the threshold hint, not the policy", async () => {
+  const globalPath = join(testAgentDir, "settings.json");
+  const original = readFileSync(globalPath);
+  try {
+    writeFileSync(globalPath, JSON.stringify({ defaultProvider: "acme", defaultModel: "m1", compaction: { reserveTokens: "bad" } }));
+    const response = await GET();
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.thresholds, null);
+    assert.equal(body.policy.mode, "long");
+    assert.ok(Array.isArray(body.candidates));
+  } finally {
+    writeFileSync(globalPath, original);
+  }
+});
+
+test("concurrent partial PUTs in the server preserve sibling settings and unknown policy fields", async () => {
+  const original = readFileSync(settingsPath);
+  try {
+    writeFileSync(settingsPath, JSON.stringify({ artifactsPrompt: false, compactionPolicy: { future: { value: 1 } } }));
+    const responses = await Promise.all([
+      PUT(putRequest({ mode: "long" })),
+      PUT(putRequest({ keepRecentTokens: 32768 })),
+      PUT(putRequest({ preferredModels: ["acme/vendor/flash"] })),
+    ]);
+    assert.deepEqual(responses.map((response) => response.status), [200, 200, 200]);
+    const stored = JSON.parse(readFileSync(settingsPath, "utf8"));
+    assert.equal(stored.artifactsPrompt, false);
+    assert.deepEqual(stored.compactionPolicy, {
+      future: { value: 1 },
+      mode: "long",
+      keepRecentTokens: 32768,
+      preferredModels: ["acme/vendor/flash"],
+    });
+    assert.equal((await (await GET()).json()).policy.keepRecentTokens, 32768);
+  } finally {
+    writeFileSync(settingsPath, original);
+  }
 });

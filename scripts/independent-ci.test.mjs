@@ -139,6 +139,7 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/crates/team-store/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/session-history/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
     "node scripts/independent-attribution-stage.mjs",
   ]);
@@ -300,4 +301,30 @@ test("actual incremental Rust run transport gates fixed single-link binary and a
   assert.ok(transport.run.includes("node --test --test-reporter=tap lib/session-runtime-native.test.mjs"));
   for(const marker of ["# tests 5","# pass 5","# fail 0","# skipped 0"])assert.ok(transport.run.includes(marker));
   assert.equal(transport["continue-on-error"],undefined);
+});
+
+
+test("native provider response step CI requires actual parser-to-reducer evidence", () => {
+  const {config}=workflow("independent-domain");
+  const job=config.jobs["session-runtime"];
+  const gate=job.steps.find(step=>step.env?.PI_RUST_PROVIDER_STREAM_TEST==="1");
+  assert.equal(gate.if,"matrix.toolchain == 'stable'");
+  assert.ok(gate.run.includes("node --test --test-reporter=tap lib/session-runtime-provider-stream.test.mjs"));
+  for(const marker of ["# tests 2","# pass 2","# fail 0","# skipped 0"]) assert.ok(gate.run.includes(marker));
+  assert.equal(gate["continue-on-error"],undefined);
+});
+
+test("dedicated independent launcher performs actual pinned Node custody tests and real nonpackaging native build", () => {
+  const domain=workflow("independent-domain").config.jobs["independent-launcher"];
+  assert.deepEqual(domain.strategy.matrix.toolchain,["1.85.0","stable"]);
+  const fixture=commandList(domain).join("\n");
+  assert.ok(fixture.includes("PI_INDEPENDENT_LAUNCHER_TEST_NODE_SHA256"));
+  assert.ok(fixture.includes("cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline -- --nocapture"));
+  assert.ok(fixture.includes("owned child cleanup verified"));
+  const native=workflow("independent-checks").config.jobs["packaged-launcher-native"];
+  const build=commandList(native).join("\n");
+  assert.ok(build.includes("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL_BUILD=1"));
+  assert.ok(build.includes("tauri.independent.packaged-rehearsal.conf.json"));
+  assert.ok(build.includes("cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features independent-packaged-launch-rehearsal --offline --locked"));
+  assert.doesNotMatch(build,/\btauri build\b|npm run desktop:build/);
 });

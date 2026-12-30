@@ -708,6 +708,69 @@ platform-specific packaging/signing (and notarization where required), and
 coexistence/install/upgrade/rollback/updater acceptance. This Linux x64
 development boundary does not approve those changes or unblock packaging.
 
+#### App-owned packaged launcher rehearsal (Linux x64 only)
+
+The stable `custom-protocol` launcher is deliberately **not** reused: it has
+ordinary compatible-profile port selection, system Node fallback and login-shell
+environment forwarding. The existing independent custom-protocol build/run
+refusal and public `package` refusal remain intact. A separate opt-in feature,
+`independent-packaged-launch-rehearsal`, instead enables the app-owned
+`independent-launcher` Rust crate. It must compile with zero probe features,
+no default/custom-protocol feature, the exact
+`tauri.independent.packaged-rehearsal.conf.json` (bundle/updater disabled),
+Linux x64 and the explicit rehearsal build marker. The native app still
+requires its isolated independent identity, no stable update capability.
+
+At runtime it accepts only its own exact temporary development layout:
+`/tmp/pi-independent-packaged-launch-<nonce>/development-package/bin/pi-agent-independent-dev`,
+with an adjacent private `.pi-agent-independent-development` profile. The
+separate explicit runtime marker plus trusted manifest digest are mandatory.
+The manifest has scope `independent-packaged-launch-rehearsal`, blocked release
+flags, exact identifier and bounded inventory of every relative file, size,
+mode and SHA-256. The launcher verifies the complete actual set, ordinary owner
+files, no symlinks/hardlinks, and the fixed ELF Node, server.js and committed
+loopback network guard before spawning. It never reads or forwards unrelated
+provider or stable credentials. The child uses only the verified Node and fixed
+resource paths, a cleared environment, private profile and fixed loopback
+30142; occupied ports, wrong HTTP identity, premature exit and startup timeout
+fail closed rather than selecting a stable port or another executable.
+The native app manages this actual app-owned child, with Linux process group,
+parent-death signal, bounded synchronous termination and reaping. Unexpected
+server exit does not restart into another edition.
+
+The scoped host test runs a real explicitly supplied digest-pinned Node binary
+against a synthetic local server, verifies isolated environment, authenticated
+instance readiness, path/digest/link/file-set rejection, occupied port, wrong
+identity, early exit and actual reap/port release. It does not execute real
+models or build a Tauri installer. CI should run it using the existing pinned
+Node 22.19.0 runner and locked Rust toolchain:
+
+```sh
+cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked
+export PI_INDEPENDENT_LAUNCHER_TEST_NODE="$(node -p 'process.execPath')"
+export PI_INDEPENDENT_LAUNCHER_TEST_NODE_SHA256="$(sha256sum "$PI_INDEPENDENT_LAUNCHER_TEST_NODE" | cut -d' ' -f1)"
+cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --offline --locked -- --nocapture
+cargo fmt --manifest-path src-tauri/crates/independent-launcher/Cargo.toml -- --check
+```
+
+The subsequent native development rehearsal build (not a bundle) must use
+the same isolated Cargo toolchain/dependency cache and explicit config:
+
+```sh
+PI_AGENT_INDEPENDENT_DEV=1 PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL_BUILD=1 \
+TAURI_CONFIG="$(node -p 'JSON.stringify(require("./src-tauri/tauri.independent.packaged-rehearsal.conf.json"))')" \
+cargo build --manifest-path src-tauri/Cargo.toml --no-default-features --features independent-packaged-launch-rehearsal --offline --locked
+```
+
+Actual native compilation and true Next workbench package rehearsal remain a
+separate CI acceptance: use this distinct binary, the exact verified resource
+bytes and committed loopback guard in the fixed owned temporary directory,
+construct and independently verify the launch manifest, then verify real app-owned
+server startup, native WebView and clean exit. A locally passing host fixture is
+not evidence that the Tauri shell or final installer has run. Public installer,
+brand, feed, signing, platform distribution and install/upgrade/rollback gates
+remain blocked.
+
 #### Source publication review and platform-specific negative acceptance
 
 `node scripts/independent-release-review.mjs` is a source-only, machine-readable

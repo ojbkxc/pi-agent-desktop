@@ -1951,6 +1951,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "independent-launcher"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "indexmap"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2885,6 +2895,7 @@ version = "0.9.4"
 dependencies = [
  "dunce",
  "getrandom 0.3.4",
+ "independent-launcher",
  "ksni",
  "libc",
  "objc2",

@@ -59,6 +59,7 @@ const nextConfig: NextConfig = {
       "src-tauri/target/**",
       "src-tauri/crates/session-history/target/**",
       "src-tauri/crates/session-runtime/target/**",
+      "src-tauri/crates/independent-launcher/target/**",
       "src-tauri/resources/server/**",
       "src-tauri/resources/node/**",
     ],

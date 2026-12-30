@@ -290,7 +290,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   const [restoreAnchorReady, setRestoreAnchorReady] = useState(false);
 
   const {
-    loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamingStore,
+    data, loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamingStore,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation, compactionLimits,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -1366,6 +1366,15 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     setGoalStatusPending(false);
   }, [goalState, t]);
 
+  // A draft can have a cwd and all the model controls without a real runtime
+  // session. Only a matching loaded snapshot admits a manual compact command;
+  // an already running compaction retains its Stop while history refreshes,
+  // including the brief pre-promotion session with a real runtime id.
+  const boundSessionId = sessionIdRef.current;
+  const compactionSessionReady = Boolean(boundSessionId && data?.sessionId === boundSessionId && !loading && !error);
+  const controlCompaction = Boolean(boundSessionId && (compactionSessionReady || isCompacting));
+  // UI event objects are never custom compaction instructions.
+  const compactCurrentSession = useCallback(() => { void handleCompact(); }, [handleCompact]);
   const chatInputElement = (
     <ChatInput
       ref={chatInputRef}
@@ -1393,8 +1402,8 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       modelSwitching={modelSwitching}
       defaultModel={defaultModel}
       onSetDefaultModel={handleSetDefaultModel}
-      onCompact={session || isNew ? handleCompact : undefined}
-      onAbortCompaction={handleAbortCompaction}
+      onCompact={controlCompaction ? compactCurrentSession : undefined}
+      onAbortCompaction={controlCompaction ? handleAbortCompaction : undefined}
       isCompacting={isCompacting}
       compactError={compactError}
       compactNotice={compactNotice}
@@ -1717,7 +1726,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
                     turnDurationMs={options.turnDurationMs}
-                    onCompact={options.recoverTruncation ? handleCompact : undefined}
+                    onCompact={options.recoverTruncation && compactionSessionReady ? compactCurrentSession : undefined}
                     isCompacting={options.recoverTruncation ? isCompacting : undefined}
                     compactError={options.recoverTruncation ? compactError : undefined}
                     onOpenModelSettings={onOpenSettings ? openModelSettings : undefined}

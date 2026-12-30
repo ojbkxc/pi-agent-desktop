@@ -17,8 +17,8 @@ use std::os::windows::process::CommandExt as _;
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
-mod edition_identity;
 mod combined_workbench_probe;
+mod edition_identity;
 mod logging;
 mod native_prefs;
 mod native_team_projection;
@@ -2021,11 +2021,23 @@ pub fn run() {
     // the other edition's lock, data, server or signed updater.
     if independent_identifier != INDEPENDENT_DEV
         || (INDEPENDENT_DEV
-            && (cfg!(feature = "custom-protocol") || !independent_runtime_configured()))
+            && (cfg!(feature = "custom-protocol")
+                || !independent_runtime_configured()
+                || (!cfg!(feature = "independent-packaged-launch-rehearsal")
+                    && env::var_os("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL").is_some())))
     {
         eprintln!("Independent development build/config mismatch or packaging blocked");
         std::process::exit(1);
     }
+
+    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+    let packaged_admission = match independent_launcher::Admission::from_current_process() {
+        Ok(admitted) if INDEPENDENT_DEV => admitted,
+        _ => {
+            eprintln!("Independent packaged launch rehearsal admission refused");
+            std::process::exit(1);
+        }
+    };
 
     // Become the single instance (Linux). If another live instance owns the
     // lock, focus it and exit without starting a second server/window.
@@ -2164,13 +2176,32 @@ pub fn run() {
             #[cfg(feature = "custom-protocol")]
             let started =
                 start_packaged_server(app.handle(), &server_api_token, &server_instance_id);
-            #[cfg(not(feature = "custom-protocol"))]
+            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            let started: Result<(Url, DesktopServer), Box<dyn std::error::Error>> =
+                packaged_admission
+                    .start()
+                    .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })
+                    .and_then(|server| {
+                        let url = "http://127.0.0.1:30142".parse()?;
+                        Ok((url, DesktopServer::independent(server)))
+                    });
+            #[cfg(all(
+                not(feature = "custom-protocol"),
+                not(feature = "independent-packaged-launch-rehearsal")
+            ))]
             let started = start_development_server(app.handle());
             // Returning the error from setup makes Tauri panic, which Windows
             // reports as a crash. Report it and leave through the normal exit.
             let (url, server) = match started {
                 Ok(started) => started,
                 Err(error) => {
+                    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+                    {
+                        let _ = error;
+                        eprintln!("Independent packaged launch rehearsal server startup refused");
+                        app.handle().exit(1);
+                    }
+                    #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
                     report_startup_failure(app.handle(), &error.to_string());
                     return Ok(());
                 }
@@ -2185,6 +2216,24 @@ pub fn run() {
                 ),
             );
             app.manage(server);
+            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            {
+                let handle = app.handle().clone();
+                thread::spawn(move || loop {
+                    thread::sleep(Duration::from_secs(1));
+                    let Some(server) = handle.try_state::<DesktopServer>() else {
+                        return;
+                    };
+                    match server.try_wait_child() {
+                        Ok(None) => {}
+                        _ => {
+                            eprintln!("Independent packaged launch rehearsal server stopped");
+                            handle.exit(1);
+                            return;
+                        }
+                    }
+                });
+            }
             #[cfg(feature = "custom-protocol")]
             if let Some(port) = url.port() {
                 spawn_server_monitor(

@@ -33,6 +33,7 @@ import type { SessionStatsInfo } from "@/lib/pi-types";
 import { mergeSessionStats, type SessionFileStats } from "@/lib/session-stats";
 import { userMessageKey } from "@/lib/prompt-recovery";
 import { createIdleMessageReads, entriesAfter } from "@/lib/idle-message-read";
+import { uniqueHistoryPrefix } from "@/lib/history-page-merge";
 import { isHiddenCustomMessage } from "@/lib/message-display";
 import {
   AgentEventConnection,
@@ -892,7 +893,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         shouldRetry: isCurrent,
       });
       if (res.status === 404) {
+        if (!isCurrent()) return null;
         if (showLoading) {
+          dataRef.current = null;
+          activeLeafIdRef.current = null;
+          messagesRef.current = [];
+          entryIdsRef.current = [];
+          historyCursorRef.current = null;
+          hasEarlierMessagesRef.current = false;
           setData(null);
           setActiveLeafId(null);
           setMessages([]);
@@ -918,7 +926,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         && cached.entryIds.length >= (d.context.entryIds ?? []).length,
       );
       const persistedMessages = revisionUnchanged ? messagesRef.current : d.context.messages;
-      setData(revisionUnchanged
+      const nextData = revisionUnchanged
         ? {
             ...d,
             context: {
@@ -929,7 +937,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
               hasMore: hasEarlierMessagesRef.current,
             },
           }
-        : d);
+        : d;
+      // Page reads racing a full snapshot must see its new branch and boundary
+      // before React renders it; otherwise an older response can reinsert rows.
+      dataRef.current = nextData;
+      activeLeafIdRef.current = d.leafId;
+      setData(nextData);
       setActiveLeafId(d.leafId);
       if (revisionUnchanged) {
         // Refresh the cached snapshot with the newest leaf/tree/stats while
@@ -950,6 +963,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           loadedEntryIds: entryIdsRef.current,
         });
       } else {
+        messagesRef.current = persistedMessages;
+        entryIdsRef.current = d.context.entryIds ?? [];
+        historyCursorRef.current = d.context.oldestEntryId;
+        hasEarlierMessagesRef.current = d.context.hasMore;
         setMessages(persistedMessages);
         setEntryIds(d.context.entryIds ?? []);
         setHistoryCursor(d.context.oldestEntryId);
@@ -1041,10 +1058,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   }, [chatWorkspace, seedStreamingSnapshot, setToolPresetState, syncLiveModel]);
 
   const loadContext = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
+    const currentContext = () => dataRef.current?.sessionId === sid ? dataRef.current.context : undefined;
+    // IntersectionObserver can fire again before React commits the previous
+    // page. An already advanced boundary is a no-op, not another network read.
+    if (sid !== sessionIdRef.current || options?.signal?.aborted) return false;
+    if (before && historyCursorRef.current !== before) return currentContext();
+    const sessionGeneration = sessionGenerationRef.current;
     const requestId = ++contextLoadIdRef.current;
     const isCurrent = () => (
       sessionIdRef.current === sid
+      && sessionGenerationRef.current === sessionGeneration
       && contextLoadIdRef.current === requestId
+      && (!before || activeLeafIdRef.current === leafId)
       && !options?.signal?.aborted
     );
     try {
@@ -1060,31 +1085,54 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const d = await res.json() as { context: SessionData["context"] };
       if (!sessionHookMountedRef.current) return false;
       if (!isCurrent()) return false;
+      if (before && historyCursorRef.current !== before) return currentContext();
       // A "before" request prepends history; it is not a new tail message.
-      // Keep the message-length layout effect from pulling the reader back to
-      // the bottom before the browser delivers its pending scroll event.
-      if (before) isNearBottomRef.current = false;
-      setHistoryCursor(d.context.oldestEntryId);
-      setHasEarlierMessages(d.context.hasMore);
-      setData((prev) => {
-        if (!prev || prev.sessionId !== sid) return prev;
-        const context = before ? {
-          ...prev.context,
-          messages: [...d.context.messages, ...prev.context.messages],
-          entryIds: [...d.context.entryIds, ...prev.context.entryIds],
-          oldestEntryId: d.context.oldestEntryId,
-          hasMore: d.context.hasMore,
-        } : d.context;
-        return { ...prev, context };
-      });
+      // Store the new boundary and paired row prefix synchronously before
+      // scheduling React state. Repeated/stale responses cannot prepend the
+      // same rows while React is still rendering the first response.
       if (before) {
-        // Older page: prepend so scroll position stays anchored.
-        setMessages((prev) => [...d.context.messages, ...prev]);
-        setEntryIds((prev) => [...d.context.entryIds, ...prev]);
+        if (d.context.hasMore && (!d.context.oldestEntryId || d.context.oldestEntryId === before)) {
+          throw new Error("History page did not advance its cursor");
+        }
+        const prefix = uniqueHistoryPrefix(entryIdsRef.current, d.context);
+        const prior = dataRef.current;
+        if (prior?.sessionId !== sid || prior.context.oldestEntryId !== before) return currentContext();
+        const merge = (prev: SessionData | null) => {
+          if (!prev || prev.sessionId !== sid || prev.context.oldestEntryId !== before) return prev;
+          const added = uniqueHistoryPrefix(prev.context.entryIds, d.context);
+          return { ...prev, context: {
+            ...prev.context,
+            messages: [...added.messages, ...prev.context.messages],
+            entryIds: [...added.entryIds, ...prev.context.entryIds],
+            oldestEntryId: d.context.oldestEntryId,
+            hasMore: d.context.hasMore,
+          } };
+        };
+        // Check both projections before mutating either; React's functional
+        // updates preserve any subsequent optimistic rows at the tail.
+        const mergedData = merge(prior);
+        isNearBottomRef.current = false;
+        historyCursorRef.current = d.context.oldestEntryId;
+        hasEarlierMessagesRef.current = d.context.hasMore;
+        entryIdsRef.current = [...prefix.entryIds, ...entryIdsRef.current];
+        messagesRef.current = [...prefix.messages, ...messagesRef.current];
+        dataRef.current = mergedData;
+        setData(mergedData);
+        setMessages((prev) => [...prefix.messages, ...prev]);
+        setEntryIds((prev) => [...prefix.entryIds, ...prev]);
       } else {
+        historyCursorRef.current = d.context.oldestEntryId;
+        hasEarlierMessagesRef.current = d.context.hasMore;
+        messagesRef.current = d.context.messages;
+        entryIdsRef.current = d.context.entryIds ?? [];
+        const prev = dataRef.current;
+        if (prev?.sessionId === sid) dataRef.current = { ...prev, context: d.context };
+        setData((prev) => prev?.sessionId === sid ? { ...prev, context: d.context } : prev);
         setMessages(d.context.messages);
         setEntryIds(d.context.entryIds ?? []);
       }
+      setHistoryCursor(d.context.oldestEntryId);
+      setHasEarlierMessages(d.context.hasMore);
       return d.context;
     } catch (e) {
       if (isCurrent()) console.error("Failed to load context:", e);
