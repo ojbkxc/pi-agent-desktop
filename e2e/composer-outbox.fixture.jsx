@@ -6,11 +6,27 @@ import { I18nProvider } from '../hooks/useI18n';
 function Fixture() {
   const input = useRef(null);
   const [streaming, setStreaming] = useState(true);
+  const [stateReady, setStateReady] = useState(false);
+  const [stateError, setStateError] = useState(null);
+  const stateRevision = useRef(0);
   const [pending, setPending] = useState([]);
   const [queueMode, setQueueMode] = useState("followup");
   const refresh = async () => {
-    const state = await (await fetch('/state')).json();
-    setStreaming(state.isStreaming); setPending(state.queuedMessages.pending);
+    const revision = ++stateRevision.current;
+    try {
+      const response = await fetch('/state');
+      const state = await response.json();
+      if (!response.ok || typeof state.isStreaming !== 'boolean' || !Array.isArray(state.queuedMessages?.pending)) {
+        throw Error(`Invalid fixture state: HTTP ${response.status} ${state.error ?? ''}`);
+      }
+      if (revision !== stateRevision.current) return;
+      setStreaming(state.isStreaming); setPending(state.queuedMessages.pending);
+      setStateReady(true);
+    } catch (error) {
+      // Fail the fixture visibly, never interpret a failed state read as idle.
+      setStateError(String(error));
+      throw error;
+    }
   };
   const command = async body => {
     const response = await fetch('/command', { method: 'POST', body: JSON.stringify(body) });
@@ -21,12 +37,13 @@ function Fixture() {
   };
   useEffect(() => {
     const events = new EventSource('/events');
-    events.onmessage = () => void refresh();
-    void refresh();
+    events.onmessage = () => void refresh().catch(error => { throw error; });
+    void refresh().catch(error => { throw error; });
     return () => events.close();
   }, []);
   window.__fixture = { command, refresh, setQueueMode, finish: () => fetch('/finish', { method: 'POST' }).then(refresh) };
-  return <I18nProvider><main style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
+  return <I18nProvider><main data-state-ready={stateReady} style={{ maxWidth: 860, margin: 'auto', paddingTop: 120 }}>
+    {stateError && <p role="alert" data-fixture-state-error>{stateError}</p>}
     <div style={{ height: 160, padding: '0 32px', color: 'var(--text-dim)', fontSize: 14 }}>正在处理当前任务…</div>
     <ChatInput ref={input} draftKey="outbox-fixture" isStreaming={streaming} onAbort={() => void command({ type: 'abort' })}
       onSend={(message, images) => void command({ type: 'prompt', message, images })}

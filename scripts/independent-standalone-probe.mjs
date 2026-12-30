@@ -12,6 +12,7 @@ import { independentEnvironment,prepareIndependentStorage } from "./independent-
 import { parseOwnedClosureEvidence } from "./independent-owned-closure-evidence.mjs";
 import { createOwnedPromptTrap } from "./owned-sdk-loopback-fixture.mjs";
 import { verifyActualOwnedPrompt,verifyOwnedPromptTranscript,verifyTrapCounts } from "./owned-sdk-app-prompt-proof.mjs";
+import { verifyActualOwnedPromptRestart,verifyOwnedRestartRetained } from "./owned-sdk-app-restart-proof.mjs";
 const project=fileURLToPath(new URL("../",import.meta.url));
 
 async function verifyServedAsset(port,asset,token){
@@ -97,19 +98,30 @@ async function verifyActualAppSessionStartup(port,token,fixture,trap,owned=false
   return {schemaVersion:1,status:owned?"verified-real-owned-app-session-startup":"verified-real-compatible-app-session-startup",factory:owned?"owned-pinned-unbundled-sdk":"pi-compatible-packaged-sdk",freshSessions:ids.size,defaultScopePinVerified:true,explicitModelClampVerified:true,liveStateVerified:true,noActiveTools:true,providerTrapConnections:0,providerTrapRequests:0,persistedTranscripts:0,settingsUnchanged:true,modelsUnchanged:true,ownedSdkFactoryVerified:owned,productionExecutionAuthorized:false};
 }
 
-export async function runtimeProbe(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}) {
-  if(ownedPromptFixture&&(!ownedClosure||!verifySessionStartup||windowsCustody))throw Error("standalone-payload-owned-prompt-options");
-  if(ownedClosure&&!verifySessionStartup)throw Error("standalone-payload-owned-probe-options");
+export async function runtimeProbe(standalone, isolated, options={}) {
+  // The restart scope cannot be supplied by an external caller. Only the
+  // successful first private prompt below can issue it after child reap.
+  return runtimeProbeInternal(standalone,isolated,options);
+}
+async function runtimeProbeInternal(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}, restart=null) {
+  if(ownedPromptFixture&&(!ownedClosure||!verifySessionStartup||windowsCustody||restart))throw Error("standalone-payload-owned-prompt-options");
+  if(ownedClosure&&!verifySessionStartup&&!restart)throw Error("standalone-payload-owned-probe-options");
+  if(restart&&(!ownedClosure||verifySessionStartup||windowsCustody||ownedPromptFixture||assetChecks.length))throw Error("standalone-payload-owned-restart-options");
   if(windowsCustody&&(process.platform!=="win32"||ownedClosure||verifySessionStartup))throw Error("standalone-payload-windows-custody-scope");
   const port = await vacantPort(), token = randomBytes(32).toString("hex"), instance = randomBytes(32).toString("hex");
   const env = rehearsalEnvironment(process.env, isolated, { runtime: true, port, token, instance });
-  if(assetChecks.length||verifySessionStartup)env.PI_INDEPENDENT_STRICT_LOOPBACK="1";
-  if(verifySessionStartup)env.PI_OFFLINE="1";
+  if(assetChecks.length||verifySessionStartup||restart)env.PI_INDEPENDENT_STRICT_LOOPBACK="1";
+  if(verifySessionStartup||restart)env.PI_OFFLINE="1";
   if(ownedClosure)env.NODE_OPTIONS+=` --require=${JSON.stringify(join(project,"scripts/independent-owned-closure.cjs"))}`;
   await prepareIndependentStorage(isolated,env);
-  let trap,fixture;
+  let trap,fixture,runtimeCleaned=false;
+  const restartObserved=ownedPromptFixture?{}:null,restartClosure=ownedPromptFixture?{}:null;
   try {
-  if(verifySessionStartup){trap=ownedPromptFixture?await createOwnedPromptTrap():await fixtureTrap();fixture=await prepareSessionStartupFixture(isolated,env,trap);}
+  if(restart){
+    ({fixture,trap}=restart);
+    if(token===restart.token||instance===restart.instance)throw Error("standalone-payload-owned-restart-identity");
+    await verifyOwnedRestartRetained(fixture,trap);
+  }else if(verifySessionStartup){trap=ownedPromptFixture?await createOwnedPromptTrap():await fixtureTrap();fixture=await prepareSessionStartupFixture(isolated,env,trap);}
   const child = windowsCustody
     ?spawn(windowsCustody.host,["--synthetic-standalone-server",windowsCustody.root,executable,standalone],
       {cwd:windowsCustody.root,env:{...env,PIXH_NATIVE_CUSTODY_FIXTURE:"1",PIXH_WINDOWS_STANDALONE_CUSTODY:"1",PIXH_WINDOWS_STANDALONE_BUILD_ROOT:windowsCustody.checkout},
@@ -138,10 +150,13 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
       if (response.status !== 403 || (await response.json()).error !== "Independent development has no configured release feed") throw new Error("compiled independent update guard did not refuse");
       const served=[];
       for(const asset of assetChecks)served.push(await verifyServedAsset(port,asset,token));
-      const appSessionStartup=fixture?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure):undefined;
+      const appSessionStartup=verifySessionStartup?await verifyActualAppSessionStartup(port,token,fixture,trap,ownedClosure):undefined;
       const ownedPrompt=ownedPromptFixture?await verifyActualOwnedPrompt(port,token,fixture,trap):undefined;
+      const ownedPromptRestart=restart?await verifyActualOwnedPromptRestart(port,token,fixture,trap):undefined;
+      // A naturally exited/crashed child is not a successful live readback.
+      if(spawnFailed||child.exitCode!==null||child.signalCode!==null)throw Error("standalone server exited before probe completion");
       probeCompleted=true;
-      return { ...(ownedPrompt?{ownedPrompt}:{}), ...(windowsCustody?{windowsNativeJobCustodyVerified:true}:{}), ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: "isolated-fresh-home", network: "Node non-loopback socket guard" };
+      return { ...(ownedPrompt?{ownedPrompt,ownedPromptRestart:restartObserved,ownedPromptRestartClosure:restartClosure}:{}), ...(ownedPromptRestart?{ownedPromptRestart}:{}), ...(windowsCustody?{windowsNativeJobCustodyVerified:true}:{}), ...(ownedClosure?{ownedClosure:observed}:{}), ...(appSessionStartup?{appSessionStartup}:{}), ...(served.length?{servedAssets:served}:{}), identity: "verified-own-child", compiledIndependentUpdate: "denied-stable-feed", userData: restart?"isolated-retained-synthetic-home":"isolated-fresh-home", network: "Node non-loopback socket guard" };
     }
     throw new Error("standalone identity probe timed out");
   } finally {
@@ -160,21 +175,32 @@ export async function runtimeProbe(standalone, isolated, { executable=process.ex
       if(!await Promise.race([closureEnded,delay(5000,false)])||overflow)throw Error("standalone-payload-owned-closure-evidence");
       Object.assign(observed,parseOwnedClosureEvidence(Buffer.concat(chunks),child.pid));
     }
+    runtimeCleaned=true;
   }
   }finally{
     if(trap){
       try{
-        if(ownedPromptFixture){
-          if(probeCompleted){
+        if(restart){
+          if(probeCompleted&&runtimeCleaned)await verifyOwnedRestartRetained(fixture,trap);
+        }else if(ownedPromptFixture){
+          if(probeCompleted&&runtimeCleaned){
             verifyTrapCounts(trap);
             if(!fixture?.promptCustody||await verifyOwnedPromptTranscript(fixture,fixture.promptCustody)!==fixture.promptCustody.transcriptSha256)throw Error("standalone-payload-owned-prompt-transcript-after-launch");
+            // The first child/group has been reaped and audited above. Start
+            // another process from the same exact clone and retained profile.
+            // No fresh fixture, no second prompt/ensure/resume; the trap is
+            // intentionally still armed and must keep exactly one call.
+            const readback=await runtimeProbeInternal(standalone,isolated,{executable,ownedClosure:true},{fixture,trap,token,instance});
+            if(readback.identity!=="verified-own-child"||!readback.ownedPromptRestart||!readback.ownedClosure)throw Error("standalone-payload-owned-restart-proof");
+            Object.assign(restartObserved,readback.ownedPromptRestart,{firstChildReaped:true,secondChildReaped:true,freshInstanceVerified:true});
+            Object.assign(restartClosure,readback.ownedClosure);
           }
         }else{
           const counts=trap.counts();if(counts.connections!==0||counts.requests!==0)throw Error("standalone-payload-app-session-provider-after-launch");
           if(fixture&&await countJsonl(fixture.sessions)!==0)throw Error("standalone-payload-app-session-storage-after-launch");
         }
         if(fixture&&(!fixture.settings.equals(await readFile(fixture.settingsPath))||!fixture.models.equals(await readFile(fixture.modelsPath))))throw Error("standalone-payload-app-session-storage-after-launch");
-      }finally{await trap.close();}
+      }finally{if(!restart)await trap.close();}
     }
   }
 }

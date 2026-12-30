@@ -845,7 +845,21 @@ export async function setAssignmentStatus(
       if (params.expectedAssignee !== undefined && !matchesAssignmentCustody(current.custody, params.actorCustody)) {
         throw new TeamTicketError("原派活所属会话或执行未确认，请由负责人明确重新分配后再执行。", 409);
       }
+      if (ticket.status === "ended") throw new TeamTicketError("工单已结束，不能再变更派活状态；旧记录请人工核对。", 409);
       if (current.status === "ended") throw new TeamTicketError(`Assignment ${assignmentId} 已结束`, 409);
+      if (params.status !== "ended" && params.outcome !== undefined)
+        throw new TeamTicketError("仅结束派活时可记录最终结果", 400);
+      // Assigning ownership can be done in advance, but beginning actual work
+      // must respect the same durable dependency condition as claim/dispatch.
+      // Keep already-running work and explicit failed/cancelled settlement
+      // possible: don't strand work when a prerequisite changes.
+      if (params.status === "running" && current.status === "pending") {
+        for (const id of ticket.dependsOn) {
+          const dependency = await readTicket(teamName,id);
+          if (!dependency || dependency.id !== id || dependency.teamName !== teamName || dependency.status !== "ended")
+            throw new TeamTicketError("工单仍有未完成或不可确认的依赖，未开始派活。",409);
+        }
+      }
       // A lead's administrative status change must not turn an unresolved
       // effect into an apparent cancellation/settlement. The exact assigned
       // worker may still record its own independently observed progress.
@@ -881,6 +895,8 @@ export async function endTicket(
       const ticket = await readTicket(teamName, ticketId);
       if (!ticket) throw new TeamTicketError(`工单 ${ticketId} 不存在`, 404);
     if (options.guard && (ticket.teamName !== teamName || ticket.id !== ticketId)) throw new TeamTicketError("工单归属不匹配", 409);
+      if (ticket.assignments.some(assignment=>assignment.status!=="ended"))
+        throw new TeamTicketError("工单仍有未结算的派活，请先明确记录各派活的最终状态；不会替成员自动结束。",409);
       if (ticket.status === "ended") return ticket;
       if(options.guard)await assertNoUnconfirmedTicketDispatch(teamName,ticketId);
       const now = Date.now();

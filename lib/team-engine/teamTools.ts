@@ -1462,7 +1462,7 @@ export function registerTeamTools(compat: CompatApi, runtime: TeamRuntime): void
       + "  mandate   追加一条不可变 Mandate（变更须新建 + revokes）\n"
       + "  assign    给工单派新活\n"
       + "  progress  推进 assignment：running | ended\n"
-      + "  end       结束工单\n"
+      + "  end       结束工单（须先明确结算所有派活；结束不代表验收通过）\n"
       + "  subscribe 设置订阅者\n"
       + "  post      在工单讨论帖发言并按订阅关系扇出\n"
       + "  ack       对某条消息回执已读\n"

@@ -22,6 +22,9 @@ test("portable custody is architecture-specific and both real preassembly gates 
   assert.match(source,/cmd\.process_group\(0\)/);
   assert.match(source,/stop-descendant/);
   assert.match(source,/scope\.empty\(\)/);
+  assert.match(source,/struct ProcessIdList/);
+  assert.match(source,/scope\.exact_members\(&\[child\.0\.id\(\), descendant\]\)/);
+  assert.match(source,/scope\.exact_members\(&\[\]\)/);
   assert.match(source,/CreateProcessW\(/);
   assert.match(source,/0x00000004/); // CREATE_SUSPENDED
   assert.ok(source.indexOf("Scope::admit_handle(process.0.process)")<source.indexOf("ResumeThread(process.0.thread)"));
@@ -68,4 +71,7 @@ test("custody diagnostic parser emits only fixed stage and bounded Win32 operati
   const parsed=parseCustodyDiagnostics("secret arbitrary path\nPIXH_CUSTODY_WIN32 assign-job 5\nPIXH_CUSTODY_WIN32 unexpected-secret 99\nPIXH_CUSTODY_WIN32 query-job 9999999999\nPIXH_CUSTODY_STAGE descendant-reaped\nPIXH_NATIVE_CUSTODY_REFUSED");
   assert.deepEqual(parsed,{stage:"descendant-reaped",win32:[{operation:"assign-job",code:5}]});
   assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_STAGE token-secret"),{stage:"scope-or-unreported",win32:[]});
+  assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_MEMBERS 2 1 1 1 0\nPIXH_CUSTODY_STAGE descendant-membership"),{
+    stage:"descendant-membership",win32:[],members:{expected:2,assigned:1,reported:1,active:1,expectedPresent:false}});
+  assert.deepEqual(parseCustodyDiagnostics("PIXH_CUSTODY_MEMBERS 5 9999999999 1 1 0"),{stage:"scope-or-unreported",win32:[]});
 });

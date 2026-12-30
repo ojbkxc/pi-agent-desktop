@@ -197,6 +197,15 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       !Number.isSafeInteger(runOutputs?.files)||runOutputs.files<0||runOutputs.files>2048||!Number.isSafeInteger(runOutputs.bytes)||runOutputs.bytes<0||runOutputs.bytes>128*1024*1024||!sha.test(runOutputs.inventorySha256)||runOutputs.removedAfterReap!==true)return invalid("actual-owned-sdk-loopback-prompt-proof-missing");
 
 
+    const restart=promptRun.coldReadback,restartClosure=promptRun.coldReadbackClosure;
+    if(restart?.schemaVersion!==1||restart.status!=="verified-real-owned-app-cold-readback"||restart.readOnly!==true||restart.verifiedMessages!==2||restart.persistedTranscripts!==1||
+      restart.transcriptSha256!==appPrompt.transcriptSha256||!sha.test(restart.entryIdsSha256)||!sha.test(restart.leafIdSha256)||restart.noLiveWrapper!==true||restart.noPendingInputs!==true||
+      restart.noAdditionalProviderCalls!==true||restart.providerRequests!==1||restart.providerConnections!==1||restart.settingsUnchanged!==true||restart.modelsUnchanged!==true||
+      restart.productionExecutionAuthorized!==false||restart.firstChildReaped!==true||restart.secondChildReaped!==true||restart.freshInstanceVerified!==true||
+      !Number.isSafeInteger(restartClosure?.resolvedFiles)||restartClosure.resolvedFiles<1||restartClosure.resolvedFiles>100000||
+      !Number.isSafeInteger(restartClosure.loadedFiles)||restartClosure.loadedFiles<1||restartClosure.loadedFiles>100000||!sha.test(restartClosure.inventorySha256)||
+      restartClosure.rejected!==0||restartClosure.completeFutureDynamicClosure!==false)return invalid("actual-owned-sdk-cold-readback-proof-missing");
+
     const overlapIdentical=overlaps.filter(x=>x.classification==="identical-source-and-bytes"||x.classification==="distinct-source-identical-bytes").length;
     const overlapRewrite=overlaps.filter(x=>x.classification==="verified-sdk-rewrite-requires-overlay").length;
     const overlapUnresolved=overlaps.length-overlapIdentical-overlapRewrite;

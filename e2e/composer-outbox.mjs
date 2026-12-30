@@ -1,28 +1,50 @@
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import { createJiti } from 'jiti';
 import { checkComposerGeometry } from './composer-geometry.mjs';
 import { pinLocale } from './helpers/locale.mjs';
+import { createE2EServerEnv } from '../scripts/e2e-server-env.mjs';
 
 const dir = 'test-results/composer-outbox';
 await mkdir(dir, { recursive: true });
 await build({ entryPoints: ['e2e/composer-outbox.fixture.jsx'], bundle: true, platform: 'browser', format: 'iife', outfile: dir + '/fixture.js', define: { 'process.env': '{"NODE_ENV":"production"}' }, jsx: 'automatic', logLevel: 'warning' });
 const css = (await Promise.all(['app/globals.css', 'app/settings.css', 'app/native-theme.css'].map(path => readFile(path, 'utf8')))).map(css => css.replace(/^@import[^;]*;/gm, '')).join('\n');
 const js = await readFile(dir + '/fixture.js');
+// This fixture uses the real server wrapper, so it must satisfy the same
+// independent storage ownership checks as production. Do not disable the
+// edition marker or use the runner's actual home. Browser installation stays
+// in the original environment; only the server in this isolated process
+// receives the freshly owned profile.
+const browserEnv = { ...process.env };
+const browserExecutable = browserEnv.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+  (process.platform === 'win32' ? undefined : chromium.executablePath());
+const profileRoot = await mkdtemp(join(await realpath(tmpdir()), 'pixh-outbox-fixture-'));
+const serverEnv = createE2EServerEnv(process.env, profileRoot, 'start');
+Object.assign(process.env, serverEnv);
+const sessionDir = join(serverEnv.PI_CODING_AGENT_DIR, 'sessions', '--outbox-fixture--');
+const projectDir = join(profileRoot, 'project');
+await mkdir(sessionDir, { recursive: true, mode: 0o700 });
+await mkdir(projectDir, { recursive: true, mode: 0o700 });
+if (serverEnv.TMPDIR?.startsWith(profileRoot)) await mkdir(serverEnv.TMPDIR, { recursive: true });
 const { AgentSessionWrapper } = await createJiti(import.meta.url, { tsconfigPaths: true }).import('../lib/rpc-manager.ts');
 let current;
-function makeSession() {
+async function makeSession() {
   let active = true, complete;
   const listeners = new Set(), clients = new Set(), sent = [];
+  const sessionId = randomUUID();
+  const sessionFile = join(sessionDir, `2026-01-01T00-00-00.000Z_${sessionId}.jsonl`);
+  await writeFile(sessionFile, JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: '2026-01-01T00:00:00.000Z', cwd: projectDir }) + '\n', { flag: 'wx', mode: 0o600 });
   const inner = {
-    sessionId: randomUUID(), sessionFile: '', agent: { state: {} },
+    sessionId, sessionFile, agent: { state: {} },
     get isStreaming() { return active; }, get isIdle() { return !active; },
     isBashRunning: false, isCompacting: false, extensionRunner: {},
-    settingsManager: { getDefaultTools: () => [] }, sessionManager: { getCwd: () => process.cwd(), getEntries: () => [] },
+    settingsManager: { getDefaultTools: () => [] }, sessionManager: { getCwd: () => projectDir, getEntries: () => [], getSessionDir: () => sessionDir, getSessionFile: () => sessionFile },
     getContextUsage: () => null, getSteeringMessages: () => [], getFollowUpMessages: () => [],
     clearQueue: () => ({ steering: [], followUp: [] }),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }, dispose() {},
@@ -40,6 +62,18 @@ function makeSession() {
   const wrapper = new AgentSessionWrapper(inner);
   wrapper.onEvent(() => clients.forEach(response => response.write('data: {}\n\n')));
   wrapper.start();
+  // Negative control: the independent gate still rejects an unowned session.
+  // No provider or command is invoked for the rejected status read.
+  if (serverEnv.PI_AGENT_INDEPENDENT_DEV === '1') {
+    inner.sessionFile = join(profileRoot, 'unowned.jsonl');
+    try {
+      await assert.rejects(wrapper.send({ type: 'get_state' }), error => error.code === 'independent_storage_unverified');
+      assert.equal(sent.length, 0);
+    } finally { inner.sessionFile = sessionFile; }
+  }
+  const state = await wrapper.send({ type: 'get_state' });
+  assert.equal(state.isStreaming, true, 'real wrapper must read the owned active session');
+  assert.deepEqual(state.queuedMessages.pending, []);
   return { wrapper, inner, clients, sent };
 }
 const server = createServer(async (request, response) => {
@@ -104,9 +138,9 @@ const labels = {
 };
 let browser;
 try {
-  browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
+  browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true, executablePath: browserExecutable, env: browserEnv });
   for (const theme of ['light', 'dark']) for (const width of [320, 390, 1280]) {
-    current = makeSession();
+    current = await makeSession();
     const locale = width === 320 ? 'zh-CN' : width === 390 ? 'zh-TW' : 'en';
     const label = labels[locale];
     const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width < 640, isMobile: width < 640, reducedMotion: 'reduce' });
@@ -116,6 +150,7 @@ try {
     await page.goto(base); await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
     const editor = page.locator('textarea'), main = page.locator('.composer-send-button');
     await page.waitForFunction(locale => document.documentElement.lang === locale, locale);
+    await page.locator('main[data-state-ready="true"]').waitFor();
     await main.getAttribute('data-action').then(action => assert.equal(action, 'stop'));
     assert.equal(await page.locator('[data-action="stop"]').count(), 1);
     assert.equal(await page.locator('.composer-stop-button,.composer-queue-button').count(), 0);
@@ -271,6 +306,7 @@ try {
     assert.equal(await recoveryNote.count(), 0);
     assert.equal(current.sent.length, beforeRecovery, 'recovered input is never dispatched by review or delete');
     assert.deepEqual(errors, []);
+    assert.equal(await page.locator('[data-fixture-state-error]').count(), 0);
     await page.close(); current.inner.finish(); current.wrapper.destroy();
     console.log(`${theme} ${width} ${locale}: explicit queue and persistent Stop, queue/edit/delete/steer, reload, automatic delivery, concentric geometry passed`);
   }
@@ -278,4 +314,5 @@ try {
   if (browser) await browser.close();
   current?.inner.finish(); current?.wrapper.destroy();
   server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+  await rm(profileRoot, { recursive: true, force: true, maxRetries: 5 });
 }

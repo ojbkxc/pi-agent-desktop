@@ -361,6 +361,12 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   const runClosure=runProbe.ownedClosure,runRequired=[...required,ai+"dist/api/openai-completions.js","node_modules/openai/index.mjs"];
   if(runProbe.identity!=="verified-own-child"||runProbe.appSessionStartup?.ownedSdkFactoryVerified!==true||runProbe.ownedPrompt?.status!=="verified-real-owned-app-loopback-prompt"||runClosure?.rejected!==0||!Array.isArray(runClosure.loaded)||!Array.isArray(runClosure.resolved)||runRequired.some(p=>!runClosure.loaded.includes(p))||[...runClosure.loaded,...runClosure.resolved].some(p=>!expected.has(prefix+p)||p.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-prompt-closure");
   const runRows=[...new Set([...runClosure.loaded,...runClosure.resolved])].sort(compare).map(path=>({path,...expected.get(prefix+path)}));
+  const restart=runProbe.ownedPromptRestart,restartClosure=runProbe.ownedPromptRestartClosure;
+  if(restart?.status!=="verified-real-owned-app-cold-readback"||restart.readOnly!==true||restart.transcriptSha256!==runProbe.ownedPrompt.transcriptSha256||
+    restart.noAdditionalProviderCalls!==true||restart.firstChildReaped!==true||restart.secondChildReaped!==true||restart.freshInstanceVerified!==true||
+    restartClosure?.rejected!==0||!Array.isArray(restartClosure.loaded)||!restartClosure.loaded.length||!Array.isArray(restartClosure.resolved)||!restartClosure.resolved.length||
+    [...restartClosure.loaded,...restartClosure.resolved].some(p=>!expected.has(prefix+p)||p.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-restart-closure");
+  const restartRows=[...new Set([...restartClosure.loaded,...restartClosure.resolved])].sort(compare).map(path=>({path,...expected.get(prefix+path)}));
   await removeGenerated(runGenerated);
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
@@ -368,7 +374,8 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
   return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:inventory(issued.expected),changed,appSessionStartup:probe.appSessionStartup,
     observedClosure:{resolvedFiles:closure.resolved.length,loadedFiles:closure.loaded.length,requiredLoaded:required,inventorySha256:digest(Buffer.from(JSON.stringify(resolutionRows))),rejected:0,completeFutureDynamicClosure:false},
     generatedOutputs:{files:generated.generatedFiles,bytes:generated.generatedBytes,inventorySha256:generated.outputInventorySha256,removedAfterReap:true},
-    ownedPromptExecution:{schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256,appPrompt:runProbe.ownedPrompt,
+    ownedPromptExecution:{schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256,appPrompt:runProbe.ownedPrompt,coldReadback:restart,
+      coldReadbackClosure:{resolvedFiles:restartClosure.resolved.length,loadedFiles:restartClosure.loaded.length,inventorySha256:digest(Buffer.from(JSON.stringify(restartRows))),rejected:0,completeFutureDynamicClosure:false},
       observedClosure:{resolvedFiles:runClosure.resolved.length,loadedFiles:runClosure.loaded.length,requiredLoaded:runRequired,inventorySha256:digest(Buffer.from(JSON.stringify(runRows))),rejected:0,completeFutureDynamicClosure:false},
       generatedOutputs:{files:runGenerated.generatedFiles,bytes:runGenerated.generatedBytes,inventorySha256:runGenerated.outputInventorySha256,removedAfterReap:true},separateFreshProfile:true,productionExecutionAuthorized:false},
     ownedCloneRestored:true,immutableSourceUnchanged:true,productionExecutionAuthorized:false};

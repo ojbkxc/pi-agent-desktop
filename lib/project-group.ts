@@ -68,8 +68,30 @@ export function projectRootIndex(sessions: readonly SessionInfo[]) {
   return { keyOf, keyFor, rootFor };
 }
 
+/** Resolve a selection to the same project identity as the inventory. An
+ * authoritative checkout response can describe a project which has no sessions
+ * yet. Its worktree list only applies to the top-level project, not subfolders. */
+export function resolveProjectSelection(
+  cwd: string,
+  identity: ReturnType<typeof projectRootIndex>,
+  worktree: {
+    forCwd: string;
+    projectRoot: string;
+    projectKey: string;
+    isTopLevel: boolean;
+    worktrees: readonly { path: string }[];
+  } | null,
+): { root: string; key: string } {
+  if (worktree && (worktree.forCwd === cwd
+    || (worktree.isTopLevel && worktree.worktrees.some((entry) => entry.path === cwd)))) {
+    return { root: identity.rootFor(worktree.projectKey, worktree.projectRoot), key: worktree.projectKey };
+  }
+  const key = identity.keyFor(cwd);
+  return { root: identity.rootFor(key, cwd), key };
+}
+
 /** Canonicalise presentation only. Session cwd and server identity stay exact. */
-export function canonicalProjectSessions(sessions: SessionInfo[]): SessionInfo[] {
+export function canonicalProjectSessions(sessions: readonly SessionInfo[]): SessionInfo[] {
   const index = projectRootIndex(sessions);
   return sessions.map((session) => {
     if (session.workspaceKind === "chat") return session;

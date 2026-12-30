@@ -26,7 +26,6 @@ import {
 } from "@/lib/sidebar-subagent-expansion";
 import { dispatchSessionRowContextMenu } from "@/lib/session-row-context-menu";
 import { skillExpansionToCommand } from "@/lib/slash-display";
-import { workspaceKeyOf } from "@/lib/workspace-memory";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime, formatRelativeTime } from "@/lib/i18n/format";
 import { createPortal } from "react-dom";
@@ -46,7 +45,7 @@ import { useProjectWorktreeActions } from "@/hooks/useProjectWorktreeActions";
 import { getRecentProjects, PathLabel } from "./path-ui";
 import { SESSION_NAME_MAX_LENGTH } from "@/lib/session-names";
 import { APP_PREF_KEYS, getPref, getPrefJson, removePref, setPref, setPrefJson } from "@/lib/app-prefs";
-import { canonicalProjectSessions, groupByProject, listAvailableProjectRoots, projectRootIndex } from "@/lib/project-group";
+import { canonicalProjectSessions, groupByProject, listAvailableProjectRoots, projectRootIndex, resolveProjectSelection } from "@/lib/project-group";
 import { filterSidebarConversationFamilies } from "@/lib/sidebar-conversation-search";
 import { getProjectDisplayName, getProjectDisplayNames } from "@/lib/project-display";
 import type { CheckoutSnapshot } from "@/lib/chat-workspace-header";
@@ -423,15 +422,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectRootFor = useCallback((cwd: string | null): string | null => {
     if (!cwd) return null;
     if (isChatCwd(cwd)) return null;
-    if (worktreeState && worktreeState.forCwd === cwd) return projectIdentity.rootFor(worktreeState.projectKey, worktreeState.projectRoot);
-    // Any path in the loaded worktree list belongs to that project — covers
-    // worktrees without sessions, so switching to them keeps the row mounted.
-    // Only for a top-level checkout: a repo subfolder's list also holds the
-    // parent repo, which keeps its own project identity.
-    if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) return projectIdentity.rootFor(worktreeState.projectKey, worktreeState.projectRoot);
-    const match = allSessions.find((s) => s.cwd === cwd);
-    return match?.projectRoot ?? projectIdentity.rootFor(projectIdentity.keyFor(cwd), cwd);
-  }, [allSessions, isChatCwd, worktreeState, projectIdentity]);
+    return resolveProjectSelection(cwd, projectIdentity, worktreeState).root;
+  }, [isChatCwd, worktreeState, projectIdentity]);
   // Branch currently being checked out (name shown dimmed with a spinner)
   const [wtSwitchingBranch, setWtSwitchingBranch] = useState<string | null>(null);
   // Ticked by the poll/focus effect below so the worktree row reflects
@@ -1074,29 +1066,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const projectFor = useCallback((cwd: string | null): ProjectSelection | null => {
     if (!cwd) return null;
     if (isChatCwd(cwd)) return projectSelection(cwd, cwd, "chat");
-    // Custom-path identity validation lives in ProjectPicker (the extraction
-    // boundary this file's sentinel test guards); identity here resolves from
-    // server-provided worktree and session data only.
-    if (worktreeState && worktreeState.forCwd === cwd) {
-      return projectSelection(worktreeState.projectRoot, worktreeState.projectKey);
-    }
-    // Any path in the loaded worktree list belongs to that project — covers
-    // worktrees without sessions, so switching to them keeps the row mounted.
-    // Only for a top-level checkout: a repo subfolder's list also holds the
-    // parent repo, which keeps its own project identity.
-    if (worktreeState?.isTopLevel && worktreeState.worktrees.some((w) => w.path === cwd)) {
-      return projectSelection(worktreeState.projectRoot, worktreeState.projectKey);
-    }
-    const match = allSessions.find((session) => (
-      session.cwd === cwd || (session.projectRoot ?? session.cwd) === cwd
-    ));
-    if (match?.workspaceKind === "chat") {
-      return projectSelection(match.cwd, match.cwd, "chat");
-    }
-    return match
-      ? projectSelection(match.projectRoot ?? match.cwd, workspaceKeyOf(match))
-      : projectSelection(cwd, cwd);
-  }, [worktreeState, allSessions, isChatCwd, projectSelection]);
+    // Custom-path identity validation stays in ProjectPicker; both sidebar
+    // and parent use the same server-derived identity and display root.
+    const { root, key } = resolveProjectSelection(cwd, projectIdentity, worktreeState);
+    return projectSelection(root, key);
+  }, [worktreeState, projectIdentity, isChatCwd, projectSelection]);
 
   // Selecting a directory is also the explicit "add project" action. If the
   // project was previously removed from the sidebar, make it visible again

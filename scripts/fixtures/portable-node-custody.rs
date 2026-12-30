@@ -86,6 +86,54 @@ mod containment {
     }
 }
 
+#[cfg(any(windows, test))]
+fn exact_process_members(
+    assigned: u32,
+    reported: u32,
+    active: u32,
+    ids: &[usize],
+    expected: &[u32],
+) -> bool {
+    let Ok(count) = usize::try_from(reported) else {
+        return false;
+    };
+    if usize::try_from(assigned).ok() != Some(expected.len())
+        || count != expected.len()
+        || usize::try_from(active).ok() != Some(expected.len())
+        || count > ids.len()
+    {
+        return false;
+    }
+    let mut actual = ids[..count].to_vec();
+    actual.sort_unstable();
+    let mut wanted: Vec<usize> = expected.iter().map(|pid| *pid as usize).collect();
+    wanted.sort_unstable();
+    !wanted.contains(&0) && !wanted.windows(2).any(|pair| pair[0] == pair[1]) && actual == wanted
+}
+#[cfg(test)]
+mod membership_tests {
+    use super::exact_process_members;
+    #[test]
+    fn exact_kernel_membership_requires_complete_list_and_accounting() {
+        assert!(exact_process_members(2, 2, 2, &[22, 11, 0], &[11, 22]));
+        assert!(exact_process_members(1, 1, 1, &[11, 0], &[11]));
+        assert!(exact_process_members(0, 0, 0, &[0, 0], &[]));
+        for (assigned, reported, active, ids, expected) in [
+            (2, 1, 2, vec![11, 22], vec![11, 22]),
+            (2, 2, 1, vec![11, 22], vec![11, 22]),
+            (2, 2, 2, vec![11, 99], vec![11, 22]),
+            (2, 2, 2, vec![11, 11], vec![11, 22]),
+            (3, 2, 2, vec![11, 22], vec![11, 22]),
+            (2, 2, 2, vec![11], vec![11, 22]),
+            (2, 2, 2, vec![11, 11], vec![11, 11]),
+        ] {
+            assert!(!exact_process_members(
+                assigned, reported, active, &ids, &expected
+            ));
+        }
+    }
+}
+
 #[cfg(windows)]
 mod containment {
     use super::*;
@@ -135,6 +183,15 @@ mod containment {
         processes: u32,
         active: u32,
         terminated: u32,
+    }
+    // Microsoft JOBOBJECT_BASIC_PROCESS_ID_LIST, JobObjectBasicProcessIdList
+    // includes nested child jobs. The fixture bounds its exact expected tree.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessIdList {
+        assigned: u32,
+        reported: u32,
+        ids: [usize; 8],
     }
     #[repr(C)]
     struct StartupInfo {
@@ -195,6 +252,7 @@ mod containment {
         fn ResumeThread(thread: Handle) -> u32;
         fn WaitForSingleObject(handle: Handle, timeout_ms: u32) -> u32;
         fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+        fn GetProcessId(process: Handle) -> u32;
         fn TerminateProcess(process: Handle, code: u32) -> i32;
     }
     fn api_error(label: &str) {
@@ -208,6 +266,9 @@ mod containment {
         }
     }
     impl DescendantWitness {
+        pub fn alive(&self) -> bool {
+            (unsafe { WaitForSingleObject(self.0, 0) }) == 258
+        }
         pub fn reaped(&self) -> bool {
             // Retain the original process object across Node's exit receipt.
             // PID reuse or post-exit Job membership cannot masquerade as a
@@ -276,15 +337,56 @@ mod containment {
                 return None;
             }
             let witness = DescendantWitness(handle);
-            let mut found = 0;
-            if unsafe { IsProcessInJob(handle, self.0, &mut found) } == 0 {
-                api_error("descendant-membership");
-                return None;
-            }
-            if found == 0 || unsafe { WaitForSingleObject(handle, 0) } != 258 {
+            // Match the original live process object; actual membership is
+            // independently established by the complete nested Job PID list.
+            if unsafe { GetProcessId(handle) } != pid || !witness.alive() {
                 return None;
             }
             Some(witness)
+        }
+        pub fn exact_members(&self, expected: &[u32]) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let mut list = ProcessIdList::default();
+                if unsafe {
+                    QueryInformationJobObject(
+                        self.0,
+                        3,
+                        (&mut list as *mut ProcessIdList).cast(),
+                        mem::size_of::<ProcessIdList>() as u32,
+                        ptr::null_mut(),
+                    )
+                } == 0
+                {
+                    api_error("query-member-list");
+                    return false;
+                }
+                let Some(active) = self.active_count() else {
+                    return false;
+                };
+                if exact_process_members(list.assigned, list.reported, active, &list.ids, expected)
+                {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    // No actual process IDs, paths or runtime text leave the
+                    // fixture. Counts and membership boolean are sufficient.
+                    let bounded = (list.reported as usize).min(list.ids.len());
+                    let expected_present = expected
+                        .iter()
+                        .all(|pid| list.ids[..bounded].contains(&(*pid as usize)));
+                    eprintln!(
+                        "PIXH_CUSTODY_MEMBERS {} {} {} {} {}",
+                        expected.len(),
+                        list.assigned,
+                        list.reported,
+                        active,
+                        u8::from(expected_present)
+                    );
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
         }
         pub fn active_count(&self) -> Option<u32> {
             let mut info = Accounting::default();
@@ -514,6 +616,11 @@ fn run(stage: &mut &'static str) -> Option<()> {
     );
     *stage = "job-admission";
     let scope = containment::Scope::admit(&child.0)?;
+    *stage = "initial-parent-membership";
+    #[cfg(windows)]
+    if !scope.exact_members(&[child.0.id()]) || child.0.try_wait().ok()?.is_some() {
+        return None;
+    }
     *stage = "ready-pipes";
     let mut stdin = child.0.stdin.take()?;
     let stdout = child.0.stdout.take()?;
@@ -545,18 +652,31 @@ fn run(stage: &mut &'static str) -> Option<()> {
     }
     let port: u16 = fields[4].parse().ok()?;
     let descendant: u32 = fields[5].parse().ok()?;
+    *stage = "descendant-identity";
+    if port == 0 || descendant == 0 || descendant == child.0.id() {
+        return None;
+    }
     *stage = "descendant-membership";
-    if port == 0
-        || descendant == child.0.id()
-        || !scope.contains(child.0.id())
-        || !scope.contains(descendant)
-    {
+    #[cfg(unix)]
+    if !scope.contains(child.0.id()) || !scope.contains(descendant) {
         return None;
     }
     #[cfg(windows)]
+    {
+        // The exact nested member list is authoritative; Node22.19/libuv's
+        // own nested Job may affect per-process membership observations.
+        if !scope.exact_members(&[child.0.id(), descendant]) {
+            return None;
+        }
+    }
+    *stage = "descendant-witness";
+    #[cfg(windows)]
     let witness = scope.witness(descendant)?;
     #[cfg(windows)]
-    if scope.active_count()? != 2 {
+    if !scope.exact_members(&[child.0.id(), descendant])
+        || !witness.alive()
+        || child.0.try_wait().ok()?.is_some()
+    {
         return None;
     }
     *stage = "loopback-listener";
@@ -579,12 +699,11 @@ fn run(stage: &mut &'static str) -> Option<()> {
         if !witness.reaped() {
             return None;
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while scope.active_count()? != 1 {
-            if Instant::now() >= deadline {
-                return None;
-            }
-            thread::sleep(Duration::from_millis(50));
+        // The original handle has proved its process terminated; release it
+        // before requiring the kernel membership list to converge.
+        drop(witness);
+        if !scope.exact_members(&[child.0.id()]) {
+            return None;
         }
     }
     *stage = "terminate-parent";
@@ -611,6 +730,10 @@ fn run(stage: &mut &'static str) -> Option<()> {
             return None;
         }
         thread::sleep(Duration::from_millis(50));
+    }
+    #[cfg(windows)]
+    if !scope.exact_members(&[]) {
+        return None;
     }
     *stage = "listener-closed";
     if TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok() {

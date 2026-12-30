@@ -1,4 +1,5 @@
 import { open, stat } from "node:fs/promises";
+import { canonicalProjectSessions } from "./project-group.ts";
 import { getProjectDisplayNames } from "./project-display.ts";
 import type { SessionInfo } from "./types";
 import { escapeRegExp } from "./text-utils.ts";
@@ -171,14 +172,19 @@ export async function searchSessionContents(
   // Tokenize first, then escape every token: literal search, offsets in the original text.
   const matchers = tokenizeSearchQuery(needle).map((token) => new RegExp(escapeRegExp(token), "i"));
   if (matchers.length === 0) return response;
+  // Use the full catalogue, not only hit rows, to resolve canonical project
+  // identity and labels exactly as the sidebar does. Session cwd/path remain
+  // original; opening a search hit must not navigate to another worktree.
+  const projected = canonicalProjectSessions(sessions);
   const projectNames = getProjectDisplayNames(
-    [...new Set(sessions.flatMap((session) => (session.projectRoot ? [session.projectRoot] : [])))],
+    [...new Set(projected.flatMap((session) => (session.workspaceKind !== "chat" && session.projectRoot ? [session.projectRoot] : [])))],
   );
   const deadline = Date.now() + TIME_BUDGET_MS;
   const timeout = AbortSignal.timeout(TIME_BUDGET_MS);
   const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
-  const candidates = sessions
-    .filter((session) => !session.transient && session.path)
+  const candidates = projected
+    // Side chats copy their parent text and never open as the main chat.
+    .filter((session) => session.relation?.kind !== "side" && !session.transient && session.path)
     .sort((a, b) => b.modified.localeCompare(a.modified));
   pruneSearchCache(candidates);
 
@@ -187,7 +193,7 @@ export async function searchSessionContents(
       response.truncated = true;
       break;
     }
-    const projectName = session.projectRoot ? projectNames.get(session.projectRoot) : undefined;
+    const projectName = session.workspaceKind !== "chat" && session.projectRoot ? projectNames.get(session.projectRoot) : undefined;
     let found = false;
     try {
       const file = await readSearchableFile(session.path, signal);
