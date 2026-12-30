@@ -20057,3 +20057,29 @@ body:has([data-mobile-navigation-open="true"]) [data-conversation-quote-surface]
 @media (max-width: 640px), (pointer: coarse) {
   .composer-file-preview-close { min-width: 44px; min-height: 44px; }
 }
+
+/* Recorded tool names can be long MCP identifiers. Keep actual status badges,
+   duration, disclosure and the separate session action visible; the full name
+   remains in the label's text and title rather than overflowing its header. */
+.message-tool-disclosure {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.message-tool-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.message-tool-session-open { width: 32px; }
+button.message-tool-disclosure:focus-visible,
+.message-tool-session-open:focus-visible,
+.message-tool-output:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  button.message-tool-disclosure { min-height: 44px; }
+  .message-tool-session-open { min-width: 44px; min-height: 44px; }
+}

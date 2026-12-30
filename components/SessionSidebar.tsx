@@ -1,7 +1,8 @@
 "use client";
 
 import { PRODUCT_NAME } from "@/lib/branding";
-import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import type { SessionCatalogueControl } from "./session-catalog-helpers";
 import { SidebarNavigationFrame, SidebarNavigationViewport } from "./SidebarNavigationFrame";
 import { SidebarStartActions, ProjectSessionChoices } from "./SidebarStartActions";
 import { ProjectPickerModal } from "./ProjectPickerModal";
@@ -134,7 +135,8 @@ interface Props {
    */
   hiddenFinishedSessionIds?: Set<string>;
   onRunningSessionIdsChange?: (ids: Set<string>) => void;
-  onSessionsChange?: (sessions: SessionInfo[]) => void;
+  catalogueControlRef?: RefObject<SessionCatalogueControl>;
+  onSessionsChange?: (sessions: SessionInfo[], revision: number) => void;
   onCheckoutSnapshotChange?: (snapshot: CheckoutSnapshot | null) => void;
   onProjectsChange?: (projectRoots: string[]) => void;
   headerControls?: ReactNode;
@@ -305,9 +307,10 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onCheckoutSnapshotChange, onProjectsChange, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenAutofix, autofixOpen = false, onOpenCampaigns, campaignsOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false, onOpenMarket, marketOpen = false, onOpenTeams, teamsOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onCheckoutSnapshotChange, onProjectsChange, onBackgroundTaskDone, hiddenFinishedSessionIds, onRunningSessionIdsChange, catalogueControlRef, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenAutofix, autofixOpen = false, onOpenCampaigns, campaignsOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false, onOpenMarket, marketOpen = false, onOpenTeams, teamsOpen = false }: Props) {
   const { t } = useI18n();
   const [rawSessions, setAllSessions] = useState<SessionInfo[]>([]);
+  const [cataloguePublicationRevision, setCataloguePublicationRevision] = useState(() => catalogueControlRef?.current.revision ?? 0);
   const allSessions = useMemo(() => canonicalProjectSessions(rawSessions), [rawSessions]);
   const projectIdentity = useMemo(() => projectRootIndex(rawSessions), [rawSessions]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
@@ -625,6 +628,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
 
   const loadSessions = useCallback(async (showLoading = false, force = false, summary = false) => {
     const loadId = ++sessionLoadIdRef.current;
+    const catalogueRevision = catalogueControlRef?.current.revision ?? 0;
+    const stillCurrent = () => loadId === sessionLoadIdRef.current
+      && catalogueRevision === (catalogueControlRef?.current.revision ?? 0);
     try {
       if (showLoading) setLoading(true);
       const res = await fetch(sessionListUrl(summary, force), {
@@ -639,11 +645,12 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         completionNotificationSuppressedSessionIds?: string[];
         chatWorkspaceCwd?: string | null;
       };
-      if (loadId !== sessionLoadIdRef.current) return;
+      if (!stillCurrent()) return;
       // Never replace a retained catalog with an invalid successful response.
       if (!Array.isArray(data?.sessions)) throw new Error("Invalid session list");
       sessionListVersionRef.current = data.sessionListVersion;
       setAllSessions(data.sessions);
+      setCataloguePublicationRevision(catalogueRevision);
       setChatWorkspaceCwd(data.chatWorkspaceCwd ?? null);
       // Treat the fetched running set as an initial fallback only. Once the
       // live SSE stream is connected, a slow session-list fetch cannot overwrite it.
@@ -668,11 +675,27 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       setHasLoadedSessionList(true);
       setError(null);
     } catch (e) {
-      if (loadId === sessionLoadIdRef.current) setError(String(e));
+      if (stillCurrent()) setError(String(e));
     } finally {
-      if (loadId === sessionLoadIdRef.current) setLoading(false);
+      if (stillCurrent()) setLoading(false);
     }
-  }, []);
+  }, [catalogueControlRef]);
+
+  // Confirmed title edits from the reading column must invalidate an old
+  // catalogue request before its asynchronous response can reach the shell.
+  // Publish the exact row locally until the shell's fresh reload completes.
+  useLayoutEffect(() => {
+    if (!catalogueControlRef) return;
+    const control = catalogueControlRef.current;
+    const applyConfirmedRename: NonNullable<SessionCatalogueControl["applyConfirmedRename"]> = (id, name, revision) => {
+      setAllSessions((rows) => rows.map((row) => row.id === id ? { ...row, name } : row));
+      setCataloguePublicationRevision(revision);
+    };
+    control.applyConfirmedRename = applyConfirmedRename;
+    return () => {
+      if (control.applyConfirmedRename === applyConfirmedRename) delete control.applyConfirmedRename;
+    };
+  }, [catalogueControlRef]);
 
   useEffect(() => {
     // The server always returns the hidden cwd. Do not publish the initial
@@ -966,8 +989,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [onRunningSessionIdsChange, runningSessionIds]);
 
   useEffect(() => {
-    onSessionsChange?.(allSessions);
-  }, [allSessions, onSessionsChange]);
+    onSessionsChange?.(allSessions, cataloguePublicationRevision);
+  }, [allSessions, cataloguePublicationRevision, onSessionsChange]);
 
   useEffect(() => {
     const previous = previousRunningSessionIdsRef.current;

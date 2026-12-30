@@ -132,6 +132,47 @@ fn uri(raw: &RawValue) -> Result<String, SchemaError> {
     Ok(result)
 }
 
+/// Private connection admission profile; UTF-16 is the mandatory default even if omitted.
+pub(crate) fn client_encoding_offer(raw: &RawValue) -> Result<[bool; 3], SchemaError> {
+    let init = Object::parse(raw)?;
+    let capabilities = Object::parse(init.require("capabilities")?)?;
+    let general = capabilities
+        .field("general")
+        .map(Object::parse)
+        .transpose()?;
+    let Some(encodings) = general
+        .as_ref()
+        .and_then(|value| value.field("positionEncodings"))
+    else {
+        return Ok([false, true, false]);
+    };
+    if encodings.get().len() > 256 {
+        return Err(SchemaError::TooLarge);
+    }
+    let values = serde_json::from_str::<Vec<String>>(encodings.get())
+        .map_err(|_| SchemaError::UnsupportedEncoding)?;
+    if values.is_empty() || values.len() > 3 {
+        return Err(SchemaError::UnsupportedEncoding);
+    }
+    let mut offered = [false; 3];
+    for value in values {
+        let index = match value.as_str() {
+            "utf-8" => 0,
+            "utf-16" => 1,
+            "utf-32" => 2,
+            _ => return Err(SchemaError::UnsupportedEncoding),
+        };
+        if offered[index] {
+            return Err(SchemaError::UnsupportedEncoding);
+        }
+        offered[index] = true;
+    }
+    offered[1] = true;
+    Ok(offered)
+}
+pub(crate) fn validate_initialized_params(raw: &RawValue) -> Result<(), SchemaError> {
+    Object::parse(raw)?.only(&[])
+}
 /// Requires actual capabilities object, selects only supported LSP encodings.
 /// Other capabilities are not granted/validated by this slice. UTF-16 is mandatory
 /// default when positionEncoding is absent; explicit unsupported value is refused.

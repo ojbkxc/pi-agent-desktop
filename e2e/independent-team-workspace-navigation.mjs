@@ -31,13 +31,13 @@ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const base=`http://127.0.0.1:${server.address().port}`;
 const out="test-results/independent-team-workspace-navigation";
 await mkdir(out,{recursive:true});
-function snapshot(seq,incarnation){
+function snapshot(seq,incarnation,renameTask=false){
  const when=1700000000000+seq*1000;
  const members=[{agentId:"lead",name:"Lead",cwd:"",joinedAt:when-60000},...Array.from({length:6},(_,i)=>({agentId:"worker-"+i,name:"Worker "+(i+1),cwd:"",joinedAt:when-60000}))];
  const projected=projectTeamWorkbench({teamName:"red",generatedAt:new Date(when).toISOString(),team:{
   name:"red",description:"Verify the fixture changes and hand off a reviewed result.",createdAt:when-60000,leadAgentId:"lead",leadSessionId:"lead-session",members},
   plan:{incarnationId:incarnation},lifecycle:{"Worker 1":{name:"Worker 1",status:"running",sessionId:"worker-session"}},
-  runtimeTickets:Array.from({length:8},(_,i)=>({id:"task-"+i,subject:"Fixture task "+(i+1),status:"open",createdBy:"Lead",createdAt:when,updatedAt:when,dependsOn:i>0?["task-"+(i-1)]:[],assignments:i===0?[{id:"assignment-0",assignee:"Worker 1",status:"running",createdAt:when-2000,updatedAt:when}]:[]}))});
+  runtimeTickets:Array.from({length:8},(_,i)=>({id:"task-"+i,subject:renameTask&&i===7?"Renamed review task":"Fixture task "+(i+1),status:"open",createdBy:"Lead",createdAt:when,updatedAt:when,dependsOn:i>0?["task-"+(i-1)]:[],assignments:i===0?[{id:"assignment-0",assignee:"Worker 1",status:"running",createdAt:when-2000,updatedAt:when}]:[]}))});
  return {...projected,messages:[{id:"m1",from:"Lead",to:"Worker 1",recipients:["Worker 1"],kind:"direct",text:"Fixture communication",timestamp:new Date(when).toISOString()}]};
 }
 const copies={
@@ -54,7 +54,7 @@ try{
  for(const width of widths)for(const colorScheme of themes){
   const page=await browser.newPage({viewport:{width,height:800},hasTouch:width<=390,colorScheme,reducedMotion:"reduce"});
   await pinLocale(page,"en");
-  const errors=[],writes=[],external=[];let seq=0,incarnation="first";
+  const errors=[],writes=[],external=[];let seq=0,incarnation="first",renameTask=false;
   page.on("pageerror",error=>errors.push(error.message));
   await page.route("**/*",async route=>{
    const req=route.request(),url=new URL(req.url());
@@ -62,7 +62,7 @@ try{
    if(req.method()!=="GET"){writes.push(url.pathname);return route.abort();}
    if(!url.pathname.startsWith("/api/"))return route.continue();
    if(url.pathname==="/api/teams")return route.fulfill({json:{teams:[{name:"red",displayName:"red",memberCount:7,createdAt:"2024-01-01"}]}});
-   if(url.pathname.endsWith("/workbench"))return route.fulfill({json:snapshot(++seq,incarnation)});
+   if(url.pathname.endsWith("/workbench"))return route.fulfill({json:snapshot(++seq,incarnation,renameTask)});
    return route.fulfill({status:503,json:{error:"Unavailable in isolated fixture"}});
   });
   try{
@@ -186,6 +186,20 @@ try{
    assert.equal(await locator.locator("[data-task-locator-result]").count(),0);
    assert.match(await locator.getByRole("status").innerText(),/No matching tasks/);
    await taskQuery.press("Escape");assert.equal(await taskQuery.inputValue(),"");
+   // A normal read-only snapshot refresh may rename a currently focused
+   // result so it no longer matches the query. Keep keyboard users in
+   // their search instead of dropping focus to the body.
+   await taskQuery.fill("Fixture task 8");
+   await result.waitFor();await taskQuery.press("ArrowDown");
+   assert.equal(await result.evaluate(el=>document.activeElement===el),true);
+   renameTask=true;
+   await result.waitFor({state:"detached"});
+   assert.equal(await taskQuery.inputValue(),"Fixture task 8");
+   assert.equal(await taskQuery.evaluate(el=>document.activeElement===el),true,"a removed focused result returns focus to the search field");
+   assert.match(await locator.getByRole("status").innerText(),/No matching tasks/);
+   await link("tasks").focus();renameTask=false;
+   await result.waitFor();
+   assert.equal(await link("tasks").evaluate(el=>document.activeElement===el),true,"background results must not steal focus");
    await taskQuery.fill("task-7");
    await page.screenshot({path:`${out}/${width}-${colorScheme}-tasks.png`});
    await jump("members");

@@ -96,7 +96,7 @@ import {
 import { setupPushSubscription } from "@/lib/push-client";
 import { withTabOpen } from "@/lib/initial-navigation";
 import { clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
-import { mergeCatalogRow } from "./session-catalog-helpers";
+import { mergeCatalogRow, type SessionCatalogueControl } from "./session-catalog-helpers";
 import { parkedNewSessionDraftKey, rekeyDraft } from "@/lib/draft-store";
 import {
   clearLastOpen,
@@ -285,12 +285,16 @@ export function AppShell() {
   const [changesCount, setChangesCount] = useState(0);
   const [changesCollapsed, setChangesCollapsed] = useState(true);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
+  const catalogueControlRef = useRef<SessionCatalogueControl>({ revision: 0 });
   // Only in-flight full metadata reads are tracked. A confirmed title edit
   // marks the exact session's earlier request; future reads stay authoritative.
   const pendingSessionHydrationsRef = useRef(new Map<string, { nameEdited: boolean }>());
   const [availableProjectRoots, setAvailableProjectRoots] = useState<string[]>([]);
   const [checkoutSnapshot, setCheckoutSnapshot] = useState<CheckoutSnapshot | null>(null);
-  const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
+  const handleSessionsChange = useCallback((sessions: SessionInfo[], revision: number) => {
+    // A publication already queued in an older render cannot undo a later
+    // confirmed title edit, even if its GET completed before that edit.
+    if (revision !== catalogueControlRef.current.revision) return;
     setSessionCatalog(sessions);
     // The sidebar hydrates metadata after the selected session has already
     // mounted. Merge that update into the active session without changing the
@@ -305,6 +309,10 @@ export function AppShell() {
   const handleSessionRenamed = useCallback((id: string, name: string) => {
     const pending = pendingSessionHydrationsRef.current.get(id);
     if (pending) pending.nameEdited = true;
+    const control = catalogueControlRef.current;
+    const revision = ++control.revision;
+    control.applyConfirmedRename?.(id, name, revision);
+    setRefreshKey((key) => key + 1);
     setSelectedSession((current) => (current?.id === id ? { ...current, name } : current));
     setSessionCatalog((list) => list.map((session) => (session.id === id ? { ...session, name } : session)));
   }, []);
@@ -2546,6 +2554,7 @@ export function AppShell() {
         onBackgroundTaskDone={handleBackgroundTaskDone}
         hiddenFinishedSessionIds={hiddenFinishedSessionIds}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
+        catalogueControlRef={catalogueControlRef}
         onSessionsChange={handleSessionsChange}
         onOpenTasks={handleOpenTasks}
         tasksOpen={tasksOpen}

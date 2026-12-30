@@ -1,0 +1,811 @@
+//! Owned client-side LSP protocol connection, not a transport launcher or dispatcher.
+//! One exact caller-owned epoch, one admitted write at a time. Confirming a write is
+//! only the caller's report of complete transport write, never peer acceptance.
+//! Failed/partial writes or invalid input close the connection; no automatic replay.
+use crate::{
+    documents::{
+        client_encoding_offer, validate_initialized_params, DocumentEvent, Documents,
+        PositionEncoding, SchemaError,
+    },
+    encode,
+    jsonrpc::{parse, Id, Message, ParseError},
+    lifecycle::{
+        Abandonment, Flow, Observation, Phase, Reply, RequestKind, StateError, Tracker,
+        TransportClosure,
+    },
+    Decoder, FrameError,
+};
+use std::{fmt, num::NonZeroU64};
+pub const MAX_INGRESS_CHUNK: usize = 64 * 1024;
+pub const MAX_INGRESS_EVENTS: usize = 128;
+const C: Flow = Flow::ClientToServer;
+const S: Flow = Flow::ServerToClient;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionError {
+    WrongEpoch,
+    Closed,
+    WritePending,
+    WrongTicket,
+    TicketExhausted,
+    UnsupportedOutgoing,
+    UnsupportedIncoming,
+    InvalidParams,
+    EncodingNotOffered,
+    InvalidLifecycleReply,
+    ChunkTooLarge,
+    EventLimit,
+    Frame(FrameError),
+    Json(ParseError),
+    Lifecycle(StateError),
+    Document(SchemaError),
+}
+/// No raw payload, IDs, method strings or document contents in diagnostics.
+pub struct ClosedFailure {
+    pub reason: SessionError,
+    pub closure: TransportClosure,
+}
+impl fmt::Debug for ClosedFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClosedFailure")
+            .field("reason", &self.reason)
+            .field("after_protocol_exit", &self.closure.after_protocol_exit)
+            .field("unresolved_count", &self.closure.abandoned.len())
+            .finish()
+    }
+}
+pub enum Inbound {
+    Response { id: Id, observation: Observation },
+    Notification,
+    Diagnostics(DocumentEvent),
+    UncorrelatedError,
+}
+pub struct IngestBatch {
+    pub events: Vec<Inbound>,
+    pub terminal: Option<ClosedFailure>,
+}
+pub struct PreparedFrame {
+    ticket: u64,
+    bytes: Vec<u8>,
+}
+impl PreparedFrame {
+    pub fn ticket(&self) -> u64 {
+        self.ticket
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteConfirmation {
+    Recorded,
+    Document(DocumentEvent),
+    ExitRecorded,
+}
+struct PendingWrite {
+    ticket: u64,
+    confirmation: WriteConfirmation,
+}
+pub struct InputEnd {
+    pub closure: TransportClosure,
+    pub error: Option<SessionError>,
+}
+
+pub struct Connection {
+    epoch: NonZeroU64,
+    decoder: Decoder,
+    tracker: Tracker,
+    documents: Option<Documents>,
+    offered: [bool; 3],
+    pending: Option<PendingWrite>,
+    next_ticket: u64,
+    closed: bool,
+}
+impl Connection {
+    pub fn new(epoch: NonZeroU64) -> Self {
+        Self {
+            epoch,
+            decoder: Decoder::new(),
+            tracker: Tracker::new(),
+            documents: None,
+            offered: [false; 3],
+            pending: None,
+            next_ticket: 1,
+            closed: false,
+        }
+    }
+    fn check(&self, epoch: NonZeroU64) -> Result<(), SessionError> {
+        if epoch != self.epoch {
+            Err(SessionError::WrongEpoch)
+        } else if self.closed {
+            Err(SessionError::Closed)
+        } else {
+            Ok(())
+        }
+    }
+    fn idle_write(&self) -> Result<(), SessionError> {
+        if self.pending.is_some() {
+            Err(SessionError::WritePending)
+        } else {
+            Ok(())
+        }
+    }
+    /// Local admission state; during a pending write it is not a transport receipt.
+    pub fn admitted_phase(&self) -> Phase {
+        self.tracker.phase()
+    }
+    pub fn pending_request_count(&self) -> usize {
+        self.tracker.pending_count()
+    }
+    pub fn pending_write(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+    pub fn document_text(&self, epoch: NonZeroU64, uri: &str) -> Option<&str> {
+        if self.check(epoch).is_err()
+            || self.pending.is_some()
+            || self.tracker.phase() != Phase::Ready
+        {
+            return None;
+        }
+        self.documents.as_ref()?.text(epoch, uri)
+    }
+    /// Explicit caller clock. While a write is outstanding the caller owns its
+    /// write deadline and must report failure if incomplete; never auto-resend.
+    pub fn advance(
+        &mut self,
+        epoch: NonZeroU64,
+        tick: u64,
+    ) -> Result<Vec<Abandonment>, SessionError> {
+        self.check(epoch)?;
+        self.idle_write()?;
+        self.tracker.advance(tick).map_err(SessionError::Lifecycle)
+    }
+    /// Admit only the initial typed lifecycle/document-sync profile. No arbitrary
+    /// application methods, tools, server requests or real transport are executed.
+    /// Validation/encoding precedes admission; returned bytes are NOT sent here.
+    pub fn prepare_outgoing(
+        &mut self,
+        epoch: NonZeroU64,
+        body: &str,
+        deadline: Option<u64>,
+    ) -> Result<PreparedFrame, SessionError> {
+        self.check(epoch)?;
+        self.idle_write()?;
+        let message = parse(body).map_err(SessionError::Json)?;
+        let ticket = self.next_ticket;
+        let next = ticket.checked_add(1).ok_or(SessionError::TicketExhausted)?;
+        let bytes = encode(body).map_err(SessionError::Frame)?;
+        let mut confirmation = WriteConfirmation::Recorded;
+        match &message {
+            Message::Request { method, params, .. } => {
+                let offer = match method.as_str() {
+                    "initialize" => Some(
+                        client_encoding_offer(params.ok_or(SessionError::InvalidParams)?)
+                            .map_err(SessionError::Document)?,
+                    ),
+                    "shutdown" => {
+                        if params.is_some() {
+                            return Err(SessionError::InvalidParams);
+                        }
+                        None
+                    }
+                    _ => return Err(SessionError::UnsupportedOutgoing),
+                };
+                self.tracker
+                    .observe(C, &message, deadline)
+                    .map_err(SessionError::Lifecycle)?;
+                if let Some(offer) = offer {
+                    self.offered = offer;
+                }
+            }
+            Message::Notification { method, params } => match method.as_str() {
+                "initialized" => {
+                    validate_initialized_params(params.ok_or(SessionError::InvalidParams)?)
+                        .map_err(SessionError::Document)?;
+                    self.tracker
+                        .observe(C, &message, deadline)
+                        .map_err(SessionError::Lifecycle)?;
+                }
+                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose" => {
+                    // Tracker observes ordinary Ready notification without mutating
+                    // request/lifecycle state. The document operation independently
+                    // validates/commits atomically. Rejection creates no write ticket.
+                    self.tracker
+                        .observe(C, &message, deadline)
+                        .map_err(SessionError::Lifecycle)?;
+                    let docs = self
+                        .documents
+                        .as_mut()
+                        .ok_or(SessionError::InvalidLifecycleReply)?;
+                    confirmation = WriteConfirmation::Document(
+                        docs.observe(self.epoch, C, &message)
+                            .map_err(SessionError::Document)?,
+                    );
+                }
+                "exit" => {
+                    if params.is_some() || deadline.is_some() {
+                        return Err(SessionError::InvalidParams);
+                    }
+                    if self.tracker.phase() != Phase::AwaitExit || self.tracker.pending_count() != 0
+                    {
+                        return Err(SessionError::Lifecycle(StateError::WrongPhase));
+                    }
+                    // No Tracker Exit until actual transport write is confirmed.
+                    confirmation = WriteConfirmation::ExitRecorded;
+                }
+                _ => return Err(SessionError::UnsupportedOutgoing),
+            },
+            _ => return Err(SessionError::UnsupportedOutgoing),
+        }
+        self.next_ticket = next;
+        self.pending = Some(PendingWrite {
+            ticket,
+            confirmation,
+        });
+        Ok(PreparedFrame { ticket, bytes })
+    }
+    /// Caller reports that the exact prepared frame was written completely. No
+    /// peer acknowledgment inferred. Wrong epoch/ticket cannot advance admission.
+    pub fn confirm_written(
+        &mut self,
+        epoch: NonZeroU64,
+        ticket: u64,
+    ) -> Result<WriteConfirmation, SessionError> {
+        self.check(epoch)?;
+        let pending = self
+            .pending
+            .as_ref()
+            .filter(|p| p.ticket == ticket)
+            .ok_or(SessionError::WrongTicket)?;
+        let confirmation = pending.confirmation;
+        if confirmation == WriteConfirmation::ExitRecorded {
+            // No input/advance/new admission permitted while this ticket was pending.
+            let message = Message::Notification {
+                method: "exit".into(),
+                params: None,
+            };
+            self.tracker
+                .observe(C, &message, None)
+                .map_err(SessionError::Lifecycle)?;
+            debug_assert_eq!(self.tracker.phase(), Phase::Exited);
+        }
+        self.pending = None;
+        Ok(confirmation)
+    }
+    /// Exact prepared write failed, including partial/uncertain transport effect.
+    /// Pending requests are unresolved and local document state is discarded.
+    pub fn write_failed(
+        &mut self,
+        epoch: NonZeroU64,
+        ticket: u64,
+    ) -> Result<TransportClosure, SessionError> {
+        self.check(epoch)?;
+        if !self.pending.as_ref().is_some_and(|p| p.ticket == ticket) {
+            return Err(SessionError::WrongTicket);
+        }
+        Ok(self.close())
+    }
+    fn close(&mut self) -> TransportClosure {
+        self.closed = true;
+        self.pending = None;
+        self.documents = None;
+        // Release buffered input; closed connection can never be reused.
+        self.decoder = Decoder::new();
+        self.tracker.transport_closed()
+    }
+    pub fn transport_lost(&mut self, epoch: NonZeroU64) -> Result<TransportClosure, SessionError> {
+        self.check(epoch)?;
+        Ok(self.close())
+    }
+    /// Actual input EOF. Even clean framing is not a protocol exit unless an
+    /// exit write was reported complete; a partial frame is explicitly flagged.
+    pub fn finish_input(&mut self, epoch: NonZeroU64) -> Result<InputEnd, SessionError> {
+        self.check(epoch)?;
+        let error = self.decoder.finish().err().map(SessionError::Frame);
+        let closure = self.close();
+        Ok(InputEnd { closure, error })
+    }
+    /// Consume bounded actual incoming S→C bytes. Oversize chunk is refused before
+    /// consuming (caller may split). A malformed frame/envelope/type or unsupported
+    /// server request terminates; validated prefix observations are returned, but
+    /// no later frame is semantically delivered. No raw response payload exposed.
+    pub fn ingest(&mut self, epoch: NonZeroU64, bytes: &[u8]) -> Result<IngestBatch, SessionError> {
+        self.check(epoch)?;
+        self.idle_write()?;
+        if bytes.len() > MAX_INGRESS_CHUNK {
+            return Err(SessionError::ChunkTooLarge);
+        }
+        let mut events = Vec::new();
+        let mut failed = None;
+        let tracker = &mut self.tracker;
+        let documents = &mut self.documents;
+        let offered = self.offered;
+        let framed = self.decoder.push(bytes, |body| {
+            if failed.is_some() {
+                return;
+            }
+            if events.len() >= MAX_INGRESS_EVENTS {
+                failed = Some(SessionError::EventLimit);
+                return;
+            }
+            match incoming(epoch, tracker, documents, offered, body) {
+                Ok(event) => events.push(event),
+                Err(error) => failed = Some(error),
+            }
+        });
+        let reason = failed.or_else(|| framed.err().map(SessionError::Frame));
+        let terminal = reason.map(|reason| ClosedFailure {
+            reason,
+            closure: self.close(),
+        });
+        Ok(IngestBatch { events, terminal })
+    }
+}
+fn incoming(
+    epoch: NonZeroU64,
+    tracker: &mut Tracker,
+    documents: &mut Option<Documents>,
+    offered: [bool; 3],
+    body: &str,
+) -> Result<Inbound, SessionError> {
+    if tracker.phase() == Phase::Exited {
+        return Err(SessionError::UnsupportedIncoming);
+    }
+    let message = parse(body).map_err(SessionError::Json)?;
+    match &message {
+        // No server-request handling or automatic responses in initial profile.
+        Message::Request { .. } => Err(SessionError::UnsupportedIncoming),
+        Message::Response { id, .. } => {
+            let observation = tracker
+                .observe(S, &message, None)
+                .map_err(SessionError::Lifecycle)?;
+            if matches!(
+                &observation,
+                Observation::Matched {
+                    reply: Reply::InvalidLifecycleResult,
+                    ..
+                }
+            ) {
+                return Err(SessionError::InvalidLifecycleReply);
+            }
+            if matches!(
+                &observation,
+                Observation::Matched {
+                    kind: RequestKind::Initialize,
+                    reply: Reply::Success
+                }
+            ) {
+                let encoding = tracker
+                    .negotiated_encoding()
+                    .ok_or(SessionError::InvalidLifecycleReply)?;
+                let index = match encoding {
+                    PositionEncoding::Utf8 => 0,
+                    PositionEncoding::Utf16 => 1,
+                    PositionEncoding::Utf32 => 2,
+                };
+                if !offered[index] {
+                    return Err(SessionError::EncodingNotOffered);
+                }
+                *documents = Some(Documents::with_encoding(epoch, encoding));
+            }
+            Ok(Inbound::Response {
+                id: id.clone(),
+                observation,
+            })
+        }
+        Message::Notification { method, .. } => {
+            if matches!(
+                method.as_str(),
+                "textDocument/didOpen" | "textDocument/didChange" | "textDocument/didClose"
+            ) {
+                return Err(SessionError::UnsupportedIncoming);
+            }
+            tracker
+                .observe(S, &message, None)
+                .map_err(SessionError::Lifecycle)?;
+            if method == "textDocument/publishDiagnostics" {
+                let docs = documents
+                    .as_mut()
+                    .ok_or(SessionError::InvalidLifecycleReply)?;
+                return docs
+                    .observe(epoch, S, &message)
+                    .map(Inbound::Diagnostics)
+                    .map_err(SessionError::Document);
+            }
+            Ok(Inbound::Notification)
+        }
+        Message::UncorrelatedError(_) => {
+            tracker
+                .observe(S, &message, None)
+                .map_err(SessionError::Lifecycle)?;
+            Ok(Inbound::UncorrelatedError)
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::DiagnosticObservation;
+    const URI: &str = "fixture:///a";
+    const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16","utf-8"]}}}}"#;
+    const REPLY: &str =
+        r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16"}}}"#;
+    const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
+    const OPEN: &str = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"fixture:///a","languageId":"fixture","version":1,"text":"a😀b\r\nc"}}}"#;
+    const CHANGE: &str = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"fixture:///a","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"rangeLength":2,"text":"界"}]}}"#;
+    const DIAG1: &str = r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///a","version":1,"diagnostics":[]}}"#;
+    const DIAG2: &str = r#"{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"fixture:///a","version":2,"diagnostics":[]}}"#;
+    const SHUTDOWN: &str = r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#;
+    const SHUT_REPLY: &str = r#"{"jsonrpc":"2.0","id":4,"result":null}"#;
+    const EXIT: &str = r#"{"jsonrpc":"2.0","method":"exit"}"#;
+    fn e(n: u64) -> NonZeroU64 {
+        NonZeroU64::new(n).unwrap()
+    }
+    fn write(c: &mut Connection, body: &str, deadline: Option<u64>) -> WriteConfirmation {
+        let frame = c.prepare_outgoing(e(1), body, deadline).unwrap();
+        assert!(frame.bytes() == encode(body).unwrap().as_slice());
+        c.confirm_written(e(1), frame.ticket()).unwrap()
+    }
+    fn feed(c: &mut Connection, body: &str) -> IngestBatch {
+        c.ingest(e(1), &encode(body).unwrap()).unwrap()
+    }
+    fn ready() -> Connection {
+        let mut c = Connection::new(e(1));
+        assert_eq!(write(&mut c, INIT, Some(10)), WriteConfirmation::Recorded);
+        assert_eq!(c.pending_request_count(), 1);
+        let mut events = Vec::new();
+        for chunk in encode(REPLY).unwrap().chunks(3) {
+            let batch = c.ingest(e(1), chunk).unwrap();
+            assert!(batch.terminal.is_none());
+            events.extend(batch.events);
+        }
+        assert!(matches!(
+            events.as_slice(),
+            [Inbound::Response {
+                id: Id::Number(1),
+                observation: Observation::Matched {
+                    kind: RequestKind::Initialize,
+                    reply: Reply::Success
+                }
+            }]
+        ));
+        assert_eq!(c.admitted_phase(), Phase::AwaitInitialized);
+        write(&mut c, INITIALIZED, None);
+        assert_eq!(c.admitted_phase(), Phase::Ready);
+        c
+    }
+    fn await_exit() -> Connection {
+        let mut c = ready();
+        write(&mut c, SHUTDOWN, Some(10));
+        let batch = feed(&mut c, SHUT_REPLY);
+        assert!(batch.terminal.is_none());
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Response {
+                id: Id::Number(4),
+                observation: Observation::Matched {
+                    kind: RequestKind::Shutdown,
+                    reply: Reply::Success
+                }
+            }]
+        ));
+        assert_eq!(c.admitted_phase(), Phase::AwaitExit);
+        c
+    }
+    #[test]
+    fn framed_lifecycle_document_and_diagnostics() {
+        let mut c = ready();
+        let open = c.prepare_outgoing(e(1), OPEN, None).unwrap();
+        assert_eq!(c.document_text(e(1), URI), None);
+        assert_eq!(
+            c.confirm_written(e(1), open.ticket()).unwrap(),
+            WriteConfirmation::Document(DocumentEvent::Opened)
+        );
+        assert_eq!(c.document_text(e(1), URI), Some("a😀b\r\nc"));
+        let initial = feed(&mut c, DIAG1);
+        assert!(matches!(
+            initial.events.as_slice(),
+            [Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                DiagnosticObservation::ObservedCurrent
+            ))]
+        ));
+        let changed = c.prepare_outgoing(e(1), CHANGE, None).unwrap();
+        assert_eq!(c.document_text(e(1), URI), None);
+        assert_eq!(
+            c.confirm_written(e(1), changed.ticket()).unwrap(),
+            WriteConfirmation::Document(DocumentEvent::Changed)
+        );
+        assert_eq!(c.document_text(e(1), URI), Some("a界b\r\nc"));
+        let mut wire = encode(DIAG1).unwrap();
+        wire.extend(encode(DIAG2).unwrap());
+        wire.extend(encode(DIAG2).unwrap());
+        let batch = c.ingest(e(1), &wire).unwrap();
+        assert!(batch.terminal.is_none());
+        assert!(matches!(
+            batch.events.as_slice(),
+            [
+                Inbound::Diagnostics(DocumentEvent::Diagnostics(DiagnosticObservation::Obsolete)),
+                Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                    DiagnosticObservation::ObservedCurrent
+                )),
+                Inbound::Diagnostics(DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate))
+            ]
+        ));
+    }
+    #[test]
+    fn exact_epoch_and_single_ticket_failed_write_unresolved() {
+        let mut c = Connection::new(e(1));
+        assert!(matches!(
+            c.prepare_outgoing(e(2), INIT, Some(10)),
+            Err(SessionError::WrongEpoch)
+        ));
+        let prepared = c.prepare_outgoing(e(1), INIT, Some(10)).unwrap();
+        assert!(c.pending_write());
+        assert_eq!(c.pending_request_count(), 1);
+        assert!(matches!(
+            c.prepare_outgoing(e(1), INIT, Some(10)),
+            Err(SessionError::WritePending)
+        ));
+        assert!(matches!(
+            c.ingest(e(1), &encode(REPLY).unwrap()),
+            Err(SessionError::WritePending)
+        ));
+        assert!(matches!(
+            c.advance(e(1), 10),
+            Err(SessionError::WritePending)
+        ));
+        assert_eq!(
+            c.confirm_written(e(2), prepared.ticket()),
+            Err(SessionError::WrongEpoch)
+        );
+        assert_eq!(
+            c.confirm_written(e(1), prepared.ticket() + 1),
+            Err(SessionError::WrongTicket)
+        );
+        assert!(matches!(
+            c.write_failed(e(1), prepared.ticket() + 1),
+            Err(SessionError::WrongTicket)
+        ));
+        let closed = c.write_failed(e(1), prepared.ticket()).unwrap();
+        assert!(!closed.after_protocol_exit);
+        assert_eq!(closed.abandoned.len(), 1);
+        assert!(closed.abandoned[0].id == Id::Number(1));
+        assert_eq!(closed.abandoned[0].origin, C);
+        assert!(c.is_closed());
+        assert!(matches!(
+            c.prepare_outgoing(e(1), INIT, Some(10)),
+            Err(SessionError::Closed)
+        ));
+    }
+    #[test]
+    fn exit_only_after_write_confirmation_and_actual_eof() {
+        let mut c = await_exit();
+        let exit = c.prepare_outgoing(e(1), EXIT, None).unwrap();
+        assert_eq!(c.admitted_phase(), Phase::AwaitExit);
+        let failed = c.write_failed(e(1), exit.ticket()).unwrap();
+        assert!(!failed.after_protocol_exit);
+        assert_eq!(c.admitted_phase(), Phase::TransportClosed);
+        let mut c = await_exit();
+        let exit = c.prepare_outgoing(e(1), EXIT, None).unwrap();
+        assert_eq!(c.admitted_phase(), Phase::AwaitExit);
+        assert_eq!(
+            c.confirm_written(e(1), exit.ticket()),
+            Ok(WriteConfirmation::ExitRecorded)
+        );
+        assert_eq!(c.admitted_phase(), Phase::Exited);
+        let end = c.finish_input(e(1)).unwrap();
+        assert!(end.error.is_none());
+        assert!(end.closure.after_protocol_exit);
+        assert!(end.closure.abandoned.is_empty());
+        let mut c = await_exit();
+        let end = c.finish_input(e(1)).unwrap();
+        assert!(!end.closure.after_protocol_exit);
+        assert!(end.error.is_none());
+    }
+    #[test]
+    fn invalid_local_document_admission_never_changes_revision_or_receipt() {
+        let mut c = ready();
+        write(&mut c, OPEN, None);
+        feed(&mut c, DIAG1);
+        let bad = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"fixture:///a","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"text":"x"},{"range":{"start":{"line":0,"character":0},"end":{"line":99,"character":0}},"text":"y"}]}}"#;
+        assert!(matches!(
+            c.prepare_outgoing(e(1), bad, None),
+            Err(SessionError::Document(SchemaError::InvalidRange))
+        ));
+        assert!(!c.pending_write());
+        assert_eq!(c.document_text(e(1), URI), Some("a😀b\r\nc"));
+        let batch = feed(&mut c, DIAG1);
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                DiagnosticObservation::Duplicate
+            ))]
+        ));
+        assert!(matches!(
+            c.prepare_outgoing(
+                e(1),
+                r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{}}"#,
+                Some(10)
+            ),
+            Err(SessionError::UnsupportedOutgoing)
+        ));
+        assert_eq!(c.pending_request_count(), 0);
+        let prepared = c.prepare_outgoing(e(1), CHANGE, None).unwrap();
+        let closed = c.write_failed(e(1), prepared.ticket()).unwrap();
+        assert!(!closed.after_protocol_exit);
+        assert_eq!(c.document_text(e(1), URI), None);
+    }
+    #[test]
+    fn invalid_suffix_only_validated_prefix_and_terminal_no_later_events() {
+        let mut c = ready();
+        write(&mut c, OPEN, None);
+        let mut wire = encode(DIAG1).unwrap();
+        wire.extend(encode("{").unwrap());
+        wire.extend(encode(DIAG1).unwrap());
+        let batch = c.ingest(e(1), &wire).unwrap();
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Diagnostics(DocumentEvent::Diagnostics(
+                DiagnosticObservation::ObservedCurrent
+            ))]
+        ));
+        let terminal = batch.terminal.unwrap();
+        assert_eq!(
+            terminal.reason,
+            SessionError::Json(ParseError::InvalidObject)
+        );
+        assert!(!terminal.closure.after_protocol_exit);
+        assert!(c.is_closed());
+        assert_eq!(c.document_text(e(1), URI), None);
+        assert!(matches!(
+            c.ingest(e(1), &encode(DIAG1).unwrap()),
+            Err(SessionError::Closed)
+        ));
+    }
+    #[test]
+    fn timeout_late_unknown_uncorrelated_do_not_complete_new_request() {
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let expired = c.advance(e(1), 10).unwrap();
+        assert_eq!(expired.len(), 1);
+        assert!(expired[0].id == Id::Number(1));
+        assert_eq!(c.admitted_phase(), Phase::Failed);
+        let batch = feed(&mut c, REPLY);
+        assert!(batch.terminal.is_none());
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Response {
+                id: Id::Number(1),
+                observation: Observation::LateResponse
+            }]
+        ));
+        let batch = feed(&mut c, r#"{"jsonrpc":"2.0","id":99,"result":null}"#);
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Response {
+                id: Id::Number(99),
+                observation: Observation::UnknownResponse
+            }]
+        ));
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"fixture"}}"#,
+        );
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::UncorrelatedError]
+        ));
+        assert_eq!(c.pending_request_count(), 0);
+        assert_eq!(c.admitted_phase(), Phase::Failed);
+    }
+    #[test]
+    fn offered_encoding_and_server_request_closed_without_dispatch() {
+        let mut c = Connection::new(e(1));
+        let invalid = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-8","utf-8"]}}}}"#;
+        assert!(matches!(
+            c.prepare_outgoing(e(1), invalid, Some(10)),
+            Err(SessionError::Document(SchemaError::UnsupportedEncoding))
+        ));
+        assert_eq!(c.admitted_phase(), Phase::New);
+        assert_eq!(c.pending_request_count(), 0);
+        let default =
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
+        write(&mut c, default, Some(10));
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-8"}}}"#,
+        );
+        assert!(batch.events.is_empty());
+        assert_eq!(
+            batch.terminal.unwrap().reason,
+            SessionError::EncodingNotOffered
+        );
+        assert!(c.is_closed());
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let batch = feed(&mut c, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        assert_eq!(
+            batch.terminal.unwrap().reason,
+            SessionError::InvalidLifecycleReply
+        );
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":99,"method":"workspace/configuration","params":{}}"#,
+        );
+        let failed = batch.terminal.unwrap();
+        assert_eq!(failed.reason, SessionError::UnsupportedIncoming);
+        assert_eq!(failed.closure.abandoned.len(), 1);
+        assert!(failed.closure.abandoned[0].id == Id::Number(1));
+        assert!(batch.events.is_empty());
+        let mut c = ready();
+        let batch = feed(&mut c, OPEN);
+        assert_eq!(
+            batch.terminal.unwrap().reason,
+            SessionError::UnsupportedIncoming
+        );
+    }
+    #[test]
+    fn bounded_input_events_and_truncated_eof() {
+        let mut c = ready();
+        assert!(matches!(
+            c.ingest(e(1), &vec![0; MAX_INGRESS_CHUNK + 1]),
+            Err(SessionError::ChunkTooLarge)
+        ));
+        assert!(!c.is_closed());
+        let frame = encode(r#"{"jsonrpc":"2.0","method":"$/unknown"}"#).unwrap();
+        let mut wire = Vec::new();
+        for _ in 0..=MAX_INGRESS_EVENTS {
+            wire.extend_from_slice(&frame);
+        }
+        assert!(wire.len() <= MAX_INGRESS_CHUNK);
+        let batch = c.ingest(e(1), &wire).unwrap();
+        assert_eq!(batch.events.len(), MAX_INGRESS_EVENTS);
+        assert!(batch
+            .events
+            .iter()
+            .all(|event| matches!(event, Inbound::Notification)));
+        assert_eq!(batch.terminal.unwrap().reason, SessionError::EventLimit);
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let partial = c.ingest(e(1), b"Content-Length: 10\r\n\r\n{").unwrap();
+        assert!(partial.events.is_empty());
+        assert!(partial.terminal.is_none());
+        let end = c.finish_input(e(1)).unwrap();
+        assert_eq!(end.error, Some(SessionError::Frame(FrameError::Truncated)));
+        assert!(!end.closure.after_protocol_exit);
+        assert_eq!(end.closure.abandoned.len(), 1);
+        assert!(end.closure.abandoned[0].id == Id::Number(1));
+    }
+    #[test]
+    fn offered_utf8_is_actually_used_for_incremental_offsets() {
+        let mut c = Connection::new(e(1));
+        write(&mut c, INIT, Some(10));
+        let batch = feed(
+            &mut c,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-8"}}}"#,
+        );
+        assert!(batch.terminal.is_none());
+        assert!(matches!(
+            batch.events.as_slice(),
+            [Inbound::Response {
+                id: Id::Number(1),
+                observation: Observation::Matched {
+                    reply: Reply::Success,
+                    ..
+                }
+            }]
+        ));
+        write(&mut c, INITIALIZED, None);
+        write(&mut c, OPEN, None);
+        let wire = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"fixture:///a","version":2},"contentChanges":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":5}},"rangeLength":4,"text":"Q"}]}}"#;
+        assert_eq!(
+            write(&mut c, wire, None),
+            WriteConfirmation::Document(DocumentEvent::Changed)
+        );
+        assert_eq!(c.document_text(e(1), URI), Some("aQb\r\nc"));
+    }
+}

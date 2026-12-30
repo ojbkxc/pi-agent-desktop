@@ -57,6 +57,7 @@ export function TeamTaskLocator({snapshot, disabled, onSelectTask}: {
   const inputRef=useRef<HTMLInputElement>(null);
   const listRef=useRef<HTMLDivElement>(null);
   const revealId=useRef<string | null>(null);
+  const focusedResult=useRef<HTMLButtonElement | null>(null);
   const resultId=useId();
   const { rows, unavailable }=useMemo(()=>projectTaskLocator(snapshot),[snapshot]);
   const matches=useMemo(()=>matchTaskLocator(rows,query),[rows,query]);
@@ -67,6 +68,16 @@ export function TeamTaskLocator({snapshot, disabled, onSelectTask}: {
     const id=revealId.current;revealId.current=null;
     if(id) Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>("[data-task-locator-result]:not(:disabled)")??[]).find(button=>button.dataset.taskLocatorResult===id)?.focus();
   },[limit]);
+  useLayoutEffect(()=>{
+    const prior=focusedResult.current;
+    if(!prior||prior.isConnected)return;
+    focusedResult.current=null;
+    // A live snapshot/filter update can remove the exact focused row.
+    // Only repair lost document focus, never override a deliberate move
+    // to another result, workspace section, or inspector.
+    if(!disabled&&document.hasFocus()&&document.activeElement===document.body)
+      inputRef.current?.focus({preventScroll:true});
+  },[matches,limit,disabled]);
   if(!snapshot.tickets.length&&!trimmed) return null;
 
   const onSearchKey=(event:KeyboardEvent<HTMLInputElement>)=>{
@@ -106,6 +117,9 @@ export function TeamTaskLocator({snapshot, disabled, onSelectTask}: {
         <p className="agent-teams-task-locator-note" role="status">{matches.length?t("teams.taskLocator.matches",{count:matches.length}):t("teams.taskLocator.empty")}</p>
         {matches.length>0&&<div ref={listRef} className="agent-teams-task-locator-results">
           {matches.slice(0,limit).map(row=><button key={row.id} type="button" className="agent-teams-task-locator-result" data-task-locator-result={row.id}
+            onFocus={event=>{focusedResult.current=event.currentTarget;}} onBlur={event=>{
+              if(focusedResult.current===event.currentTarget&&event.currentTarget.isConnected)focusedResult.current=null;
+            }}
             onClick={event=>onSelectTask(row.id,event.currentTarget)} onKeyDown={onResultKey}>
             <span className="agent-teams-task-locator-result-head">
               <span className="agent-teams-task-locator-title">{row.subject||row.id}</span>

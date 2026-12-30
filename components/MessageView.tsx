@@ -1366,6 +1366,9 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
       {/* ── Tool call header ── */}
       <div style={{ display: "flex", alignItems: "stretch", minWidth: 0 }}>
         <button
+          type="button"
+          className="message-tool-disclosure"
+          aria-expanded={expanded}
           onClick={toggleExpanded}
           style={{
             display: "flex",
@@ -1383,8 +1386,9 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
           }}
         >
           <span
+            className="message-tool-label"
             title={mcpLabel ? block.toolName : verbLabel ? undefined : block.toolName}
-            style={{ color: isError ? "var(--danger)" : aborted ? "var(--text-dim)" : "var(--text-muted)", fontFamily: verbLabel && !mcpLabel ? undefined : "var(--font-mono)", fontWeight: "var(--fw-semibold)", fontSize: "var(--fs-micro)", flexShrink: 0 }}
+            style={{ color: isError ? "var(--danger)" : aborted ? "var(--text-dim)" : "var(--text-muted)", fontFamily: verbLabel && !mcpLabel ? undefined : "var(--font-mono)", fontWeight: "var(--fw-semibold)", fontSize: "var(--fs-micro)" }}
           >
             {mcpLabel ? (
               <>
@@ -1423,10 +1427,11 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
         {subagent && onOpenSession && (
           <button
             type="button"
+            className="message-tool-session-open"
             onClick={() => onOpenSession(subagent.sessionId)}
             title={t("subagent.open")}
             aria-label={t("subagent.open")}
-            style={{ width: 32, display: "grid", placeItems: "center", border: "none", borderLeft: "var(--hairline) solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", flexShrink: 0 }}
+            style={{ display: "grid", placeItems: "center", border: "none", borderLeft: "var(--hairline) solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", flexShrink: 0 }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
           </button>
@@ -1493,6 +1498,7 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
       {/* ── Paired result — only shown when expanded ── */}
       {expanded && result && patchFiles && isError && (
         <PairedResult
+          label={t("chat.toolResultStandalone", { toolName: block.toolName })}
           text={resultText ?? ""}
           isEmpty={resultIsEmpty}
           isError={isError}
@@ -1505,6 +1511,7 @@ function ToolCallBlock({ block, result, duration, pending, aborted, defaultExpan
           />
         ) : (!resultIsEmpty || resultImages.length === 0) && (
           <PairedResult
+            label={t("chat.toolResultStandalone", { toolName: block.toolName })}
             text={resultText ?? ""}
             isEmpty={resultIsEmpty}
             isError={isError}
@@ -1970,7 +1977,8 @@ function ResultImages({ images, isError }: { images: ImageContent[]; isError: bo
   );
 }
 
-function PairedResult({ text, isEmpty, isError }: {
+function PairedResult({ label, text, isEmpty, isError }: {
+  label: string;
   text: string;
   isEmpty: boolean;
   isError: boolean;
@@ -1984,6 +1992,10 @@ function PairedResult({ text, isEmpty, isError }: {
       }}
     >
       <pre
+        className="message-tool-output"
+        role={isEmpty ? undefined : "region"}
+        aria-label={isEmpty ? undefined : label}
+        tabIndex={isEmpty ? undefined : 0}
         style={{
           margin: 0,
           padding: "8px 10px",
@@ -2021,6 +2033,9 @@ function StandaloneToolResultCard({ message }: { message: ToolResultMessage }) {
   const headerLabel = message.toolName
     ? t("chat.toolResultStandalone", { toolName: message.toolName })
     : t("chat.toolResultStandaloneGeneric");
+  // Images are already visible. A text-empty result has no hidden content to
+  // reveal; represent its truthful receipt as a static header, not a button.
+  const ResultHeader = isEmpty ? "div" : "button";
 
   return (
     <div
@@ -2034,9 +2049,9 @@ function StandaloneToolResultCard({ message }: { message: ToolResultMessage }) {
         marginBottom: 8,
       }}
     >
-      <button
-        type="button"
-        onClick={() => setExpanded((prev) => !prev)}
+      <ResultHeader
+        className="message-tool-disclosure"
+        {...(isEmpty ? {} : { type: "button" as const, "aria-expanded": expanded, onClick: () => setExpanded(prev => !prev) })}
         style={{
           display: "flex",
           alignItems: "center",
@@ -2046,18 +2061,19 @@ function StandaloneToolResultCard({ message }: { message: ToolResultMessage }) {
           background: "none",
           border: "none",
           color: "var(--text-muted)",
-          cursor: "pointer",
+          cursor: isEmpty ? "default" : "pointer",
           fontSize: "var(--fs-caption)",
           textAlign: "left",
         }}
       >
         <span
+          className="message-tool-label"
+          title={message.toolName || headerLabel}
           style={{
             color: isError ? "var(--danger)" : "var(--text-muted)",
             fontFamily: "var(--font-mono)",
             fontWeight: "var(--fw-semibold)",
             fontSize: "var(--fs-micro)",
-            flexShrink: 0,
           }}
         >
           {headerLabel}
@@ -2091,7 +2107,7 @@ function StandaloneToolResultCard({ message }: { message: ToolResultMessage }) {
             <polyline points="2 3.5 5 6.5 8 3.5" />
           </svg>
         )}
-      </button>
+      </ResultHeader>
 
       {/* Result images — always visible, independent of the collapsed details */}
       {resultImages.length > 0 && <ResultImages images={resultImages} isError={isError} />}
@@ -2105,6 +2121,10 @@ function StandaloneToolResultCard({ message }: { message: ToolResultMessage }) {
           }}
         >
           <pre
+            className="message-tool-output"
+            role="region"
+            aria-label={headerLabel}
+            tabIndex={0}
             style={{
               margin: 0,
               padding: "8px 10px",

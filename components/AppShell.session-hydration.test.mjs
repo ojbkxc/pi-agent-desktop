@@ -21,7 +21,7 @@ test("confirmed title edits survive a pre-edit hydration response while later se
   const original={id:"fixture",name:"old title",cwd:"/fixture",transient:true};
   const other={id:"other",name:"other title",cwd:"/other"};
   const state=vm.createContext({
-    selectedSession:original,sessionCatalog:[original,other],pendingSessionHydrationsRef:{current:new Map()},
+    selectedSession:original,sessionCatalog:[original,other],pendingSessionHydrationsRef:{current:new Map()},catalogueControlRef:{current:{revision:0}},setRefreshKey(){},
     useCallback:fn=>fn,
     setSelectedSession(fn){state.selectedSession=fn(state.selectedSession);},
     setSessionCatalog(fn){state.sessionCatalog=fn(state.sessionCatalog);},

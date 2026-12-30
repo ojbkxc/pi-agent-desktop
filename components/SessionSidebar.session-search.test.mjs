@@ -107,7 +107,8 @@ test("catalog recovery is shared by all navigation modes and distinguishes a ret
   assert.match(source.slice(status, viewport), /role="status"/);
   assert.match(source.slice(status, viewport), /hasLoadedSessionList \? "sidebar.listRefreshFailed" : "sidebar.loadFailed"/);
   assert.match(source.slice(status, viewport), /if \(event.detail === 0\) focusSidebarSearchInput\(event.currentTarget\);\s*void loadSessions\(true, true\)/);
-  assert.match(source, /if \(loadId !== sessionLoadIdRef.current\) return;\s*\/\/[^\n]*\n\s*if \(!Array.isArray\(data\?\.sessions\)\)/);
+  assert.match(source, /const stillCurrent = \(\) => loadId === sessionLoadIdRef.current\s*&& catalogueRevision ===/);
+  assert.match(source, /if \(!stillCurrent\(\)\) return;\s*\/\/[^\n]*\n\s*if \(!Array.isArray\(data\?\.sessions\)\)/);
   assert.match(source, /setHasLoadedSessionList\(true\);\s*setError\(null\)/);
   assert.match(source, /hasLoadedSessionList && !loading && !error && chatFamilies.length === 0/);
   assert.match(source, /hasLoadedSessionList && !loading && !error && <div className="sidebar-project-tree-empty">/);

@@ -1,5 +1,12 @@
 import type { SessionInfo } from "@/lib/types";
 
+/** Mounted reading column and sidebar share a local catalogue admission
+ * revision. It is not a server version and never persists beyond the shell. */
+export interface SessionCatalogueControl {
+  revision: number;
+  applyConfirmedRename?: (id: string, name: string, revision: number) => void;
+}
+
 /**
  * Overlay a catalogue row onto the session already on screen.
  *
