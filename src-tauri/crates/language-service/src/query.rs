@@ -30,6 +30,7 @@ pub enum QueryKind {
     DocumentHighlight,
     Diagnostic,
     DocumentSymbol,
+    PrepareCallHierarchy,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryError {
@@ -57,6 +58,7 @@ pub(crate) struct QueryCapabilities {
     document_highlight: bool,
     diagnostic: bool,
     document_symbol: bool,
+    call_hierarchy: bool,
 }
 impl QueryCapabilities {
     pub(crate) fn parse(raw: &RawValue) -> Result<Self, QueryError> {
@@ -73,6 +75,7 @@ impl QueryCapabilities {
             document_highlight: provider(caps.field("documentHighlightProvider"))?,
             diagnostic: provider(caps.field("diagnosticProvider"))?,
             document_symbol: provider(caps.field("documentSymbolProvider"))?,
+            call_hierarchy: provider(caps.field("callHierarchyProvider"))?,
         })
     }
     pub(crate) fn supports(self, kind: QueryKind) -> bool {
@@ -86,6 +89,7 @@ impl QueryCapabilities {
             QueryKind::DocumentHighlight => self.document_highlight,
             QueryKind::Diagnostic => self.diagnostic,
             QueryKind::DocumentSymbol => self.document_symbol,
+            QueryKind::PrepareCallHierarchy => self.call_hierarchy,
         }
     }
 }
@@ -190,7 +194,8 @@ pub(crate) fn admit(
         | QueryKind::Declaration
         | QueryKind::TypeDefinition
         | QueryKind::Implementation
-        | QueryKind::DocumentHighlight => params
+        | QueryKind::DocumentHighlight
+        | QueryKind::PrepareCallHierarchy => params
             .only(&["textDocument", "position"])
             .map_err(QueryError::Schema)?,
     }
@@ -299,6 +304,18 @@ pub enum DocumentDiagnosticReport {
         result_id: String,
     },
 }
+/// Bounded CallHierarchyItem from `textDocument/prepareCallHierarchy`.
+/// Foreign URIs remain opaque and are never opened or claimed current.
+pub struct CallHierarchyItem {
+    pub name: String,
+    pub kind: u32,
+    pub tags: Vec<SymbolTag>,
+    pub detail: Option<String>,
+    pub uri: String,
+    pub range: Range,
+    pub selection_range: Range,
+    pub source_range_verified: bool,
+}
 pub enum QueryResult {
     NoResult,
     Hover(HoverText),
@@ -310,6 +327,7 @@ pub enum QueryResult {
     DocumentHighlights(Vec<DocumentHighlight>),
     DiagnosticReport(DocumentDiagnosticReport),
     DocumentSymbols(Vec<DocumentSymbol>),
+    CallHierarchyItems(Vec<CallHierarchyItem>),
 }
 pub enum QueryDisposition {
     Fresh(QueryResult),
@@ -689,6 +707,85 @@ fn diagnostic_report(
         _ => Err(QueryError::InvalidResult),
     }
 }
+fn call_hierarchy_item(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<CallHierarchyItem, QueryError> {
+    let value = Object::parse(raw).map_err(QueryError::Schema)?;
+    value
+        .only(&[
+            "name",
+            "kind",
+            "tags",
+            "detail",
+            "uri",
+            "range",
+            "selectionRange",
+            "data",
+        ])
+        .map_err(QueryError::Schema)?;
+    let name = string(
+        value.require("name").map_err(QueryError::Schema)?,
+        MAX_SYMBOL_NAME_BYTES,
+    )
+    .map_err(QueryError::Schema)?;
+    if name.is_empty() {
+        return Err(QueryError::InvalidResult);
+    }
+    let kind =
+        serde_json::from_str::<u32>(value.require("kind").map_err(QueryError::Schema)?.get())
+            .map_err(|_| QueryError::InvalidResult)?;
+    if !(1..=26).contains(&kind) {
+        return Err(QueryError::UnsupportedResult);
+    }
+    let tags = value
+        .field("tags")
+        .map(symbol_tags)
+        .transpose()?
+        .unwrap_or_default();
+    let detail = value
+        .field("detail")
+        .map(|raw| string(raw, MAX_SYMBOL_DETAIL_BYTES).map_err(QueryError::Schema))
+        .transpose()?;
+    if let Some(data) = value.field("data") {
+        if data.get().len() > MAX_SYMBOL_DETAIL_BYTES {
+            return Err(QueryError::TooLarge);
+        }
+    }
+    let uri = uri(value.require("uri").map_err(QueryError::Schema)?).map_err(QueryError::Schema)?;
+    let range = ordered(
+        range(value.require("range").map_err(QueryError::Schema)?).map_err(QueryError::Schema)?,
+    )?;
+    let selection_range = ordered(
+        crate::documents::range(
+            value
+                .require("selectionRange")
+                .map_err(QueryError::Schema)?,
+        )
+        .map_err(QueryError::Schema)?,
+    )?;
+    if !contains(range, selection_range) {
+        return Err(QueryError::RangeOutsideContainer);
+    }
+    let source_range_verified = if uri == context.uri {
+        verify_source(range, context, documents)?;
+        verify_source(selection_range, context, documents)?;
+        true
+    } else {
+        false
+    };
+    Ok(CallHierarchyItem {
+        name,
+        kind,
+        tags,
+        detail,
+        uri,
+        range,
+        selection_range,
+        source_range_verified,
+    })
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -710,6 +807,18 @@ pub(crate) fn validate_result(
         QueryKind::Hover => hover(raw, context, documents),
         QueryKind::DocumentSymbol => document_symbols(raw, context, documents),
         QueryKind::Diagnostic => diagnostic_report(raw, context, documents),
+        QueryKind::PrepareCallHierarchy => {
+            if !raw.get().starts_with('[') {
+                return Err(QueryError::InvalidResult);
+            }
+            let LocationList(values) =
+                serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+            values
+                .into_iter()
+                .map(|raw| call_hierarchy_item(raw, context, documents))
+                .collect::<Result<Vec<_>, _>>()
+                .map(QueryResult::CallHierarchyItems)
+        }
         QueryKind::DocumentHighlight => {
             if !raw.get().starts_with('[') {
                 return Err(QueryError::InvalidResult);

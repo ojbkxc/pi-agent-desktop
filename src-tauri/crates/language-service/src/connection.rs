@@ -260,7 +260,8 @@ impl Connection {
                     | "textDocument/references"
                     | "textDocument/documentHighlight"
                     | "textDocument/diagnostic"
-                    | "textDocument/documentSymbol" => {
+                    | "textDocument/documentSymbol"
+                    | "textDocument/prepareCallHierarchy" => {
                         if self.tracker.phase() != Phase::Ready {
                             return Err(SessionError::Lifecycle(StateError::WrongPhase));
                         }
@@ -273,6 +274,7 @@ impl Connection {
                             "textDocument/references" => QueryKind::References,
                             "textDocument/documentHighlight" => QueryKind::DocumentHighlight,
                             "textDocument/diagnostic" => QueryKind::Diagnostic,
+                            "textDocument/prepareCallHierarchy" => QueryKind::PrepareCallHierarchy,
                             _ => QueryKind::DocumentSymbol,
                         };
                         if !self.capabilities.supports(kind)
@@ -2462,6 +2464,162 @@ mod tests {
             stale.events.as_slice(),
             [Inbound::Query {
                 id: Id::Number(11),
+                disposition: QueryDisposition::Stale,
+                ..
+            }]
+        ));
+        assert_eq!(c.pending_query_count(), 0);
+    }
+
+    #[test]
+    fn prepare_call_hierarchy_capability_validation_and_staleness() {
+        use crate::{
+            positions::EditError,
+            query::{QueryResult, SymbolTag},
+        };
+        let mut unsupported = nav_ready(r#""hoverProvider":true"#, "utf-16");
+        let req = |id: u32| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"textDocument/prepareCallHierarchy","params":{{"textDocument":{{"uri":"{URI}"}},"position":{{"line":0,"character":1}}}}}}"#
+            )
+        };
+        assert_eq!(
+            unsupported.prepare_outgoing(e(1), &req(2), Some(10)).err(),
+            Some(SessionError::UnsupportedOutgoing)
+        );
+        // Options object enables callHierarchyProvider.
+        let mut c = nav_ready(
+            r#""callHierarchyProvider":{"workDoneProgress":true}"#,
+            "utf-16",
+        );
+        let start = |conn: &mut Connection, id: u32| {
+            assert_eq!(write(conn, &req(id), Some(10)), WriteConfirmation::Recorded);
+        };
+        // Null result is valid (no call hierarchy item at position).
+        start(&mut c, 2);
+        let null_reply = query_reply(&mut c, "2", "null");
+        assert!(matches!(
+            null_reply.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(2),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::NoResult),
+            }] if context.kind() == QueryKind::PrepareCallHierarchy
+        ));
+        // Mixed same-source verified item + opaque foreign item.
+        start(&mut c, 3);
+        let ok = query_reply(
+            &mut c,
+            "3",
+            r#"[{"name":"a","kind":12,"detail":"fn a()","uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"data":{"k":1}},{"name":"b","kind":6,"tags":[1],"uri":"file:///other.rs","range":{"start":{"line":5,"character":0},"end":{"line":5,"character":4}},"selectionRange":{"start":{"line":5,"character":0},"end":{"line":5,"character":2}}}]"#,
+        );
+        match ok.events.as_slice() {
+            [Inbound::Query {
+                id: Id::Number(3),
+                context,
+                disposition: QueryDisposition::Fresh(QueryResult::CallHierarchyItems(items)),
+            }] => {
+                assert_eq!(context.kind(), QueryKind::PrepareCallHierarchy);
+                assert_eq!(items.len(), 2);
+                assert_eq!(items[0].name, "a");
+                assert_eq!(items[0].kind, 12);
+                assert_eq!(items[0].detail.as_deref(), Some("fn a()"));
+                assert!(items[0].tags.is_empty());
+                assert!(items[0].source_range_verified);
+                assert_eq!(items[1].name, "b");
+                assert_eq!(items[1].kind, 6);
+                assert_eq!(items[1].tags, vec![SymbolTag::Deprecated]);
+                assert!(!items[1].source_range_verified);
+            }
+            _ => panic!("expected CallHierarchyItems"),
+        }
+        // Bare object (non-array) rejected.
+        start(&mut c, 4);
+        let bare = query_reply(
+            &mut c,
+            "4",
+            r#"{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}"#,
+        );
+        assert!(matches!(
+            bare.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(4),
+                disposition: QueryDisposition::InvalidResult(QueryError::InvalidResult),
+                ..
+            }]
+        ));
+        // selectionRange outside range rejected.
+        start(&mut c, 5);
+        let outside = query_reply(
+            &mut c,
+            "5",
+            r#"[{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            outside.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(5),
+                disposition: QueryDisposition::InvalidResult(QueryError::RangeOutsideContainer),
+                ..
+            }]
+        ));
+        // Out-of-range SymbolKind rejected.
+        start(&mut c, 6);
+        let bad_kind = query_reply(
+            &mut c,
+            "6",
+            r#"[{"name":"a","kind":27,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]"#,
+        );
+        assert!(matches!(
+            bad_kind.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(6),
+                disposition: QueryDisposition::InvalidResult(QueryError::UnsupportedResult),
+                ..
+            }]
+        ));
+        // Unknown field rejected.
+        start(&mut c, 7);
+        let extra = query_reply(
+            &mut c,
+            "7",
+            r#"[{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"selectionRange":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"extra":true}]"#,
+        );
+        assert!(matches!(
+            extra.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(7),
+                disposition: QueryDisposition::InvalidResult(QueryError::Schema(
+                    SchemaError::UnknownField
+                )),
+                ..
+            }]
+        ));
+        // Half-surrogate same-source range rejected.
+        start(&mut c, 8);
+        let half = query_reply(
+            &mut c,
+            "8",
+            r#"[{"name":"a","kind":12,"uri":"fixture:///a","range":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}},"selectionRange":{"start":{"line":0,"character":2},"end":{"line":0,"character":3}}}]"#,
+        );
+        assert!(matches!(
+            half.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(8),
+                disposition: QueryDisposition::InvalidResult(QueryError::Position(
+                    EditError::SplitScalar
+                )),
+                ..
+            }]
+        ));
+        // Edit makes pending prepareCallHierarchy query stale.
+        start(&mut c, 9);
+        write(&mut c, CHANGE, None);
+        let stale = query_reply(&mut c, "9", "[]");
+        assert!(matches!(
+            stale.events.as_slice(),
+            [Inbound::Query {
+                id: Id::Number(9),
                 disposition: QueryDisposition::Stale,
                 ..
             }]

@@ -1,5 +1,6 @@
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME } from "./agent-dir";
 import type { CodemodeInlineBudgetSetting, CodemodeMode, CodemodeModeSetting } from "./api-types";
 import {
   defaultToolEntries,

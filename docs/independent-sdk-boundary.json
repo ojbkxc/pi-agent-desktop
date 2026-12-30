@@ -190,7 +190,7 @@
     {
       "path": "lib/mcp-config-read.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/mcp-entry-request.ts",
@@ -200,7 +200,7 @@
     {
       "path": "lib/mcp-host.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/mcp-import-core.ts",
