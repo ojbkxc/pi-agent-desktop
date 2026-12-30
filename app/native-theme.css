@@ -20227,3 +20227,123 @@ button.message-tool-disclosure:focus-visible,
   color: var(--text);
 }
 
+/* ==========================================================================
+   PIXH R82: Full-page ChatGPT-style polish
+   Unifies sidebar, workspace topbar, composer dock controls, floating menus,
+   settings dialog, and login surface with calm whitespace, soft rounded
+   surfaces, and quiet ghost controls. Reuses semantic tokens only and avoids
+   altering layout dimensions or breaking contrast/accessibility contracts.
+   ========================================================================== */
+.sidebar-header-row,
+.sidebar-new-row,
+.sidebar-project-tree-row {
+  border-radius: 10px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.session-item {
+  --session-row-radius: 10px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.sidebar-chrome-button {
+  border-radius: 9px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.conversation-workspace-header {
+  border-bottom-color: color-mix(in srgb, var(--separator) 72%, transparent);
+}
+
+.conversation-workspace-header .conversation-header-identity > .conversation-header-name {
+  letter-spacing: -0.015em;
+}
+
+.conversation-workspace-header > .conversation-header-navigation,
+.conversation-workspace-header > .main-file-toggle,
+.conversation-workspace-header > .conversation-header-trust {
+  border-radius: 9px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native),
+    border-color var(--dur-fast) var(--ease-native);
+}
+
+.chat-input-textarea {
+  line-height: 1.55;
+}
+
+.chat-input-shell :is(
+  .composer-attach-button,
+  .composer-goal-button,
+  .composer-clear-button,
+  .composer-advanced-trigger,
+  .composer-manual-compaction
+) {
+  border-radius: 999px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native),
+    border-color var(--dur-fast) var(--ease-native);
+}
+
+.composer-stop-button {
+  border-radius: 999px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    transform var(--dur-fast) var(--ease-native);
+}
+
+.composer-stop-button:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.native-popover,
+.app-menu {
+  border-radius: 14px;
+}
+
+.app-menu :is(
+  button[role="menuitem"],
+  button[role="menuitemcheckbox"],
+  button[role="menuitemradio"],
+  button[role="option"]
+) {
+  border-radius: 8px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.settings-dialog-surface {
+  border-radius: 18px;
+}
+
+.settings-section-tab {
+  border-radius: 10px;
+  transition:
+    background-color var(--dur-fast) var(--ease-native),
+    color var(--dur-fast) var(--ease-native);
+}
+
+.new-session-welcome-subtitle {
+  line-height: 1.6;
+}
+
+.web-login-composer {
+  border-radius: 18px;
+}
+
+@media (max-width: 640px) {
+  .settings-dialog-surface {
+    border-radius: 16px 16px 0 0;
+  }
+}
+
+
