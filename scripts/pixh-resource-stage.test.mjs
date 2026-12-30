@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {mkdir,mkdtemp,chmod,writeFile,readFile,rm,symlink,unlink,link,lstat} from "node:fs/promises";
-import {join} from "node:path";
+import {dirname,join} from "node:path";
 import {tmpdir} from "node:os";
 import {readFileSync} from "node:fs";
+import {buildOwnedSdkExecutionTransform,deriveOwnedInstalledLayout,deriveOwnedResourceStageInventory,verifyOwnedResourceStageReceipt,developmentLayout} from "./independent-development-assembly.mjs";
+import {SDK_BUNDLE_ENTRY} from "./sdk-bundle.mjs";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 import {rehearsePixhResourceStage,mappedResourcePath,projectPixhHelperMetadata,verifyPixhStageReceipt,admitPixhRuntimeSource} from "./pixh-resource-stage.mjs";
 const hash=b=>createHash("sha256").update(b).digest("hex");
@@ -128,4 +130,30 @@ test("physical stage consumer receives exact mapped non-executable runtime and a
     await writeFile(paths.get("resources/server/server.js"),"tampered stage");
   }}),/stage-readback/);
   await f.verifySource();
+});
+
+// Actual stage copy/custody for the pinned three-file transformation. Fake
+// Node/launcher fixture bytes and no source-owned prompt are executed here;
+// the hosted candidate supplies that distinct prerequisite before staging.
+test("actual owned variant resource stage uses fresh physical custody and leaves compatible bytes restored",{skip:process.platform!=="linux"},async t=>{
+ const f=await fixture(t),sdk=new URL("../node_modules/@earendil-works/",import.meta.url),session=await readFile(new URL("pi-coding-agent/dist/core/agent-session.js",sdk)),core=await readFile(new URL("pi-agent-core/dist/agent.js",sdk)),manifest=await readFile(new URL("pi-coding-agent/package.json",sdk));
+ const compat=JSON.parse(manifest),conditions={...compat.exports["."]};delete conditions.types;compat.exports["."]={...conditions,import:SDK_BUNDLE_ENTRY};compat.main=SDK_BUNDLE_ENTRY;delete compat.types;delete compat.typings;
+ const originals=[Buffer.from(JSON.stringify(compat,null,2)+"\n"),session,core],replacement=buildOwnedSdkExecutionTransform(session,core,manifest),prefix="resources/server/node_modules/@earendil-works/",paths=[prefix+"pi-coding-agent/package.json",prefix+"pi-coding-agent/dist/core/agent-session.js",prefix+"pi-agent-core/dist/agent.js"];
+ for(let i=0;i<paths.length;i++){const file=join(f.execution,paths[i]),bytes=originals[i];await mkdir(dirname(file),{recursive:true,mode:0o700});await writeFile(file,bytes,{flag:"wx",mode:0o600});f.actual.set(paths[i],bytes);f.expected.set(paths[i],{bytes:bytes.length,sha256:hash(bytes),mode:0o600});}
+ const nativeBytes=Buffer.from("nonexecutable native fixture"),verifiedNative={nativeProbeBytesVerified:true,source,candidateRun:run,binary:{bytes:nativeBytes.length,sha256:hash(nativeBytes)}},base=new Map(f.expected);base.set(developmentLayout.native,{...verifiedNative.binary,mode:0o600});
+ const canonical=map=>[...map.keys()].sort().map(path=>({path,...map.get(path)})),overlayEvidence={files:base.size,bytes:[...base.values()].reduce((n,row)=>n+row.bytes,0),overlayLayoutSha256:hash(JSON.stringify(canonical(base)))};
+ const compatibleStage=await rehearsePixhResourceStage({...f,overlaySha256:overlayEvidence.overlayLayoutSha256}),plan=deriveOwnedInstalledLayout(base,overlayEvidence,originals,replacement),plannedStage=deriveOwnedResourceStageInventory({compatibleStage,overlayEvidence,verifiedNative,plan});
+ let expired,stageFile,actualLiveStageVerified=false;
+ try{
+   for(let i=0;i<paths.length;i++){await writeFile(join(f.execution,paths[i]),replacement[i]);f.actual.set(paths[i],replacement[i]);f.expected.set(paths[i],plan.changed[i].owned);}
+   const physicalStage=await rehearsePixhResourceStage({...f,overlaySha256:plan.ownedLayoutSha256,consumeRuntime:async handle=>{
+     expired=handle;const admitted=admitPixhRuntimeSource(handle,f.expected);
+     assert.equal(admitted.binding.resourceInventorySha256,plannedStage.resourceInventorySha256);stageFile=admitted.paths.get(paths[0]);
+     assert.deepEqual(await readFile(stageFile),replacement[0]);await admitted.verifyStage();actualLiveStageVerified=true;
+   }});
+   const transcriptSha256=hash("synthetic aggregate-only transcript binding"),owned={changed:plan.changed,ownedLayoutSha256:plan.ownedLayoutSha256,ownedPromptExecution:{appPrompt:{transcriptSha256},coldReadback:{transcriptSha256}},ownedResourceStage:{schemaVersion:1,status:"verified-actual-private-owned-resource-stage",scope:"owned-layout-physical-resources-not-installed",baseLayoutSha256:plan.baseLayoutSha256,ownedLayoutSha256:plan.ownedLayoutSha256,promptTranscriptSha256:transcriptSha256,actualLiveStageVerified,stagedAfterColdReadback:true,productionExecutionAuthorized:false,materializerInvoked:false,physicalStage}};
+   assert.equal(verifyOwnedResourceStageReceipt({compatibleStage,overlayEvidence,verifiedNative,owned}),true);
+   assert.throws(()=>admitPixhRuntimeSource(expired,f.expected),/runtime-consumer-custody/);await assert.rejects(lstat(stageFile),{code:"ENOENT"});
+ }finally{for(let i=0;i<paths.length;i++){await writeFile(join(f.execution,paths[i]),originals[i]);f.actual.set(paths[i],originals[i]);f.expected.set(paths[i],plan.changed[i].before);}}
+ await f.verifySource();assert.deepEqual(canonical(base),canonical(new Map([...f.expected,[developmentLayout.native,{...verifiedNative.binary,mode:0o600}]])));
 });

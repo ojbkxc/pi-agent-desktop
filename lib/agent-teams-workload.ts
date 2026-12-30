@@ -103,14 +103,14 @@ export function deriveTeamWorkload(input: {
   }
   const orphans: TeamWorkloadOrphan[] = [];
   for (const ticket of input.tickets) {
-    // ended 票是历史账：整票不计负载、不计孤儿（lead 复核：只排 assignment.ended
-    // 会漏「票已 ended 但 assignment 未同步」的形态）。
-    if (ticket.status === "ended") continue;
+    // 历史关闭但仍有未结算派活，不能把该成员误报为空闲。
+    // 已关闭工单仍不可改派：不生成孤儿处置建议，也不重新打开历史。
     for (const assignment of ticket.assignments ?? []) {
       // ended 的派活（不管在不在名册）都不是「需要处置的孤儿」——它已是历史账；
       // orphan 只关心需要接管/改派的活派活（lead 复核：ended orphan 必须排除）。
       if (assignment.status === "ended") continue;
       if (!rosterSet.has(assignment.assignee)) {
+        if (ticket.status === "ended") continue;
         orphans.push({
           ticketId: ticket.id,
           assignmentId: assignment.id,
@@ -136,7 +136,7 @@ export function deriveTeamWorkload(input: {
   });
 
   // ── 建议：一票一条、idle 本轮去重 ──────────────────────────────────────────
-  const idleOrder = [...input.idleNames];
+  const idleOrder = input.idleNames.filter(name=>rosterSet.has(name)&&!runningByMember.get(name)&&!pendingByMember.get(name));
   const available = new Set(idleOrder);
   const suggestions: WorkloadSuggestion[] = [];
   let unmetBacklog = 0;

@@ -5,7 +5,8 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { mkdir,readFile,readdir,writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join,resolve } from "node:path";
+import { closeSync,fstatSync,lstatSync,openSync,readSync,realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { independentEnvironment,prepareIndependentStorage } from "./independent-dev.mjs";
@@ -278,6 +279,37 @@ export async function runtimeProbe(standalone, isolated, options={}) {
   // successful first private prompt below can issue it after child reap.
   return runtimeProbeInternal(standalone,isolated,options);
 }
+const windowsStartupStages=new Set(["preload-start","listen-called","expected-loopback-listening","different-listener","uncaught","process-exit"]);
+export function parseWindowsStartupEvidence(bytes){
+  if(!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>1024)return {status:"invalid"};
+  const text=bytes.toString("utf8");
+  if(!text.endsWith("\n"))return {status:"invalid"};
+  const stages=text.slice(0,-1).split("\n");
+  if(stages.length>6||stages[0]!=="preload-start"||stages.some(x=>!windowsStartupStages.has(x))||new Set(stages).size!==stages.length)return {status:"invalid"};
+  return {status:"observed",stages};
+}
+function readWindowsStartupEvidence(isolated,custody){
+  const root=resolve(isolated),base=resolve(custody.root),same=(a,b)=>a.toLowerCase()===b.toLowerCase();
+  if(!same(root,base)&&!same(root,join(base,"private-portable-runtime-home")))return {status:"invalid"};
+  let fd;
+  try{
+    const folder=lstatSync(root,{bigint:true});if(!folder.isDirectory()||folder.isSymbolicLink()||!same(resolve(realpathSync.native(root)),root))return {status:"invalid"};
+    const file=join(root,"windows-standalone-startup.evidence"),before=lstatSync(file,{bigint:true});
+    if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1n||before.size>1024n||!same(resolve(realpathSync.native(file)),file))return {status:"invalid"};
+    fd=openSync(file,"r");const opened=fstatSync(fd,{bigint:true});
+    const sameFile=(a,b)=>b.isFile()&&b.nlink===1n&&a.dev===b.dev&&a.ino===b.ino&&a.size===b.size;
+    if(!sameFile(before,opened))return {status:"invalid"};
+    const buffer=Buffer.alloc(1025),count=readSync(fd,buffer,0,buffer.length,0);
+    if(count!==Number(opened.size)||!sameFile(opened,fstatSync(fd,{bigint:true}))||!sameFile(opened,lstatSync(file,{bigint:true})))return {status:"invalid"};
+    return parseWindowsStartupEvidence(buffer.subarray(0,count));
+  }catch(error){return {status:error?.code==="ENOENT"?"missing":"invalid"};}
+  finally{if(fd!==undefined)try{closeSync(fd);}catch{/* diagnostic only */}}
+}
+const windowsIdentityKinds=new Set(["connection-refused","connection-reset","connect-timeout","headers-timeout","timeout","aborted","socket-error"]);
+export function countWindowsIdentityFailure(counts,error){
+  const {kind}=classifyRuntimeProbeFailure(error),key=windowsIdentityKinds.has(kind)?kind:"unexpected";
+  if(Object.values(counts).reduce((a,b)=>a+b,0)<120)counts[key]=(counts[key]??0)+1;
+}
 async function runtimeProbeInternal(standalone, isolated, { executable=process.execPath, assetChecks=[], verifySessionStartup=false, ownedClosure=false, windowsCustody=null, ownedPromptFixture=false }={}, restart=null) {
   if(ownedPromptFixture&&(!ownedClosure||!verifySessionStartup||windowsCustody||restart))throw Error("standalone-payload-owned-prompt-options");
   if(ownedClosure&&!verifySessionStartup&&!restart)throw Error("standalone-payload-owned-probe-options");
@@ -286,6 +318,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
   const mode=restart?"owned-restart":ownedPromptFixture?"owned-prompt":ownedClosure?"owned-startup":verifySessionStartup?"compatible-startup":windowsCustody?"windows-standalone":"standalone";
   let stage="profile",child,closureChunks=[],closureOverflow=false,knownChildFailures=new Set(),reported=false;
   const nativeDiagnostic=windowsCustody?{text:"",truncated:false}:null;
+  const identityFailures=windowsCustody?{}:null;
   const checkpoint=phase=>{stage=phase;};
   const diagnose=error=>{
     const failure=classifyRuntimeProbeFailure(error);
@@ -294,7 +327,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
       childExitCode:Number.isInteger(child?.exitCode)?child.exitCode:null,
       childSignalled:!!child?.signalCode,closureStarted:closure?.started??false,closureRejected:closure?.rejected??false,
       closureOverflow,childDiagnostics:[...knownChildFailures].sort(),
-      ...(nativeDiagnostic?{nativeStandalone:parseWindowsStandaloneDiagnostics(nativeDiagnostic.text,nativeDiagnostic.truncated)}:{})}));
+      ...(nativeDiagnostic?{nativeStandalone:parseWindowsStandaloneDiagnostics(nativeDiagnostic.text,nativeDiagnostic.truncated),windowsStartup:readWindowsStartupEvidence(isolated,windowsCustody),identityFailures}:{})}));
     reported=true;
     return failure.kind==="typed"?error:Error(failure.code);
   };
@@ -340,7 +373,7 @@ async function runtimeProbeInternal(standalone, isolated, { executable=process.e
     for (let i = 0; i < 120; i++) {
       if (spawnFailed || child.exitCode !== null || child.signalCode !== null) throw new Error("standalone server exited before identity");
       let identity;
-      try { identity = await fetch(`http://127.0.0.1:${port}/api/desktop/identity`, { redirect:"error",signal: AbortSignal.timeout(1500) }); } catch { await delay(500); continue; }
+      try { identity = await fetch(`http://127.0.0.1:${port}/api/desktop/identity`, { redirect:"error",signal: AbortSignal.timeout(1500) }); } catch(error) { if(identityFailures)countWindowsIdentityFailure(identityFailures,error); await delay(500); continue; }
       // Do not touch any other API if the probed endpoint is not our own child.
       if (identity.status !== 204 || identity.headers.get("x-pi-desktop-instance") !== instance) throw new Error("standalone identity mismatch");
       checkpoint("update-guard");

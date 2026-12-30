@@ -1,6 +1,6 @@
 /** Bounded, non-mutating view of currently eligible same-name custody
  * recoveries. Only the real POST, not this observation, may authorize one. */
-import {isRuntimeDependencySettled} from "./runtime-dependency-settlement";
+import {hasRuntimeRunningAssignment,isRuntimeDependencySettled} from "./runtime-dependency-settlement";
 import {readdir} from "node:fs/promises";
 import {join} from "node:path";
 import {openScopedTeamObservation,ScopedTeamObservationChanged} from "./scoped-team-observation";
@@ -68,7 +68,7 @@ export async function readRecoveryAvailability(request:RecoveryAvailabilityReque
     const old=active[0],memberId=roster.get(old.assignee),entry=lifecycle.members[old.assignee];
     if(!memberId||old.assignee==="team-lead"||memberId===config.leadAgentId||!object(entry)||
       !id(entry.sessionId)||entry.sessionId===request.identity.leadSessionId||entry.sessionId==="unknown-session")continue;
-    if(tickets.some(other=>other.id!==ticket.id&&other.status==="open"&&other.assignments.some(a=>a.assignee===old.assignee&&a.status==="running")))continue;
+    if(tickets.some(other=>other.id!==ticket.id&&hasRuntimeRunningAssignment(other,old.assignee)))continue;
     const journal=await reader.json(join(ticketsDir,ticket.id+".dispatch.json"));
     if(journal!==null&&parseDispatchSidecar(journal,ticket.id).records.some(record=>record.outcome==="prepared"||record.outcome==="pending-send"))continue;
     const target={name:old.assignee,memberId,expectedSessionId:entry.sessionId};

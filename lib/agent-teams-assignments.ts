@@ -1,4 +1,4 @@
-import { isRuntimeDependencySettled } from "./team-contract/runtime-dependency-settlement";
+import { hasRuntimeRunningAssignment, isRuntimeDependencySettled } from "./team-contract/runtime-dependency-settlement";
 import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./team-engine/assignmentCustody";
 import type { ObservedAssignmentCustody } from "./team-engine/assignmentCustodyScope";
 /**
@@ -470,8 +470,7 @@ async function verifyDispatchEligibility(teamDir: string, ticket: Record<string,
     throw new AssignmentConflictError("工单仍有未完成的依赖，未派发。");
   }
   for (const [id, other] of targets) {
-    if (id !== ticket.id && other.status === "open" &&
-        assignmentViews(other).some((a) => a.assignee === toMember && a.status === "running")) {
+    if (id !== ticket.id && hasRuntimeRunningAssignment(other,toMember)) {
       throw new AssignmentConflictError("接手成员正在执行其他未结束工单，未派发。");
     }
   }

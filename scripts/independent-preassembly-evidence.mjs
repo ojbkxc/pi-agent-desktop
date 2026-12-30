@@ -11,6 +11,7 @@ import { packagedCapabilities } from "./independent-packaged-native.mjs";
 import { privateMaterializerSentinel,launcherManifest } from "./independent-packaged-workbench.mjs";
 import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDirectoryProof,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import { privateDebIdentity,privateDebVersion,privateDebDataPath,privateDebControl,privateDebInventory } from "./pixh-private-deb.mjs";
+import { verifyOwnedResourceStageReceipt } from "./independent-development-assembly.mjs";
 import { verifyPixhStageReceipt } from "./pixh-resource-stage.mjs";
 import { runtimeModuleChecks } from "./independent-runtime-module-probe.mjs";
 import { sameCandidateRun } from "./independent-evidence-run.mjs";
@@ -263,6 +264,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       Object.values(launcherAudit.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(launcherAudit.categories).reduce((a,b)=>a+b,0)!==launcherAudit.generatedFiles)return invalid("actual-packaged-launcher-workbench-proof-missing");
     if(!verifyPixhStageReceipt({stage:assembly.pixhResourceStage,source:candidate.source,run,overlay,nativeProbe:verifiedNativeBinary,verifiedNode:verifiedNodeBinary,
       attribution,verifiedAttribution,runtime,trace,readCommitted,verifiedNpmRuntime}))return invalid("actual-pixh-resource-stage-proof-missing");
+    if(!verifyOwnedResourceStageReceipt({compatibleStage:assembly.pixhResourceStage,overlayEvidence:overlay,verifiedNative:verifiedNativeBinary,owned}))return invalid("actual-owned-resource-stage-proof-missing");
     const materializer=launcher.materializer,committedGuard=readCommitted("scripts/independent-standalone-network.cjs");
     if(materializer?.schemaVersion!==1||materializer.scope!=="private-development-materializer-not-system-install"||
       materializer.sourceManifestSha256!==launcher.packageManifestSha256||materializer.sourceBinarySha256!==launcher.launcherBinarySha256||

@@ -108,7 +108,7 @@ function sessionListUrl(summary: boolean, force: boolean): string {
 }
 interface Props {
   selectedSessionId: string | null;
-  onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
+  onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void | false;
   onNewSession?: (sessionId: string, cwd: string, workspaceKind?: SessionWorkspaceKind) => void;
   initialSessionId?: string | null;
   skipInitialProjectSelection?: boolean;
@@ -1168,7 +1168,10 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   const recentProjects = getRecentProjects(allSessions);
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
-    if (loading || skipInitialProjectSelection) return;
+    // The prop-sync effect above may have queued its state update in this
+    // very render. Do not replace an already chosen parent cwd with a default
+    // or a remembered session while the local cwd still appears null.
+    if (loading || skipInitialProjectSelection || selectedCwdProp) return;
 
     if (selectedCwd === null) {
       // If restoring a session, set cwd to match that session
@@ -1176,8 +1179,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         restoredRef.current = true;
         const target = allSessions.find((s) => s.id === initialSessionId);
         if (target) {
-          setSelectedCwd(target.cwd);
-          onSelectSession(target, true);
+          if (onSelectSession(target, true) !== false) setSelectedCwd(target.cwd);
           return;
         }
         // Session not found — notify parent so it can show the placeholder
@@ -1187,7 +1189,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       if (projects.length > 0) setSelectedCwd(projects[0]);
       else if (chatWorkspaceCwd) setSelectedCwd(chatWorkspaceCwd);
     }
-  }, [allSessions, chatWorkspaceCwd, loading, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, recentProjects]);
+  }, [allSessions, chatWorkspaceCwd, loading, selectedCwd, selectedCwdProp, initialSessionId, skipInitialProjectSelection, onSelectSession, onInitialRestoreDone, recentProjects]);
 
   // The worktree behind the active project's branch subtitle; falls back to
   // the main worktree while worktreeState catches up with a new selection.

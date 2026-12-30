@@ -3,6 +3,7 @@
 //! A malformed stream is terminal: never scan ahead for a new header on the same connection.
 
 pub mod jsonrpc;
+pub mod lifecycle;
 
 /// Local PIXH admission policy; not a protocol-mandated limit.
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;

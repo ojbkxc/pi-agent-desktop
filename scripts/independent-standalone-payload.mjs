@@ -249,7 +249,7 @@ export async function verifyStandalonePayloadReadback({directory,assetsDirectory
     console.log("PIXH actual private Linux resource stage consumed by dedicated private materializer and real native/Next launch; byte boundaries verified; public packaging blocked");
 
     // Private source-owned rehearsal before compatible startup can generate caches.
-    const ownedSdkStartup=await rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory:executionDirectory,before,sdkDirectory,ownedSources,isolated:join(scratch,"owned-sdk-isolated")});
+    const ownedSdkStartup=await rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory:executionDirectory,before,sdkDirectory,ownedSources,isolated:join(scratch,"owned-sdk-isolated"),compatibleStage:pixhResourceStage,attributionDirectory,verifiedAttribution,readCommitted,npmSourceHandle});
     console.log("Exact private owned SDK app state and observed source module graph admitted; clone baseline restored");
     const dynamicModules=await verifyOverlayDynamicModules({runtime:execution.runtime,nodePath:execution.nodePath,isolated:join(scratch,"module-isolated"),overlayLayoutSha256:overlay.evidence.overlayLayoutSha256});
     console.log("Independent exact SDK/runtime overlay module imports verified; starting production Next workbench");

@@ -3,6 +3,25 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { isImeComposing } from "@/lib/ime";
 
+/** Reveal the real focused option only within its owning menu. Using
+ * scrollIntoView on the option would also scroll the conversation/composer
+ * ancestors when a mobile keyboard or split constrains the popover. */
+function focusMenuItem(item: HTMLButtonElement | undefined | null, panel: HTMLElement) {
+  if (!item || !panel.contains(item)) return;
+  item.focus({ preventScroll: true });
+  for (let ancestor = item.parentElement; ancestor && panel.contains(ancestor); ancestor = ancestor.parentElement) {
+    const overflow = getComputedStyle(ancestor).overflowY;
+    if (ancestor.scrollHeight > ancestor.clientHeight && /^(auto|scroll|overlay)$/.test(overflow)) {
+      const row = item.getBoundingClientRect();
+      const top = ancestor.getBoundingClientRect().top + ancestor.clientTop;
+      const bottom = top + ancestor.clientHeight;
+      const delta = row.top < top ? row.top - top : row.bottom > bottom ? row.bottom - bottom : 0;
+      if (delta !== 0) ancestor.scrollTo({ top: ancestor.scrollTop + delta, behavior: "instant" });
+    }
+    if (ancestor === panel) break;
+  }
+}
+
 /** Keyboard behavior shared by action menus and simple option lists. */
 export function useMenuNavigation(
   open: boolean,
@@ -23,7 +42,7 @@ export function useMenuNavigation(
     ));
     const buttons = items();
     const selected = buttons.find((button) => button.getAttribute("aria-selected") === "true" || button.getAttribute("aria-checked") === "true");
-    (selected ?? buttons[0])?.focus({ preventScroll: true });
+    focusMenuItem(selected ?? buttons[0], panel);
     const onKeyDown = (event: KeyboardEvent) => {
       if (isImeComposing(event)) return;
       const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
@@ -34,7 +53,7 @@ export function useMenuNavigation(
         const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
           : index < 0 ? (event.key === "ArrowUp" ? rows.length - 1 : 0)
           : (index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
-        rows[next]?.focus({ preventScroll: true });
+        focusMenuItem(rows[next], panel);
       } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
         // A row can carry a "save as default" star beside it. It is not one of the rows, so
         // Right reaches it and Left comes back; Enter then saves, as a click would.
@@ -45,11 +64,11 @@ export function useMenuNavigation(
           const star = row?.querySelector<HTMLButtonElement>("button.app-default-star:not(:disabled)");
           if (star) {
             event.preventDefault();
-            star.focus({ preventScroll: true });
+            focusMenuItem(star, panel);
           }
         } else if (event.key === "ArrowLeft" && active.matches("button.app-default-star")) {
           event.preventDefault();
-          row?.querySelector<HTMLButtonElement>('[role="option"]')?.focus({ preventScroll: true });
+          focusMenuItem(row?.querySelector<HTMLButtonElement>('[role="option"]'), panel);
         }
       } else if (event.key === "Escape") {
         event.preventDefault();

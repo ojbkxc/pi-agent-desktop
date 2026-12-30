@@ -164,3 +164,20 @@ test("real workload route keeps missing/open runtime prerequisites out of staffi
   const repaired=await (await get()).json();
   assert.ok(!repaired.dependencyBlocks.some(b=>b.ticketId==="first-blocked"));
 });
+
+test("real workload route keeps historical running custody out of idle suggestions",async()=>{
+  const team="historical-running-evidence",dir=seedTeam(team),tickets=join(dir,"tickets");
+  mkdirSync(tickets);
+  const get=()=>GET(new Request("http://localhost/api/teams/"+team+"/workload"),{params:Promise.resolve({team})});
+  const old={id:"legacy",teamName:"demo",subject:"legacy",status:"ended",assignments:[{id:"run",assignee:"alice",status:"running",updatedAt:1}]};
+  const put=(row)=>writeFileSync(join(tickets,row.id+".json"),JSON.stringify(row));
+  put(old);put({id:"new",teamName:"demo",subject:"new",status:"open",assignments:[]});
+  const response=await get();assert.equal(response.status,200);
+  const body=await response.json();
+  assert.deepEqual(body.members.find(m=>m.name==="alice"),{name:"alice",state:"running",runningCount:1,pendingCount:0});
+  assert.deepEqual(body.suggestions.map(s=>[s.kind,s.ticketId,s.toMember]),[["assign","new","bob"]]);
+  put({...old,assignments:[{...old.assignments[0],status:"ended",outcome:"cancelled"}]});
+  const settled=await (await get()).json();
+  assert.deepEqual(settled.members.find(m=>m.name==="alice"),{name:"alice",state:"idle",runningCount:0,pendingCount:0});
+  assert.deepEqual(settled.suggestions.map(s=>[s.kind,s.ticketId,s.toMember]),[["assign","new","alice"]]);
+});

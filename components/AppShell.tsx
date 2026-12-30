@@ -1090,8 +1090,8 @@ export function AppShell() {
   // A detail request may be pending before its target becomes selected. A
   // deletion of that exact target must fence the stale response as well.
   const pendingOpenSessionRef = useRef<{ sessionId: string; requestId: number } | null>(null);
-  // Cold cwd validation is a mount-time restore, not a user navigation.
-  // Its response cannot take over after an explicit conversation/project pick.
+  // Both cold cwd validation and session selection are mount-time restores,
+  // not user navigation. Neither can take over after an explicit pick.
   const initialCwdRestoreAbandonedRef = useRef(false);
   const abandonInitialCwdRestore = useCallback(() => {
     if (initialCwdRestoreAbandonedRef.current) return;
@@ -1352,7 +1352,10 @@ export function AppShell() {
     }
   }, [activeCwd, activeFileTabId, abandonInitialCwdRestore, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
 
-  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
+  const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number): void | false => {
+    // The sidebar may have rendered its cold restore before our newer
+    // explicit navigation committed. A rejected restore must not queue its cwd.
+    if (isRestore && initialCwdRestoreAbandonedRef.current) return false;
     // Picking a session means leaving Scheduled / Artifacts; a cold-start restore must not.
     if (!isRestore) {
       abandonInitialCwdRestore();

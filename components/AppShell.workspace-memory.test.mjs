@@ -68,6 +68,12 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
     callbackBody("handleSessionForkStarted", "handleSessionForked"),
     callbackBody("handleSessionForked", "handleContinueArtifact"),
   ].join("\n");
+  const sidebarSource = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+  const sidebarSyncStart=sidebarSource.indexOf("  useEffect(() => {",sidebarSource.indexOf("  const lastSyncedCwdPropRef"));
+  const sidebarSyncEnd=sidebarSource.indexOf("  // Load worktrees",sidebarSyncStart);
+  const sidebarRestoreStart=sidebarSource.indexOf("  useEffect(() => {",sidebarSource.indexOf("  // Auto-select cwd and restore session"));
+  const sidebarRestoreEnd=sidebarSource.indexOf("  // The worktree behind",sidebarRestoreStart);
+  const sidebarEffects=stripTypeScriptTypes(sidebarSource.slice(sidebarSyncStart,sidebarSyncEnd)+sidebarSource.slice(sidebarRestoreStart,sidebarRestoreEnd));
   const deleteCallback = callbackBody("handleSessionDeleted", "handleOpenFile");
   const parkedKeyHelper = source.slice(source.indexOf("function parkedNewSessionDraftKey"), source.indexOf("export function AppShell"));
   const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
@@ -546,6 +552,56 @@ test("AppShell preserves scoped drafts and latest explicit navigation through de
       await finishLaterDetail();
       await finishObsoleteDetail();
       assert.equal(context.selectedSession.id,laterDetail.id,"deleting an obsolete request target does not cancel a newer detail");
+      // A cold Sidebar render may have a settled catalogue, a new parent
+      // cwd prop, but still hold the null local cwd from before the prop-sync
+      // effect. Both real effects run using that render's snapshot.
+      const startupSession={id:"startup-session",cwd:"/startup-project",projectKey:"startup-project"};
+      context.initialCwdRestoreAbandonedRef={current:false};
+      context.setInitialCwdStatus=()=>{};
+      context.setInitialCwdError=()=>{};
+      vm.runInContext(stripTypeScriptTypes("{"+callbackBody("abandonInitialCwdRestore","invalidateWorkspaceRestore")
+        +"\n globalThis.realAbandonInitialRestore=abandonInitialCwdRestore;}"),context);
+      context.abandonInitialCwdRestore=context.realAbandonInitialRestore;
+      const runSidebarRestore=(selectedCwdProp)=>{
+        const cwdUpdates=[];
+        const sidebar=vm.createContext({
+          selectedCwd:null,selectedCwdProp,
+          lastSyncedCwdPropRef:{current:null},restoredRef:{current:false},
+          initialSessionId:startupSession.id,loading:false,skipInitialProjectSelection:false,
+          selectedSessionId:null,allSessions:[startupSession],recentProjects:[startupSession.cwd],
+          chatWorkspaceCwd:null,setSelectedCwd:value=>cwdUpdates.push(value),
+          onSelectSession:context.navigate.handleSelectSession,onInitialRestoreDone:()=>{},
+          useEffect:fn=>fn(),
+        });
+        vm.runInContext(sidebarEffects,sidebar);
+        return cwdUpdates;
+      };
+      assert.deepEqual(runSidebarRestore(null),[startupSession.cwd],"ordinary no-action startup restores its linked session");
+      await commit();
+      assert.equal(context.selectedSession.id,startupSession.id);
+      // Simulate another mount with the old link still waiting while the
+      // user explicitly opens New. The startup effect may arrive afterwards.
+      context.initialCwdRestoreAbandonedRef.current=false;
+      context.navigate.handleNewSession("new-before-startup",cwd,"project");
+      await commit();
+      const startupDraftKey=context.activeNewSessionDraftKeyRef.current;
+      const startupUrl=urls.at(-1);
+      draftStore.setDraft(startupDraftKey,projectDraft);
+      setTabOpenNewSession(cwd,tabStorage,"new-before-startup");
+      assert.deepEqual(runSidebarRestore(cwd),[cwd],"catalogue arrival must not overwrite queued cwd prop synchronization");
+      await commit();
+      assert.equal(context.selectedSession,null,"late cold restore cannot replace explicit New");
+      assert.equal(context.activeNewSessionDraftKeyRef.current,startupDraftKey);
+      assert.deepEqual(draftStore.getDraft(startupDraftKey),projectDraft);
+      assert.equal(getTabOpen(tabStorage).draftId,"new-before-startup");
+      assert.equal(urls.at(-1),startupUrl);
+      // An outdated render without the new prop must also respect the
+      // synchronous parent admission fence, not queue its stale cwd.
+      assert.deepEqual(runSidebarRestore(null),[]);
+      await commit();
+      assert.equal(context.selectedSession,null);
+      assert.equal(context.activeNewSessionDraftKeyRef.current,startupDraftKey);
+      draftStore.clearDraft(startupDraftKey);
       draftStore.clearDraft(pendingDraftKey);
       draftStore.clearDraft(afterDeleteKey);
       draftStore.clearDraft(draftStore.parkedNewSessionDraftKey(cwd));

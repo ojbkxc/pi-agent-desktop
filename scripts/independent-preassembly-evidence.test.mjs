@@ -10,6 +10,7 @@ import {privateMaterializerSentinel,launcherManifest} from "./independent-packag
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDirectoryProof,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import {privateDebControl,privateDebIdentity,privateDebInventory,privateDebDataPath,privateDebVersion} from "./pixh-private-deb.mjs";
+import {deriveOwnedResourceStageInventory,reconstructOwnedStagePlan} from "./independent-development-assembly.mjs";
 import {mappedResourcePath,projectPixhHelperMetadata} from "./pixh-resource-stage.mjs";
 import {pixhPlatformResources,pixhResourceLayoutSha256} from "./pixh-resource-layout.mjs";
 import { createCommittedBlobReader,createPreassemblyEvidence } from "./independent-preassembly-evidence.mjs";
@@ -21,7 +22,7 @@ const componentEvidence=readFileSync(new URL("../src-tauri/resources/component-v
 function fixture(){
   const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"2"};
   const common={source,candidateRun:{runId:"123",attempt:"1"},licenseStatus:"unverified",releaseStatus:"blocked"};
-  const digest=file(Buffer.from("same locked bytes")),changed=file(Buffer.from("SDK rewritten")),committed=Buffer.from("exact committed blob"),guard=Buffer.from("exact committed network guard");
+  const digest=file(Buffer.from("same locked bytes")),changed={bytes:4127,sha256:"016810de9087074b501a5b843ba13920e1cf966633672095d136944a26b100f5"},committed=Buffer.from("exact committed blob"),guard=Buffer.from("exact committed network guard");
   const sdk="node_modules/@earendil-works/pi-coding-agent/package.json",jiti="node_modules/jiti/index.js";
   const runtimeMetadata={node:{version:"22.19.0",notices:[]},npm:{packages:[{version:"10.9.3"}],omitted:[]}};
   const receipts={attribution:"c".repeat(64),runtime:"d".repeat(64),trace:"e".repeat(64),native:"f".repeat(64)};
@@ -37,6 +38,9 @@ function fixture(){
     platform:"linux",architecture:"x64",packages:2,originalSdkManifestVerified:true,exactSdkRewriteVerified:true,prohibitedContentFindings:0,
     mergedIntoExecutableAssembly:false,payloadVerified:false};
   const trace={...common,bytes:3*digest.bytes+committed.length,standalonePayload:{manifestSha256:"5".repeat(64),traceInventorySha256:"4".repeat(64)},webAssets:{buildId:"fixture",manifestSha256:"7".repeat(64),files:3,bytes:30},files:[{path:"server.js",sourcePath:null,origin:"next-generated-standalone-entry",...digest},{path:sdk,sourcePath:sdk,origin:"locked-local-package-copy",...digest},{path:jiti,sourcePath:jiti,origin:"locked-local-package-copy",...digest},{path:"package.json",sourcePath:"package.json",origin:"tracked-project-source-copy",...file(committed)}]};
+  for(const [path,hash] of [["node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js","a0468f1cd0ac56c235df4b88d57771c24b44f0088aca2b4c5c1ba7ec1a30496f"],["node_modules/@earendil-works/pi-agent-core/dist/agent.js","f45ae001e2b14fced8ae151f0a00303b5fbdb5fc4b25418d45de6a5546f48a8c"]]){
+    trace.files.push({path,sourcePath:path,origin:"locked-local-package-copy",bytes:100,sha256:hash});trace.bytes+=100;
+  }
   const attribution={...common,runtime:runtimeMetadata,files:[{path:`texts/${digest.sha256}.txt`,...digest}]};
   const candidate={evidenceStatus:"verified-same-run-development-receipts",source,runId:run.runId,platform:"linux",architecture:"x64",producerAttempts:[],nativeBinarySha256:native.binarySha256,licenseStatus:"unverified",releaseStatus:"blocked"};
   const verifiedAttribution={artifactStatus:"verified-source-candidate",source,manifestSha256:receipts.attribution,textFiles:1,totalBytes:digest.bytes};
@@ -51,8 +55,11 @@ function fixture(){
     packagedPayloadVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
   const developmentAssembly={status:"verified-partial-development-assembly-byte-boundary",source,readbackRun:run,identifier:verifiedNativeBinary.identifier,files:trace.files.length+2,bytes:trace.bytes+128+digest.bytes,layoutInventorySha256:"2".repeat(64),nativeProbeSha256:native.binarySha256,nodeSha256:digest.sha256,standaloneManifestSha256:trace.standalonePayload.manifestSha256,staticPublicManifestSha256:verifiedAssets.manifestSha256,
     verifiedLoopbackStartup:true,verifiedUnchangedAfterStartup:true,nativeProbeNonExecutable:true,nodeOwnerExecutable:true,nativeExecutionInAssembly:false,payloadVerified:false,installerVerified:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  const overlayRows=trace.files.map(row=>({path:"resources/server/"+row.path,bytes:row.path===sdk?changed.bytes:row.bytes,sha256:row.path===sdk?changed.sha256:row.sha256,mode:0o600}));
+  overlayRows.push({path:"development-only/native-probe/pi-agent-desktop",...verifiedNativeBinary.binary,mode:0o600},{path:"resources/node/node",...digest,mode:0o700});
+  overlayRows.sort((a,b)=>a.path<b.path?-1:1);
   developmentAssembly.runtimeOverlay={schemaVersion:1,status:"verified-runtime-package-overlay-before-execution",baseLayoutSha256:developmentAssembly.layoutInventorySha256,
-    runtimePackageManifestSha256:verifiedSdkPackages.manifestSha256,runtimePackageInventorySha256:verifiedSdkPackages.inventorySha256,overlayLayoutSha256:"d".repeat(64),
+    runtimePackageManifestSha256:verifiedSdkPackages.manifestSha256,runtimePackageInventorySha256:verifiedSdkPackages.inventorySha256,overlayLayoutSha256:sha(JSON.stringify(overlayRows)),
     files:developmentAssembly.files,bytes:developmentAssembly.bytes+changed.bytes-digest.bytes,added:0,deduplicated:1,rewritten:1,unknownConflicts:0,baseUnchanged:true,artifactUnchangedAfterExecution:true,packagedPayloadVerified:false,releaseStatus:"blocked"};
   developmentAssembly.developmentPackage={schemaVersion:1,status:"verified-actual-development-package-directory",scope:"development-directory-not-installer",identifier:developmentAssembly.identifier,source,readbackRun:run,
     baseLayoutSha256:developmentAssembly.layoutInventorySha256,overlayLayoutSha256:developmentAssembly.runtimeOverlay.overlayLayoutSha256,manifestSha256:"a".repeat(64),inventorySha256:"b".repeat(64),
@@ -172,6 +179,14 @@ function fixture(){
     coldReadback:{schemaVersion:1,status:"verified-real-owned-app-cold-readback",readOnly:true,verifiedMessages:2,persistedTranscripts:1,transcriptSha256:"d".repeat(64),entryIdsSha256:"e".repeat(64),leafIdSha256:"f".repeat(64),noLiveWrapper:true,noPendingInputs:true,noAdditionalProviderCalls:true,providerRequests:1,providerConnections:1,settingsUnchanged:true,modelsUnchanged:true,productionExecutionAuthorized:false,firstChildReaped:true,secondChildReaped:true,freshInstanceVerified:true},
     coldReadbackClosure:{resolvedFiles:10,loadedFiles:8,inventorySha256:"b".repeat(64),rejected:0,completeFutureDynamicClosure:false},
     observedClosure:{resolvedFiles:11,loadedFiles:10,requiredLoaded:[...verifiedStandalone.ownedSdkStartup.observedClosure.requiredLoaded,ai+"dist/api/openai-completions.js","node_modules/openai/index.mjs"],inventorySha256:"a".repeat(64),rejected:0,completeFutureDynamicClosure:false},generatedOutputs:{files:0,bytes:0,inventorySha256:"c".repeat(64),removedAfterReap:true},separateFreshProfile:true,productionExecutionAuthorized:false};
+  const owned=verifiedStandalone.ownedSdkStartup,ownedRows=overlayRows.map(row=>{const change=owned.changed.find(c=>c.path===row.path);return change?{path:row.path,...change.owned}:row;});
+  owned.ownedLayoutSha256=sha(JSON.stringify(ownedRows));owned.ownedPromptExecution.ownedLayoutSha256=owned.ownedLayoutSha256;
+  const planArgs={compatibleStage:stage,overlayEvidence:developmentAssembly.runtimeOverlay,verifiedNative:verifiedNativeBinary,owned};
+  const plan=reconstructOwnedStagePlan(planArgs),expectedStage=deriveOwnedResourceStageInventory({...planArgs,plan});
+  const physicalStage={...structuredClone(stage)};
+  for(const key of ["overlayLayoutSha256","resourceInventorySha256","resourceInventoryBytes","inventory","resourceFiles","resourceBytes","runtimeFiles","runtimeBytes"])physicalStage[key]=structuredClone(expectedStage[key]);
+  owned.ownedResourceStage={schemaVersion:1,status:"verified-actual-private-owned-resource-stage",scope:"owned-layout-physical-resources-not-installed",baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,
+    promptTranscriptSha256:owned.ownedPromptExecution.appPrompt.transcriptSha256,actualLiveStageVerified:true,stagedAfterColdReadback:true,productionExecutionAuthorized:false,materializerInvoked:false,physicalStage};
   return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="package-lock.json")return readFileSync(new URL("../package-lock.json",import.meta.url));if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
@@ -223,6 +238,11 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-owned-sdk-startup-proof-missing",f=>f.runtime.ownedSdkSourcePrerequisites.resources.noticeInventorySha256="0".repeat(64)],
     ["actual-owned-sdk-startup-proof-missing",f=>f.runtime.ownedSdkSourcePrerequisites.resources.licenseClearanceVerified=true],
     ["actual-owned-sdk-loopback-prompt-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution],
+    ["actual-owned-resource-stage-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedResourceStage],
+    ["actual-owned-resource-stage-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedResourceStage.materializerInvoked=true],
+    ["actual-owned-resource-stage-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedResourceStage.physicalStage.inventory[0].sha256="0".repeat(64)],
+    ["actual-owned-resource-stage-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedResourceStage.physicalStage.temporaryStageRemoved=false],
+    ["actual-owned-resource-stage-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedResourceStage.promptTranscriptSha256="e".repeat(64)],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback.transcriptSha256="e".repeat(64)],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback.providerRequests=2],

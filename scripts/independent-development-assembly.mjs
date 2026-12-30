@@ -407,7 +407,32 @@ export function verifyOwnedResourceStageInventory(args,measured){
       .every(key=>isDeepStrictEqual(measured?.[key],expected[key]));
   }catch{return false;}
 }
-export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory,before,sdkDirectory,ownedSources,isolated}){
+/** Reconstruct from the compatible receipt, not from a second asserted
+ * full owned row list. This function cannot issue a materializer capability. */
+export function reconstructOwnedStagePlan({compatibleStage,overlayEvidence,verifiedNative,owned}){
+  if(!Array.isArray(compatibleStage?.inventory)||compatibleStage.inventory.length>60000||!Array.isArray(owned?.changed)||owned.changed.length!==3)throw Error("development-assembly-owned-stage-plan");
+  const rows=new Map(compatibleStage.inventory.filter(row=>row.category==="verified-runtime").map(row=>[row.destinationPath,{bytes:row.bytes,sha256:row.sha256,mode:row.sourceMode}]));
+  rows.set(developmentLayout.native,{bytes:verifiedNative.binary.bytes,sha256:verifiedNative.binary.sha256,mode:0o600});
+  for(const change of owned.changed)rows.set(change.path,change.owned);
+  const finalRows=[...rows.keys()].sort(compare).map(path=>({path,...rows.get(path)})),ownedBytes=finalRows.reduce((n,row)=>n+row.bytes,0);
+  return {schemaVersion:1,scope:"private-owned-layout-plan-not-authority",baseLayoutSha256:overlayEvidence.overlayLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,
+    files:finalRows.length,baseBytes:overlayEvidence.bytes,ownedBytes,rows:finalRows,changed:owned.changed,productionExecutionAuthorized:false};
+}
+export function verifyOwnedResourceStageReceipt({compatibleStage,overlayEvidence,verifiedNative,owned}){
+  try{
+    const receipt=owned.ownedResourceStage,physical=receipt?.physicalStage,prompt=owned.ownedPromptExecution;
+    if(receipt?.schemaVersion!==1||receipt.status!=="verified-actual-private-owned-resource-stage"||receipt.scope!=="owned-layout-physical-resources-not-installed"||
+        receipt.baseLayoutSha256!==overlayEvidence.overlayLayoutSha256||receipt.ownedLayoutSha256!==owned.ownedLayoutSha256||
+        receipt.promptTranscriptSha256!==prompt?.appPrompt?.transcriptSha256||receipt.promptTranscriptSha256!==prompt?.coldReadback?.transcriptSha256||
+        !sha.test(receipt.promptTranscriptSha256)||receipt.actualLiveStageVerified!==true||receipt.stagedAfterColdReadback!==true||receipt.productionExecutionAuthorized!==false||receipt.materializerInvoked!==false||
+        !physical||physical.temporaryStageRemoved!==true||physical.exactStageReadbackVerified!==true||physical.immutableSourceUnchanged!==true)return false;
+    const changedKeys=new Set(["overlayLayoutSha256","resourceInventorySha256","resourceInventoryBytes","inventory","resourceBytes","runtimeBytes"]);
+    if(!isDeepStrictEqual(Object.keys(physical).sort(),Object.keys(compatibleStage).sort())||Object.keys(compatibleStage).some(key=>!changedKeys.has(key)&&!isDeepStrictEqual(physical[key],compatibleStage[key])))return false;
+    const plan=reconstructOwnedStagePlan({compatibleStage,overlayEvidence,verifiedNative,owned});
+    return verifyOwnedResourceStageInventory({compatibleStage,overlayEvidence,verifiedNative,plan},physical);
+  }catch{return false;}
+}
+export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,directory,before,sdkDirectory,ownedSources,isolated,compatibleStage,attributionDirectory,verifiedAttribution,readCommitted,npmSourceHandle}){
   let phase="scope";
   try{
   const issued=issuedOverlays.get(overlay),root=resolve(directory),artifact=resolve(sdkDirectory);
@@ -471,12 +496,32 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
     restartClosure?.rejected!==0||!Array.isArray(restartClosure.loaded)||!restartClosure.loaded.length||!Array.isArray(restartClosure.resolved)||!restartClosure.resolved.length||
     [...restartClosure.loaded,...restartClosure.resolved].some(p=>!expected.has(prefix+p)||p.includes("/@earendil-works/pi-coding-agent/dist/bundle/")))throw Error("development-assembly-owned-restart-closure");
   const restartRows=[...new Set([...restartClosure.loaded,...restartClosure.resolved])].sort(compare).map(path=>({path,...expected.get(prefix+path)}));
-  phase="restore";
+  phase="owned-resource-stage";
   await removeGenerated(runGenerated);
+  // A separate physical stage only after both real processes have been reaped
+  // and the source graph, transcript and exact transformed bytes verified.
+  // No compatible overlay token is issued for these bytes and no launcher is
+  // called; the existing live stage handle is checked and never retained.
+  const stageArgs={compatibleStage,overlayEvidence:issued.evidence,verifiedNative:assemblyInput.verifiedNative,plan};
+  const plannedStage=deriveOwnedResourceStageInventory(stageArgs),stageRows=new Map([...expected].filter(([path])=>path.startsWith("resources/")));
+  const verifySource=async()=>{await verifyExactRows(root,expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw Error("development-assembly-owned-stage-source");};
+  let liveStageVerified=false;
+  const physicalStage=await rehearsePixhResourceStage({execution:root,expected:stageRows,overlaySha256:ownedLayoutSha256,source:assemblyInput.source,run:assemblyInput.run,
+    attributionDirectory,verifiedAttribution,readCommitted,npmSourceHandle,verifySource,consumeRuntime:async handle=>{
+      const admitted=admitPixhRuntimeSource(handle,stageRows);
+      if(admitted.binding.resourceInventorySha256!==plannedStage.resourceInventorySha256)throw Error("development-assembly-owned-stage-plan");
+      await admitted.verifyStage();liveStageVerified=true;
+    }});
+  const ownedResourceStage={schemaVersion:1,status:"verified-actual-private-owned-resource-stage",scope:"owned-layout-physical-resources-not-installed",baseLayoutSha256:plan.baseLayoutSha256,ownedLayoutSha256,
+    promptTranscriptSha256:runProbe.ownedPrompt.transcriptSha256,actualLiveStageVerified:liveStageVerified,stagedAfterColdReadback:true,productionExecutionAuthorized:false,materializerInvoked:false,physicalStage};
+  if(!verifyOwnedResourceStageReceipt({compatibleStage,overlayEvidence:issued.evidence,verifiedNative:assemblyInput.verifiedNative,
+    owned:{changed,ownedLayoutSha256,ownedPromptExecution:{appPrompt:runProbe.ownedPrompt,coldReadback:restart},ownedResourceStage}}))throw Error("development-assembly-owned-stage-plan");
+  console.log("Exact private owned SDK resource stage physically verified after cold readback; no materializer or activation");
+  phase="restore";
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
   if(layoutInventory(issued.expected)!==issued.evidence.overlayLayoutSha256||!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw Error("development-assembly-owned-sdk-restoration");
-  return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:layoutInventory(issued.expected),changed,appSessionStartup:probe.appSessionStartup,
+  return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:layoutInventory(issued.expected),changed,ownedResourceStage,appSessionStartup:probe.appSessionStartup,
     observedClosure:{resolvedFiles:closure.resolved.length,loadedFiles:closure.loaded.length,requiredLoaded:required,inventorySha256:digest(Buffer.from(JSON.stringify(resolutionRows))),rejected:0,completeFutureDynamicClosure:false},
     generatedOutputs:{files:generated.generatedFiles,bytes:generated.generatedBytes,inventorySha256:generated.outputInventorySha256,removedAfterReap:true},
     ownedPromptExecution:{schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256,appPrompt:runProbe.ownedPrompt,coldReadback:restart,

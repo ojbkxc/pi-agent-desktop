@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import { mkdir,mkdtemp,readFile,rm,symlink,writeFile } from "node:fs/promises";
 import { dirname,join } from "node:path";
 import { tmpdir } from "node:os";
 import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets,verifyStandalonePayloadReadback,corroborateStandaloneRuntimeInputs } from "./independent-standalone-payload.mjs";
 import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
-import { runtimeProbe,classifyRuntimeProbeFailure,parseWindowsStandaloneDiagnostics } from "./independent-standalone-probe.mjs";
+import { runtimeProbe,classifyRuntimeProbeFailure,parseWindowsStandaloneDiagnostics,parseWindowsStartupEvidence,countWindowsIdentityFailure } from "./independent-standalone-probe.mjs";
 import { createServer } from "node:http";
 const hash=b=>({bytes:b.length,sha256:createHash("sha256").update(b).digest("hex")});
 const source={status:"clean",commitSha:"a".repeat(40),treeSha:"b".repeat(40)},run={runId:"123",attempt:"1"};
@@ -186,4 +188,30 @@ test("Windows native standalone diagnostics expose only fixed phases and u32 exi
   assert.equal(parseWindowsStandaloneDiagnostics(Array(10).fill("PIXH_CUSTODY_WIN32 standalone-wait 5").join("\n")).win32.length,8);
   assert.deepEqual(parseWindowsStandaloneDiagnostics("PIXH_STANDALONE_STAGE scope-path\nPIXH_STANDALONE_EXIT 5",true),{stages:["scope-path"],win32:[]});
   assert.deepEqual(parseWindowsStandaloneDiagnostics("x".repeat(8192)+"\nPIXH_STANDALONE_EXIT 5"),{stages:[],win32:[]});
+});
+
+test("Windows startup diagnostics expose only fixed markers and bounded identity error counts",()=>{
+ assert.deepEqual(parseWindowsStartupEvidence(Buffer.from("preload-start\nlisten-called\nexpected-loopback-listening\n")),{status:"observed",stages:["preload-start","listen-called","expected-loopback-listening"]});
+ for(const value of ["secret path\n","preload-start\nlisten-called","preload-start\npreload-start\n","preload-start\nhttp://127.0.0.1/private\n", "x".repeat(1025)])assert.deepEqual(parseWindowsStartupEvidence(Buffer.from(value)),{status:"invalid"});
+ const counts={};countWindowsIdentityFailure(counts,{cause:{code:"ECONNREFUSED"}});countWindowsIdentityFailure(counts,{name:"TimeoutError"});countWindowsIdentityFailure(counts,new Error("private token/path"));
+ assert.deepEqual(counts,{"connection-refused":1,timeout:1,unexpected:1});
+ for(let i=0;i<200;i++)countWindowsIdentityFailure(counts,{cause:{code:"UND_ERR_CONNECT_TIMEOUT"}});
+ assert.equal(Object.values(counts).reduce((a,b)=>a+b,0),120);
+});
+test("Windows marker scope rejects foreign roots/binary/argv and actual synthetic listener is observed",()=>{
+ const program=String.raw`
+ const assert=require('node:assert/strict'); const net=require('node:net');
+ const {windowsStartupScope,observeWindowsStartup}=require(process.argv[1]);
+ const path=require('node:path').win32,base='C:\\scratch\\independent-standalone-abc123',checkout='C:\\checkout';
+ const cwd=path.join(checkout,'.next-desktop','standalone'),executable=path.join(base,'node-x64.exe');
+ const env={PIXH_NATIVE_CUSTODY_FIXTURE:'1',PIXH_WINDOWS_STANDALONE_CUSTODY:'1',PIXH_WINDOWS_STANDALONE_BUILD_ROOT:checkout,PI_INDEPENDENT_DATA_ROOT:base};
+ const scope={platform:'win32',executable,cwd,argv:[executable,path.join(cwd,'server.js')],env,canonical:p=>p};
+ assert.equal(windowsStartupScope(scope),base);
+ const readback=path.join(base,'private-byte-readback'),home=path.join(base,'private-portable-runtime-home');
+ assert.equal(windowsStartupScope({...scope,cwd:readback,argv:[executable,path.join(readback,'server.js')],env:{...env,PI_INDEPENDENT_DATA_ROOT:home}}),home);
+ for(const change of [{platform:'linux'},{executable:'C:\\foreign\\node-x64.exe'},{argv:[executable,'C:\\foreign\\server.js']},{env:{...env,PIXH_WINDOWS_STANDALONE_CUSTODY:'0'}},{env:{...env,PI_INDEPENDENT_DATA_ROOT:'C:\\foreign'}},{canonical:()=>null},{cwd:readback,argv:[executable,path.join(readback,'server.js')]}])assert.equal(windowsStartupScope({...scope,...change}),null);
+ // Actual synthetic loopback listener, no marker file or external network.
+ const first=net.createServer(); first.listen(0,'127.0.0.1',()=>{const port=first.address().port;first.close(()=>{const stages=[];observeWindowsStartup(x=>stages.push(x),port);const second=net.createServer();assert.equal(second.listen(port,'127.0.0.1',()=>{second.close(()=>{assert.deepEqual(stages,['listen-called','expected-loopback-listening']);console.log('WINDOWS_STARTUP_OBSERVER_FIXTURE_OK');});}),second);});});`;
+ const result=spawnSync(process.execPath,["-e",program,fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url))],{encoding:"utf8",timeout:10000,maxBuffer:8192});
+ assert.equal(result.status,0);assert.equal(result.stdout.trim(),"WINDOWS_STARTUP_OBSERVER_FIXTURE_OK");
 });

@@ -635,6 +635,22 @@ test("recovery availability is exact and read-only, only current explicit recove
   assert.deepEqual(await readSidecar(f),journalBefore);
   assert.equal(await engine.readTicketsRevision(f.team),revisionBefore);
   assert.deepEqual(host.calls,calls);
+  // Independent work must not be recovered onto a member whose other
+  // historical ticket still records a running assignment.
+  const independent={...dependent,dependsOn:[]};
+  parent.assignments[0]={...parent.assignments[0],assignee:"alice"};
+  await writeFile(parentPath,JSON.stringify(parent));
+  await writeFile(join(f.dir,"tickets","same-ticket.json"),JSON.stringify(independent));
+  const occupiedTree=await observedTree(root);
+  result=await get();assert.equal(result.status,200);assert.deepEqual((await result.json()).candidates,[]);
+  assert.deepEqual(await observedTree(root),occupiedTree);
+  const occupied=await post(f,{clientRequestId:"occupied-recovery",assignmentId:candidate.assignmentId,expectedUpdatedAt:candidate.expectedUpdatedAt,target:candidate.target,recoverCustody:true});
+  assert.equal(occupied.status,409);
+  assert.deepEqual(await readTicket(f),independent);
+  assert.deepEqual(JSON.parse(await readFile(parentPath,"utf8")),parent);
+  assert.deepEqual(await readSidecar(f),journalBefore);
+  assert.equal(await engine.readTicketsRevision(f.team),revisionBefore);
+  assert.deepEqual(host.calls,calls);
   // Only in this synthetic fixture, settle the old assignment explicitly.
   // Cancellation is a legitimate closure; it is not a success assertion.
   parent.assignments[0]={...parent.assignments[0],status:"ended",outcome:"cancelled"};

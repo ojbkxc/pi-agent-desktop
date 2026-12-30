@@ -7,7 +7,7 @@
  *       全局锁序固定：**列表锁 → 票锁**（绝不在票锁内再拿列表锁）。
  * - U4: `tickets/.lifecycle.json` 记录 deleted 终局；删除后迟到写入抛 410，绝不 mkdir 幽灵复活。
  */
-import { isRuntimeDependencySettled } from "../team-contract/runtime-dependency-settlement";
+import { hasRuntimeRunningAssignment, isRuntimeDependencySettled } from "../team-contract/runtime-dependency-settlement";
 import { matchesAssignmentCustody, validAssignmentCustody, type AssignmentCustody } from "./assignmentCustody";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink, writeFile, open, lstat } from "node:fs/promises";
@@ -740,13 +740,12 @@ export async function claimTicket(
       return { ok: false, reason: "already_claimed", revision: rev };
     }
 
-    // 成员在其他未结束工单上正在 running → agent_busy。
+    // 历史工单状态不能替未结算的 running 派活释放占用。
     if (!options.allowBusy) {
       const busy = all.some(
         (other) =>
           other.id !== ticketId
-          && other.status === "open"
-          && other.assignments.some((a) => a.assignee === assignee && a.status === "running"),
+          && hasRuntimeRunningAssignment(other,assignee),
       );
       if (busy) return { ok: false, reason: "agent_busy", revision: rev };
     }
