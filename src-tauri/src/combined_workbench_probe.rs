@@ -56,6 +56,7 @@ fn packaged_enabled(app: &AppHandle) -> bool {
         && app.config().identifier == crate::INDEPENDENT_DEV_IDENTIFIER
         && crate::independent_runtime_configured()
         && std::env::var("PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL").as_deref() == Ok("1")
+        && !(packaged_prompt_fixture() && packaged_restart_fixture())
         && std::env::current_exe().is_ok_and(|exe| {
             exe.parent()
                 .and_then(std::path::Path::parent)
@@ -67,10 +68,34 @@ fn packaged_enabled(app: &AppHandle) -> bool {
 }
 
 #[cfg(feature = "independent-packaged-launch-rehearsal")]
+fn packaged_prompt_fixture() -> bool {
+    std::env::var("PI_INDEPENDENT_PACKAGED_PROMPT_FIXTURE").as_deref() == Ok("1")
+}
+
+#[cfg(feature = "independent-packaged-launch-rehearsal")]
+fn packaged_restart_fixture() -> bool {
+    std::env::var("PI_INDEPENDENT_PACKAGED_RESTART_FIXTURE").as_deref() == Ok("1")
+}
+#[cfg(feature = "independent-packaged-launch-rehearsal")]
 pub(crate) fn packaged_initialization_script(app: &AppHandle, url: &Url) -> Option<&'static str> {
     if packaged_enabled(app) && exact_url(url, false) {
         println!("INDEPENDENT_PACKAGED_OBSERVER_ADMITTED_V1");
-        Some(include_str!("packaged_workbench_observer.js"))
+        if packaged_restart_fixture() {
+            Some(concat!(
+                include_str!("packaged_workbench_observer.js"),
+                "(false,true);"
+            ))
+        } else if packaged_prompt_fixture() {
+            Some(concat!(
+                include_str!("packaged_workbench_observer.js"),
+                "(true,false);"
+            ))
+        } else {
+            Some(concat!(
+                include_str!("packaged_workbench_observer.js"),
+                "(false,false);"
+            ))
+        }
     } else {
         None
     }
@@ -168,6 +193,151 @@ fn packaged_receipt_variant(serialized: &str, instance: &str) -> Option<bool> {
     Some(observed.owned_sdk_runtime_observed)
 }
 
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackagedPromptReceiptV3 {
+    schema_version: u32,
+    kind: String,
+    native_marker: bool,
+    production_assets: bool,
+    sidebar: bool,
+    composer: bool,
+    synthetic_history: bool,
+    read_only_session: bool,
+    update_denied: bool,
+    idle_session_verified: bool,
+    owned_sdk_runtime_observed: bool,
+    instance_id: String,
+    initial_read_only_session_verified: bool,
+    actual_composer_send: bool,
+    actual_reply_visible: bool,
+    agent_settled: bool,
+    prompt_done: bool,
+    streamed_text_deltas: u32,
+}
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+fn packaged_prompt_receipt(serialized: &str, instance: &str) -> Option<u32> {
+    if serialized.len() > 1024
+        || instance.len() != 64
+        || !instance
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let observed: PackagedPromptReceiptV3 = serde_json::from_str(serialized).ok()?;
+    (observed.schema_version == 3
+        && observed.kind == "real-independent-packaged-workbench"
+        && observed.instance_id == instance
+        && observed.native_marker
+        && observed.production_assets
+        && observed.sidebar
+        && observed.composer
+        && observed.synthetic_history
+        && !observed.read_only_session
+        && observed.update_denied
+        && observed.idle_session_verified
+        && observed.owned_sdk_runtime_observed
+        && observed.initial_read_only_session_verified
+        && observed.actual_composer_send
+        && observed.actual_reply_visible
+        && observed.agent_settled
+        && observed.prompt_done
+        && (2..=512).contains(&observed.streamed_text_deltas))
+    .then_some(observed.streamed_text_deltas)
+}
+
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackagedRestartHistory {
+    entry_ids: [String; 4],
+    leaf_id: String,
+}
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackagedRestartReceiptV4 {
+    schema_version: u32,
+    kind: String,
+    native_marker: bool,
+    production_assets: bool,
+    sidebar: bool,
+    composer: bool,
+    synthetic_history: bool,
+    read_only_session: bool,
+    update_denied: bool,
+    idle_session_verified: bool,
+    owned_sdk_runtime_observed: bool,
+    instance_id: String,
+    navigation_mode: String,
+    no_live_before_selection: bool,
+    persisted_history_verified: bool,
+    no_composer_send: bool,
+    entry_ids: [String; 4],
+    leaf_id: String,
+}
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+fn packaged_restart_receipt(
+    serialized: &str,
+    instance: &str,
+    expected: &str,
+) -> Option<&'static str> {
+    if serialized.len() > 2048
+        || expected.len() > 1024
+        || instance.len() != 64
+        || !instance
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let Ok(expected) = serde_json::from_str::<PackagedRestartHistory>(expected) else {
+        return None;
+    };
+    let Ok(observed) = serde_json::from_str::<PackagedRestartReceiptV4>(serialized) else {
+        return None;
+    };
+    let valid_id = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let mode = match observed.navigation_mode.as_str() {
+        "observer-selected" if observed.no_live_before_selection => "observer-selected",
+        "app-restored" if !observed.no_live_before_selection => "app-restored",
+        _ => return None,
+    };
+    (observed.schema_version == 4
+        && observed.kind == "real-independent-packaged-workbench"
+        && observed.instance_id == instance
+        && observed.native_marker
+        && observed.production_assets
+        && observed.sidebar
+        && observed.composer
+        && observed.synthetic_history
+        && observed.read_only_session
+        && observed.update_denied
+        && observed.idle_session_verified
+        && observed.owned_sdk_runtime_observed
+        && observed.persisted_history_verified
+        && observed.no_composer_send
+        && observed.entry_ids == expected.entry_ids
+        && observed.leaf_id == expected.leaf_id
+        && observed.entry_ids[0] == "combined-user"
+        && observed.entry_ids[1] == "combined-assistant"
+        && observed.entry_ids.iter().all(|id| valid_id(id))
+        && valid_id(&observed.leaf_id)
+        && observed
+            .entry_ids
+            .iter()
+            .enumerate()
+            .all(|(index, id)| !observed.entry_ids[..index].contains(id)))
+    .then_some(mode)
+}
 #[tauri::command]
 pub(crate) fn report_independent_packaged_workbench_receipt(
     webview: WebviewWindow,
@@ -181,8 +351,26 @@ pub(crate) fn report_independent_packaged_workbench_receipt(
         let Some(instance) = std::env::var("PI_DESKTOP_INSTANCE_ID").ok() else {
             return serde_json::json!({"status":"rejected"});
         };
-        let Some(owned) = packaged_receipt_variant(&serialized, &instance) else {
-            return serde_json::json!({"status":"rejected"});
+        let mut restart_navigation = None;
+        let (owned, prompt_deltas) = if packaged_restart_fixture() {
+            let Ok(expected) = std::env::var("PI_INDEPENDENT_PACKAGED_RESTART_HISTORY_JSON") else {
+                return serde_json::json!({"status":"rejected"});
+            };
+            let Some(mode) = packaged_restart_receipt(&serialized, &instance, &expected) else {
+                return serde_json::json!({"status":"rejected"});
+            };
+            restart_navigation = Some(mode);
+            (true, None)
+        } else if packaged_prompt_fixture() {
+            let Some(deltas) = packaged_prompt_receipt(&serialized, &instance) else {
+                return serde_json::json!({"status":"rejected"});
+            };
+            (true, Some(deltas))
+        } else {
+            let Some(owned) = packaged_receipt_variant(&serialized, &instance) else {
+                return serde_json::json!({"status":"rejected"});
+            };
+            (owned, None)
         };
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if REPORTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -193,6 +381,12 @@ pub(crate) fn report_independent_packaged_workbench_receipt(
             "INDEPENDENT_PACKAGED_RUNTIME_VARIANT_V2:{}",
             if owned { "owned" } else { "compatible" }
         );
+        if let Some(deltas) = prompt_deltas {
+            println!("INDEPENDENT_PACKAGED_OWNED_PROMPT_V3:{deltas}");
+        }
+        if let Some(mode) = restart_navigation {
+            println!("INDEPENDENT_PACKAGED_OWNED_COLD_READBACK_V4:{mode}");
+        }
         serde_json::json!({"status":"verified"})
     }
     #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
@@ -357,6 +551,116 @@ mod tests {
         valid["unknown"] = serde_json::json!(true);
         assert_eq!(
             packaged_receipt_variant(&valid.to_string(), &instance),
+            None
+        );
+    }
+    #[test]
+    fn owned_prompt_receipt_requires_exact_scope_and_stream_completion() {
+        let instance = "a".repeat(64);
+        let valid = serde_json::json!({
+            "schemaVersion": 3, "kind":"real-independent-packaged-workbench",
+            "nativeMarker":true, "productionAssets":true, "sidebar":true, "composer":true,
+            "syntheticHistory":true, "readOnlySession":false, "updateDenied":true,
+            "idleSessionVerified":true, "ownedSdkRuntimeObserved":true, "instanceId":instance,
+            "initialReadOnlySessionVerified":true,"actualComposerSend":true,"actualReplyVisible":true,
+            "agentSettled":true,"promptDone":true,"streamedTextDeltas":2
+        });
+        assert_eq!(
+            packaged_prompt_receipt(&valid.to_string(), &instance),
+            Some(2)
+        );
+        assert_eq!(
+            packaged_prompt_receipt(&valid.to_string(), &"b".repeat(64)),
+            None
+        );
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &instance),
+            None
+        );
+        for field in [
+            "ownedSdkRuntimeObserved",
+            "actualComposerSend",
+            "actualReplyVisible",
+            "agentSettled",
+            "promptDone",
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = serde_json::json!(false);
+            assert_eq!(
+                packaged_prompt_receipt(&invalid.to_string(), &instance),
+                None
+            );
+        }
+        let duplicate = valid.to_string().replacen('{', "{\"promptDone\":true,", 1);
+        assert_eq!(packaged_prompt_receipt(&duplicate, &instance), None);
+        let mut invalid = valid;
+        invalid["streamedTextDeltas"] = serde_json::json!(513);
+        assert_eq!(
+            packaged_prompt_receipt(&invalid.to_string(), &instance),
+            None
+        );
+    }
+    #[test]
+    fn packaged_cold_receipt_is_distinct_and_exact() {
+        let instance = "a".repeat(64);
+        let expected = serde_json::json!({"entryIds":["combined-user","combined-assistant","new-user","new-assistant"],"leafId":"new-assistant"});
+        let valid = serde_json::json!({"schemaVersion":4,"kind":"real-independent-packaged-workbench","nativeMarker":true,"productionAssets":true,"sidebar":true,"composer":true,"syntheticHistory":true,"readOnlySession":true,"updateDenied":true,"idleSessionVerified":true,"ownedSdkRuntimeObserved":true,"instanceId":instance,"navigationMode":"observer-selected","noLiveBeforeSelection":true,"persistedHistoryVerified":true,"noComposerSend":true,"entryIds":expected["entryIds"],"leafId":expected["leafId"]});
+        assert_eq!(
+            packaged_restart_receipt(&valid.to_string(), &instance, &expected.to_string()),
+            Some("observer-selected")
+        );
+        let mut restored = valid.clone();
+        restored["navigationMode"] = serde_json::json!("app-restored");
+        restored["noLiveBeforeSelection"] = serde_json::json!(false);
+        assert_eq!(
+            packaged_restart_receipt(&restored.to_string(), &instance, &expected.to_string()),
+            Some("app-restored")
+        );
+        restored["noLiveBeforeSelection"] = serde_json::json!(true);
+        assert_eq!(
+            packaged_restart_receipt(&restored.to_string(), &instance, &expected.to_string()),
+            None
+        );
+        assert_eq!(
+            packaged_restart_receipt(&valid.to_string(), &"b".repeat(64), &expected.to_string()),
+            None
+        );
+        assert_eq!(
+            packaged_receipt_variant(&valid.to_string(), &instance),
+            None
+        );
+        assert_eq!(packaged_prompt_receipt(&valid.to_string(), &instance), None);
+        for field in [
+            "readOnlySession",
+            "ownedSdkRuntimeObserved",
+            "noLiveBeforeSelection",
+            "persistedHistoryVerified",
+            "noComposerSend",
+        ] {
+            let mut wrong = valid.clone();
+            wrong[field] = serde_json::json!(false);
+            assert_eq!(
+                packaged_restart_receipt(&wrong.to_string(), &instance, &expected.to_string()),
+                None
+            );
+        }
+        let mut wrong = valid.clone();
+        wrong["entryIds"][2] = serde_json::json!("wrong");
+        assert_eq!(
+            packaged_restart_receipt(&wrong.to_string(), &instance, &expected.to_string()),
+            None
+        );
+        wrong = valid.clone();
+        wrong["leafId"] = serde_json::json!("wrong");
+        assert_eq!(
+            packaged_restart_receipt(&wrong.to_string(), &instance, &expected.to_string()),
+            None
+        );
+        let duplicate = valid
+            .to_string()
+            .replacen('{', "{\"noComposerSend\":true,", 1);
+        assert_eq!(
+            packaged_restart_receipt(&duplicate, &instance, &expected.to_string()),
             None
         );
     }

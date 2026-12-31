@@ -90,6 +90,48 @@ jobs:
       - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --no-default-features
       - run: cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --features synthetic-stdio
 
+  plugin-contract:
+    # Pure canonical manifest, capability negotiation, and typed I/O contract; no runtime or IO.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.85.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: clippy, rustfmt
+      - run: cargo fmt --manifest-path src-tauri/crates/plugin-contract/Cargo.toml -- --check
+      - run: cargo fetch --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --locked
+      - run: cargo clippy --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --offline --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --offline --locked
+
+  plugin-package:
+    # Signed .piwp package verification and single-authority private Linux store; no WASM runtime.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.85.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: clippy, rustfmt
+      - run: cargo fmt --manifest-path src-tauri/crates/plugin-package/Cargo.toml -- --check
+      - run: cargo fetch --manifest-path src-tauri/crates/plugin-package/Cargo.toml --locked
+      - run: cargo clippy --manifest-path src-tauri/crates/plugin-package/Cargo.toml --offline --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path src-tauri/crates/plugin-package/Cargo.toml --offline --locked
+
   session-runtime:
     # Standalone Rust run-lifecycle journal; no model, worker, or production store.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
@@ -224,8 +266,9 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs | tee "$report"
-          grep -Fx '# tests 37' "$report"
-          grep -Fx '# pass 37' "$report"
+          grep -Fx '# tests 38' "$report"
+          grep -Fx '# pass 38' "$report"
+          grep -E '^ok [0-9]+ - actual owned SDK fixed installed history persists exactly one leading system metadata$' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

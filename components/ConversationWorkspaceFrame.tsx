@@ -128,7 +128,7 @@ export function ConversationWorkspaceFrame({
           style={{
             "--sidebar-width": `${sidebarResize.width}px`,
             background: "var(--bg-panel)",
-            borderRight: "var(--hairline) solid var(--border)",
+            borderRight: "var(--hairline) solid var(--separator)",
             display: "flex",
             flexDirection: "column",
             flexShrink: 0,

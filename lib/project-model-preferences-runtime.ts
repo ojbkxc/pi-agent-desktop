@@ -3,7 +3,6 @@
 import { join } from "node:path";
 import { defaultAgentDir } from "./agent-dir";
 import { createAgentSessionServices } from "./app-session-factory";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { createAppModelRuntime } from "./app-model-runtime";
 import { projectTrustReloadOptions } from "./project-trust";
 import { llamaCppExtension } from "./pi-sdk-internals";
@@ -14,6 +13,9 @@ import { isChatWorkspacePath } from "./chat-workspace";
 import { readChatSettings, resolveChatStartDefaults } from "./chat-settings";
 import { projectSettingsPath, shadowingProjectKeys, writeDefaultPreferences } from "./default-preferences";
 import type { DefaultPreferencesEdit, DefaultPreferencesSaveOutcome, ProjectModelPreferences } from "./project-model-preferences";
+import { supportedThinkingLevels } from "./thinking-levels";
+
+export { supportedThinkingLevels };
 
 async function loadServices(cwd: string) {
   const agentDir = defaultAgentDir();
@@ -59,7 +61,7 @@ async function readCatalog(cwd: string, services: Awaited<ReturnType<typeof load
   for (const m of visible) {
     const key = `${m.provider}:${m.id}`;
     nameMap.set(key, m.name);
-    thinkingLevels[key] = getSupportedThinkingLevels(m);
+    thinkingLevels[key] = supportedThinkingLevels(m);
     if (m.thinkingLevelMap) thinkingLevelMaps[key] = m.thinkingLevelMap;
   }
 

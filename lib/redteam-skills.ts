@@ -12,7 +12,8 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir as getAgentDir } from "./agent-dir";
+import { parseYamlFrontmatter as parseFrontmatter } from "./frontmatter";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 
 export const REDTEAM_PACK_ID = "redteam";

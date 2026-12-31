@@ -19,7 +19,7 @@ import { scanPayload } from "./packaged-payload.mjs";
 import { stageIndependentWebAssets,verifyIndependentWebAssets } from "./independent-web-assets.mjs";
 import { stageStandalonePayload,prepareStandalonePayloadReadback,overlayVerifiedWebAssets } from "./independent-standalone-payload.mjs";
 import {windowsCompilerEnvironment} from "./independent-windows-v2-refusal.mjs";
-import {verifyWindowsPortableRows} from "./independent-windows-native-preassembly.mjs";
+import {verifyWindowsPortableRows,assembleWindowsPrivateCandidate} from "./independent-windows-native-preassembly.mjs";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
 const buildName = ".next-desktop";
@@ -38,7 +38,7 @@ const safeReasons = new Set(["non-admitted trace path", "redirected trace path",
   "standalone build requires physical node_modules inside tracing root", "web asset scan rejected", "public source set mismatch",
   "public blob bytes mismatch", "trace build identity mismatch", "essential web assets missing", "trace evidence prerequisite",
   "asset total bound", "asset stage bytes mismatch", "redirected asset source", "asset size limit", "unsafe asset layout"]);
-const safeReason = error => safeReasons.has(error?.message)||/^standalone-payload-[a-z-]{1,65}$/.test(error?.message||"") ? error.message : "unreadable-or-unavailable-rehearsal-input";
+const safeReason = error => safeReasons.has(error?.message)||/^standalone-payload-[a-z-]{1,65}$/.test(error?.message||"")||/^windows-native-preassembly-candidate-[a-z-]{1,65}$/.test(error?.message||"") ? error.message : "unreadable-or-unavailable-rehearsal-input";
 const validPath = path => typeof path === "string" && path.split("/").every(x => x && x !== "." && x !== ".." && !/[\\/\p{Cc}]/u.test(x) && !forbidden.test(x));
 async function ordinary(root, rel, directory = false) {
   if (!validPath(rel)) throw new Error("non-admitted trace path");
@@ -239,10 +239,17 @@ async function portableStandaloneReadback({root,isolated,evidence,source,directo
   await rm(execution,{recursive:true,force:false,maxRetries:10,retryDelay:150});
   const afterReadback=await readback(execution);
   if(!equal(beforeReadback,afterReadback)||!equal(verifiedAssets,await verifyAssets())||!equal(createIndependentInventory().source,source))throw new Error("standalone-payload-portable-mutation");
+  let privateAssembly;
+  if(platform==="win32"){
+    // Fresh byte readback contains no runtime output. Restore independently
+    // verified static/public bytes without overwriting different trace files.
+    if(!equal(assetChecks,await overlayVerifiedWebAssets({directory:assetsDirectory,destination:execution,trace:evidence,verifiedAssets})))throw new Error("standalone-payload-portable-asset-mutation");
+    privateAssembly=await assembleWindowsPrivateCandidate({isolated,trace:evidence,verifiedAssets,verifiedStandalone:afterReadback,nativeReceiptSha256,runtime});
+  }
   return {schemaVersion:1,status:platform==="win32"?"verified-actual-windows-x64-standalone-byte-readback-loopback":"verified-actual-macos-x64-standalone-byte-readback-loopback",
     scope:platform==="win32"?"partial-windows-next-runtime-not-native-app":"partial-macos-next-runtime-not-native-app",
     source,candidateRun:evidence.candidateRun,nativeReceiptSha256,
-    nodeSha256:before.sha256,standalone:beforeReadback,assets:verifiedAssets,runtime,...(hostProof?{windowsCustodyHostSha256:hostProof.sha256}:{}),
+    nodeSha256:before.sha256,standalone:beforeReadback,assets:verifiedAssets,runtime,...(privateAssembly?{privateAssembly}:{}),...(hostProof?{windowsCustodyHostSha256:hostProof.sha256}:{}),
     actualNativeAppOwnedServer:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked"};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -295,7 +302,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const receipt = `${JSON.stringify(evidence, null, 2)}\n`;
       if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(temp, portableWindows?"independent-windows-standalone-trace.json":portableMac?"independent-macos-standalone-trace.json":"independent-standalone-trace.json"), receipt, { flag: "wx" });
       console.log(JSON.stringify({ scope: evidence.scope, source, files: evidence.files.length, bytes: evidence.bytes, packages: evidence.packages.length,
-        runtimePreflight: runtime, ...(evidence.windowsByteReadback ? { windowsAppSessionStartup: evidence.windowsByteReadback.runtime.appSessionStartup?.status ?? null } : {}), releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
+        runtimePreflight: runtime, ...(evidence.windowsByteReadback ? { windowsAppSessionStartup: evidence.windowsByteReadback.runtime.appSessionStartup?.status ?? null, windowsPrivateAssembly: evidence.windowsByteReadback.privateAssembly?.status ?? null } : {}), releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
     } catch (error) { console.error(`Independent standalone build/inventory rehearsal blocked: ${safeReason(error)} (no installer attempted)`); process.exitCode = 1; }
     finally {
       if (ownedOutput) await rm(output, { recursive: true, force: true });

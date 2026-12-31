@@ -6,6 +6,26 @@ rust-version = "1.85"
 license = "MIT"
 publish = false
 
+[features]
+windows-custody-rehearsal = []
+windows-admission-rehearsal = []
+windows-lease-rehearsal = ["windows-custody-rehearsal", "windows-admission-rehearsal"]
+
+[[test]]
+name = "windows_job_custody"
+path = "tests/windows_job_custody.rs"
+required-features = ["windows-custody-rehearsal"]
+
+[[test]]
+name = "windows_admission"
+path = "tests/windows_admission.rs"
+required-features = ["windows-admission-rehearsal"]
+
+[[test]]
+name = "windows_lease_custody"
+path = "tests/windows_lease_custody.rs"
+required-features = ["windows-lease-rehearsal"]
+
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

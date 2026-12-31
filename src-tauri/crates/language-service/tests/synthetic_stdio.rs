@@ -286,7 +286,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                     DocumentEvent::Diagnostics(DiagnosticObservation::Duplicate)
                 );
             }
-            4..=15 => {
+            4..=17 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Ordinary)
@@ -306,15 +306,15 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.pending_count(), 0);
             }
-            16 => {
+            18 => {
                 assert!(matches!(
                     observed,
                     Observation::Admitted(RequestKind::Shutdown)
                 ));
-                let frame = fixture.frame(15);
+                let frame = fixture.frame(17);
                 let response = parse(&frame).unwrap();
                 assert!(
-                    matches!(&response,Message::Response{id:Id::Number(14),outcome:Outcome::Success(value)}if value.get()=="null")
+                    matches!(&response,Message::Response{id:Id::Number(16),outcome:Outcome::Success(value)}if value.get()=="null")
                 );
                 assert!(matches!(
                     tracker.observe(S, &response, None).unwrap(),
@@ -325,7 +325,7 @@ fn actual_fixed_stdio_end_to_end_original_language_service() {
                 ));
                 assert_eq!(tracker.phase(), Phase::AwaitExit);
             }
-            17 => assert!(
+            19 => assert!(
                 matches!(observed,Observation::Exit{clean:true,abandoned}if abandoned.is_empty())
             ),
             _ => panic!("unreachable fixture step"),
@@ -422,7 +422,7 @@ fn actual_fixed_stdio_through_owned_connection() {
     let mut connection = Connection::new(epoch());
     for (step, body) in CLIENT.into_iter().enumerate() {
         connection.advance(epoch(), step as u64).unwrap();
-        let deadline = matches!(step, 0 | 4..=16).then_some(100);
+        let deadline = matches!(step, 0 | 4..=18).then_some(100);
         let confirmation = transmit_connection(&mut fixture, &mut connection, body, deadline);
         match step {
             0 => {
@@ -984,10 +984,79 @@ fn actual_fixed_stdio_through_owned_connection() {
             }
             16 => {
                 assert_eq!(confirmation, WriteConfirmation::Recorded);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(14),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::CallHierarchyIncomingCalls(calls)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::CallHierarchyIncomingCalls);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(context.target(), QueryTarget::WholeDocument);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(calls.len(), 2);
+                        assert_eq!(calls[0].from.name, "fixture_caller");
+                        assert!(calls[0].from.source_range_verified);
+                        assert!(calls[0].from_ranges_verified);
+                        assert_eq!(calls[0].from_ranges.len(), 1);
+                        assert_eq!(calls[1].from.name, "remote_caller");
+                        assert!(!calls[1].from.source_range_verified);
+                        assert!(!calls[1].from_ranges_verified);
+                        assert_eq!(calls[1].from_ranges.len(), 1);
+                    }
+                    _ => panic!("missing exact typed callHierarchy/incomingCalls result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            17 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
+                match receive_connection(&fixture, &mut connection) {
+                    Inbound::Query {
+                        id: Id::Number(15),
+                        context,
+                        disposition:
+                            QueryDisposition::Fresh(QueryResult::CallHierarchyOutgoingCalls(calls)),
+                    } => {
+                        assert_eq!(context.kind(), QueryKind::CallHierarchyOutgoingCalls);
+                        assert_eq!(context.epoch(), epoch());
+                        assert_eq!(context.uri(), URI);
+                        assert_eq!(context.revision(), 2);
+                        assert_eq!(context.encoding(), PositionEncoding::Utf16);
+                        assert_eq!(context.target(), QueryTarget::WholeDocument);
+                        assert!(connection.query_is_current(epoch(), &context));
+                        assert_eq!(calls.len(), 1);
+                        assert_eq!(calls[0].to.name, "remote_callee");
+                        assert!(!calls[0].to.source_range_verified);
+                        assert_eq!(
+                            calls[0].from_ranges,
+                            vec![Range {
+                                start: Position {
+                                    line: 0,
+                                    character: 1,
+                                },
+                                end: Position {
+                                    line: 0,
+                                    character: 2,
+                                },
+                            }]
+                        );
+                    }
+                    _ => panic!("missing exact typed callHierarchy/outgoingCalls result"),
+                }
+                assert_eq!(connection.pending_query_count(), 0);
+                assert_eq!(connection.pending_request_count(), 0);
+            }
+            18 => {
+                assert_eq!(confirmation, WriteConfirmation::Recorded);
                 assert!(matches!(
                     receive_connection(&fixture, &mut connection),
                     Inbound::Response {
-                        id: Id::Number(14),
+                        id: Id::Number(16),
                         observation: Observation::Matched {
                             kind: RequestKind::Shutdown,
                             reply: Reply::Success
@@ -996,7 +1065,7 @@ fn actual_fixed_stdio_through_owned_connection() {
                 ));
                 assert_eq!(connection.admitted_phase(), Phase::AwaitExit);
             }
-            17 => {
+            19 => {
                 assert_eq!(confirmation, WriteConfirmation::ExitRecorded);
                 assert_eq!(connection.admitted_phase(), Phase::Exited);
                 assert_eq!(connection.pending_request_count(), 0);

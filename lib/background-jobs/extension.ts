@@ -13,7 +13,7 @@
  * 用户可交互的 UI，后台 job 的通知投递目标也不一定存在。
  */
 import { Type } from "typebox";
-import { defineTool, type ExtensionAPI, type InlineExtension } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, InlineExtension } from "@earendil-works/pi-coding-agent";
 import { getBackgroundJob, startJobFromTool, stopJobFromTool, isJobActive } from "./service";
 import { BACKGROUND_JOB_MAX_TIMEOUT_SEC, type BackgroundJob } from "./types";
 
@@ -50,7 +50,7 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
     builtin: true,
     replaceable: true,
     factory: (pi: ExtensionAPI) => {
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "bash_background",
         label: "Background command",
         description: `Run a shell command in the background and return immediately, so this turn can continue without waiting. Use it for long builds, test suites, dev servers, downloads and anything else that would otherwise block the conversation for minutes.\n\n${NOT_OUTPUT_REMINDER} When it finishes, the output arrives as a separate message carrying the job id and log path.`,
@@ -90,9 +90,9 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
             };
           }
         },
-      }));
+      });
 
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "get_background_job",
         label: "Get background job",
         description: "Check one background command: its current status, exit code and the last part of its output. Use it instead of starting the same command twice.",
@@ -120,9 +120,9 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
             };
           }
         },
-      }));
+      });
 
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "stop_background_job",
         label: "Stop background job",
         description: "Stop a running background command and its child processes. Returns the final record when available, or explicit uncertainty while waiting for confirmed exit.",
@@ -151,7 +151,7 @@ export function createBackgroundJobsExtension(): BackgroundJobsInlineExtension {
             };
           }
         },
-      }));
+      });
     },
   };
 }

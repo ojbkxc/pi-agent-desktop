@@ -32,9 +32,13 @@ test("source inventory is deterministic, hashes fixed inputs and retains ownersh
   const language=report.declaredProjectLicenses.find(row=>row.path==="src-tauri/crates/language-service/Cargo.toml");
   assert.equal(language.declaration,null,"original private crate has no new license declaration pending project decision");
   assert.ok(report.declaredProjectLicenses.filter(row=>row!==language).every(({ declaration }) => declaration === "MIT"));
-  assert.equal(report.dependencyEvidence.cargo.length, 7);
+  assert.equal(report.dependencyEvidence.cargo.length, 9);
   const languageLock=report.dependencyEvidence.cargo.find(row=>row.path==="src-tauri/crates/language-service/Cargo.lock");
   assert.equal(languageLock.lockedEntries,12);assert.equal(languageLock.localEntries,1);assert.equal(languageLock.registryChecksums,11);
+  const pluginContractLock=report.dependencyEvidence.cargo.find(row=>row.path==="src-tauri/crates/plugin-contract/Cargo.lock");
+  assert.equal(pluginContractLock.lockedEntries,12);assert.equal(pluginContractLock.localEntries,1);assert.equal(pluginContractLock.registryChecksums,11);
+  const pluginPackageLock=report.dependencyEvidence.cargo.find(row=>row.path==="src-tauri/crates/plugin-package/Cargo.lock");
+  assert.equal(pluginPackageLock.lockedEntries,40);assert.equal(pluginPackageLock.localEntries,2);assert.equal(pluginPackageLock.registryChecksums,38);
   assert.ok(report.dependencyEvidence.cargo.every(({ licenseMetadata }) => licenseMetadata === "not-in-lockfile"));
   assert.ok(report.dependencyEvidence.npm.lockedEntries > 0);
   assert.ok(report.dependencyEvidence.npm.entriesWithLicenseMetadata <= report.dependencyEvidence.npm.lockedEntries);

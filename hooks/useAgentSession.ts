@@ -2768,7 +2768,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       modelSwitchPendingRef.current = false;
       setModelSwitching(false);
     }
-  }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel, syncLiveModel]);
+  }, [addNotice, currentModelOverride, isNew, loadSession, setNewSessionModel, syncLiveModel, t]);
 
   /**
    * Manual compaction (the Compact button and `/compact`). Never awaited by a
@@ -2901,7 +2901,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       await handleModelChange(provider, modelId);
     }
     reloadModelsQuietly();
-  }, [addNotice, displayModel, handleModelChange, reloadModelsQuietly, saveDefaultPreferences]);
+  }, [addNotice, displayModel, handleModelChange, reloadModelsQuietly, saveDefaultPreferences, t]);
 
   /**
    * Fork this session into a side chat and open its tab: `/side`, the Agents
@@ -3081,7 +3081,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       return complete({ handled: true, error: message });
     }
-  }, [activeLeafId, addNotice, handleCompact, reportCompactFailure, ensureNewSession, startSideChat, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForkStarted, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, slashCommandsForMcp, setAutomation, setCompactNotice]);
+  }, [activeLeafId, addNotice, handleCompact, reportCompactFailure, ensureNewSession, startSideChat, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onOpenSettings, onSessionForkStarted, onSessionForked, onSessionStatsPanelOpen, opts.chatInputRef, slashCommandsForMcp, setAutomation, t]);
 
   // Let AgentSession.prompt decide atomically whether to queue against the
   // current run or start a new turn if it settled while the request was in
@@ -3122,7 +3122,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         message: e instanceof Error ? e.message : String(e),
       });
     }
-  }, [addNotice, composerDraftKey, editEntryId, restoreSubmission]);
+  }, [addNotice, composerDraftKey, editEntryId, restoreSubmission, t]);
 
   const handleSteer = useCallback(async (message: string, images?: AttachedImage[]) => {
     await sendStreamingPrompt(message, "steer", images);
@@ -3204,7 +3204,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       console.error("Failed to recall queued messages:", e);
       addNotice({ type: "error", message: t("chat.failedToRecallQueuedMessages") });
     }
-  }, [addNotice, restoreRecalledPrompts]);
+  }, [addNotice, restoreRecalledPrompts, t]);
 
   const handleThinkingLevelChange = useCallback(async (level: ThinkingLevelOption) => {
     if (level === "auto") {
@@ -3244,7 +3244,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setSavedDefaultThinkingLevel(level);
     if (displayThinkingLevel !== level) await handleThinkingLevelChange(level);
     reloadModelsQuietly();
-  }, [addNotice, displayThinkingLevel, handleThinkingLevelChange, reloadModelsQuietly, saveDefaultPreferences]);
+  }, [addNotice, displayThinkingLevel, handleThinkingLevelChange, reloadModelsQuietly, saveDefaultPreferences, t]);
 
   const handleToolPresetChange = useCallback(async (preset: ToolPreset) => {
     if (chatWorkspace) {

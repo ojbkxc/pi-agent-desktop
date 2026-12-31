@@ -72,7 +72,7 @@ export function normalizeProviderBaseUrl(baseUrl: string, api: string): string {
   let next: string;
   if (api === "anthropic-messages") {
     // The client appends `/v1/messages` itself; a trailing `/v1` would double it.
-    next = knownVersion && tail === "v1" ? path.replace(/\/v1$/i, "") : path;
+    next = knownVersion && tail === "v1" ? path.replace(ANTHROPIC_VERSION_SUFFIX, "") : path;
   } else if (knownVersion && isShallow) {
     next = path.replace(standardVersion, `/${expected}`);
   } else if (knownVersion) {

@@ -327,6 +327,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
       npxVersionExecuted:true,installedFilesUnchanged:true,privateProbeConfigRemoved:true,packageInstallPerformed:false};
     if(!isDeepStrictEqual(installedNpmProbe,launcher.installedNpmProbe)||!isDeepStrictEqual(installedNpmProbe,verifiedNpmRuntime.installedProbe))return invalid("actual-installed-npm-proof-missing");
     if(!verifyOwnedDirectoryMaterializationReceipt({owned,proof:verifiedPackagedNative,source:candidate.source,run,compatibleManifestSha256:launcher.packageManifestSha256,guardBytes:committedGuard}))return invalid("actual-owned-directory-materialization-proof-missing");
+    if(!verifyOwnedDirectoryMaterializationReceipt({owned,proof:verifiedPackagedNative,source:candidate.source,run,compatibleManifestSha256:launcher.packageManifestSha256,guardBytes:committedGuard,installedPrompt:true}))return invalid("actual-owned-installed-prompt-proof-missing");
     return {schemaVersion:1,status:"verified-preassembly-relationships-payload-unavailable",scope:"preassembly-gaps-not-payload",source:candidate.source,run,
       producerAttempts:candidate.producerAttempts,platform:candidate.platform,architecture:candidate.architecture,receiptSha256,
       components:{

@@ -1,17 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { Agent, AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
-  clampThinkingLevel,
-  getSupportedThinkingLevels,
-  normalizeContext,
   type Api,
   type AssistantMessage,
   type Context,
   type Model,
+  normalizeContext,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { stripAgentTeamRequest } from "./agent-team-request";
+import {
+  clampThinkingLevel,
+  supportedThinkingLevels as getSupportedThinkingLevels,
+} from "./thinking-levels";
 
 const TITLE_TIMEOUT_MS = 90_000;
 const TITLE_MAX_TOKENS = 256;

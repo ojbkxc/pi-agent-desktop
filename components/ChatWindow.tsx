@@ -69,7 +69,6 @@ import { sessionVisibleCounts } from "@/lib/scroll-memory";
 import { isImeComposing } from "@/lib/ime";
 import { useChatAccess } from "@/hooks/useChatAccess";
 import { ChatShellPrompt } from "./ChatShellPrompt";
-import { StreamingRateLine } from "./StreamingRateLine";
 import { lastTurnHitChatShellBlock } from "@/lib/chat-shell-block";
 import { assignMessageKeys, createMessageKeyTracker } from "@/lib/message-keys";
 import { visibleExtensionWidgets } from "@/lib/extension-widgets";
@@ -331,7 +330,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   // re-render StreamingReply alone.
   const isStreaming = useStreamingSelector(streamingStore, selectIsStreaming);
   const hasStreamingContent = useStreamingSelector(streamingStore, selectHasStreamingContent);
-  const getStreamingMessage = useCallback(() => streamingStore.getState().streamingMessage, [streamingStore]);
   const sessionBusy = agentRunning || bashRunning;
   // The new session starts with the forked message in its composer, ready to send again or change.
   const forkFromMessage = useCallback((entryId: string, message: UserMessage) => {
@@ -632,10 +630,15 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   // 路径（两个 ref 的 DOM 不在树上，见下方 !isEmptyNew 条件渲染）此时早退，
   // 之后 refs 有值也不再补注册，该生命周期下卸载保存滚位整条失效。把「refs
   // 是否就绪」做成 state，就绪后重跑本 effect 才注册 cleanup。
+  const isEmptyNew = isNew && !loading && !error && messages.length === 0 && !isStreaming && !sessionBusy;
   const [scrollRefsReady, setScrollRefsReady] = useState(false);
   useEffect(() => {
+    if (isEmptyNew) {
+      setScrollRefsReady(false);
+      return;
+    }
     setScrollRefsReady(Boolean(scrollContainerRef.current && messageContentRef.current));
-  });
+  }, [isEmptyNew, messageContentRef, scrollContainerRef]);
   useLayoutEffect(() => {
     if (!scrollRefsReady) return;
     const container = scrollContainerRef.current;
@@ -1033,7 +1036,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     });
   }, [promptHistoryProjectPath, session?.id]);
 
-  const isEmptyNew = isNew && !loading && !error && messages.length === 0 && !isStreaming && !sessionBusy;
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
 
   // The message scrollport always shows its (usually invisible) scrollbar track,

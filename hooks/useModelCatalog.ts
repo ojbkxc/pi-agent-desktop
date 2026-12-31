@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * 可选模型目录：把「有哪些模型」（GET /api/models 的 modelList）与「用户启用了哪些」
@@ -187,18 +187,24 @@ export function buildModelCatalog(modelsPayload: unknown, enabledPayload: unknow
 export function useModelCatalog(cwd?: string | null): ModelCatalogController {
   // 命中缓存就以 `loading=false` 起渲染：模型下拉立即可点，第一次点击不再被吞
   // （见上面 `catalogCache` 的注释）。未命中仍是原来的 `true`。
-  const warm = readCatalogCache(cwd ?? null);
+  const normalizedCwd = cwd ?? null;
+  const warm = readCatalogCache(normalizedCwd);
   const [catalog, setCatalog] = useState<ModelCatalog>(warm ?? EMPTY_MODEL_CATALOG);
   const [loading, setLoading] = useState(warm === null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  const initialWarmRef = useRef({ cwd: normalizedCwd, warm: warm !== null });
 
   useEffect(() => {
     let cancelled = false;
     // 缓存命中时**首轮不进加载态**：否则 effect 一跑就把 `loading` 拨回 true，模型下拉又
     // 变成 disabled、第一下点击继续被吞——缓存就白做了。只在这一轮（挂载后第一次 effect）
     // 且确实有同 cwd 缓存时跳过；`refresh()`（nonce 变化）与切 cwd 仍然照常置 loading。
-    const servedFromCache = nonce === 0 && warm !== null;
+    const currentCwd = cwd ?? null;
+    if (currentCwd !== initialWarmRef.current.cwd) {
+      initialWarmRef.current = { cwd: currentCwd, warm: false };
+    }
+    const servedFromCache = nonce === 0 && initialWarmRef.current.warm;
     if (!servedFromCache) setLoading(true);
     setError(null);
     const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";

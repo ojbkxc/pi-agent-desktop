@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {deniedProbeCommands,nonprobeCapabilities} from "./independent-native-nonprobe.mjs";
 import {packagedCapabilities} from "./independent-packaged-native.mjs";
-import {privateMaterializerSentinel,launcherManifest,ownedDirectoryManifest,packagedLaunchProof} from "./independent-packaged-workbench.mjs";
+import {privateMaterializerSentinel,launcherManifest,ownedDirectoryManifest,packagedLaunchProof,packagedPromptLaunchProof,packagedColdLaunchProof} from "./independent-packaged-workbench.mjs";
 import {runtimeModuleChecks} from "./independent-runtime-module-probe.mjs";
 import {createPrivateTauriCliLock,privateTauriConfig,privateTauriControl,privateTauriDirectoryProof,privateTauriDesktop,privateTauriIcon,privateTauriRows,tauriPrivatePackage,tauriPrivateProduct,tauriPrivateVersion,tauriPrivateIdentifier} from "./pixh-private-tauri-bundle.mjs";
 import {privateDebControl,privateDebIdentity,privateDebInventory,privateDebDataPath,privateDebVersion} from "./pixh-private-deb.mjs";
@@ -196,6 +196,15 @@ function fixture(){
     syntheticProfileSha256:sha(privateMaterializerSentinel),syntheticProfilePreserved:true,syntheticTranscriptBeforeSha256:"a".repeat(64),syntheticTranscriptAfterSha256:"b".repeat(64),runtimeTranscriptEvolution:"sdk-initial-thinking-metadata-appended",runtimeTranscriptAddedRecords:1,
     originalTranscriptPrefixPreserved:true,postLaunchRemoval:"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,exactRemovalVerified:false,sourceUnchanged:true,
     ownedLaunch:packagedLaunchProof(ownedManifest.manifestSha256,true),launchAudit:{...structuredClone(launcher.byteAudit),preLaunchLayoutSha256:ownedManifest.manifestSha256},actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true};
+  owned.ownedInstalledPrompt={...structuredClone(owned.ownedDirectoryMaterialization),schemaVersion:3,status:"verified-actual-private-owned-installed-prompt",scope:"owned-private-directory-composer-prompt-remove-rehearsal",
+    syntheticTranscriptBeforeSha256:"c".repeat(64),syntheticTranscriptAfterSha256:"d".repeat(64),runtimeTranscriptEvolution:"fixed-composer-turn-appended",runtimeTranscriptAddedRecords:3,
+    launchAudit:{...structuredClone(owned.ownedDirectoryMaterialization.launchAudit),generatedFiles:0,generatedBytes:0,outputInventorySha256:sha("[]"),categories:{"dependency-cache":0,"next-cache":0,"other-isolated-server-output":0}},
+    postLaunchRemoval:"verified-exact-removal",exactRemovalVerified:true,
+    ownedLaunch:packagedPromptLaunchProof(ownedManifest.manifestSha256,2),installedPromptExecution:{schemaVersion:1,status:"verified-real-installed-owned-composer-loopback-prompt",fixedPromptSha256:sha("fixture PIXH request"),fixedReplySha256:sha("fixture PIXH response"),priorIdleManifestSha256:ownedManifest.manifestSha256,
+      providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:2,usage:{input:11,output:3,totalTokens:14},assistantStopReason:"stop",agentSettled:true,promptDone:true,actualComposerSend:true,actualReplyVisible:true,persistedTranscripts:1,systemMetadataRecords:1,transcriptSha256:"d".repeat(64),productionExecutionAuthorized:false,externalProviderCalls:0}};
+  owned.ownedInstalledPrompt.installedColdReadback={schemaVersion:1,status:"verified-real-installed-owned-cold-readback",ownedManifestSha256:ownedManifest.manifestSha256,transcriptSha256:owned.ownedInstalledPrompt.syntheticTranscriptAfterSha256,entryIdsSha256:"a".repeat(64),leafIdSha256:"b".repeat(64),verifiedMessages:4,
+    sameInstalledDirectory:true,samePrivateProfile:true,freshTokenAndInstance:true,firstChildReaped:true,secondChildReaped:true,readOnly:true,navigationMode:"observer-selected",noLiveBeforeSelection:true,noComposerSend:true,transcriptBytesUnchanged:true,settingsUnchanged:true,modelsUnchanged:true,sentinelPreserved:true,
+    noAdditionalProviderCalls:true,providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,externalProviderCalls:0,restartLaunch:packagedColdLaunchProof(ownedManifest.manifestSha256,"observer-selected"),restartAudit:structuredClone(owned.ownedInstalledPrompt.launchAudit),productionExecutionAuthorized:false};
   return {candidate,run,runtime,trace,native,attribution,verifiedAttribution,verifiedAssets,verifiedNodeBinary,verifiedNativeBinary,verifiedStandalone,verifiedSdkPackages,verifiedNonprobeNative,verifiedPackagedNative,verifiedNpmRuntime,receiptSha256:receipts,readCommitted:path=>{if(path==="scripts/independent-standalone-network.cjs")return guard;if(path==="package-lock.json")return readFileSync(new URL("../package-lock.json",import.meta.url));if(path==="desktop/server-helper-Info.plist")return helperTemplate;if(path==="src-tauri/resources/component-versions.json")return componentEvidence;assert.equal(path,"package.json");return committed;}};
 }
 test("preassembly verifies shared original not rewritten SDK bytes, committed source, actual attribution and explicit payload gaps",()=>{
@@ -221,6 +230,12 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.components.runtime.sdkPackages.mergedIntoExecutableAssembly,false);
   assert.ok(r.requiredMissingPayload.includes("verify-release-grade-cross-platform-npm-runtime-and-install-command-policy"));
   assert.equal(r.payloadVerified,false);assert.equal(r.installerVerified,false);assert.equal(r.releaseStatus,"blocked");
+});
+test("preassembly accepts actual app-restored navigation without claiming pre-selection no-live observation",()=>{
+ const f=fixture(),cold=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.installedColdReadback;
+ cold.navigationMode="app-restored";cold.noLiveBeforeSelection=false;cold.restartLaunch=packagedColdLaunchProof(cold.ownedManifestSha256,"app-restored");
+ assert.equal(createPreassemblyEvidence(f).status,"verified-preassembly-relationships-payload-unavailable");
+ cold.noLiveBeforeSelection=true;assert.equal(createPreassemblyEvidence(f).code,"actual-owned-installed-prompt-proof-missing");
 });
 test("preassembly refuses mixed receipts, shared-original mismatch, absent attribution/entry and forbidden paths",()=>{
   for(const [code,change] of [
@@ -262,6 +277,31 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.installedBytes++],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.wrongSourceRefused=false],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.temporaryRootsRemoved=false],
+    ["actual-owned-installed-prompt-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;delete r.installedColdReadback;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.ownedManifestSha256="e".repeat(64);}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.transcriptSha256="e".repeat(64);}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.entryIdsSha256="bad";}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.leafIdSha256="bad";}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.noLiveBeforeSelection=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.noComposerSend=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.readOnly=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.providerRequests=2;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.toolCalls=1;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.freshTokenAndInstance=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.restartAudit.generatedFiles=1;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.restartLaunch.ownedSdkRuntimeObserved=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.sameInstalledDirectory=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.settingsUnchanged=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.unknown=true;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.ownedLaunch.syntheticReadOnlySession=true],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.installedPromptExecution.providerRequests=2],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.installedPromptExecution.systemMetadataRecords=0],
+    ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.launchAudit.generatedFiles=1;r.launchAudit.generatedBytes=1;r.launchAudit.categories["other-isolated-server-output"]=1;r.launchAudit.outputInventorySha256=sha("runtime-output");r.postLaunchRemoval="refused-unadmitted-runtime-output";r.exactRemovalVerified=false;}],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.launchAudit.outputInventorySha256=sha("not-empty")],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.installedPromptExecution.externalProviderCalls=1],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.installedPromptExecution.transcriptSha256="e".repeat(64)],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.ownedManifestSha256="e".repeat(64)],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback.transcriptSha256="e".repeat(64)],
     ["actual-owned-sdk-cold-readback-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedPromptExecution.coldReadback.providerRequests=2],

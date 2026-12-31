@@ -12,7 +12,7 @@
  * 409 `AMBIGUOUS_SKILL_SLUG`。列表与搜索都会带出 owner，页面回传即可。
  */
 
-import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { parseYamlFrontmatter as parseFrontmatter } from "../frontmatter";
 import { providerFetch, providerFetchJson, getProviderBase, readTextWithLimit } from "./provider-fetch";
 import {
   detectMarketLanguage,

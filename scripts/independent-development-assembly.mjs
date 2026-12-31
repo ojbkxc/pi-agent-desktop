@@ -6,7 +6,7 @@ import { constants,createReadStream } from "node:fs";
 import { chmod,copyFile,lstat,mkdir,readFile,readdir,realpath,rename,rm,writeFile } from "node:fs/promises";
 import { basename,dirname,join,resolve,sep } from "node:path";
 import { tmpdir } from "node:os";
-import { rehearseOwnedPackagedWorkbench,rehearseOwnedDirectoryMaterialization } from "./independent-packaged-workbench.mjs";
+import { rehearseOwnedPackagedWorkbench,rehearseOwnedDirectoryMaterialization,rehearseOwnedInstalledPrompt } from "./independent-packaged-workbench.mjs";
 import { rehearsePixhResourceStage,admitPixhRuntimeSource,mappedResourcePath } from "./pixh-resource-stage.mjs";
 import { pixhPlatformResources } from "./pixh-resource-layout.mjs";
 import { isDeepStrictEqual } from "node:util";
@@ -509,25 +509,29 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
       proof.installerVerified!==false||proof.signedVerified!==false||proof.releaseStatus!=="blocked"||proof.binary.sha256===before.nativeProbeSha256)throw Error("development-assembly-owned-materializer-proof");
   const verifySource=async()=>{await verifyExactRows(root,expected);if(!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput))||!same(proof.binary,await nativeProbeFileEvidence(artifactBinary))||
     (await fileProof(join(resolve(packagedDirectory),"manifest.json"))).sha256!==proof.manifestSha256)throw Error("development-assembly-owned-stage-source");};
-  let liveStageVerified=false,ownedDirectoryMaterialization;
+  let liveStageVerified=false,ownedDirectoryMaterialization,ownedInstalledPrompt;
   const physicalStage=await rehearsePixhResourceStage({execution:root,expected:stageRows,overlaySha256:ownedLayoutSha256,source:assemblyInput.source,run:assemblyInput.run,
     attributionDirectory,verifiedAttribution,readCommitted,npmSourceHandle,verifySource,consumeRuntime:async handle=>{
       const admitted=admitPixhRuntimeSource(handle,stageRows);
       if(admitted.binding.resourceInventorySha256!==plannedStage.resourceInventorySha256)throw Error("development-assembly-owned-stage-plan");
       await admitted.verifyStage();liveStageVerified=true;
-      ownedDirectoryMaterialization=await rehearseOwnedDirectoryMaterialization({handle,stageRows,plannedStage,source:assemblyInput.source,run:assemblyInput.run,proof,artifactBinary,compatibleManifestSha256,
-        transcriptSha256:runProbe.ownedPrompt.transcriptSha256,verifySource,verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof,readCommitted});
+      const args={handle,stageRows,plannedStage,source:assemblyInput.source,run:assemblyInput.run,proof,artifactBinary,compatibleManifestSha256,
+        transcriptSha256:runProbe.ownedPrompt.transcriptSha256,verifySource,verifyFiles:verifyExactRows,auditFiles:auditOwnedExecutionFiles,fileProof,readCommitted};
+      ownedDirectoryMaterialization=await rehearseOwnedDirectoryMaterialization(args);
+      ownedInstalledPrompt=await rehearseOwnedInstalledPrompt(args,ownedDirectoryMaterialization);
     }});
   const ownedResourceStage={schemaVersion:1,status:"verified-actual-private-owned-resource-stage",scope:"owned-layout-physical-resources-not-installed",baseLayoutSha256:plan.baseLayoutSha256,ownedLayoutSha256,
     promptTranscriptSha256:runProbe.ownedPrompt.transcriptSha256,actualLiveStageVerified:liveStageVerified,stagedAfterColdReadback:true,productionExecutionAuthorized:false,materializerInvoked:true,physicalStage};
   if(!verifyOwnedResourceStageReceipt({compatibleStage,overlayEvidence:issued.evidence,verifiedNative:assemblyInput.verifiedNative,
     owned:{changed,ownedLayoutSha256,ownedPromptExecution:{appPrompt:runProbe.ownedPrompt,coldReadback:restart},ownedResourceStage,ownedDirectoryMaterialization}}))throw Error("development-assembly-owned-stage-plan");
   console.log("Exact private owned SDK resource stage, installed directory and actual native owned WebView/idle state verified; no production activation");
+  console.log("Exact separate private installed-owned actual composer synthetic loopback prompt and cleanup verified; no production activation");
+  console.log("Exact same installed-owned directory/profile cold readback verified; no replay or production activation");
   phase="restore";
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
   if(layoutInventory(issued.expected)!==issued.evidence.overlayLayoutSha256||!isDeepStrictEqual(before,await verifyDevelopmentAssembly(assemblyInput)))throw Error("development-assembly-owned-sdk-restoration");
-  return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:layoutInventory(issued.expected),changed,ownedResourceStage,ownedDirectoryMaterialization,appSessionStartup:probe.appSessionStartup,
+  return {schemaVersion:1,status:"verified-private-owned-sdk-app-startup",baseLayoutSha256:issued.evidence.overlayLayoutSha256,ownedLayoutSha256,restoredLayoutSha256:layoutInventory(issued.expected),changed,ownedResourceStage,ownedDirectoryMaterialization,ownedInstalledPrompt,appSessionStartup:probe.appSessionStartup,
     observedClosure:{resolvedFiles:closure.resolved.length,loadedFiles:closure.loaded.length,requiredLoaded:required,inventorySha256:digest(Buffer.from(JSON.stringify(resolutionRows))),rejected:0,completeFutureDynamicClosure:false},
     generatedOutputs:{files:generated.generatedFiles,bytes:generated.generatedBytes,inventorySha256:generated.outputInventorySha256,removedAfterReap:true},
     ownedPromptExecution:{schemaVersion:1,status:"verified-private-owned-sdk-loopback-run",ownedLayoutSha256,appPrompt:runProbe.ownedPrompt,coldReadback:restart,

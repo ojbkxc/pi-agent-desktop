@@ -1,10 +1,17 @@
-import { load as parseYaml } from "js-yaml";
+import { load as parseYaml, loadAll as parseYamlAll } from "js-yaml";
 
 const FRONTMATTER_OPEN_RE = /^(?:\uFEFF)?---[ \t]*(?:\r\n|\n|\r)/;
 
 export interface FrontmatterResult {
   data: Record<string, unknown> | null;
   rest: string;
+}
+
+export interface YamlFrontmatterResult<
+  T extends Record<string, unknown> = Record<string, unknown>,
+> {
+  frontmatter: T;
+  body: string;
 }
 
 interface FrontmatterBlock {
@@ -45,6 +52,29 @@ export function parseFrontmatter(markdown: string): FrontmatterResult {
   }
 
   return { data: null, rest: block.rest };
+}
+
+export function parseYamlFrontmatter<
+  T extends Record<string, unknown> = Record<string, unknown>,
+>(content: string): YamlFrontmatterResult<T> {
+  const normalized = content
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  if (!normalized.startsWith("---")) {
+    return { frontmatter: {} as T, body: normalized };
+  }
+  const endIndex = normalized.indexOf("\n---", 3);
+  if (endIndex === -1) {
+    return { frontmatter: {} as T, body: normalized };
+  }
+  const yamlString = normalized.slice(4, endIndex);
+  const body = normalized.slice(endIndex + 4).trim();
+  const docs = parseYamlAll(yamlString);
+  if (docs.length > 1) {
+    throw new Error("Expected a single YAML document in frontmatter");
+  }
+  return { frontmatter: (docs[0] ?? {}) as T, body };
 }
 
 export function formatFrontmatterValue(value: unknown): string {

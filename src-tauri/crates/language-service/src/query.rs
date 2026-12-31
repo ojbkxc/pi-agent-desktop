@@ -31,6 +31,8 @@ pub enum QueryKind {
     Diagnostic,
     DocumentSymbol,
     PrepareCallHierarchy,
+    CallHierarchyIncomingCalls,
+    CallHierarchyOutgoingCalls,
     PrepareRename,
     FoldingRange,
 }
@@ -95,7 +97,9 @@ impl QueryCapabilities {
             QueryKind::DocumentHighlight => self.document_highlight,
             QueryKind::Diagnostic => self.diagnostic,
             QueryKind::DocumentSymbol => self.document_symbol,
-            QueryKind::PrepareCallHierarchy => self.call_hierarchy,
+            QueryKind::PrepareCallHierarchy
+            | QueryKind::CallHierarchyIncomingCalls
+            | QueryKind::CallHierarchyOutgoingCalls => self.call_hierarchy,
             QueryKind::PrepareRename => self.prepare_rename,
             QueryKind::FoldingRange => self.folding_range,
         }
@@ -204,6 +208,41 @@ pub(crate) fn admit(
     params: &RawValue,
 ) -> Result<QueryContext, QueryError> {
     let params = Object::parse(params).map_err(QueryError::Schema)?;
+    if matches!(
+        kind,
+        QueryKind::CallHierarchyIncomingCalls | QueryKind::CallHierarchyOutgoingCalls
+    ) {
+        params.only(&["item"]).map_err(QueryError::Schema)?;
+        let item = Object::parse(params.require("item").map_err(QueryError::Schema)?)
+            .map_err(QueryError::Schema)?;
+        let parsed = parse_call_hierarchy_item_fields(&item)?;
+        let revision = documents
+            .revision(epoch, &parsed.uri)
+            .ok_or(QueryError::DocumentNotOpen)?;
+        let text = documents
+            .text(epoch, &parsed.uri)
+            .ok_or(QueryError::DocumentNotOpen)?;
+        validate_positions(
+            text,
+            &[
+                parsed.range.start,
+                parsed.range.end,
+                parsed.selection_range.start,
+                parsed.selection_range.end,
+            ],
+            encoding,
+        )
+        .map_err(QueryError::Position)?;
+        return Ok(QueryContext {
+            kind,
+            epoch,
+            uri: parsed.uri,
+            revision,
+            target: QueryTarget::WholeDocument,
+            include_declaration: None,
+            encoding,
+        });
+    }
     match kind {
         QueryKind::DocumentSymbol | QueryKind::FoldingRange => {
             params.only(&["textDocument"]).map_err(QueryError::Schema)?
@@ -224,6 +263,9 @@ pub(crate) fn admit(
         | QueryKind::PrepareRename => params
             .only(&["textDocument", "position"])
             .map_err(QueryError::Schema)?,
+        QueryKind::CallHierarchyIncomingCalls | QueryKind::CallHierarchyOutgoingCalls => {
+            unreachable!()
+        }
     }
     if kind == QueryKind::Diagnostic {
         for field in ["identifier", "previousResultId"] {
@@ -345,6 +387,19 @@ pub struct CallHierarchyItem {
     pub selection_range: Range,
     pub source_range_verified: bool,
 }
+/// Bounded incoming call entry from `callHierarchy/incomingCalls`.
+/// `from_ranges_verified` is true only when `from.uri` matches the open target document.
+pub struct CallHierarchyIncomingCall {
+    pub from: CallHierarchyItem,
+    pub from_ranges: Vec<Range>,
+    pub from_ranges_verified: bool,
+}
+/// Bounded outgoing call entry from `callHierarchy/outgoingCalls`.
+/// `from_ranges` always belong to the open caller document and are verified against it.
+pub struct CallHierarchyOutgoingCall {
+    pub to: CallHierarchyItem,
+    pub from_ranges: Vec<Range>,
+}
 /// Bounded read-only result of `textDocument/prepareRename`.
 /// Never performs any edit or filesystem write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,6 +436,8 @@ pub enum QueryResult {
     DiagnosticReport(DocumentDiagnosticReport),
     DocumentSymbols(Vec<DocumentSymbol>),
     CallHierarchyItems(Vec<CallHierarchyItem>),
+    CallHierarchyIncomingCalls(Vec<CallHierarchyIncomingCall>),
+    CallHierarchyOutgoingCalls(Vec<CallHierarchyOutgoingCall>),
     PrepareRename(PrepareRenameResult),
     FoldingRanges(Vec<FoldingRange>),
 }
@@ -762,12 +819,18 @@ fn diagnostic_report(
         _ => Err(QueryError::InvalidResult),
     }
 }
-fn call_hierarchy_item(
-    raw: &RawValue,
-    context: &QueryContext,
-    documents: &Documents,
-) -> Result<CallHierarchyItem, QueryError> {
-    let value = Object::parse(raw).map_err(QueryError::Schema)?;
+struct ParsedCallHierarchyFields {
+    name: String,
+    kind: u32,
+    tags: Vec<SymbolTag>,
+    detail: Option<String>,
+    uri: String,
+    range: Range,
+    selection_range: Range,
+}
+fn parse_call_hierarchy_item_fields(
+    value: &Object<'_>,
+) -> Result<ParsedCallHierarchyFields, QueryError> {
     value
         .only(&[
             "name",
@@ -823,14 +886,7 @@ fn call_hierarchy_item(
     if !contains(range, selection_range) {
         return Err(QueryError::RangeOutsideContainer);
     }
-    let source_range_verified = if uri == context.uri {
-        verify_source(range, context, documents)?;
-        verify_source(selection_range, context, documents)?;
-        true
-    } else {
-        false
-    };
-    Ok(CallHierarchyItem {
+    Ok(ParsedCallHierarchyFields {
         name,
         kind,
         tags,
@@ -838,6 +894,30 @@ fn call_hierarchy_item(
         uri,
         range,
         selection_range,
+    })
+}
+fn call_hierarchy_item(
+    raw: &RawValue,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<CallHierarchyItem, QueryError> {
+    let value = Object::parse(raw).map_err(QueryError::Schema)?;
+    let parsed = parse_call_hierarchy_item_fields(&value)?;
+    let source_range_verified = if parsed.uri == context.uri {
+        verify_source(parsed.range, context, documents)?;
+        verify_source(parsed.selection_range, context, documents)?;
+        true
+    } else {
+        false
+    };
+    Ok(CallHierarchyItem {
+        name: parsed.name,
+        kind: parsed.kind,
+        tags: parsed.tags,
+        detail: parsed.detail,
+        uri: parsed.uri,
+        range: parsed.range,
+        selection_range: parsed.selection_range,
         source_range_verified,
     })
 }
@@ -1003,6 +1083,31 @@ fn folding_ranges(
     }
     Ok(QueryResult::FoldingRanges(out))
 }
+fn bounded_array<'a, T, F>(raw: &'a RawValue, mut parse_item: F) -> Result<Vec<T>, QueryError>
+where
+    F: FnMut(&'a RawValue) -> Result<T, QueryError>,
+{
+    if !raw.get().starts_with('[') {
+        return Err(QueryError::InvalidResult);
+    }
+    let LocationList(values) =
+        serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
+    values.into_iter().map(&mut parse_item).collect()
+}
+fn from_ranges(
+    raw: &RawValue,
+    verify: bool,
+    context: &QueryContext,
+    documents: &Documents,
+) -> Result<Vec<Range>, QueryError> {
+    bounded_array(raw, |item| {
+        let r = ordered(range(item).map_err(QueryError::Schema)?)?;
+        if verify {
+            verify_source(r, context, documents)?;
+        }
+        Ok(r)
+    })
+}
 pub(crate) fn validate_result(
     context: &QueryContext,
     raw: &RawValue,
@@ -1027,41 +1132,58 @@ pub(crate) fn validate_result(
         QueryKind::PrepareRename => prepare_rename(raw, context, documents),
         QueryKind::FoldingRange => folding_ranges(raw, context, documents),
         QueryKind::PrepareCallHierarchy => {
-            if !raw.get().starts_with('[') {
-                return Err(QueryError::InvalidResult);
-            }
-            let LocationList(values) =
-                serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
-            values
-                .into_iter()
-                .map(|raw| call_hierarchy_item(raw, context, documents))
-                .collect::<Result<Vec<_>, _>>()
+            bounded_array(raw, |item| call_hierarchy_item(item, context, documents))
                 .map(QueryResult::CallHierarchyItems)
         }
+        QueryKind::CallHierarchyIncomingCalls => bounded_array(raw, |item| {
+            let value = Object::parse(item).map_err(QueryError::Schema)?;
+            value
+                .only(&["from", "fromRanges"])
+                .map_err(QueryError::Schema)?;
+            let from = call_hierarchy_item(
+                value.require("from").map_err(QueryError::Schema)?,
+                context,
+                documents,
+            )?;
+            let from_ranges_verified = from.uri == context.uri;
+            let from_ranges = from_ranges(
+                value.require("fromRanges").map_err(QueryError::Schema)?,
+                from_ranges_verified,
+                context,
+                documents,
+            )?;
+            Ok(CallHierarchyIncomingCall {
+                from,
+                from_ranges,
+                from_ranges_verified,
+            })
+        })
+        .map(QueryResult::CallHierarchyIncomingCalls),
+        QueryKind::CallHierarchyOutgoingCalls => bounded_array(raw, |item| {
+            let value = Object::parse(item).map_err(QueryError::Schema)?;
+            value
+                .only(&["to", "fromRanges"])
+                .map_err(QueryError::Schema)?;
+            let to = call_hierarchy_item(
+                value.require("to").map_err(QueryError::Schema)?,
+                context,
+                documents,
+            )?;
+            let from_ranges = from_ranges(
+                value.require("fromRanges").map_err(QueryError::Schema)?,
+                true,
+                context,
+                documents,
+            )?;
+            Ok(CallHierarchyOutgoingCall { to, from_ranges })
+        })
+        .map(QueryResult::CallHierarchyOutgoingCalls),
         QueryKind::DocumentHighlight => {
-            if !raw.get().starts_with('[') {
-                return Err(QueryError::InvalidResult);
-            }
-            let LocationList(values) =
-                serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
-            values
-                .into_iter()
-                .map(|raw| document_highlight(raw, context, documents))
-                .collect::<Result<Vec<_>, _>>()
+            bounded_array(raw, |item| document_highlight(item, context, documents))
                 .map(QueryResult::DocumentHighlights)
         }
-        QueryKind::References => {
-            if !raw.get().starts_with('[') {
-                return Err(QueryError::InvalidResult);
-            }
-            let LocationList(values) =
-                serde_json::from_str(raw.get()).map_err(|_| QueryError::InvalidResult)?;
-            values
-                .into_iter()
-                .map(|raw| location(raw, context, documents))
-                .collect::<Result<Vec<_>, _>>()
-                .map(QueryResult::References)
-        }
+        QueryKind::References => bounded_array(raw, |item| location(item, context, documents))
+            .map(QueryResult::References),
         QueryKind::Definition => {
             location_or_list(raw, context, documents).map(QueryResult::Definitions)
         }

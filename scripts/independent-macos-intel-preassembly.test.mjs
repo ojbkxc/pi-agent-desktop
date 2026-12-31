@@ -6,7 +6,7 @@ import {lstat,mkdir,mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
 import {dirname,join} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
-import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar,macNativePythonInvocation,plist} from "./independent-macos-intel-preassembly.mjs";
+import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar,macNativePythonInvocation,plist,macProfileDiagnostic} from "./independent-macos-intel-preassembly.mjs";
 function macho(){
   const b=Buffer.alloc(72);b.writeUInt32LE(0xfeedfacf,0);b.writeUInt32LE(0x01000007,4);b.writeUInt32LE(2,12);
   b.writeUInt32LE(2,16);b.writeUInt32LE(40,20);b.writeUInt32LE(0x32,32);b.writeUInt32LE(24,36);b.writeUInt32LE(1,40);
@@ -91,4 +91,16 @@ test("plist and tar use fixed native Python architecture; exact committed plist 
   assert.equal(diagnostic.mock.callCount(),1);
   assert.deepEqual(JSON.parse(diagnostic.mock.calls[0].arguments[0]),{phase:"macos-intel-plist-template",exitCode:3,signal:null,errorCode:null});
   assert.throws(()=>plist("unknown",source),/plist-operation/);
+});
+
+test("Mac native profile diagnostics are bounded fixed classes and do not expose unknown names",()=>{
+  assert.deepEqual(macProfileDiagnostic("npm-version","home/.npm/_logs","_cacache","directory",3),{phase:"macos-native-profile",step:"npm-version",parentClass:"npm-logs",entryClass:"npm-cache",kind:"directory",visited:3});
+  const value=macProfileDiagnostic("synthetic-secret-phase","/private/unknown-secret-parent","unknown-secret-file","unknown-secret-kind",4097);
+  assert.deepEqual(value,{phase:"macos-native-profile",step:"other",parentClass:"other",entryClass:"other",kind:"other",visited:null});
+  assert.doesNotMatch(JSON.stringify(value),/secret|private\//);
+});
+test("Mac native profile snapshots classify each runtime phase without relaxing original baseline",()=>{
+  const s=readFileSync(new URL("./independent-macos-intel-preassembly.mjs",import.meta.url),"utf8");
+  for(const phrase of ['await profileSnapshot("prepared")','await profileSnapshot("node-version")','await profileSnapshot(cli+"-version")','const before=await profileSnapshot("before-native-refusals")','await profileSnapshot(c.name)','const observed=await profileSnapshot("after-native-refusals")','if(!equal(observed,before)||nativeMode!==0o700','throw fail("unexpected-profile-output")'])assert.ok(s.includes(phrase),phrase);
+  assert.ok(s.indexOf('await profileSnapshot("prepared")')<s.indexOf('checkVersion(nodePath,["--require",guard,"-e"'));
 });

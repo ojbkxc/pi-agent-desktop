@@ -3074,7 +3074,6 @@ function SessionItem({
   onFork,
   sideTitle,
   hasChildren = false,
-  childCount = 0,
   collapsed = false,
   onToggleCollapse,
   isSubagentChild = false,

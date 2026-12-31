@@ -1,0 +1,12 @@
+[package]
+name = "plugin-contract"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.0"
+description = "Pure canonical manifest, capability negotiation, and typed I/O contract for isolated Core WASM plugins and static data packs"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"

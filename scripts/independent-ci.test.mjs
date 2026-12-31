@@ -142,6 +142,8 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/crates/session-runtime/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/plugin-package/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
     "node scripts/independent-attribution-stage.mjs",
   ]);
@@ -391,7 +393,7 @@ test("pinned SDK before/after actual queue overlay fixture must pass with no ski
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 37","# pass 37","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 38","# pass 38","actual owned SDK fixed installed history persists exactly one leading system metadata","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });
 
 test("isolated SDK dependency proof is mandatory and never uses workspace npm install",()=>{
@@ -469,5 +471,27 @@ test("original language-service runs offline default and fixed synthetic stdio t
     "cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked",
     "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --no-default-features",
     "cargo test --manifest-path src-tauri/crates/language-service/Cargo.toml --offline --locked --features synthetic-stdio",
+  ]);
+});
+
+test("pure plugin-contract runs offline fmt, clippy and tests on MSRV and stable without runtime or IO",()=>{
+  const job=workflow("independent-domain").config.jobs["plugin-contract"];
+  assert.deepEqual(job.strategy.matrix.toolchain,["1.85.0","stable"]);
+  assert.deepEqual(commandList(job),[
+    "cargo fmt --manifest-path src-tauri/crates/plugin-contract/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --locked",
+    "cargo clippy --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --offline --locked --all-targets -- -D warnings",
+    "cargo test --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --offline --locked",
+  ]);
+});
+
+test("signed plugin-package runs offline fmt, clippy and tests on MSRV and stable without WASM runtime",()=>{
+  const job=workflow("independent-domain").config.jobs["plugin-package"];
+  assert.deepEqual(job.strategy.matrix.toolchain,["1.85.0","stable"]);
+  assert.deepEqual(commandList(job),[
+    "cargo fmt --manifest-path src-tauri/crates/plugin-package/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/plugin-package/Cargo.toml --locked",
+    "cargo clippy --manifest-path src-tauri/crates/plugin-package/Cargo.toml --offline --locked --all-targets -- -D warnings",
+    "cargo test --manifest-path src-tauri/crates/plugin-package/Cargo.toml --offline --locked",
   ]);
 });
