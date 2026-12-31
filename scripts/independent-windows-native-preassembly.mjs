@@ -3,8 +3,9 @@
  * self-contained application. No real profile, provider, signing or update. */
 import {createHash,randomBytes} from "node:crypto";
 import {constants,createReadStream} from "node:fs";
-import {copyFile,lstat,mkdir,mkdtemp,open,readFile,readdir,realpath,rm,writeFile} from "node:fs/promises";
-import {dirname,join,resolve,normalize} from "node:path";
+import {copyFile,lstat,mkdir,mkdtemp,open,readFile,readdir,realpath,rename,rm,writeFile} from "node:fs/promises";
+import {basename,dirname,join,resolve,normalize} from "node:path";
+import {tmpdir} from "node:os";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {spawn,spawnSync} from "node:child_process";
 import {isDeepStrictEqual as equal} from "node:util";
@@ -362,8 +363,77 @@ async function windowsNativePayloadReadback(){
     if(zip.error||zip.signal||zip.status!==0||zip.stdout.trim()!=="PIXH_WINDOWS_PRIVATE_ZIP_EXTRACTED")throw fail("readback-extraction");
     if(!equal(await inventory(extracted),rows))throw fail("readback-byte-mismatch");
     await checkInputs();
+    const retained=join(temp,"independent-windows-native-verified-tree");
+    await mkdir(retained);
+    await rename(extracted,join(retained,"tree"));
+    if(!equal(await inventory(join(retained,"tree")),rows))throw fail("retained-native-bytes");
   }finally{await rm(root,{recursive:true,force:false,maxRetries:10,retryDelay:150});}
-  await writeFile(join(temp,"independent-windows-native-payload-readback.json"),JSON.stringify({schemaVersion:1,source:before.source,run,archive:receipt.archive,archiveInventory:receipt.archiveInventory,exactDownloadedBytesVerified:true,exactExtractedBytesVerified:true,privateScratchRemoved:true,nativeExecutionPerformed:false,systemInstall:false,fullAppVerified:false,releaseStatus:"blocked"},null,2)+"\n",{flag:"wx"});
+  await writeFile(join(temp,"independent-windows-native-payload-readback.json"),JSON.stringify({schemaVersion:1,source:before.source,run,archive:receipt.archive,archiveInventory:receipt.archiveInventory,nativeReceiptSha256:receiptProof.sha256,verifiedTreeRetained:true,retainedTreeInventory:verifyWindowsPortableRows(rows),exactDownloadedBytesVerified:true,exactExtractedBytesVerified:true,privateScratchRemoved:true,nativeExecutionPerformed:false,systemInstall:false,fullAppVerified:false,releaseStatus:"blocked"},null,2)+"\n",{flag:"wx"});
+}
+export function planWindowsCandidateRows(nativeRows,traceRows,assetRows){
+  const bytesRow=r=>({path:r.path,bytes:r.bytes,sha256:r.sha256});
+  const native=nativeRows.map(bytesRow),server=traceRows.map(bytesRow);
+  verifyWindowsPortableRows(native);verifyWindowsPortableRows(server);
+  if(native.some(r=>r.path.toLowerCase()==="resources/server"||r.path.toLowerCase().startsWith("resources/server/")))throw fail("candidate-native-server-collision");
+  const assets=assetRows.map(r=>{
+    const rel=r.path.startsWith("next-static/")?`.next-desktop/static/${r.path.slice("next-static/".length)}`:r.path.startsWith("public/")?r.path:null;
+    if(!rel||r.destination!==`resources/server/${rel}`)throw fail("candidate-asset-destination");
+    return {path:rel,bytes:r.bytes,sha256:r.sha256};
+  });
+  verifyWindowsPortableRows(assets);
+  const by=new Map(server.map(r=>[r.path,r]));let identicalOverlap=0;
+  for(const r of assets){const previous=by.get(r.path);if(previous){if(!equal(previous,r))throw fail("candidate-asset-collision");identicalOverlap++;}else by.set(r.path,r);}
+  const serverRows=[...by.values()].sort((a,b)=>cmp(a.path,b.path));
+  verifyWindowsPortableRows(serverRows);
+  const rows=[...native,...serverRows.map(r=>({...r,path:`resources/server/${r.path}`}))].sort((a,b)=>cmp(a.path,b.path));
+  return {rows,serverRows,inventory:verifyWindowsPortableRows(rows),identicalOverlap};
+}
+const candidateNtfsScript=String.raw`param([string]$Root)
+$ErrorActionPreference='Stop'
+$drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Root)))
+if($drive.DriveFormat -cne 'NTFS' -or $drive.DriveType -ne [IO.DriveType]::Fixed){throw 'ntfs-required'}
+if(((Get-Item -LiteralPath $Root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse-root'}
+foreach($entry in Get-ChildItem -LiteralPath $Root -Force -Recurse){if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}}
+Write-Output 'PIXH_WINDOWS_PRIVATE_NTFS_TREE'
+`;
+async function admitCandidateNtfs(root,scriptPath){
+  await ordinary(root,false);
+  const r=spawnSync("pwsh",["-NoLogo","-NoProfile","-NonInteractive","-File",scriptPath,root],{cwd:dirname(scriptPath),env:windowsCompilerEnvironment(),encoding:"utf8",maxBuffer:8192,timeout:180000,windowsHide:true});
+  if(r.error||r.signal||r.status!==0||r.stdout.trim()!=="PIXH_WINDOWS_PRIVATE_NTFS_TREE")throw fail("candidate-ntfs-tree");
+}
+async function readCandidateJson(path,limit=16*1024*1024){
+  const proof=await fileProof(path);if(!proof.bytes||proof.bytes>limit)throw fail("candidate-json-bound");
+  const bytes=await readFile(path);if(bytes.length!==proof.bytes||digest(bytes)!==proof.sha256)throw fail("candidate-json-changed");
+  return {proof,value:JSON.parse(bytes)};
+}
+export async function assembleWindowsPrivateCandidate({isolated,trace,verifiedAssets,verifiedStandalone,nativeReceiptSha256,runtime}){
+  if(process.platform!=="win32"||process.arch!=="x64"||process.versions.node!==nodeVersion||process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted"||!process.env.RUNNER_TEMP)throw fail("candidate-runner");
+  if(!canonical(dirname(isolated),await realpath(tmpdir()))||!basename(isolated).startsWith("independent-standalone-")||!canonical(await realpath(isolated),isolated))throw fail("candidate-isolated-root");
+  const before=createIndependentInventory(),source=before.source,run=candidateRun(),temp=await realpath(process.env.RUNNER_TEMP);
+  if(before.sourceStatus!=="recorded"||source.status!=="clean"||!equal(trace.source,source)||!equal(trace.candidateRun,run)||trace.platform!=="win32"||trace.architecture!=="x64"||trace.releaseStatus!=="blocked"||trace.licenseStatus!=="unverified"||!equal(verifiedStandalone,trace.standalonePayload)||verifiedAssets.status!=="verified-actual-static-public-byte-readback"||!equal(verifiedAssets.source,source)||!equal(verifiedAssets.candidateRun,run)||verifiedAssets.manifestSha256!==trace.webAssets.manifestSha256||verifiedAssets.payloadVerified!==false||verifiedAssets.partialAssetPayloadVerified!==true||runtime.identity!=="verified-own-child"||runtime.compiledIndependentUpdate!=="denied-stable-feed"||runtime.windowsNativeJobCustodyVerified!==true||runtime.appSessionStartup?.status!=="verified-real-compatible-app-session-startup")throw fail("candidate-source-runtime");
+  const nativeReceiptPath=join(temp,"independent-windows-native-preassembly.json"),readbackPath=join(temp,"independent-windows-native-payload-readback.json"),retainedDir=join(temp,"independent-windows-native-verified-tree"),nativeTree=join(retainedDir,"tree");
+  const native=await readCandidateJson(nativeReceiptPath),readback=await readCandidateJson(readbackPath),r=readback.value;
+  const nativeRows=expectedWindowsArchiveRows(native.value,source,run);
+  if(native.proof.sha256!==nativeReceiptSha256||r.schemaVersion!==1||!equal(r.source,source)||!equal(r.run,run)||r.nativeReceiptSha256!==nativeReceiptSha256||!equal(r.archive,native.value.archive)||!equal(r.archiveInventory,native.value.archiveInventory)||!equal(r.retainedTreeInventory,native.value.archiveInventory)||r.verifiedTreeRetained!==true||r.exactDownloadedBytesVerified!==true||r.exactExtractedBytesVerified!==true||r.privateScratchRemoved!==true||r.nativeExecutionPerformed!==false||r.systemInstall!==false||r.fullAppVerified!==false||r.releaseStatus!=="blocked")throw fail("candidate-native-readback");
+  const assets=join(temp,"independent-windows-web-asset-payload"),assetManifestPath=join(assets,"manifest.json"),assetManifest=await readCandidateJson(assetManifestPath,32*1024*1024),a=assetManifest.value;
+  if(assetManifest.proof.sha256!==verifiedAssets.manifestSha256||!equal(a.source,source)||!equal(a.candidateRun,run)||a.platform!=="win32"||a.architecture!=="x64"||a.scope!=="actual-independent-static-public-bytes-not-app"||a.releaseStatus!=="blocked"||!Array.isArray(a.files)||a.files.length!==trace.webAssets.files)throw fail("candidate-asset-receipt");
+  const assetTransport=[...a.files.map(x=>({path:x.path,bytes:x.bytes,sha256:x.sha256})),{path:"manifest.json",...assetManifest.proof}].sort((a,b)=>cmp(a.path,b.path));
+  const plan=planWindowsCandidateRows(nativeRows,trace.files,a.files),server=join(isolated,"private-byte-readback");
+  const scratch=await mkdtemp(join(temp,"pixh-windows-private-candidate-"));
+  try{
+    const scriptPath=join(scratch,"ntfs.ps1"),candidate=join(scratch,"candidate");await writeFile(scriptPath,candidateNtfsScript,{flag:"wx"});await mkdir(candidate);
+    const checkInputs=async()=>{
+      for(const path of [retainedDir,server,assets])await admitCandidateNtfs(path,scriptPath);
+      if(!equal((await readdir(retainedDir)).sort(cmp),["tree"])||!equal(await inventory(nativeTree),nativeRows)||!equal(await inventory(server),plan.serverRows)||!equal(await inventory(assets),assetTransport)||!equal(await fileProof(nativeReceiptPath),native.proof)||!equal(await fileProof(readbackPath),readback.proof)||!equal(await fileProof(assetManifestPath),assetManifest.proof))throw fail("candidate-input-mutation");
+      const after=createIndependentInventory();if(!equal(after.source,before.source)||!equal(after.inputs,before.inputs))throw fail("source-mutation");
+    };
+    await checkInputs();
+    for(let i=0;i<plan.rows.length;i+=16)await Promise.all(plan.rows.slice(i,i+16).map(row=>{const from=row.path.startsWith("resources/server/")?join(server,row.path.slice("resources/server/".length)):join(nativeTree,row.path);return copyRow(from,candidate,row.path,{bytes:row.bytes,sha256:row.sha256});}));
+    await admitCandidateNtfs(candidate,scriptPath);
+    if(!equal(await inventory(candidate),plan.rows))throw fail("candidate-byte-set");
+    await checkInputs();
+  }finally{await rm(scratch,{recursive:true,force:false,maxRetries:10,retryDelay:150});}
+  return {schemaVersion:1,status:"verified-actual-windows-private-directory-assembly",scope:"private-windows-byte-candidate-not-launcher-or-installer",source,candidateRun:run,nativeReceiptSha256,nativeReadbackSha256:readback.proof.sha256,archiveInventory:native.value.archiveInventory,standalone:verifiedStandalone,assets:verifiedAssets,assemblyInventory:plan.inventory,identicalAssetOverlap:plan.identicalOverlap,ntfsOrdinaryTreeVerified:true,exactAssembledBytesVerified:true,privateAssemblyScratchRemoved:true,nativeExecutionPerformed:false,actualNativeAppOwnedServer:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   try{if(process.argv.length===2)await windowsNativePreassembly();else if(process.argv.length===3&&process.argv[2]==="--readback")await windowsNativePayloadReadback();else throw fail("arguments");}

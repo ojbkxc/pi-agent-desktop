@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {parsePeHeader,windowsPortablePath,verifyWindowsPortableRows,expectedWindowsArchiveRows} from "./independent-windows-native-preassembly.mjs";
+import {parsePeHeader,windowsPortablePath,verifyWindowsPortableRows,expectedWindowsArchiveRows,planWindowsCandidateRows} from "./independent-windows-native-preassembly.mjs";
 import {independentIdentifier} from "./independent-dev.mjs";
 const digest=b=>createHash("sha256").update(b).digest("hex");
 function pe(){
@@ -71,4 +71,21 @@ test("Windows exact archive transport is same-run and readback precedes applicat
   assert.ok(upload>=0&&download>upload&&verify>download&&job.indexOf("npm ci")>verify);assert.doesNotMatch(job,/run-id:|github-token:|continue-on-error:/);
   const script=readFileSync(new URL("./independent-windows-native-preassembly.mjs",import.meta.url),"utf8");
   assert.ok(script.indexOf("await copyRow(archive,payloadDir")>script.indexOf('throw fail("post-probe-mutation")'));assert.match(script,/if\(-not \$ReadbackOnly\)\{/);assert.match(script,/entry-overflow/);
+});
+
+test("private physical Windows union uses exact names and hashes, rejects ambiguity",()=>{
+  const row=(path,body="x")=>({path,bytes:Buffer.byteLength(body),sha256:digest(body)});
+  const native=[row("bin/pi-agent-independent-dev.exe"),row("resources/node/node.exe"),row("manifest.json")];
+  const trace=[row("server.js"),row("public/icon.svg")];
+  const asset=(path,destination,body)=>({...row(path,body),destination});
+  const assets=[asset("public/icon.svg","resources/server/public/icon.svg","x"),asset("next-static/chunks/file.js","resources/server/.next-desktop/static/chunks/file.js","static")];
+  const plan=planWindowsCandidateRows(native,trace,assets);
+  assert.equal(plan.identicalOverlap,1);assert.equal(plan.inventory.files,6);assert.deepEqual(plan.rows.map(r=>r.path),["bin/pi-agent-independent-dev.exe","manifest.json","resources/node/node.exe","resources/server/.next-desktop/static/chunks/file.js","resources/server/public/icon.svg","resources/server/server.js"]);
+  for(const [n,t,a] of [[native,trace,[asset("public/icon.svg","resources/server/public/icon.svg","bad")]], [native,trace,[asset("public/Icon.svg","resources/server/public/Icon.svg","x")]], [native,trace,[asset("public/icon.svg","resources/server/../icon.svg","x")]], [[...native,row("resources/Server/x")],trace,assets], [native,[...trace,row("public")],assets], [native,trace,[...assets,assets[0]]], [native,trace,[asset("next-static/../escape","resources/server/.next-desktop/static/../escape","x")]]])assert.throws(()=>planWindowsCandidateRows(n,t,a),/windows-native-preassembly-/);
+});
+test("physical candidate consumes retained verified native tree only after fresh standalone readback",()=>{
+  const native=readFileSync(new URL("./independent-windows-native-preassembly.mjs",import.meta.url),"utf8");
+  assert.match(native,/await rename\(extracted,join\(retained,"tree"\)\)/);assert.match(native,/verifiedTreeRetained:true/);assert.match(native,/await inventory\(candidate\),plan\.rows/);assert.match(native,/nativeExecutionPerformed:false/);
+  const trace=readFileSync(new URL("./independent-standalone-trace.mjs",import.meta.url),"utf8");
+  assert.ok(trace.indexOf("await assembleWindowsPrivateCandidate(")>trace.indexOf("const afterReadback=await readback(execution)"));assert.match(trace,/if\(platform==="win32"\)\{/);
 });
