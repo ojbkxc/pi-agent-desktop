@@ -234,6 +234,12 @@ export function extractPrivateMacTar({archive,inventoryPath,extracted,cwd}){
   if(tool(command.exe,command.args,{cwd,timeout:360000,phase:"tar-extract"})!=="PIXH_MACOS_PRIVATE_TAR_EXTRACTED")throw fail("tar-extract");
 }
 const denyNetwork=`const net=require("node:net"),dns=require("node:dns"),dgram=require("node:dgram");const refuse=()=>{throw Error("offline private probe denies network")};net.Socket.prototype.connect=refuse;dns.lookup=refuse;dns.resolve=refuse;dgram.createSocket=refuse;`;
+const profilePhases=new Set(["prepared","node-version","npm-version","npx-version","before-native-refusals","missing-independent-marker","wrong-independent-root","forbidden-packaged-opt-in","unavailable-native-materializer","after-native-refusals"]);
+const profileParents=new Map([["","root"],["home","home"],["home/.pi","pi-directory"],["home/.pi/agent","agent-directory"],["home/.cache","cache-directory"],["home/.config","config-directory"],["home/.local","local-directory"],["home/.local/share","data-directory"],["home/.local/state","state-directory"],["home/.runtime","runtime-directory"],["home/tmp","temporary-directory"],["home/Library","library-directory"],["home/Library/Caches","library-cache"],["home/Library/Application Support","library-support"],["home/.npm","npm-directory"],["home/.npm/_logs","npm-logs"],["home/.npm/_cacache","npm-cache"]]);
+const profileNames=new Map([["sentinel.txt","sentinel"],[".npmrc","npm-config"],[".npm","npm-directory"],["_logs","npm-logs"],["_cacache","npm-cache"],["npm-cache","npm-cache"],["auth.json","agent-auth"],["models.json","agent-models"],["settings.json","settings"],["mcp-auth.json","mcp-auth"],[".node_repl_history","node-history"],[".DS_Store","finder-metadata"],["desktop.log","desktop-log"],["last-version.json","version-state"],[".window-state.json","window-state"]]);
+export function macProfileDiagnostic(phase,parent,name,kind,visited){
+  return {phase:"macos-native-profile",step:profilePhases.has(phase)?phase:"other",parentClass:profileParents.get(parent)??"other",entryClass:profileNames.get(name)??"other",kind:["file","directory","link","other"].includes(kind)?kind:"other",visited:Number.isSafeInteger(visited)&&visited>=0&&visited<=4096?visited:null};
+}
 async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
   const home=join(root,"probe-home");await mkdir(home,{mode:0o700});const appRoot=independentDataRoot(home),launch={token:randomBytes(32).toString("hex"),instance:randomBytes(32).toString("hex")};
   const env=independentEnvironment(process.env,appRoot,{server:true,launch});await prepareIndependentStorage(appRoot,env);
@@ -242,29 +248,39 @@ async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
   const nodePath=join(packageRoot,nodeRel),nativePath=join(packageRoot,binaryRel),probeEnv={...env,PATH:dirname(nodePath),npm_config_offline:"true",npm_config_ignore_scripts:"true",npm_config_update_notifier:"false",npm_config_audit:"false",npm_config_fund:"false",npm_config_logs_max:"0",npm_config_userconfig:user,npm_config_globalconfig:global,npm_config_cache:join(home,"npm-cache")};
   const run=(exe,args,env)=>spawnSync(exe,args,{cwd:home,env,encoding:"utf8",maxBuffer:8192,timeout:20000});
   const checkVersion=(exe,args,wanted)=>{const r=run(exe,args,probeEnv);if(r.error||r.signal||r.status!==0||r.stderr.trim()||r.stdout.trim()!==wanted)throw fail("offline-runtime");};
-  checkVersion(nodePath,["--require",guard,"-e","process.stdout.write(process.platform+':'+process.arch+':'+process.versions.node)"],"darwin:x64:"+nodeVersion);
-  for(const cli of ["npm","npx"])checkVersion(nodePath,["--require",guard,join(packageRoot,npmPrefix+"bin/"+cli+"-cli.js"),"--version"],npmVersion);
-  const sentinel=join(appRoot,"home","sentinel.txt");await writeFile(sentinel,"private-profile-sentinel",{flag:"wx",mode:0o600});
-  const profileSnapshot=async()=>{
-    const paths=[];
-    async function check(dir,rel=""){await ordinary(dir,false);for(const entry of (await readdir(dir,{withFileTypes:true})).sort((a,b)=>cmp(a.name,b.name))){
-      const path=rel?rel+"/"+entry.name:entry.name,full=join(dir,entry.name);
-      if(entry.isDirectory()&&!entry.isSymbolicLink()){paths.push({path,directory:true});await check(full,path);}
-      else if(entry.isFile()&&full===sentinel)paths.push({path,...await fileProof(full)});
-      else throw fail("unexpected-profile-output");
-    }}
+  const sentinel=join(appRoot,"home","sentinel.txt");
+  const profileSnapshot=async phase=>{
+    const paths=[];let visited=0;
+    async function check(dir,rel=""){
+      await ordinary(dir,false);
+      for(const entry of (await readdir(dir,{withFileTypes:true})).sort((a,b)=>cmp(a.name,b.name))){
+        const path=rel?rel+"/"+entry.name:entry.name,full=join(dir,entry.name);
+        const kind=entry.isSymbolicLink()?"link":entry.isFile()?"file":entry.isDirectory()?"directory":"other";
+        if(++visited>4096){console.error(JSON.stringify(macProfileDiagnostic(phase,rel,entry.name,kind,visited)));throw fail("profile-diagnostic-bound");}
+        if(kind==="directory"){paths.push({path,directory:true});await check(full,path);}
+        else if(kind==="file"&&full===sentinel)paths.push({path,...await fileProof(full)});
+        else {console.error(JSON.stringify(macProfileDiagnostic(phase,rel,entry.name,kind,visited)));throw fail("unexpected-profile-output");}
+      }
+    }
     await check(appRoot);return paths.sort((a,b)=>cmp(a.path,b.path));
   };
-  const before=await profileSnapshot();
+  await profileSnapshot("prepared");
+  checkVersion(nodePath,["--require",guard,"-e","process.stdout.write(process.platform+':'+process.arch+':'+process.versions.node)"],"darwin:x64:"+nodeVersion);
+  await profileSnapshot("node-version");
+  for(const cli of ["npm","npx"]){checkVersion(nodePath,["--require",guard,join(packageRoot,npmPrefix+"bin/"+cli+"-cli.js"),"--version"],npmVersion);await profileSnapshot(cli+"-version");}
+  await writeFile(sentinel,"private-profile-sentinel",{flag:"wx",mode:0o600});
+  const before=await profileSnapshot("before-native-refusals");
   const cases=[
     {name:"missing-independent-marker",env:{...env,PI_AGENT_INDEPENDENT_DEV:"0"},args:[],exit:1,message:"Independent development build/config mismatch or packaging blocked"},
     {name:"wrong-independent-root",env:{...env,PI_INDEPENDENT_DATA_ROOT:join(home,"wrong-root")},args:[],exit:1,message:"Independent development build/config mismatch or packaging blocked"},
     {name:"forbidden-packaged-opt-in",env:{...env,PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1"},args:[],exit:1,message:"Independent development build/config mismatch or packaging blocked"},
     {name:"unavailable-native-materializer",env,args:["--independent-development-install-rehearsal","install"],exit:2,message:"Independent development materializer unavailable"},
   ],refusals=[];
-  for(const c of cases){const r=run(nativePath,c.args,c.env);if(r.error||r.signal||r.status!==c.exit||r.stdout.trim()||r.stderr.trim()!==c.message)throw fail("native-refusal");refusals.push({name:c.name,exitCode:c.exit});}
+  for(const c of cases){const r=run(nativePath,c.args,c.env);if(r.error||r.signal||r.status!==c.exit||r.stdout.trim()||r.stderr.trim()!==c.message)throw fail("native-refusal");refusals.push({name:c.name,exitCode:c.exit});await profileSnapshot(c.name);}
   const {mode:nativeMode,...nativeIdentity}=await machProof(nativePath),{mode:nodeMode,...nodeIdentity}=await machProof(nodePath);
-  if(!equal(await profileSnapshot(),before)||nativeMode!==0o700||nodeMode!==0o700||nativeIdentity.sha256!==native.sha256||nodeIdentity.sha256!==node.sha256)throw fail("probe-mutation");
+  const observed=await profileSnapshot("after-native-refusals");
+  if(!equal(observed,before))console.error(JSON.stringify({phase:"macos-native-profile",step:"after-native-refusals",expectedEntries:before.length,observedEntries:observed.length}));
+  if(!equal(observed,before)||nativeMode!==0o700||nodeMode!==0o700||nativeIdentity.sha256!==native.sha256||nodeIdentity.sha256!==node.sha256)throw fail("probe-mutation");
   return {actualX64NodeExecuted:true,npmVersionExecuted:true,npxVersionExecuted:true,earlyNativeRefusals:refusals,syntheticProfileUnchanged:true,actualNativeMacWebViewLaunched:false,appOwnedMacServerLaunched:false,packageInstallPerformed:false};
 }
 export async function macosIntelPreassembly(){
