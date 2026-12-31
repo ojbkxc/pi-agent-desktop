@@ -79,7 +79,9 @@ fn main() {
                 })
         })
         .unwrap_or(false);
-    if packaged_feature != packaged_capability {
+    let windows_workbench_feature =
+        std::env::var_os("CARGO_FEATURE_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL").is_some();
+    if (packaged_feature || windows_workbench_feature) != packaged_capability {
         panic!("Independent packaged receipt capability/build mismatch");
     }
     if packaged_feature {
@@ -103,11 +105,12 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-env-changed=PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL_BUILD");
-    println!("cargo:rerun-if-changed=tauri.independent.nonprobe.conf.json");
+    println!("cargo:rerun-if-changed=tauri.independent.windows-workbench-rehearsal.conf.json");
     if std::env::var_os("CARGO_FEATURE_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL").is_some() {
-        let expected: serde_json::Value =
-            serde_json::from_str(include_str!("tauri.independent.nonprobe.conf.json"))
-                .expect("fixed nonprobe config");
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "tauri.independent.windows-workbench-rehearsal.conf.json"
+        ))
+        .expect("fixed nonprobe config");
         let exact = std::env::var("TAURI_CONFIG")
             .ok()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())

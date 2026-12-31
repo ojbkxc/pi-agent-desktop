@@ -107,7 +107,7 @@ async function ordinaryDir(path){
   const stat=await lstat(path);
   if(!stat.isDirectory()||stat.isSymbolicLink()||await realpath(path)!==path)throw fail("profile-path");
 }
-async function freshWindowsKnownFolders(compilerEnvironment){
+export async function freshWindowsKnownFolders(compilerEnvironment){
   if(process.platform!=="win32"||process.env.GITHUB_ACTIONS!=="true"||process.env.RUNNER_ENVIRONMENT!=="github-hosted")throw fail("hosted-windows-only");
   // Only query actual OS paths; never read pre-existing directories or infer
   // that HOME/APPDATA overrides native KnownFolder resolution.

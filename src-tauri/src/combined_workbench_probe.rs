@@ -114,6 +114,30 @@ fn packaged_window_admitted(webview: &WebviewWindow, require_selected: bool) -> 
             == Some(std::process::id() as i32)
 }
 
+#[cfg(feature = "independent-windows-workbench-rehearsal")]
+fn windows_workbench_instance(app: &AppHandle) -> Option<String> {
+    if !crate::INDEPENDENT_DEV
+        || app.config().identifier != crate::INDEPENDENT_DEV_IDENTIFIER
+        || !crate::independent_runtime_configured()
+        || std::env::var("PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL").as_deref() != Ok("1")
+    {
+        return None;
+    }
+    app.try_state::<crate::DesktopServer>()?
+        .windows_workbench_live()
+        .ok()
+}
+#[cfg(feature = "independent-windows-workbench-rehearsal")]
+pub(crate) fn windows_workbench_initialization_script(
+    app: &AppHandle,
+    url: &Url,
+) -> Option<&'static str> {
+    (exact_url(url, false) && windows_workbench_instance(app).is_some()).then_some(concat!(
+        include_str!("packaged_workbench_observer.js"),
+        "(false,false);"
+    ))
+}
+
 // These two commands have their own capability (not the debug probe
 // capability); unselected, non-rehearsal, wrong-origin or lockless windows
 // cannot emit a receipt. Diagnostics do not change the runtime or authorize
@@ -141,14 +165,45 @@ pub(crate) fn report_independent_packaged_workbench_phase(
         }
         serde_json::json!({"status":"diagnostic"})
     }
-    #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    {
+        if webview.label() != crate::shell::WINDOW_LABEL
+            || !webview
+                .url()
+                .is_ok_and(|u| exact_url(&u, false) || exact_url(&u, true))
+            || windows_workbench_instance(webview.app_handle()).is_none()
+        {
+            return serde_json::json!({"status":"unsupported"});
+        }
+        if !PHASES.contains(&phase.as_str())
+            && !["session-state-verified", "session-state-rejected"].contains(&phase.as_str())
+        {
+            return serde_json::json!({"status":"rejected"});
+        }
+        if webview
+            .app_handle()
+            .try_state::<crate::DesktopServer>()
+            .is_none_or(|owner| owner.record_windows_workbench_phase(&phase).is_err())
+        {
+            return serde_json::json!({"status":"rejected"});
+        }
+        serde_json::json!({"status":"diagnostic"})
+    }
+    #[cfg(not(any(
+        feature = "independent-packaged-launch-rehearsal",
+        feature = "independent-windows-workbench-rehearsal"
+    )))]
     {
         let _ = (webview, phase);
         serde_json::json!({"status":"unsupported"})
     }
 }
 
-#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[cfg(any(
+    test,
+    feature = "independent-packaged-launch-rehearsal",
+    feature = "independent-windows-workbench-rehearsal"
+))]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PackagedReceiptV2 {
@@ -165,7 +220,11 @@ struct PackagedReceiptV2 {
     owned_sdk_runtime_observed: bool,
     instance_id: String,
 }
-#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[cfg(any(
+    test,
+    feature = "independent-packaged-launch-rehearsal",
+    feature = "independent-windows-workbench-rehearsal"
+))]
 fn packaged_receipt_variant(serialized: &str, instance: &str) -> Option<bool> {
     if serialized.len() > 1024
         || instance.len() != 64
@@ -389,7 +448,35 @@ pub(crate) fn report_independent_packaged_workbench_receipt(
         }
         serde_json::json!({"status":"verified"})
     }
-    #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    {
+        if webview.label() != crate::shell::WINDOW_LABEL
+            || !webview.url().is_ok_and(|u| exact_url(&u, true))
+        {
+            return serde_json::json!({"status":"unsupported"});
+        }
+        let app = webview.app_handle();
+        let Some(instance) = windows_workbench_instance(app) else {
+            return serde_json::json!({"status":"unsupported"});
+        };
+        if packaged_receipt_variant(&serialized, &instance) != Some(false) {
+            return serde_json::json!({"status":"rejected"});
+        }
+        let Some(server) = app.try_state::<crate::DesktopServer>() else {
+            return serde_json::json!({"status":"rejected"});
+        };
+        if server
+            .complete_windows_workbench_receipt(&instance, &serialized)
+            .is_err()
+        {
+            return serde_json::json!({"status":"rejected"});
+        }
+        serde_json::json!({"status":"verified"})
+    }
+    #[cfg(not(any(
+        feature = "independent-packaged-launch-rehearsal",
+        feature = "independent-windows-workbench-rehearsal"
+    )))]
     {
         let _ = (webview, serialized);
         serde_json::json!({"status":"unsupported"})

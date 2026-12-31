@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PIXH (Development)",
+  "identifier": "com.ojbkxc.pi-agent-independent-dev",
+  "build": {
+    "beforeDevCommand": "",
+    "devUrl": "http://127.0.0.1:30142"
+  },
+  "app": {
+    "security": {
+      "capabilities": [
+        "window-controls",
+        "independent-desktop-dialog",
+        "independent-team-validation",
+        "independent-packaged-workbench-receipt"
+      ]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "resources": [],
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [],
+      "pubkey": ""
+    }
+  }
+}

@@ -987,6 +987,22 @@ pub(crate) mod spawned_fixture {
         token: &str,
         instance: &str,
     ) -> io::Result<LiveCompatibleServer> {
+        start_candidate_server(scratch, token, instance, 0)
+    }
+    #[cfg(feature = "windows-native-workbench-rehearsal")]
+    pub(crate) fn start_workbench_candidate_server(
+        scratch: &Path,
+        token: &str,
+        instance: &str,
+    ) -> io::Result<LiveCompatibleServer> {
+        start_candidate_server(scratch, token, instance, 30142)
+    }
+    fn start_candidate_server(
+        scratch: &Path,
+        token: &str,
+        instance: &str,
+        requested_port: u16,
+    ) -> io::Result<LiveCompatibleServer> {
         use std::net::{Ipv4Addr, TcpListener};
         if env::var_os("GITHUB_ACTIONS").as_deref() != Some(OsStr::new("true"))
             || env::var_os("RUNNER_ENVIRONMENT").as_deref() != Some(OsStr::new("github-hosted"))
@@ -1021,7 +1037,7 @@ pub(crate) mod spawned_fixture {
         let _node = locked_file(&node)?;
         let _guard = locked_file(&guard)?;
         let _server_entry = locked_file(&server.join("server.js"))?;
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, requested_port))?;
         let number = port.local_addr()?.port();
         let valid = |s: &str| {
             s.len() == 64

@@ -48,6 +48,18 @@ fn decimal(value: &str) -> bool {
         && !value.starts_with('0')
         && value.bytes().all(|b| b.is_ascii_digit())
 }
+#[cfg(feature = "windows-native-workbench-rehearsal")]
+fn dunce_path_for_fixture(path: &Path) -> io::Result<String> {
+    let value = path
+        .to_str()
+        .ok_or_else(|| reject("windows-workbench-session-path"))?;
+    let value = value.strip_prefix(r"\\?\").unwrap_or(value);
+    let bytes = value.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(reject("windows-workbench-session-path"));
+    }
+    Ok(value.to_owned())
+}
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -916,6 +928,71 @@ impl WindowsAdmission {
 
     /// Fresh dedicated native Tauri profile, independent of server execution clone.
     /// Caller cannot select an arbitrary writable OS/user path.
+    #[cfg(feature = "windows-native-workbench-rehearsal")]
+    pub(crate) fn hold_dedicated_workbench_binary(&self) -> io::Result<File> {
+        let base = self.scratch_path()?;
+        let path = base.join("workbench-native.exe");
+        if std::env::current_exe()?.canonicalize()? != path {
+            return Err(reject("windows-workbench-binary-path"));
+        }
+        let expected = std::env::var("PI_WINDOWS_WORKBENCH_NATIVE_SHA")
+            .map_err(|_| reject("windows-workbench-binary-proof"))?;
+        let bytes = std::env::var("PI_WINDOWS_WORKBENCH_NATIVE_BYTES")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|n| *n > 0 && *n <= MAX_FILE)
+            .ok_or_else(|| reject("windows-workbench-binary-proof"))?;
+        if !lower_hex(&expected, 64) {
+            return Err(reject("windows-workbench-binary-proof"));
+        }
+        Ok(hold_row(
+            &path,
+            Row {
+                path: "workbench-native.exe".into(),
+                bytes,
+                sha256: expected,
+            },
+        )?
+        .file)
+    }
+    #[cfg(feature = "windows-native-workbench-rehearsal")]
+    pub(crate) fn seed_workbench_session(&self) -> io::Result<()> {
+        use std::io::Write;
+        let base = self.scratch_path()?;
+        let agent = base
+            .join("candidate-runtime/profile-home")
+            .join(PROFILE)
+            .join("home/.pi/agent");
+        if ordinary_dir(&agent)? != agent {
+            return Err(reject("windows-workbench-session-root"));
+        }
+        let sessions = agent.join("sessions");
+        if fs::read_dir(&sessions)?.next().is_some() {
+            return Err(reject("windows-workbench-session-not-empty"));
+        }
+        let cwd = agent.join("chats/fixed-combined-fixture");
+        fs::create_dir(agent.join("chats"))?;
+        fs::create_dir(&cwd)?;
+        let dir = sessions.join("combined-workbench-fixture");
+        fs::create_dir(&dir)?;
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let ms = 1767225600000_i64;
+        let id = "independent-combined-workbench-fixture";
+        let rows = [
+            serde_json::json!({"type":"session","version":3,"id":id,"timestamp":timestamp,"cwd":dunce_path_for_fixture(&cwd)?}),
+            serde_json::json!({"type":"message","id":"combined-user","parentId":null,"timestamp":timestamp,"message":{"role":"user","content":"combined-workbench-fixed-synthetic-session","timestamp":ms}}),
+            serde_json::json!({"type":"message","id":"combined-assistant","parentId":"combined-user","timestamp":timestamp,"message":{"role":"assistant","content":[{"type":"text","text":"combined-workbench-fixed-synthetic-reply"}],"timestamp":ms,"stopReason":"stop","provider":"synthetic","model":"synthetic","api":"synthetic"}}),
+        ];
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dir.join(format!("2026-01-01T00-00-00.000Z_{id}.jsonl")))?;
+        for row in rows {
+            writeln!(output, "{}", row)?;
+        }
+        output.sync_all()?;
+        Ok(())
+    }
     pub(crate) fn prepare_native_workbench_profile(&self) -> io::Result<PathBuf> {
         let base = self.scratch_path()?;
         let home = base.join("native-workbench-profile");

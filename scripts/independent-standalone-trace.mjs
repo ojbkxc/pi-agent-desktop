@@ -247,10 +247,10 @@ async function portableStandaloneReadback({root,isolated,evidence,source,directo
     privateAssembly=await assembleWindowsPrivateCandidate({isolated,trace:evidence,verifiedAssets,verifiedStandalone:afterReadback,nativeReceiptSha256,runtime});
   }
   return {schemaVersion:1,status:platform==="win32"?"verified-actual-windows-x64-standalone-byte-readback-loopback":"verified-actual-macos-x64-standalone-byte-readback-loopback",
-    scope:platform==="win32"?"partial-windows-next-runtime-not-native-app":"partial-macos-next-runtime-not-native-app",
+    scope:platform==="win32"?"private-windows-compatible-native-workbench-not-installer":"partial-macos-next-runtime-not-native-app",
     source,candidateRun:evidence.candidateRun,nativeReceiptSha256,
     nodeSha256:before.sha256,standalone:beforeReadback,assets:verifiedAssets,runtime,...(privateAssembly?{privateAssembly}:{}),...(hostProof?{windowsCustodyHostSha256:hostProof.sha256}:{}),
-    actualNativeAppOwnedServer:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked"};
+    actualNativeAppOwnedServer:privateAssembly?.actualWorkbench?.nativeParentServerCleanupVerified===true&&privateAssembly?.actualNativeAppOwnedServer===true,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked"};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const portableMac=process.argv.length===3&&process.argv[2]==="--macos-intel-private",portableWindows=process.argv.length===3&&process.argv[2]==="--windows-x64-private";
@@ -302,7 +302,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const receipt = `${JSON.stringify(evidence, null, 2)}\n`;
       if (process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_TEMP) await writeFile(join(temp, portableWindows?"independent-windows-standalone-trace.json":portableMac?"independent-macos-standalone-trace.json":"independent-standalone-trace.json"), receipt, { flag: "wx" });
       console.log(JSON.stringify({ scope: evidence.scope, source, files: evidence.files.length, bytes: evidence.bytes, packages: evidence.packages.length,
-        runtimePreflight: runtime, ...(evidence.windowsByteReadback ? { windowsAppSessionStartup: evidence.windowsByteReadback.runtime.appSessionStartup?.status ?? null, windowsPrivateAssembly: evidence.windowsByteReadback.privateAssembly?.status ?? null } : {}), releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
+        runtimePreflight: runtime, ...(evidence.windowsByteReadback ? { windowsAppSessionStartup: evidence.windowsByteReadback.runtime.appSessionStartup?.status ?? null, windowsPrivateAssembly: evidence.windowsByteReadback.privateAssembly?.status ?? null, windowsActualWorkbench: evidence.windowsByteReadback.privateAssembly?.actualWorkbench?.status ?? null } : {}), releaseStatus: evidence.releaseStatus, licenseStatus: evidence.licenseStatus, inventorySha256: createHash("sha256").update(receipt).digest("hex") }));
     } catch (error) { console.error(`Independent standalone build/inventory rehearsal blocked: ${safeReason(error)} (no installer attempted)`); process.exitCode = 1; }
     finally {
       if (ownedOutput) await rm(output, { recursive: true, force: true });

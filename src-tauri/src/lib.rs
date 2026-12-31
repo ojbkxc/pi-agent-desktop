@@ -2145,7 +2145,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Must be the first plugin. Windows only: a later launch exits right after
     // this callback runs in the primary instance, which then shows its window.
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "independent-windows-workbench-rehearsal")))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         let value = app.clone();
         let _ = app.run_on_main_thread(move || shell::show_main_window(&value));
@@ -2432,7 +2432,13 @@ pub fn run() {
 
 #[cfg(feature = "independent-windows-workbench-rehearsal")]
 fn windows_workbench_receipt_driver_ready() -> bool {
-    // Compile-only until a dedicated native PE, outer Job and real WebView
-    // receipt protocol have been admitted. No generic environment bypass.
-    false
+    // Only the hosted exact candidate driver may attempt startup. Admission
+    // immediately verifies its dedicated PE bytes, source, manifest and profile.
+    // The outer native supervisor separately proves Job admission and empty exit.
+    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+        && std::env::var("PIXH_NATIVE_CUSTODY_FIXTURE").as_deref() == Ok("1")
+        && std::env::var("PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL").as_deref() == Ok("1")
+        && std::env::var("PI_WINDOWS_ADMISSION_ACTUAL").as_deref() == Ok("1")
+        && std::env::var("PI_WINDOWS_CANDIDATE_SERVER").as_deref() == Ok("1")
 }

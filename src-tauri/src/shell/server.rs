@@ -93,6 +93,49 @@ impl DesktopServer {
         }
     }
 
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    pub fn windows_workbench_live(&self) -> io::Result<String> {
+        let guard = self
+            .windows_independent
+            .lock()
+            .map_err(|_| io::Error::other("windows-workbench-owner"))?;
+        let owner = guard
+            .as_ref()
+            .ok_or_else(|| io::Error::other("windows-workbench-owner"))?;
+        owner.verify_live()?;
+        Ok(owner.instance().to_owned())
+    }
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    pub fn record_windows_workbench_phase(&self, phase: &str) -> io::Result<()> {
+        let mut guard = self
+            .windows_independent
+            .lock()
+            .map_err(|_| io::Error::other("windows-workbench-owner"))?;
+        guard
+            .as_mut()
+            .ok_or_else(|| io::Error::other("windows-workbench-owner"))?
+            .record_fixed_phase(phase)
+    }
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    pub fn complete_windows_workbench_receipt(
+        &self,
+        instance: &str,
+        serialized: &str,
+    ) -> io::Result<()> {
+        let mut guard = self
+            .windows_independent
+            .lock()
+            .map_err(|_| io::Error::other("windows-workbench-owner"))?;
+        let owner = guard
+            .as_mut()
+            .ok_or_else(|| io::Error::other("windows-workbench-owner"))?;
+        if owner.instance() != instance {
+            return Err(io::Error::other("windows-workbench-instance"));
+        }
+        owner.complete_receipt(serialized)?;
+        guard.take();
+        Ok(())
+    }
     pub fn stop(&self) {
         #[cfg(feature = "independent-windows-workbench-rehearsal")]
         {

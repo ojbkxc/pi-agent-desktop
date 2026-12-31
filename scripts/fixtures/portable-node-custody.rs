@@ -646,6 +646,14 @@ mod containment {
         cwd: &Path,
         fixed_server: bool,
     ) -> Option<(ProcessGuard, Scope)> {
+        suspended_with_initial_members(executable, cwd, fixed_server, false)
+    }
+    fn suspended_with_initial_members(
+        executable: &Path,
+        cwd: &Path,
+        fixed_server: bool,
+        require_exact_initial: bool,
+    ) -> Option<(ProcessGuard, Scope)> {
         let wide =
             |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain(Some(0)).collect() };
         let executable_wide = wide(executable);
@@ -694,6 +702,15 @@ mod containment {
         if !scope.contains(process.0.pid) {
             return None;
         }
+        if require_exact_initial {
+            let mut member = 0;
+            if unsafe { IsProcessInJob(process.0.process, scope.0, &mut member) } == 0
+                || member == 0
+                || !scope.exact_members(&[process.0.pid])
+            {
+                return None;
+            }
+        }
         let resumed = unsafe { ResumeThread(process.0.thread) };
         if resumed != 1 {
             if fixed_server && resumed == u32::MAX {
@@ -720,6 +737,42 @@ mod containment {
             thread::sleep(Duration::from_millis(100));
         }
         println!("PIXH_NATIVE_WEBVIEW_CUSTODY_VERIFIED");
+        Some(())
+    }
+    pub fn launch_workbench_refusal(executable: &Path, cwd: &Path) -> Option<()> {
+        let (process, scope) = suspended_with_initial_members(executable, cwd, false, true)?;
+        if unsafe { WaitForSingleObject(process.0.process, 10_000) } != 0 {
+            return None;
+        }
+        let mut exit = u32::MAX;
+        if unsafe { GetExitCodeProcess(process.0.process, &mut exit) } == 0
+            || exit != 2
+            || !scope.empty()
+        {
+            return None;
+        }
+        println!("PIXH_NATIVE_WORKBENCH_EARLY_REFUSAL_VERIFIED");
+        Some(())
+    }
+    pub fn launch_workbench(executable: &Path, cwd: &Path) -> Option<()> {
+        // Existing real WebView outer Job mechanism. App's inner Job has its own
+        // exact Node membership; the outer Job contains actual WebView helpers too.
+        let (process, scope) = suspended_with_initial_members(executable, cwd, false, true)?;
+        if unsafe { WaitForSingleObject(process.0.process, 240_000) } != 0 {
+            return None;
+        }
+        let mut exit = u32::MAX;
+        if unsafe { GetExitCodeProcess(process.0.process, &mut exit) } == 0 || exit != 0 {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !scope.empty() {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        println!("PIXH_NATIVE_WORKBENCH_OUTER_CUSTODY_VERIFIED");
         Some(())
     }
     pub fn launch_server(executable: &Path, cwd: &Path, stage: &mut &'static str) -> Option<()> {
@@ -1028,6 +1081,54 @@ fn webview_run() -> Option<()> {
 }
 
 #[cfg(windows)]
+fn workbench_run(refusal: bool) -> Option<()> {
+    for (key, value) in [
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("PIXH_NATIVE_CUSTODY_FIXTURE", "1"),
+        (
+            "PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL",
+            if refusal { "0" } else { "1" },
+        ),
+        ("PI_WINDOWS_ADMISSION_ACTUAL", "1"),
+        ("PI_WINDOWS_CANDIDATE_SERVER", "1"),
+    ] {
+        if env::var(key).ok().as_deref() != Some(value) {
+            return None;
+        }
+    }
+    if env::args_os().skip(1).count() != 1 {
+        return None;
+    }
+    let scratch = Path::new(&env::var_os("PI_WINDOWS_ADMISSION_SCRATCH")?)
+        .canonicalize()
+        .ok()?;
+    let temp = Path::new(&env::var_os("RUNNER_TEMP")?)
+        .canonicalize()
+        .ok()?;
+    let root = Path::new(&env::var_os("PI_INDEPENDENT_DATA_ROOT")?)
+        .canonicalize()
+        .ok()?;
+    let app = scratch.join("workbench-native.exe");
+    if scratch.parent() != Some(temp.as_path())
+        || !scratch
+            .file_name()?
+            .to_str()?
+            .starts_with("pixh-windows-private-candidate-")
+        || env::current_dir().ok()?.canonicalize().ok()? != scratch
+        || env::current_exe().ok()?.canonicalize().ok()? != scratch.join("workbench-custody.exe")
+        || app.canonicalize().ok()? != app
+        || root != scratch.join("native-workbench-profile/.pi-agent-independent-development")
+    {
+        return None;
+    }
+    if refusal {
+        containment::launch_workbench_refusal(&app, &root)
+    } else {
+        containment::launch_workbench(&app, &root)
+    }
+}
+#[cfg(windows)]
 fn standalone_run(stage: &mut &'static str) -> Option<()> {
     if env::var("PIXH_NATIVE_CUSTODY_FIXTURE").ok().as_deref() != Some("1")
         || env::var("PIXH_WINDOWS_STANDALONE_CUSTODY").ok().as_deref() != Some("1")
@@ -1060,6 +1161,26 @@ fn standalone_run(stage: &mut &'static str) -> Option<()> {
     containment::launch_server(&node, &server, stage)
 }
 fn main() {
+    #[cfg(windows)]
+    if env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--synthetic-native-workbench-refusal"))
+    {
+        if workbench_run(true).is_none() {
+            eprintln!("PIXH_NATIVE_WORKBENCH_CUSTODY_REFUSED");
+            std::process::exit(2);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    if env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--synthetic-native-workbench"))
+    {
+        if workbench_run(false).is_none() {
+            eprintln!("PIXH_NATIVE_WORKBENCH_CUSTODY_REFUSED");
+            std::process::exit(2);
+        }
+        return;
+    }
     #[cfg(windows)]
     if env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--synthetic-standalone-server"))

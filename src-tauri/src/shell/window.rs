@@ -47,6 +47,9 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     let navigation_origin = app_url.clone();
     #[cfg(feature = "independent-packaged-launch-rehearsal")]
     let navigation_origin_for_packaged_observer = app_url.clone();
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    let windows_workbench_observer =
+        crate::combined_workbench_probe::windows_workbench_initialization_script(app, &app_url);
     let stored_theme = read_stored_theme(app);
     let combined_probe = crate::combined_workbench_probe::initialization_script(app, &app_url);
 
@@ -65,6 +68,7 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
             if same_origin(url, &navigation_origin) || is_inline_frame_document(url) {
                 true
             } else {
+                #[cfg(not(feature = "independent-windows-workbench-rehearsal"))]
                 open_external(url);
                 false
             }
@@ -85,6 +89,7 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
             );
         })
         .on_new_window(|url, _features| {
+            #[cfg(not(feature = "independent-windows-workbench-rehearsal"))]
             open_external(&url);
             NewWindowResponse::Deny
         })
@@ -127,6 +132,11 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
         app,
         &navigation_origin_for_packaged_observer,
     ) {
+        builder = builder.initialization_script(script);
+    }
+
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    if let Some(script) = windows_workbench_observer {
         builder = builder.initialization_script(script);
     }
 
