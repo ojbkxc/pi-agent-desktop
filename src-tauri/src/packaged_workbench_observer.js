@@ -1,6 +1,6 @@
 // Dedicated packaged-rehearsal receipt observer. Observe actual compiled Next UI;
 // Never spoof elements or expose native credentials; only explicit synthetic prompt mode sends.
-(async (promptFixture) => {
+(async (promptFixture,restartFixture) => {
   const session = "independent-combined-workbench-fixture";
   const title = "combined-workbench-fixed-synthetic-session";
   const reply = "combined-workbench-fixed-synthetic-reply";
@@ -94,6 +94,57 @@ function createFixturePromptEvents(id){
     }
     throw fail("pending-or-reply");
   }
+  const coldIdentity=async()=>{const r=await fetch("/api/desktop/identity",{redirect:"error",signal:AbortSignal.timeout(5000)}),id=r.headers.get("x-pi-desktop-instance");return r.status===204&&typeof id==="string"&&/^[a-f0-9]{64}$/.test(id)?id:null;};
+  async function coldJson(path,headers){
+    const response=await fetch(path,{headers:{...headers,"cache-control":"no-cache"},redirect:"error",signal:AbortSignal.timeout(10000)});
+    if(response.status!==200||!response.body)throw fail("cold-http");
+    const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let text="",bytes=0;
+    try{for(;;){const chunk=await reader.read();if(chunk.done)break;bytes+=chunk.value.byteLength;if(bytes>512*1024)throw fail("cold-bound");text+=decoder.decode(chunk.value,{stream:true});}text+=decoder.decode();}finally{await reader.cancel().catch(()=>{});}
+    if(text.includes("synthetic-not-a-real-key"))throw fail("cold-credential");return JSON.parse(text);
+  }
+  function coldContext(context){
+    const ids=context?.entryIds,m=context?.messages,validId=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
+    if(!Array.isArray(ids)||ids.length!==4||ids[0]!=="combined-user"||ids[1]!=="combined-assistant"||ids.some(id=>!validId(id))||new Set(ids).size!==4||context.hasMore!==false||!Array.isArray(m)||m.length!==4||
+      m[0]?.role!=="user"||exactFixtureText(m[0].content)!==title||m[1]?.role!=="assistant"||exactFixtureText(m[1].content)!==reply||m[2]?.role!=="user"||exactFixtureText(m[2].content)!==fixturePrompt||!validFixtureAssistant(m[3]))throw fail("cold-history");
+    return ids;
+  }
+  function sameColdHistory(a,b){return !!a&&!!b&&a.leafId===b.leafId&&a.entryIds.length===b.entryIds.length&&a.entryIds.every((id,i)=>id===b.entryIds[i]);}
+  async function coldHistory(headers){
+    const path="/api/sessions/"+session,detail=await coldJson(path+"?tail=50&wholeTurns=1",headers),context=await coldJson(path+"/context?tail=50&wholeTurns=1",headers);
+    const entryIds=coldContext(detail.context),leafId=detail.leafId;
+    if(detail.sessionId!==session||detail.info?.id!==session||detail.info?.transient!==false||typeof leafId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(leafId)||!sameColdHistory({entryIds,leafId},{entryIds:coldContext(context.context),leafId:context.leafId}))throw fail("cold-detail");
+    return {entryIds,leafId};
+  }
+  async function coldBeforeSelection(invoke,row){
+    const token=await invoke("get_desktop_api_token");if(typeof token!=="string"||!/^[a-f0-9]{64}$/.test(token))throw fail("cold-token");
+    const headers={"x-pi-desktop-token":token},instance=await coldIdentity();if(!instance)throw fail("cold-instance");
+    const list=await coldJson("/api/sessions?force=1",headers);
+    if(!Array.isArray(list.sessions)||list.sessions.length!==1||list.sessions[0]?.id!==session||list.sessions[0]?.firstMessage!==title||list.sessions[0]?.transient===true||!Array.isArray(list.runningSessionIds)||list.runningSessionIds.length!==0||!Array.isArray(list.awaitingInputSessionIds)||list.awaitingInputSessionIds.length!==0)throw fail("cold-catalogue");
+    const expected=await coldHistory(headers),state=await readPromptState(session,headers);
+    if(!object(state)||Object.keys(state).length!==1||state.running!==false||await coldIdentity()!==instance||location.href!=="http://127.0.0.1:30142/"||!row.isConnected||row.getAttribute("aria-selected")==="true")throw fail("cold-before-selection");
+    return {...expected,instance};
+  }
+  function visibleColdHistory(expected){
+    const text=[title,reply,fixturePrompt,fixtureReply];return expected.entryIds.every((id,i)=>{
+      const selector='[data-entry-id="'+CSS.escape(id)+'"] '+(i%2===0?'.message-user-bubble':'.message-assistant-content');
+      const rows=[...document.querySelectorAll(selector)].filter(visible);
+      return rows.length===1&&rows[0].textContent.trim()===text[i];
+    });
+  }
+  // A true cold native WebView shares desktop localStorage. Do not race
+  // AppShell's own desktop workspace restoration or erase its preferences.
+  function expectsColdAppRestore(){
+    const raw=window.localStorage.getItem("pi-workspace-v1");
+    if(raw===null)return false;
+    if(raw.length>65536)throw fail("cold-workspace-bound");
+    const workspace=JSON.parse(raw);
+    if(!object(workspace))throw fail("cold-workspace");
+    if(workspace.sessionId===null||workspace.sessionId===undefined)return false;
+    if(workspace.sessionId!==session)throw fail("cold-workspace-session");
+    return true;
+  }
+  let coldExpected=null,coldNavigation=null;
+  let waitForAppRestore=false;
   let selected = false;
   let readyRow = null;
   let prereqsVerified = null;
@@ -105,6 +156,7 @@ function createFixturePromptEvents(id){
     try { void Promise.resolve(invoke("report_independent_packaged_workbench_phase",{phase})).catch(()=>{}); } catch { /* diagnostic only */ }
   };
   try {
+    if(restartFixture===true)waitForAppRestore=expectsColdAppRestore();
     for (let i = 0; i < 300; i++) {
       const invoke = window.__TAURI_INTERNALS__?.invoke;
       const nativeMarker = document.documentElement?.classList.contains("native-desktop");
@@ -138,7 +190,12 @@ function createFixturePromptEvents(id){
         && document.visibilityState === "visible" && document.readyState === "complete"
         && location.pathname === "/" && location.search === "" && !rowSelected;
       if (!selected) {
-        if (actionable && readyRow === row) {
+        if(restartFixture===true&&selectedUrl&&rowSelected&&visible(row)&&row.isConnected){
+          // Natural app restore, not an observer click. No assertion of a
+          // pre-selection no-live-wrapper observation in this branch.
+          selected=true;coldNavigation="app-restored";
+        }else if(!(restartFixture===true&&waitForAppRestore)&&actionable&&readyRow===row){
+          if(restartFixture===true){coldExpected=await coldBeforeSelection(invoke,row);if(!row.isConnected||row.closest("[inert]")||row.getAttribute("aria-disabled")==="true")throw fail("cold-row-stale");coldNavigation="observer-selected";}
           checkpoint("navigation-ready");
           selected = true;
           row.click();
@@ -193,9 +250,23 @@ function createFixturePromptEvents(id){
           checkpoint("session-state-rejected");return;
         }
         checkpoint("session-state-verified");
+        if(restartFixture===true){
+          if(!promptIdle(live,session)||!["observer-selected","app-restored"].includes(coldNavigation))throw fail("cold-selected-state");
+          if(coldNavigation==="app-restored"&&!coldExpected){
+            const restored=await coldHistory(headers);
+            if(await identity()!==instance||!stillSelected(location.href,session,row))throw fail("cold-restored-stale");
+            coldExpected={...restored,instance};
+          }
+          if(!coldExpected||instance!==coldExpected.instance)throw fail("cold-selected-instance");
+          if(!visibleColdHistory(coldExpected)){await pause();continue;}
+        }
         const common={kind:"real-independent-packaged-workbench",nativeMarker:true,productionAssets:true,sidebar:true,composer:true,syntheticHistory:true,updateDenied:true,idleSessionVerified:true,ownedSdkRuntimeObserved,instanceId:instance};
         let observed={schemaVersion:2,...common,readOnlySession:true};
-        if(promptFixture===true){
+        if(restartFixture===true){
+          const retained=await coldHistory(headers);
+          if(!sameColdHistory(coldExpected,retained)||await identity()!==instance||!stillSelected(location.href,session,row)||!visibleColdHistory(retained)||!promptIdle(await readPromptState(session,headers),session)||await identity()!==instance||!stillSelected(location.href,session,row))throw fail("cold-selected-history");
+          observed={schemaVersion:4,...common,readOnlySession:true,navigationMode:coldNavigation,noLiveBeforeSelection:coldNavigation==="observer-selected",persistedHistoryVerified:true,noComposerSend:true,entryIds:retained.entryIds,leafId:retained.leafId};
+        }else if(promptFixture===true){
           if(!ownedSdkRuntimeObserved)throw fail("not-owned");
           const streamedTextDeltas=await observeInstalledPrompt({live,session,headers,identity,instance,row});
           if(await identity()!==instance||!stillSelected(location.href,session,row))throw fail("receipt-stale");

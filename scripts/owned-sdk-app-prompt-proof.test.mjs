@@ -69,3 +69,23 @@ test("actual packaged composer observer uses the same strict stream reducer and 
  assert.match(observer,/clicked=true;button\.click\(\)/);
  assert.doesNotMatch(observer,/method:\s*["']POST|ensure_session|type:\s*["']prompt["']/);
 });
+
+test("installed cold history identity requires exact retained linear branch",async()=>{
+ const {installedPromptHistoryIdentity}=await import("./owned-sdk-app-prompt-proof.mjs");
+ const encode=rows=>Buffer.from(rows.map(x=>JSON.stringify(x)).join("\n")+"\n");
+ const initial=[{type:"session",version:3,id,cwd:"/fixed"},{type:"message",id:"combined-user",parentId:null,message:{role:"user",content:"combined-workbench-fixed-synthetic-session"}},{type:"message",id:"combined-assistant",parentId:"combined-user",message:{role:"assistant",content:"combined-workbench-fixed-synthetic-reply"}}];
+ const suffix=[{type:"message",id:"system",parentId:"combined-assistant",message:{role:"system",content:"",timestamp:1,sections:Object.fromEntries(["cwd","docs","model","preamble","rules","tools"].map(k=>[k,"fixture"]))}},{type:"message",id:"new-user",parentId:"system",message:{role:"user",content:prompt}},{type:"message",id:"new-assistant",parentId:"new-user",message:assistant}];
+ const before=encode(initial),verify=rows=>installedPromptHistoryIdentity({before,after:Buffer.concat([before,encode(rows)]),sessionId:id,cwd:"/fixed"});
+ const proof=verify(suffix);assert.deepEqual(proof.entryIds,["combined-user","combined-assistant","new-user","new-assistant"]);assert.equal(proof.leafId,"new-assistant");assert.match(proof.entryIdsSha256,/^[a-f0-9]{64}$/);
+ for(const mutate of [rows=>rows[1].parentId="wrong",rows=>rows[2].id="new-user",rows=>rows[2].id="bad/id"]){const rows=structuredClone(suffix);mutate(rows);assert.throws(()=>verify(rows),/installed-restart-entry-chain/);}
+});
+test("actual cold observer persisted history reducer refuses wrong or incomplete scope",async()=>{
+ const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
+ const {validFixtureAssistant}=await import("./owned-sdk-app-prompt-proof.mjs");
+ const {exactFixtureText,installedFixtureTitle:title,installedFixtureReply:reply}=await import("./owned-sdk-loopback-fixture.mjs");
+ const {coldContext,sameColdHistory}=runInNewContext(observer.slice(observer.indexOf("  function coldContext("),observer.indexOf("  async function coldHistory("))+"\n;({coldContext,sameColdHistory})",{title,reply,fixturePrompt:prompt,validFixtureAssistant,exactFixtureText,fail:x=>Error(x)});
+ const ctx={entryIds:["combined-user","combined-assistant","new-user","new-assistant"],hasMore:false,messages:[{role:"user",content:title},{role:"assistant",content:reply},{role:"user",content:prompt},assistant]};
+ assert.deepEqual(coldContext(ctx),ctx.entryIds);assert.equal(sameColdHistory({entryIds:ctx.entryIds,leafId:"new-assistant"},{entryIds:ctx.entryIds,leafId:"new-assistant"}),true);
+ for(const mutate of [x=>x.hasMore=true,x=>x.entryIds[2]="combined-user",x=>x.messages[3].usage.input=99,x=>x.messages.pop(),x=>x.messages[2].content="wrong"]){const bad=structuredClone(ctx);mutate(bad);assert.throws(()=>coldContext(bad),/cold-history/);}
+ assert.equal(sameColdHistory({entryIds:ctx.entryIds,leafId:"new-assistant"},{entryIds:ctx.entryIds,leafId:"wrong"}),false);
+});

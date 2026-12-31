@@ -16,11 +16,13 @@ import {rehearsePrivateDeb} from "./pixh-private-deb.mjs";
 import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
 import {seedCombinedSession,packagedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
 import {createOwnedInstalledPromptTrap,fixturePrompt,fixtureReply} from "./owned-sdk-loopback-fixture.mjs";
-import {verifyOwnedInstalledPromptTranscript,verifyTrapCounts,countFixtureTranscripts} from "./owned-sdk-app-prompt-proof.mjs";
+import {verifyOwnedInstalledPromptTranscript,installedPromptHistoryIdentity,verifyTrapCounts,countFixtureTranscripts} from "./owned-sdk-app-prompt-proof.mjs";
 const guard=fileURLToPath(new URL("./independent-standalone-network.cjs",import.meta.url));
 const marker="INDEPENDENT_PACKAGED_WORKBENCH_VERIFIED_V1";
 const variantPrefix="INDEPENDENT_PACKAGED_RUNTIME_VARIANT_V2:";
 const promptPrefix="INDEPENDENT_PACKAGED_OWNED_PROMPT_V3:";
+const restartPrefix="INDEPENDENT_PACKAGED_OWNED_COLD_READBACK_V4:";
+const coldNavigationModes=new Set(["observer-selected","app-restored"]);
 const admittedMarker="INDEPENDENT_PACKAGED_OBSERVER_ADMITTED_V1";
 const phasePrefix="INDEPENDENT_PACKAGED_PHASE_V1:";
 const knownPhases=new Set(packagedDiagnosticPhases);
@@ -80,20 +82,23 @@ export function packagedPromptLaunchProof(manifestHash,deltas){
   if(!Number.isSafeInteger(deltas)||deltas<2||deltas>512)throw fail("prompt-marker");
   return {...packagedLaunchProof(manifestHash,true),receiptObserver:"dedicated-packaged-synthetic-prompt-ipc",syntheticReadOnlySession:false,initialReadOnlySessionVerified:true,actualComposerSend:true,actualReplyVisible:true,agentSettled:true,promptDone:true,streamedTextDeltas:deltas};
 }
+export function packagedColdLaunchProof(manifestHash,navigationMode){if(!coldNavigationModes.has(navigationMode))throw fail("cold-navigation-mode");return {...packagedLaunchProof(manifestHash,true),receiptObserver:"dedicated-packaged-synthetic-cold-readback-ipc",navigationMode,noLiveBeforeSelection:navigationMode==="observer-selected",persistedHistoryVerified:true,noComposerSend:true,verifiedMessages:4};}
 export function expectedPackagedVariant(markers,admissions,variants,expectedOwned){
   return markers===1&&admissions===1&&typeof expectedOwned==="boolean"&&Array.isArray(variants)&&variants.length===1&&variants[0]===(expectedOwned?"owned":"compatible");
 }
-async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false,installedPrompt=false}){
-  if(installedPrompt&&!expectedOwned)throw fail("prompt-variant");
+async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false,installedPrompt=false,installedRestart=null,privateCustody=null}){
+  if(((installedPrompt||installedRestart)&&!expectedOwned)||(installedPrompt&&installedRestart))throw fail("prompt-variant");
   await freePort();
   const root=independentDataRoot(base),token=randomBytes(32).toString("hex"),instance=randomBytes(32).toString("hex");
+  if(installedRestart&&(!/^[a-f0-9]{64}$/.test(installedRestart.prior?.token??"")||!/^[a-f0-9]{64}$/.test(installedRestart.prior?.instance??"")||new Set([token,instance,installedRestart.prior.token,installedRestart.prior.instance]).size!==4))throw fail("installed-restart-instance");
   const env=independentEnvironment(process.env,root,{server:true,launch:{token,instance}});
   await prepareIndependentStorage(root,env);
   Object.assign(env,{PI_INDEPENDENT_PACKAGED_LAUNCH_REHEARSAL:"1",PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256:manifestHash});
   if(installedPrompt)env.PI_INDEPENDENT_PACKAGED_PROMPT_FIXTURE="1";
+  if(installedRestart){const {entryIds,leafId}=installedRestart.history;env.PI_INDEPENDENT_PACKAGED_RESTART_FIXTURE="1";env.PI_INDEPENDENT_PACKAGED_RESTART_HISTORY_JSON=JSON.stringify({entryIds,leafId});}
   for(const key of ["DISPLAY","XAUTHORITY","DBUS_SESSION_BUS_ADDRESS"])if(process.env[key])env[key]=process.env[key];
   const lock=join(env.XDG_RUNTIME_DIR,independentIdentifier,"pi-agent.lock");
-  let child,exited,serverPid,identity=false,markers=0,admissions=0,variants=[],promptMarkers=[],overflow=false,remaining="",outcome;
+  let child,exited,serverPid,identity=false,markers=0,admissions=0,variants=[],promptMarkers=[],restartMarkers=[],overflow=false,remaining="",outcome;
   const phases=new Set();
   try{
     child=spawn(binary,[],{cwd:base,env,stdio:["ignore","pipe","pipe"],detached:true});
@@ -102,6 +107,7 @@ async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false
       remaining+=chunk.toString("utf8");if(remaining.length>65536){overflow=true;remaining="";return;}
       const lines=remaining.split("\n");remaining=lines.pop();markers+=lines.filter(line=>line.trim()===marker).length;
       admissions+=lines.filter(line=>line.trim()===admittedMarker).length;
+      for(const line of lines)if(line.startsWith(restartPrefix)){const mode=line.slice(restartPrefix.length);if(restartMarkers.length>=2||!coldNavigationModes.has(mode))overflow=true;else restartMarkers.push(mode);}
       for(const line of lines)if(line.startsWith(variantPrefix)){if(variants.length>=2)overflow=true;else variants.push(line.slice(variantPrefix.length));}
       for(const line of lines)if(line.startsWith(promptPrefix)){if(promptMarkers.length>=2||!/^\d{1,3}$/.test(line.slice(promptPrefix.length)))overflow=true;else promptMarkers.push(Number(line.slice(promptPrefix.length)));}
       for(const line of lines)if(line.startsWith(phasePrefix)&&knownPhases.has(line.slice(phasePrefix.length)))phases.add(line.slice(phasePrefix.length));
@@ -122,7 +128,7 @@ async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false
       await delay(100);
     }
     outcome=await Promise.race([exited,delay(2000,null,{ref:false})]);
-    if(outcome?.code!==0||outcome.signal!==null||!serverPid||!identity||!expectedPackagedVariant(markers,admissions,variants,expectedOwned)||(installedPrompt?promptMarkers.length!==1||promptMarkers[0]<2||promptMarkers[0]>512:promptMarkers.length!==0)||overflow){
+    if(outcome?.code!==0||outcome.signal!==null||!serverPid||!identity||!expectedPackagedVariant(markers,admissions,variants,expectedOwned)||(installedPrompt?promptMarkers.length!==1||promptMarkers[0]<2||promptMarkers[0]>512:promptMarkers.length!==0)||restartMarkers.length!==(installedRestart?1:0)||overflow){
       // Only diagnose the exact synthetic child after the normal WebView
       // path has failed. Recheck the direct child/executable/cwd and instance;
       // never print response contents, tokens, raw errors, or user paths.
@@ -137,7 +143,8 @@ async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false
     if(!await waitForQuiescence(child.pid,child.pid)||!await waitForQuiescence(serverPid,child?.pid)||await access("/proc/"+serverPid).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;})||
       await access(lock).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;}))throw fail("clean-process-exit");
     await freePort();
-    return installedPrompt?packagedPromptLaunchProof(manifestHash,promptMarkers[0]):packagedLaunchProof(manifestHash,expectedOwned);
+    if(privateCustody){privateCustody.token=token;privateCustody.instance=instance;}
+    return installedRestart?packagedColdLaunchProof(manifestHash,restartMarkers[0]):installedPrompt?packagedPromptLaunchProof(manifestHash,promptMarkers[0]):packagedLaunchProof(manifestHash,expectedOwned);
   }finally{
     // Only kill a group that was verified to be our exact owned child. Parent
     // has a kernel death signal for its Node child if the parent fails.
@@ -236,6 +243,10 @@ export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,r
       !Number.isSafeInteger(audit.generatedFiles)||audit.generatedFiles<0||audit.generatedFiles>2048||!Number.isSafeInteger(audit.generatedBytes)||audit.generatedBytes<0||audit.generatedBytes>128*1024*1024||!sha.test(audit.outputInventorySha256??"")||
       !equal(Object.keys(audit.categories??{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||Object.values(audit.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(audit.categories).reduce((a,b)=>a+b,0)!==audit.generatedFiles)return false;
     if(installedPrompt&&(audit.generatedFiles!==0||audit.generatedBytes!==0||audit.outputInventorySha256!==digest(Buffer.from("[]"))))return false;
+    const cold=r.installedColdReadback;
+    if(installedPrompt&&(!cold||!coldNavigationModes.has(cold.navigationMode)||!sha.test(cold.entryIdsSha256??"")||!sha.test(cold.leafIdSha256??"")||!equal(cold,{schemaVersion:1,status:"verified-real-installed-owned-cold-readback",ownedManifestSha256:layout.manifestSha256,transcriptSha256:r.syntheticTranscriptAfterSha256,entryIdsSha256:cold.entryIdsSha256,leafIdSha256:cold.leafIdSha256,verifiedMessages:4,
+      sameInstalledDirectory:true,samePrivateProfile:true,freshTokenAndInstance:true,firstChildReaped:true,secondChildReaped:true,readOnly:true,navigationMode:cold.navigationMode,noLiveBeforeSelection:cold.navigationMode==="observer-selected",noComposerSend:true,transcriptBytesUnchanged:true,settingsUnchanged:true,modelsUnchanged:true,sentinelPreserved:true,
+      noAdditionalProviderCalls:true,providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,externalProviderCalls:0,restartLaunch:packagedColdLaunchProof(layout.manifestSha256,cold.navigationMode),restartAudit:audit,productionExecutionAuthorized:false})))return false;
     const exactRemoval=audit.generatedFiles===0;
     return equal(r,{schemaVersion:installedPrompt?3:2,status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,ownedResourceInventorySha256:physical.resourceInventorySha256,promptTranscriptSha256:stage.promptTranscriptSha256,
@@ -245,7 +256,7 @@ export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,r
       runtimeTranscriptEvolution:r.runtimeTranscriptEvolution,runtimeTranscriptAddedRecords:r.runtimeTranscriptAddedRecords,originalTranscriptPrefixPreserved:true,postLaunchRemoval:exactRemoval?"verified-exact-removal":"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,exactRemovalVerified:exactRemoval,sourceUnchanged:true,
       ownedLaunch:installedPrompt?packagedPromptLaunchProof(layout.manifestSha256,deltas):packagedLaunchProof(layout.manifestSha256,true),launchAudit:audit,
       ...(installedPrompt?{installedPromptExecution:{schemaVersion:1,status:"verified-real-installed-owned-composer-loopback-prompt",fixedPromptSha256:digest(fixturePrompt),fixedReplySha256:digest(fixtureReply),priorIdleManifestSha256:layout.manifestSha256,
-        providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:deltas,usage:{input:11,output:3,totalTokens:14},assistantStopReason:"stop",agentSettled:true,promptDone:true,actualComposerSend:true,actualReplyVisible:true,persistedTranscripts:1,systemMetadataRecords:1,transcriptSha256:r.syntheticTranscriptAfterSha256,productionExecutionAuthorized:false,externalProviderCalls:0}}:{}),actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
+        providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:deltas,usage:{input:11,output:3,totalTokens:14},assistantStopReason:"stop",agentSettled:true,promptDone:true,actualComposerSend:true,actualReplyVisible:true,persistedTranscripts:1,systemMetadataRecords:1,transcriptSha256:r.syntheticTranscriptAfterSha256,productionExecutionAuthorized:false,externalProviderCalls:0},installedColdReadback:cold}:{}),actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
   }catch{return false;}
 }
 async function ownedScratchIdentity(root){const meta=await lstat(root);if(await realpath(root)!==root||!meta.isDirectory()||meta.uid!==process.getuid()||(meta.mode&0o777)!==0o700)throw fail("owned-materializer-scratch");return {dev:meta.dev,ino:meta.ino};}
@@ -322,11 +333,16 @@ async function rehearseOwnedDirectoryMaterializationInternal({handle,stageRows,p
     const transcript=join(env.PI_CODING_AGENT_DIR,"sessions","combined-workbench-fixture","2026-01-01T00-00-00.000Z_independent-combined-workbench-fixture.jsonl");
     const transcriptBeforeProof=await fileProof(transcript);if(transcriptBeforeProof.bytes>16*1024)throw fail("owned-launch-transcript");
     const transcriptBefore=await readFile(transcript);if(transcriptBefore.length!==transcriptBeforeProof.bytes||digest(transcriptBefore)!==transcriptBeforeProof.sha256)throw fail("owned-launch-transcript");
-    const ownedLaunch=await launch({base,binary:join(pkg,binaryRel),node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256,expectedOwned:true,installedPrompt});
+    const firstCustody={};
+    const fileIdentity=async path=>{const st=await lstat(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.uid!==process.getuid()||await realpath(path)!==path)throw fail("installed-restart-file-identity");return {dev:st.dev,ino:st.ino};};
+    const profileIdentity=async()=>({root:await ownedScratchIdentity(root),home:await ownedScratchIdentity(env.HOME),agent:await ownedScratchIdentity(env.PI_CODING_AGENT_DIR)});
+    const installedIdentity=async()=>({package:await ownedScratchIdentity(pkg),binary:await fileIdentity(join(pkg,binaryRel)),node:await fileIdentity(join(pkg,"resources/node/node"))});
+    const priorProfile=installedPrompt?await profileIdentity():null,priorInstalled=installedPrompt?await installedIdentity():null;
+    const ownedLaunch=await launch({base,binary:join(pkg,binaryRel),node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256,expectedOwned:true,installedPrompt,privateCustody:installedPrompt?firstCustody:null});
     await sentinelPreserved();
     const transcriptAfterProof=await fileProof(transcript);if(transcriptAfterProof.bytes>transcriptBefore.length+(installedPrompt?16384:1024))throw fail("owned-launch-transcript");
     const transcriptAfter=await readFile(transcript);if(transcriptAfter.length!==transcriptAfterProof.bytes||digest(transcriptAfter)!==transcriptAfterProof.sha256)throw fail("owned-launch-transcript");
-    let evolution,installedPromptExecution;
+    let evolution,installedPromptExecution,installedColdReadback;
     if(installedPrompt){
       if(transcriptBeforeProof.mode!==0o600||transcriptAfterProof.mode!==0o600||await countFixtureTranscripts(join(env.PI_CODING_AGENT_DIR,"sessions"))!==1||
         !equal(await fileProof(settingsPath),settingsProof)||!equal(await fileProof(modelsPath),modelsProof)||!equal(await readFile(settingsPath),settingsBytes)||!equal(await readFile(modelsPath),modelsBytes))throw fail("installed-prompt-profile");
@@ -344,17 +360,34 @@ async function rehearseOwnedDirectoryMaterializationInternal({handle,stageRows,p
     const auditExpected=new Map(expected);auditExpected.set("manifest.json",{bytes:manifest.length,sha256:manifestSha256,mode:0o600});
     const launchAudit=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});await verifyMaterializerSource();
     if(installedPrompt&&(launchAudit.generatedFiles!==0||launchAudit.generatedBytes!==0||launchAudit.outputInventorySha256!==digest(Buffer.from("[]"))))throw fail("installed-prompt-generated-output");
+    if(installedPrompt){
+      const history=installedPromptHistoryIdentity({before:transcriptBefore,after:transcriptAfter,sessionId:"independent-combined-workbench-fixture",cwd});
+      const transcriptIdentity=await fileIdentity(transcript),settingsIdentity=await fileIdentity(settingsPath),modelsIdentity=await fileIdentity(modelsPath);
+      const retained=async()=>{await preserved();verifyTrapCounts(trap);
+        if(!equal(await profileIdentity(),priorProfile)||!equal(await fileIdentity(transcript),transcriptIdentity)||!equal(await fileIdentity(settingsPath),settingsIdentity)||!equal(await fileIdentity(modelsPath),modelsIdentity)||
+          !equal(await fileProof(settingsPath),settingsProof)||!equal(await fileProof(modelsPath),modelsProof)||!equal(await readFile(settingsPath),settingsBytes)||!equal(await readFile(modelsPath),modelsBytes)||!equal(await readFile(transcript),transcriptAfter)||await countFixtureTranscripts(join(env.PI_CODING_AGENT_DIR,"sessions"))!==1)throw fail("installed-restart-retained");};
+      const exactInstalled=async()=>{await verifyInstalled();if(!equal(await installedIdentity(),priorInstalled))throw fail("installed-restart-package-changed");};
+      await retained();await exactInstalled();
+      const restartLaunch=await launch({base,binary:join(pkg,binaryRel),node:join(pkg,"resources/node/node"),runtime:join(pkg,"resources/server"),manifestHash:manifestSha256,expectedOwned:true,installedRestart:{history,prior:firstCustody}});
+      await retained();await exactInstalled();
+      const restartAudit=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});
+      if(!equal(restartAudit,launchAudit))throw fail("installed-restart-output");
+      installedColdReadback={schemaVersion:1,status:"verified-real-installed-owned-cold-readback",ownedManifestSha256:manifestSha256,transcriptSha256:history.transcriptSha256,entryIdsSha256:history.entryIdsSha256,leafIdSha256:history.leafIdSha256,verifiedMessages:4,
+        sameInstalledDirectory:true,samePrivateProfile:true,freshTokenAndInstance:true,firstChildReaped:true,secondChildReaped:true,readOnly:true,navigationMode:restartLaunch.navigationMode,noLiveBeforeSelection:restartLaunch.noLiveBeforeSelection,noComposerSend:true,transcriptBytesUnchanged:true,settingsUnchanged:true,modelsUnchanged:true,sentinelPreserved:true,
+        noAdditionalProviderCalls:true,providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,externalProviderCalls:0,restartLaunch,restartAudit,productionExecutionAuthorized:false};
+    }
     let postLaunchRemoval;
     if(launchAudit.generatedFiles===0){await invoke("remove");await absent(pkg);postLaunchRemoval="verified-exact-removal";}
     else{await invoke("remove",{refusal:"unadmitted-file-set"});const unchanged=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});if(!equal(launchAudit,unchanged))throw fail("owned-launch-removal-mutated");postLaunchRemoval="refused-unadmitted-runtime-output";}
     await preserved();await verifyMaterializerSource();
+    if(installedPrompt){verifyTrapCounts(trap);if(!equal(await profileIdentity(),priorProfile)||!equal(await readFile(transcript),transcriptAfter)||!equal(await fileProof(settingsPath),settingsProof)||!equal(await fileProof(modelsPath),modelsProof)||await countFixtureTranscripts(join(env.PI_CODING_AGENT_DIR,"sessions"))!==1)throw fail("installed-restart-final-profile");}
     receipt={schemaVersion:installedPrompt?3:2,status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:plannedStage.baseLayoutSha256,ownedLayoutSha256:plannedStage.overlayLayoutSha256,ownedResourceInventorySha256:plannedStage.resourceInventorySha256,promptTranscriptSha256:transcriptSha256,
       compatibleManifestSha256,ownedManifestSha256:manifestSha256,manifestBytes,installedFiles,installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
       sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
       syntheticProfileSha256:sentinelProof.sha256,syntheticProfilePreserved:true,syntheticTranscriptBeforeSha256:transcriptBeforeProof.sha256,syntheticTranscriptAfterSha256:transcriptAfterProof.sha256,
       runtimeTranscriptEvolution:evolution.status,runtimeTranscriptAddedRecords:evolution.addedRecords,originalTranscriptPrefixPreserved:true,postLaunchRemoval,runtimeOutputDeletedToPass:false,exactRemovalVerified:postLaunchRemoval==="verified-exact-removal",sourceUnchanged:true,
-      ownedLaunch,launchAudit,...(installedPrompt?{installedPromptExecution}:{}),actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
+      ownedLaunch,launchAudit,...(installedPrompt?{installedPromptExecution,installedColdReadback}:{}),actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"};
   }finally{try{if(trap)await trap.close();}finally{try{await removeOwnedScratch(base,targetIdentity);}finally{await removeOwnedScratch(sourceParent,sourceIdentity);}}}
   return {...receipt,temporaryRootsRemoved:true};
 }

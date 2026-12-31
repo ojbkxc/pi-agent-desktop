@@ -64,6 +64,16 @@ export function verifyOwnedInstalledPromptTranscript({before,after,sessionId,cwd
  }
  return {beforeSha256:sha(before),afterSha256:sha(after),addedMessages:2,systemMetadataRecords:1,addedRecords:appended.length};
 }
+export function installedPromptHistoryIdentity({before,after,sessionId,cwd}){
+ const proof=verifyOwnedInstalledPromptTranscript({before,after,sessionId,cwd});
+ const entries=new TextDecoder("utf-8",{fatal:true}).decode(after).slice(0,-1).split("\n").map(JSON.parse).slice(1);
+ const id=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(value);
+ let previous=null;const seen=new Set();
+ for(const entry of entries){if(!object(entry)||!id(entry.id)||seen.has(entry.id)||entry.parentId!==previous)throw fail("installed-restart-entry-chain");seen.add(entry.id);previous=entry.id;}
+ const visible=entries.filter(e=>e.type==="message"&&e.message?.role!=="system"),entryIds=visible.map(e=>e.id),leafId=entries.at(-1)?.id;
+ if(entryIds.length!==4||entryIds[0]!=="combined-user"||entryIds[1]!=="combined-assistant"||!id(leafId)||visible[2]?.message?.role!=="user"||visible[3]?.message?.role!=="assistant"||!validFixtureAssistant(visible[3].message))throw fail("installed-restart-history");
+ return {entryIds,leafId,transcriptSha256:proof.afterSha256,entryIdsSha256:sha(JSON.stringify(entryIds)),leafIdSha256:sha(leafId)};
+}
 function idleOwned(live,id){
  const s=live?.state;return live?.running===true&&s?.sessionId===id&&s.ownedNativeQueueCaptureObserved===true&&s.isRunning===false&&s.isStreaming===false&&s.isAgentRunActive===false&&s.model?.provider==="synthetic"&&s.model?.id==="plain"&&s.pendingMessageCount===0&&s.queuedMessages?.steering?.length===0&&s.queuedMessages?.followUp?.length===0&&s.queuedMessages?.pending?.length===0;
 }

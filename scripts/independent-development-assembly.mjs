@@ -526,6 +526,7 @@ export async function rehearseOwnedSdkExecutionClone({assemblyInput,overlay,dire
     owned:{changed,ownedLayoutSha256,ownedPromptExecution:{appPrompt:runProbe.ownedPrompt,coldReadback:restart},ownedResourceStage,ownedDirectoryMaterialization}}))throw Error("development-assembly-owned-stage-plan");
   console.log("Exact private owned SDK resource stage, installed directory and actual native owned WebView/idle state verified; no production activation");
   console.log("Exact separate private installed-owned actual composer synthetic loopback prompt and cleanup verified; no production activation");
+  console.log("Exact same installed-owned directory/profile cold readback verified; no replay or production activation");
   phase="restore";
   for(let i=0;i<paths.length;i++)await replace(i,originals[i],changed[i].owned);
   await verifyExactRows(root,issued.expected);
