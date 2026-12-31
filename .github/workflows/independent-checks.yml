@@ -269,9 +269,10 @@ jobs:
           $lines = & cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features windows-admission-rehearsal --test windows_admission -- --nocapture --test-threads=1 2>&1
           $code = $LASTEXITCODE
           $marker = @($lines | Where-Object { $_.ToString() -match 'windows-private-admission-v1: exact manifest and ordinary NTFS bytes, foreign runtime, hardlink, reparse and profile refusal verified; no launch' }).Count
+          $leaseMarker = @($lines | Where-Object { $_.ToString() -match 'windows-private-admission-v2: held ordinary streams deny incompatible writes, exclusive lease, NTFS named streams and namespace change refusal verified; no launch' }).Count
           $passed = @($lines | Where-Object { $_.ToString() -match 'test result: ok\. 2 passed; 0 failed; 1 ignored' }).Count
-          Write-Output "Windows private admission synthetic gate: exit=$code marker=$marker result=$passed"
-          if ($code -ne 0 -or $marker -ne 1 -or $passed -ne 1) { exit 1 }
+          Write-Output "Windows private admission synthetic gate: exit=$code marker=$marker leaseMarker=$leaseMarker result=$passed"
+          if ($code -ne 0 -or $marker -ne 1 -or $leaseMarker -ne 1 -or $passed -ne 1) { exit 1 }
       - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc
       - name: Compile nonprobe Windows PE and verify actual portable ZIP and isolated startup refusals
         run: node scripts/independent-windows-native-preassembly.mjs

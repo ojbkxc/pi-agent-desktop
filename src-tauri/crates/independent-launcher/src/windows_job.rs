@@ -299,7 +299,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod spawned_fixture {
+pub(crate) mod spawned_fixture {
     use super::*;
     use std::{
         env,
@@ -468,7 +468,7 @@ mod spawned_fixture {
             .file_name()
             .and_then(OsStr::to_str)
             .ok_or_else(|| reject("windows-custody-fixture-executable"))?;
-        if !name.starts_with("windows_job_custody-")
+        if !(name.starts_with("windows_job_custody-") || name.starts_with("windows_lease_custody-"))
             || !name.ends_with(".exe")
             || !exe.is_absolute()
         {
@@ -705,8 +705,7 @@ mod spawned_fixture {
         panic!("fixed child was not terminated by its owning job");
     }
 
-    #[test]
-    fn actual_fixed_suspended_child_is_owned_resumed_and_stopped() {
+    pub(crate) fn run_fixed_child_with_ready(ready: impl FnOnce()) {
         assert_eq!(mem::size_of::<StartupInfo>(), 104);
         assert_eq!(mem::size_of::<ProcessInfo>(), 24);
         assert_eq!(mem::size_of::<FileInfo>(), 52);
@@ -748,6 +747,11 @@ mod spawned_fixture {
             .job
             .initial_member(&owned.child)
             .expect("fixed post-resume exact membership");
+        ready();
+        owned
+            .job
+            .initial_member(&owned.child)
+            .expect("fixed membership before cleanup");
         owned
             .job
             .stop_and_confirm(&owned.child)
@@ -765,6 +769,10 @@ mod spawned_fixture {
             .expect("owned stop idempotent while original handle retained");
         drop(hold);
         scratch.finish().expect("exact private fixture cleanup");
+    }
+    #[test]
+    fn actual_fixed_suspended_child_is_owned_resumed_and_stopped() {
+        run_fixed_child_with_ready(|| {});
         println!("windows-private-job-v2: fixed suspended child admitted before resume, exact live membership, explicit env, owned termination and clean root verified");
     }
 }

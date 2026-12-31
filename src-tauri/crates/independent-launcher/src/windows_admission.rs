@@ -7,7 +7,7 @@ use std::{
     collections::BTreeSet,
     ffi::{c_void, OsStr},
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
@@ -354,6 +354,7 @@ struct FileInfo {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetFileInformationByHandle(file: Handle, info: *mut FileInfo) -> i32;
+    fn GetFileInformationByHandleEx(file: Handle, class: i32, info: *mut c_void, size: u32) -> i32;
     fn GetVolumeInformationByHandleW(
         file: Handle,
         volume_name: *mut u16,
@@ -373,6 +374,73 @@ fn file_info(f: &File) -> io::Result<FileInfo> {
     }
     Ok(info)
 }
+
+// FileStreamInfo = 7. NTFS shares are per stream: this is a boundary check,
+// not proof that alternate streams cannot be created while handles are held.
+const FILE_STREAM_INFO_CLASS: i32 = 7;
+const ERROR_HANDLE_EOF: i32 = 38;
+fn unnamed_stream_record(bytes: &[u8], expected: u64) -> io::Result<()> {
+    if bytes.len() < 38 {
+        return Err(reject("windows-admission-stream-record"));
+    }
+    let next = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    let name_len = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let stream_size = i64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    if next != 0 || name_len != 14 || stream_size < 0 || stream_size as u64 != expected {
+        return Err(reject("windows-admission-alternate-stream"));
+    }
+    let default: [u16; 7] = [
+        b':' as u16,
+        b':' as u16,
+        b'$' as u16,
+        b'D' as u16,
+        b'A' as u16,
+        b'T' as u16,
+        b'A' as u16,
+    ];
+    if bytes[24..38]
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .ne(default)
+    {
+        return Err(reject("windows-admission-alternate-stream"));
+    }
+    Ok(())
+}
+fn reject_named_streams(f: &File, info: &FileInfo) -> io::Result<()> {
+    let mut words = [0u64; 512];
+    let directory = info.attributes & 0x10 != 0;
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            f.as_raw_handle().cast(),
+            FILE_STREAM_INFO_CLASS,
+            words.as_mut_ptr().cast(),
+            std::mem::size_of_val(&words) as u32,
+        )
+    };
+    if ok == 0 {
+        let code = io::Error::last_os_error().raw_os_error();
+        if directory && code == Some(ERROR_HANDLE_EOF) {
+            return Ok(());
+        }
+        return Err(reject("windows-admission-stream-query"));
+    }
+    if directory {
+        return Err(reject("windows-admission-directory-stream"));
+    }
+    let bytes = unsafe {
+        std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(&words))
+    };
+    unnamed_stream_record(bytes, size(info))
+}
+fn same_directory_identity(a: &FileInfo, b: &FileInfo) -> bool {
+    a.volume == b.volume
+        && a.index_hi == b.index_hi
+        && a.index_lo == b.index_lo
+        && a.attributes == b.attributes
+        && a.attributes & (REPARSE | 0x10) == 0x10
+}
+
 fn same_identity(a: &FileInfo, b: &FileInfo) -> bool {
     a.volume == b.volume
         && a.index_hi == b.index_hi
@@ -404,6 +472,7 @@ fn checked_dir(path: &Path) -> io::Result<File> {
     if i.attributes & REPARSE != 0 || i.attributes & 0x10 == 0 {
         return Err(reject("windows-admission-directory-handle"));
     }
+    reject_named_streams(&f, &i)?;
     Ok(f)
 }
 fn fixed_ntfs(path: &Path, f: &File) -> io::Result<()> {
@@ -451,21 +520,57 @@ fn locked_file(path: &Path) -> io::Result<(File, FileInfo)> {
     if i.attributes & (REPARSE | 0x10) != 0 || i.links != 1 {
         return Err(reject("windows-admission-file-link"));
     }
+    reject_named_streams(&f, &i)?;
     Ok((f, i))
 }
 fn size(info: &FileInfo) -> u64 {
     (u64::from(info.size_hi) << 32) | u64::from(info.size_lo)
 }
-fn hash_row(path: &Path, row: &Row) -> io::Result<File> {
-    let (mut f, before) = locked_file(path)?;
-    if size(&before) != row.bytes || row.bytes > MAX_FILE {
-        return Err(reject("windows-admission-file-size"));
+
+const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
+const GENERIC_READ: u32 = 0x80000000;
+const GENERIC_WRITE: u32 = 0x40000000;
+const DELETE_ACCESS: u32 = 0x00010000;
+const LEASE_NAME: &str = ".pixh-windows-candidate-lease";
+const MAX_LEASE_HANDLES: usize = 40000;
+fn acquire_lease(base: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE_ACCESS)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | OPEN_REPARSE)
+        .open(base.join(LEASE_NAME))
+        .map_err(|_| reject("windows-admission-lease-unavailable"))?;
+    let info = file_info(&file)?;
+    if info.links != 1 || info.attributes & (REPARSE | 0x10) != 0 || size(&info) != 0 {
+        return Err(reject("windows-admission-lease-file"));
     }
+    Ok(file)
+}
+struct HeldRow {
+    row: Row,
+    file: File,
+    info: FileInfo,
+}
+struct HeldDirectory {
+    path: PathBuf,
+    file: File,
+    info: FileInfo,
+}
+fn hash_held_file(file: &mut File, row: &Row, original: &FileInfo) -> io::Result<()> {
+    let before = file_info(file)?;
+    if !same_identity(&before, original) || size(&before) != row.bytes || row.bytes > MAX_FILE {
+        return Err(reject("windows-admission-held-identity"));
+    }
+    reject_named_streams(file, &before)?;
+    file.seek(SeekFrom::Start(0))?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
     let mut buf = [0u8; 65536];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -475,13 +580,24 @@ fn hash_row(path: &Path, row: &Row) -> io::Result<File> {
         }
         hash.update(&buf[..n]);
     }
+    let after = file_info(file)?;
     if total != row.bytes
         || format!("{:x}", hash.finalize()) != row.sha256
-        || !same_identity(&before, &file_info(&f)?)
+        || !same_identity(original, &after)
     {
         return Err(reject("windows-admission-file-bytes"));
     }
-    Ok(f)
+    reject_named_streams(file, &after)
+}
+fn hold_row(path: &Path, row: Row) -> io::Result<HeldRow> {
+    let (mut file, info) = locked_file(path)?;
+    hash_held_file(&mut file, &row, &info)?;
+    Ok(HeldRow { row, file, info })
+}
+fn hold_directory(path: PathBuf) -> io::Result<HeldDirectory> {
+    let file = checked_dir(&path)?;
+    let info = file_info(&file)?;
+    Ok(HeldDirectory { path, file, info })
 }
 fn walk(
     root: &Path,
@@ -533,16 +649,19 @@ fn walk(
     }
     Ok(())
 }
-// Snapshot proof only. Original held handles deny write/delete sharing on the
-// four critical files. A separate launch lease and alternate-stream proof
-// are mandatory before any future execution; this is not signing authority.
-struct WindowsAdmission {
-    _root: File,
-    _profile: File,
-    _manifest: File,
-    _critical: Vec<File>,
+// Held ordinary stream lease plus boundary snapshots, not universal immutability.
+pub(crate) struct WindowsAdmission {
+    root: PathBuf,
+    profile_home: PathBuf,
+    profile: PathBuf,
+    expected_files: BTreeSet<String>,
+    expected_dirs: BTreeSet<String>,
+    rows: Vec<HeldRow>,
+    directories: Vec<HeldDirectory>,
+    _base: File,
     files: usize,
     bytes: u64,
+    _lease: File,
 }
 impl WindowsAdmission {
     fn verify_private_scratch(
@@ -560,7 +679,8 @@ impl WindowsAdmission {
         {
             return Err(reject("windows-admission-private-root"));
         }
-        let _base_hold = checked_dir(&base)?;
+        let lease = acquire_lease(&base)?;
+        let base_hold = checked_dir(&base)?;
         let root = base.join("candidate");
         let profile_home = base.join("profile-home");
         let profile = profile_home.join(PROFILE);
@@ -606,41 +726,121 @@ impl WindowsAdmission {
         if files != expected_files || dirs != expected_dirs {
             return Err(reject("windows-admission-file-set"));
         }
-        let mut critical = Vec::new();
-        let mut bytes = 0;
-        for row in &m.files {
-            let file = hash_row(&root.join(&row.path), row)?;
-            bytes += row.bytes;
-            if [NATIVE, NODE, SERVER, GUARD].contains(&row.path.as_str()) {
-                critical.push(file);
-            }
+
+        if expected_files
+            .len()
+            .checked_add(expected_dirs.len())
+            .and_then(|n| n.checked_add(3))
+            .map_or(true, |n| n > MAX_LEASE_HANDLES)
+        {
+            return Err(reject("windows-admission-lease-bound"));
         }
-        if critical.len() != 4 {
-            return Err(reject("windows-admission-essential"));
+        let file_count = m.files.len();
+        let bytes = m.files.iter().map(|r| r.bytes).sum();
+        let mut directories = Vec::with_capacity(expected_dirs.len() + 1);
+        directories.push(HeldDirectory {
+            path: root.clone(),
+            info: file_info(&root_hold)?,
+            file: root_hold,
+        });
+        for rel in &expected_dirs {
+            directories.push(hold_directory(root.join(rel))?);
+        }
+        let mut rows = Vec::with_capacity(file_count + 1);
+        let manifest_row = Row {
+            path: MANIFEST.into(),
+            bytes: raw.len() as u64,
+            sha256: expected.manifest_sha256.into(),
+        };
+        hash_held_file(&mut manifest_hold, &manifest_row, &manifest_info)?;
+        rows.push(HeldRow {
+            row: manifest_row,
+            file: manifest_hold,
+            info: manifest_info,
+        });
+        for row in m.files {
+            rows.push(hold_row(&root.join(&row.path), row)?);
+        }
+        drop(profile_hold);
+        drop(home_hold);
+        let mut admitted = Self {
+            root,
+            profile_home,
+            profile,
+            expected_files,
+            expected_dirs,
+            rows,
+            directories,
+            _base: base_hold,
+            files: file_count,
+            bytes,
+            _lease: lease,
+        };
+        admitted.check_state(false)?;
+        Ok(admitted)
+    }
+    fn check_state(&mut self, rehash: bool) -> io::Result<()> {
+        let mut files = BTreeSet::new();
+        let mut dirs = BTreeSet::new();
+        walk(&self.root, "", 0, &mut files, &mut dirs)?;
+        if files != self.expected_files || dirs != self.expected_dirs {
+            return Err(reject("windows-admission-file-set"));
+        }
+        for held in &self.directories {
+            let reopened = checked_dir(&held.path)?;
+            let current = file_info(&held.file)?;
+            if !same_directory_identity(&held.info, &current)
+                || !same_directory_identity(&held.info, &file_info(&reopened)?)
+            {
+                return Err(reject("windows-admission-directory-changed"));
+            }
+            reject_named_streams(&held.file, &current)?;
+        }
+        for held in &mut self.rows {
+            let (_reopened, current) = locked_file(&self.root.join(&held.row.path))?;
+            if !same_identity(&held.info, &current)
+                || !same_identity(&held.info, &file_info(&held.file)?)
+            {
+                return Err(reject("windows-admission-held-identity"));
+            }
+            if rehash {
+                hash_held_file(&mut held.file, &held.row, &held.info)?;
+            } else {
+                reject_named_streams(&held.file, &held.info)?;
+            }
         }
         files.clear();
         dirs.clear();
-        walk(&root, "", 0, &mut files, &mut dirs)?;
-        if files != expected_files
-            || dirs != expected_dirs
-            || !same_identity(&manifest_info, &file_info(&manifest_hold)?)
-            || fs::read_dir(&profile)?.next().is_some()
-        {
-            return Err(reject("windows-admission-tree-changed"));
+        walk(&self.root, "", 0, &mut files, &mut dirs)?;
+        if files != self.expected_files || dirs != self.expected_dirs {
+            return Err(reject("windows-admission-file-set"));
         }
-        drop(home_hold);
-        Ok(Self {
-            _root: root_hold,
-            _profile: profile_hold,
-            _manifest: manifest_hold,
-            _critical: critical,
-            files: m.files.len(),
-            bytes,
-        })
+        let _home = checked_dir(&self.profile_home)?;
+        let _profile = checked_dir(&self.profile)?;
+        if fs::read_dir(&self.profile)?.next().is_some() {
+            return Err(reject("windows-admission-profile"));
+        }
+        let entries: Vec<_> = fs::read_dir(&self.profile_home)?.collect::<Result<Vec<_>, _>>()?;
+        if entries.len() != 1 || entries[0].file_name() != OsStr::new(PROFILE) {
+            return Err(reject("windows-admission-profile"));
+        }
+        Ok(())
+    }
+    pub(crate) fn revalidate(&mut self) -> io::Result<()> {
+        self.check_state(true)
+    }
+    pub(crate) fn prove_critical_write_denial(&self) -> io::Result<()> {
+        for path in [NATIVE, NODE, SERVER, GUARD, MANIFEST] {
+            match OpenOptions::new().write(true).open(self.root.join(path)) {
+                Err(e) if e.raw_os_error() == Some(32) => {}
+                _ => return Err(reject("windows-admission-write-sharing")),
+            }
+        }
+        Ok(())
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -752,6 +952,11 @@ mod tests {
             assert!(!safe_path(bad), "fixed bad path accepted");
         }
     }
+    fn fixture_stream(path: &Path) -> PathBuf {
+        let mut value = path.as_os_str().to_os_string();
+        value.push(":pixh-fixture-stream:$DATA");
+        PathBuf::from(value)
+    }
     #[test]
     fn actual_ntfs_candidate_snapshot_and_foreign_bytes_links_profile_refused() {
         assert!(
@@ -798,9 +1003,46 @@ mod tests {
         let hash = digest(&raw);
         fs::write(root.join(MANIFEST), raw).unwrap();
         let e = expected(&hash, &s, &r, &fixed);
-        let admitted = WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).unwrap();
+        let mut admitted = WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).unwrap();
         assert_eq!(admitted.files, 4);
         assert!(admitted.bytes > 0);
+        assert_eq!(admitted.rows.len(), 5);
+        admitted.prove_critical_write_denial().unwrap();
+        assert!(WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).is_err());
+        let late_stream = fixture_stream(&root.join(NODE));
+        match fs::write(&late_stream, b"synthetic alternate stream") {
+            Ok(()) => {
+                assert!(admitted.revalidate().is_err());
+                drop(admitted);
+                fs::remove_file(&late_stream).unwrap();
+            }
+            Err(error) => {
+                assert!(matches!(error.raw_os_error(), Some(5) | Some(32)));
+                drop(admitted);
+            }
+        }
+        let mut admitted = WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).unwrap();
+        let extra = root.join("foreign-extra");
+        match OpenOptions::new().write(true).create_new(true).open(&extra) {
+            Ok(file) => {
+                drop(file);
+                assert!(admitted.revalidate().is_err());
+                drop(admitted);
+                fs::remove_file(&extra).unwrap();
+            }
+            Err(error) => {
+                assert!(matches!(error.raw_os_error(), Some(5) | Some(32)));
+                drop(admitted);
+            }
+        }
+        for host in [root.join(NODE), root.join("resources"), root.join(MANIFEST)] {
+            let stream = fixture_stream(&host);
+            fs::write(&stream, b"synthetic preexisting stream")
+                .expect("hosted NTFS named stream fixture");
+            assert!(WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).is_err());
+            fs::remove_file(stream).unwrap();
+        }
+        let admitted = WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).unwrap();
         drop(admitted);
         fs::write(root.join(NODE), b"foreign node").unwrap();
         assert!(WindowsAdmission::verify_private_scratch(&scratch, &temp, &e).is_err());
@@ -824,10 +1066,9 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
         drop(cleanup);
         println!("windows-private-admission-v1: exact manifest and ordinary NTFS bytes, foreign runtime, hardlink, reparse and profile refusal verified; no launch");
+        println!("windows-private-admission-v2: held ordinary streams deny incompatible writes, exclusive lease, NTFS named streams and namespace change refusal verified; no launch");
     }
-    #[test]
-    #[ignore = "same-run actual candidate verifier; called only by bound producer"]
-    fn actual_same_run_windows_candidate() {
+    pub(crate) fn same_run_admission() -> WindowsAdmission {
         let get = |key: &str| std::env::var(key).expect("required candidate binding");
         assert!(
             get("GITHUB_ACTIONS") == "true"
@@ -872,6 +1113,12 @@ mod tests {
         let admission = WindowsAdmission::verify_private_scratch(&scratch, &temp, &expected)
             .expect("same-run private candidate admission");
         assert!(admission.files > 4 && admission.bytes > 0);
+        admission
+    }
+    #[test]
+    #[ignore = "same-run actual candidate verifier; called only by bound producer"]
+    fn actual_same_run_windows_candidate() {
+        let admission = same_run_admission();
         drop(admission);
         println!("windows-private-admission-v1: same-run actual candidate verified; no launch");
     }

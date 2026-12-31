@@ -101,7 +101,7 @@ test("Windows Job custody is a feature-only actual host test; no production spaw
   assert.match(code,/actual\.basic\.flags != KILL_ON_JOB_CLOSE/);
   assert.match(code,/fn query<T: JobInfo>/);
   assert.match(code,/fn exact_initial_member/);
-  const spawnIndex=code.indexOf("mod spawned_fixture {");
+  const spawnIndex=code.indexOf("pub(crate) mod spawned_fixture {");
   assert.ok(spawnIndex>0&&code.slice(0,spawnIndex).trimEnd().endsWith("#[cfg(test)]"));
   assert.doesNotMatch(code.slice(0,spawnIndex),/fn CreateProcessW|OpenProcess\(|Command::new/);
   const fixture=code.slice(spawnIndex);
@@ -134,8 +134,18 @@ test("Windows candidate Rust snapshot admission remains test-only and binds actu
   const source=read("scripts/independent-windows-native-preassembly.mjs");
   assert.ok(source.indexOf("windows-launch-admission.json")>source.indexOf('throw fail("candidate-byte-set")'));
   assert.match(source,/scripts\/independent-standalone-network\.cjs/);assert.match(source,/PI_WINDOWS_ADMISSION_MANIFEST_SHA:manifestSha/);assert.match(source,/PI_WINDOWS_ADMISSION_GUARD_SHA:guard\.sha256/);
-  assert.match(source,/"--ignored","--exact","windows_admission::tests::actual_same_run_windows_candidate"/);assert.match(source,/markerCount!==1/);
-  assert.match(source,/immutableLaunchLeaseVerified:false,alternateStreamsVerified:false/);assert.match(source,/ownedServerEnabled:false/);
+  assert.match(source,/"--ignored","--exact","actual_same_run_candidate_lease_child"/);assert.match(source,/markerCount!==1/);
+  assert.match(source,/immutableLaunchLeaseVerified:false,alternateStreamsVerified:true,heldOrdinaryStreamLeaseVerified:true,treeRecheckedAcrossSyntheticChild:true/);assert.match(source,/ownedServerEnabled:false/);
   const y=read(".github/workflows/independent-checks.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
   assert.match(job,/PI_WINDOWS_ADMISSION_FIXTURE:\s*"1"/);assert.match(job,/--features windows-admission-rehearsal --test windows_admission/);assert.ok(job.includes('test result: ok\\. 2 passed; 0 failed; 1 ignored'));assert.ok(job.indexOf("--test windows_admission")<job.indexOf("Compile nonprobe Windows PE"));
+});
+
+test("same-run held ordinary stream lease and ADS refusal stay private and bounded",()=>{
+ const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
+ const rust=read("src-tauri/crates/independent-launcher/src/windows_admission.rs"),wrapper=read("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"),cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),tauri=read("src-tauri/Cargo.toml"),source=read("scripts/independent-windows-native-preassembly.mjs"),inventory=read("scripts/independent-release-inventory.mjs"),workflow=read(".github/workflows/independent-checks.yml");
+ for(const marker of ["GetFileInformationByHandleEx","FILE_FLAG_DELETE_ON_CLOSE","MAX_LEASE_HANDLES","hash_held_file","reject_named_streams","same_directory_identity","prove_critical_write_denial"])assert.ok(rust.includes(marker),marker);
+ assert.match(cfg,/required-features = \["windows-lease-rehearsal"\]/);assert.doesNotMatch(tauri,/windows-lease-rehearsal/);
+ assert.match(wrapper,/run_fixed_child_with_ready/);assert.match(wrapper,/admission\s*\.revalidate\(\)/);
+ assert.match(source,/leaseMarkerCount!==1/);assert.match(source,/PI_WINDOWS_JOB_CHILD_FIXTURE:"1"/);assert.match(source,/candidateExecutableExecuted:false/);
+ assert.ok(inventory.includes("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"));assert.match(workflow,/windows-private-admission-v2: held ordinary streams deny incompatible writes/);
 });
