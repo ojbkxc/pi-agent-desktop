@@ -9,8 +9,20 @@ import {fileURLToPath} from "node:url";
 import {seedCombinedSession,combinedDiagnosticPhases,packagedDiagnosticPhases,packagedColdDiagnosticPhases} from "./independent-combined-workbench.mjs";
 import {rehearsalEnvironment} from "./independent-standalone-probe.mjs";
 import {prepareIndependentStorage} from "./independent-dev.mjs";
-import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution,expectedPackagedVariant} from "./independent-packaged-workbench.mjs";
+import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution,expectedPackagedVariant,nativeTerminationDiagnostic} from "./independent-packaged-workbench.mjs";
 import {verifyPackagedCargoGraph,checkPackagedConfig,packagedCapabilities} from "./independent-packaged-native.mjs";
+
+test("failure diagnostics separate process termination, pipe closure, and exact cold receipt",()=>{
+  const c={exitCode:null,signalCode:null,stdout:{readableEnded:true},stderr:{readableEnded:false}};
+  const d=(child,outcome=null,m=[])=>nativeTerminationDiagnostic(child,outcome,m);
+  assert.deepEqual(d(c),{process:"running",processExit:"unknown",processSignal:null,close:"not-observed",closeExit:"unknown",closeSignal:null,stdoutEnded:true,stderrEnded:false,coldReceipt:"none"});
+  assert.equal(d({...c,exitCode:0}).process,"exited");assert.equal(d({...c,exitCode:0}).close,"not-observed");
+  assert.equal(d({...c,exitCode:3},{code:3,signal:null}).closeExit,"nonzero");
+  const signal=d({...c,signalCode:"SIGABRT"},{code:null,signal:"SIGABRT"},["app-restored"]);
+  assert.equal(signal.processSignal,"SIGABRT");assert.equal(signal.close,"signalled");assert.equal(signal.coldReceipt,"app-restored");
+  assert.equal(d(c,{code:null,signal:"spawn-error"}).close,"spawn-error");
+  assert.doesNotMatch(JSON.stringify(d({...c,signalCode:"sensitive"},{code:null,signal:"sensitive"},["sensitive"])),/sensitive/);
+});
 
 const makeRow=(mode=0o600)=>({bytes:64,sha256:"a".repeat(64),mode});
 const rows=()=>new Map([["resources/server/server.js",makeRow()],["resources/node/node",makeRow(0o700)],["bin/pi-agent-independent-dev",makeRow(0o700)],["resources/server/independent-standalone-network.cjs",makeRow()],["resources/node/node_modules/npm/package.json",makeRow()],["resources/node/node_modules/npm/bin/npm-cli.js",makeRow()],["resources/node/node_modules/npm/bin/npx-cli.js",makeRow()],["resources/notices/source-attribution-manifest.json",makeRow()],["resources/notices/texts/"+"a".repeat(64)+".txt",makeRow()]]);
@@ -63,7 +75,8 @@ test("only the exact dedicated launcher capability grants the two fixed receipt 
   const permission=await readFile(new URL("../src-tauri/permissions/independent-packaged-workbench-receipt.toml",import.meta.url),"utf8");
   assert.deepEqual([...permission.matchAll(/commands\.allow\s*=\s*\["([^"]+)"\]/g)].map(match=>match[1]),["report_independent_packaged_workbench_receipt","report_independent_packaged_workbench_phase"]);
   const build=await readFile(new URL("../src-tauri/build.rs",import.meta.url),"utf8");
-  assert.match(build,/packaged_feature != packaged_capability/);
+  assert.match(build,/\(packaged_feature \|\| windows_workbench_feature\) != packaged_capability/);
+  assert.match(build,/PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL_BUILD[\s\S]*?\|\| packaged_feature\s*\|\|/);
   const title=await readFile(new URL("../lib/document-title.ts",import.meta.url),"utf8");
   assert.match(title,/new MutationObserver\(sync\)/);
   assert.match(title,/doc\.title = title/);

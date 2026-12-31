@@ -83,6 +83,18 @@ export function packagedPromptLaunchProof(manifestHash,deltas){
   return {...packagedLaunchProof(manifestHash,true),receiptObserver:"dedicated-packaged-synthetic-prompt-ipc",syntheticReadOnlySession:false,initialReadOnlySessionVerified:true,actualComposerSend:true,actualReplyVisible:true,agentSettled:true,promptDone:true,streamedTextDeltas:deltas};
 }
 export function packagedColdLaunchProof(manifestHash,navigationMode){if(!coldNavigationModes.has(navigationMode))throw fail("cold-navigation-mode");return {...packagedLaunchProof(manifestHash,true),receiptObserver:"dedicated-packaged-synthetic-cold-readback-ipc",navigationMode,noLiveBeforeSelection:navigationMode==="observer-selected",persistedHistoryVerified:true,noComposerSend:true,verifiedMessages:4};}
+// Diagnostic only: distinguish native process termination from closure of
+// inherited stdout/stderr. Neither is a substitute for the normal exit gate.
+export function nativeTerminationDiagnostic(child,outcome,restartMarkers){
+  const signalClass=value=>["SIGABRT","SIGSEGV","SIGBUS","SIGKILL","SIGTERM","SIGPIPE","SIGTRAP","SIGILL"].includes(value)?value:value?"other":null;
+  const codeClass=value=>value===0?"zero":Number.isInteger(value)?"nonzero":"unknown";
+  return {process:child.signalCode?"signalled":Number.isInteger(child.exitCode)?"exited":"running",
+    processExit:codeClass(child.exitCode),processSignal:signalClass(child.signalCode),
+    close:!outcome?"not-observed":outcome.signal==="spawn-error"?"spawn-error":outcome.signal?"signalled":"exited",
+    closeExit:codeClass(outcome?.code),closeSignal:signalClass(outcome?.signal),
+    stdoutEnded:child.stdout?.readableEnded===true,stderrEnded:child.stderr?.readableEnded===true,
+    coldReceipt:restartMarkers.length===0?"none":restartMarkers.length===1&&coldNavigationModes.has(restartMarkers[0])?restartMarkers[0]:"invalid"};
+}
 export function expectedPackagedVariant(markers,admissions,variants,expectedOwned){
   return markers===1&&admissions===1&&typeof expectedOwned==="boolean"&&Array.isArray(variants)&&variants.length===1&&variants[0]===(expectedOwned?"owned":"compatible");
 }
@@ -132,12 +144,13 @@ async function launch({base,binary,node,runtime,manifestHash,expectedOwned=false
       // Only diagnose the exact synthetic child after the normal WebView
       // path has failed. Recheck the direct child/executable/cwd and instance;
       // never print response contents, tokens, raw errors, or user paths.
-      let serverApi={status:"own-server-no-longer-verified"};
+      let serverApi={status:child.exitCode!==null||child.signalCode!==null?"native-already-exited":!serverPid?"server-never-identified":"direct-child-not-reverified"};
       if(child.exitCode===null&&child.signalCode===null&&serverPid&&await ownChild(child.pid,node,runtime)===serverPid){
+        serverApi={status:"direct-child-identity-not-reverified"};
         const response=await fetch(rootUrl+"/api/desktop/identity",{redirect:"error",signal:AbortSignal.timeout(1500)}).catch(()=>null);
         if(response?.status===204&&response.headers.get("x-pi-desktop-instance")===instance)serverApi=await diagnoseCombinedApi(token);
       }
-      console.error(JSON.stringify({phase:"packaged-native-workbench",nativeExit:outcome?.code??null,ownedChild:!!serverPid,identity,markers,admissions,variant:variants.length===1&&["owned","compatible"].includes(variants[0])?variants[0]:"unverified",phases:[...phases],overflow,serverApi}));
+      console.error(JSON.stringify({phase:"packaged-native-workbench",nativeExit:outcome?.code??null,termination:nativeTerminationDiagnostic(child,outcome,restartMarkers),ownedChild:!!serverPid,identity,markers,admissions,variant:variants.length===1&&["owned","compatible"].includes(variants[0])?variants[0]:"unverified",phases:[...phases],overflow,serverApi}));
       throw fail("actual-workbench");
     }
     if(!await waitForQuiescence(child.pid,child.pid)||!await waitForQuiescence(serverPid,child?.pid)||await access("/proc/"+serverPid).then(()=>true,e=>{if(e.code==="ENOENT")return false;throw e;})||
