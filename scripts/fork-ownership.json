@@ -2308,6 +2308,7 @@
     "src-tauri/crates/team-store/",
     "src-tauri/crates/language-service/",
     "src-tauri/crates/plugin-contract/",
+    "src-tauri/crates/plugin-package/",
     "src-tauri/crates/session-history/src/display_budget.rs",
     "src-tauri/capabilities/independent-desktop-dialog.json",
     "src-tauri/tauri.independent.dev.conf.json",

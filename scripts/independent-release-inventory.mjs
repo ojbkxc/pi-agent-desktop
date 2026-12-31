@@ -32,6 +32,7 @@ const cargoManifests = [
   "src-tauri/crates/language-service/Cargo.toml",
   "src-tauri/crates/independent-launcher/Cargo.toml",
   "src-tauri/crates/plugin-contract/Cargo.toml",
+  "src-tauri/crates/plugin-package/Cargo.toml",
 ];
 const cargoLocks = cargoManifests.map((path) => path.replace("Cargo.toml", "Cargo.lock"));
 export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
@@ -135,6 +136,7 @@ export const inputFiles = [...noticeFiles, ...cargoManifests, ...cargoLocks,
   "lib/team-engine/ordinaryMailboxScope.ts", "lib/team-engine/teamExecutionReservations.ts", "lib/team-engine/scheduledCachePolicy.ts",
   "src-tauri/crates/language-service/.gitignore", "src-tauri/crates/language-service/README.md", "src-tauri/crates/language-service/src/lib.rs", "src-tauri/crates/language-service/src/jsonrpc.rs", "src-tauri/crates/language-service/src/lifecycle.rs", "src-tauri/crates/language-service/src/documents.rs", "src-tauri/crates/language-service/src/positions.rs", "src-tauri/crates/language-service/src/connection.rs", "src-tauri/crates/language-service/src/query.rs", "src-tauri/crates/language-service/src/synthetic_stdio.rs", "src-tauri/crates/language-service/src/bin/language-service-stdio-fixture.rs", "src-tauri/crates/language-service/tests/synthetic_stdio.rs",
   "src-tauri/crates/plugin-contract/.gitignore", "src-tauri/crates/plugin-contract/README.md", "src-tauri/crates/plugin-contract/src/lib.rs", "src-tauri/crates/plugin-contract/src/manifest.rs", "src-tauri/crates/plugin-contract/src/schema.rs", "src-tauri/crates/plugin-contract/tests/contract_invariants.rs",
+  "src-tauri/crates/plugin-package/.gitignore", "src-tauri/crates/plugin-package/README.md", "src-tauri/crates/plugin-package/src/lib.rs", "src-tauri/crates/plugin-package/src/package.rs", "src-tauri/crates/plugin-package/src/catalog.rs", "src-tauri/crates/plugin-package/src/store.rs", "src-tauri/crates/plugin-package/tests/package_store.rs",
   "lib/team-contract/runtime-dependency-settlement.ts",
   "src-tauri/crates/session-runtime/.gitignore", "src-tauri/crates/session-runtime/README.md",
   "src-tauri/crates/session-runtime/src/lib.rs", "src-tauri/crates/session-runtime/src/journal.rs", "src-tauri/crates/session-runtime/src/queue_custody.rs", "src-tauri/crates/session-runtime/src/main.rs",

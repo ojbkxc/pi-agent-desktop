@@ -143,6 +143,7 @@ test("license evidence uses locked public dependencies and publishes evidence on
     "cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked",
     "cargo fetch --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --locked",
+    "cargo fetch --manifest-path src-tauri/crates/plugin-package/Cargo.toml --locked",
     'node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"',
     "node scripts/independent-attribution-stage.mjs",
   ]);
@@ -481,5 +482,16 @@ test("pure plugin-contract runs offline fmt, clippy and tests on MSRV and stable
     "cargo fetch --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --locked",
     "cargo clippy --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --offline --locked --all-targets -- -D warnings",
     "cargo test --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --offline --locked",
+  ]);
+});
+
+test("signed plugin-package runs offline fmt, clippy and tests on MSRV and stable without WASM runtime",()=>{
+  const job=workflow("independent-domain").config.jobs["plugin-package"];
+  assert.deepEqual(job.strategy.matrix.toolchain,["1.85.0","stable"]);
+  assert.deepEqual(commandList(job),[
+    "cargo fmt --manifest-path src-tauri/crates/plugin-package/Cargo.toml -- --check",
+    "cargo fetch --manifest-path src-tauri/crates/plugin-package/Cargo.toml --locked",
+    "cargo clippy --manifest-path src-tauri/crates/plugin-package/Cargo.toml --offline --locked --all-targets -- -D warnings",
+    "cargo test --manifest-path src-tauri/crates/plugin-package/Cargo.toml --offline --locked",
   ]);
 });

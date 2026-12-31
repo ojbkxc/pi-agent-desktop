@@ -354,6 +354,7 @@ jobs:
       - run: cargo fetch --manifest-path src-tauri/crates/language-service/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked
       - run: cargo fetch --manifest-path src-tauri/crates/plugin-contract/Cargo.toml --locked
+      - run: cargo fetch --manifest-path src-tauri/crates/plugin-package/Cargo.toml --locked
       - name: Record locked dependency source-license and attribution evidence (not packaging)
         run: node scripts/independent-license-audit.mjs > "$RUNNER_TEMP/independent-license-evidence.json"
       - name: Stage original candidate attribution texts in isolated runner temp directory
