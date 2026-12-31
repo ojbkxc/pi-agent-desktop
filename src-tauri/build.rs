@@ -102,6 +102,29 @@ fn main() {
             panic!("Independent packaged launcher rehearsal build refused");
         }
     }
+    println!("cargo:rerun-if-env-changed=PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL_BUILD");
+    println!("cargo:rerun-if-changed=tauri.independent.nonprobe.conf.json");
+    if std::env::var_os("CARGO_FEATURE_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL").is_some() {
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("tauri.independent.nonprobe.conf.json"))
+                .expect("fixed nonprobe config");
+        let exact = std::env::var("TAURI_CONFIG")
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .is_some_and(|value| value == expected);
+        if !independent
+            || !exact
+            || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+            || std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
+            || std::env::var("PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL_BUILD").as_deref()
+                != Ok("1")
+            || packaged_feature
+            || std::env::var_os("CARGO_FEATURE_INDEPENDENT_QUERY_PROBE").is_some()
+            || std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some()
+        {
+            panic!("Independent Windows workbench rehearsal build refused");
+        }
+    }
     if independent {
         println!("cargo:rustc-cfg=pi_agent_independent_dev");
     }

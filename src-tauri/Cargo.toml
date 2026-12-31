@@ -65,6 +65,7 @@ custom-protocol = ["tauri/custom-protocol"]
 independent-query-probe = ["dep:team-store"]
 independent-v2-probe = ["independent-query-probe"]
 independent-packaged-launch-rehearsal = ["dep:independent-launcher"]
+independent-windows-workbench-rehearsal = ["dep:independent-launcher","independent-launcher/windows-native-workbench-rehearsal"]
 
 [profile.release]
 panic = "abort"

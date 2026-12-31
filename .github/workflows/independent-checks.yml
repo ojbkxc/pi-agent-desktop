@@ -329,6 +329,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Typecheck dedicated Windows native workbench wiring (execution blocked)
+        shell: pwsh
+        env:
+          PI_AGENT_INDEPENDENT_DEV: "1"
+          PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL_BUILD: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TAURI_CONFIG = Get-Content -Raw src-tauri/tauri.independent.nonprobe.conf.json
+          cargo check --manifest-path src-tauri/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features independent-windows-workbench-rehearsal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Output "Dedicated Windows native workbench wiring compiled; execution deliberately blocked"
+
   source-inputs:
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
     runs-on: ubuntu-latest

@@ -24,3 +24,15 @@ test("owned Linux packaged launcher rehearsal is distinct from stable custom-pro
   const launcher=read("src-tauri/crates/independent-launcher/src/lib.rs");
   for(const marker of ["pi-independent-packaged-launch-","development-package","PI_INDEPENDENT_PACKAGED_MANIFEST_SHA256","env_clear()","PORT: u16 = 30142","PR_SET_PDEATHSIG","independent-launcher-port-unavailable","independent-launcher-identity-timeout"])assert.ok(launcher.includes(marker),marker);
 });
+
+test("Windows workbench feature uses typed owner and remains compile-only until actual receipt driver",()=>{
+  const root=read("src-tauri/Cargo.toml"),launcher=read("src-tauri/crates/independent-launcher/Cargo.toml"),platform=read("src-tauri/crates/independent-launcher/src/platform.rs"),job=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),native=read("src-tauri/src/lib.rs"),build=read("src-tauri/build.rs"),server=read("src-tauri/src/shell/server.rs"),workflow=read(".github/workflows/independent-checks.yml");
+  assert.match(root,/independent-windows-workbench-rehearsal = \["dep:independent-launcher",\s*"independent-launcher\/windows-native-workbench-rehearsal"\]/);
+  assert.match(launcher,/path = "src\/platform.rs"/);assert.match(platform,/pub use linux::\*/);assert.match(platform,/WindowsOwnedServer/);
+  assert.match(job,/LiveCompatibleServer/);assert.match(job,/start_compatible_candidate_server/);
+  assert.match(native,/fn windows_workbench_receipt_driver_ready\(\) -> bool\s*\{[\s\S]*?false\s*\}/);
+  assert.match(native,/if !windows_workbench_receipt_driver_ready\(\)/);
+  assert.match(build,/PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL_BUILD/);assert.match(build,/tauri.independent.nonprobe.conf.json/);
+  assert.match(server,/windows_independent/);assert.match(server,/Windows workbench owner unavailable/);
+  assert.match(workflow,/cargo check --manifest-path src-tauri\/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features independent-windows-workbench-rehearsal/);assert.match(workflow,/execution deliberately blocked/);
+});

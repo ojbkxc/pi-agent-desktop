@@ -298,7 +298,8 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "windows-native-workbench-rehearsal"))]
+#[allow(dead_code)]
 pub(crate) mod spawned_fixture {
     use super::*;
     use std::{
@@ -909,7 +910,83 @@ pub(crate) mod spawned_fixture {
         }
         Ok(child)
     }
-    pub(crate) fn run_compatible_candidate_server(scratch: &Path) -> io::Result<()> {
+    // A live typed owner, not a PID or a transferable process handle. Keep
+    // critical source and execution-entry handles until confirmed stop.
+    pub(crate) struct LiveCompatibleServer {
+        owned: Option<OwnedChild>,
+        port: u16,
+        instance: String,
+        _node: File,
+        _guard: File,
+        _server_entry: File,
+    }
+    impl LiveCompatibleServer {
+        pub(crate) fn port(&self) -> u16 {
+            self.port
+        }
+        pub(crate) fn verify_live(&self) -> io::Result<()> {
+            let owned = self
+                .owned
+                .as_ref()
+                .ok_or_else(|| reject("windows-candidate-server-not-live"))?;
+            owned.job.initial_member(&owned.child)?;
+            if listener_count(self.port, owned.child.pid)? != 1
+                || !probe_identity(
+                    self.port,
+                    &self.instance,
+                    Instant::now() + Duration::from_secs(2),
+                )?
+            {
+                return Err(reject("windows-candidate-listener-lost"));
+            }
+            Ok(())
+        }
+        pub(crate) fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+            use std::os::windows::process::ExitStatusExt;
+            let Some(owned) = self.owned.as_ref() else {
+                return Ok(Some(std::process::ExitStatus::from_raw(127)));
+            };
+            match unsafe { WaitForSingleObject(raw(&owned.child.process), 0) } {
+                WAIT_TIMEOUT => Ok(None),
+                WAIT_OBJECT_0 => {
+                    let mut code = 0;
+                    if unsafe { GetExitCodeProcess(raw(&owned.child.process), &mut code) } == 0 {
+                        return Err(reject("windows-candidate-cleanup"));
+                    }
+                    Ok(Some(std::process::ExitStatus::from_raw(code)))
+                }
+                _ => Err(reject("windows-candidate-child-wait")),
+            }
+        }
+        pub(crate) fn stop(&mut self) -> io::Result<()> {
+            let Some(owned) = self.owned.as_ref() else {
+                return Ok(());
+            };
+            owned.job.stop_and_confirm(&owned.child)?;
+            let mut code = 0;
+            if unsafe { GetExitCodeProcess(raw(&owned.child.process), &mut code) } == 0
+                || code != 127
+                || owned.job.active_count()? != 0
+            {
+                return Err(reject("windows-candidate-cleanup"));
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while listener_count(self.port, owned.child.pid)? != 0 {
+                if Instant::now() >= deadline {
+                    return Err(reject("windows-candidate-listener-cleanup"));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            // Only confirmed cleanup releases the Job. Failure retains owner.
+            self.owned.take();
+            Ok(())
+        }
+    }
+    pub(crate) fn start_compatible_candidate_server(
+        scratch: &Path,
+        token: &str,
+        instance: &str,
+    ) -> io::Result<LiveCompatibleServer> {
         use std::net::{Ipv4Addr, TcpListener};
         if env::var_os("GITHUB_ACTIONS").as_deref() != Some(OsStr::new("true"))
             || env::var_os("RUNNER_ENVIRONMENT").as_deref() != Some(OsStr::new("github-hosted"))
@@ -946,12 +1023,15 @@ pub(crate) mod spawned_fixture {
         let _server_entry = locked_file(&server.join("server.js"))?;
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let number = port.local_addr()?.port();
-        let token = random_identity()?;
-        let instance = random_identity()?;
-        if token == instance {
+        let valid = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        };
+        if !valid(token) || !valid(instance) || token == instance {
             return Err(reject("windows-candidate-random"));
         }
-        let block = candidate_environment(&node, &guard, &profile, number, &token, &instance)?;
+        let block = candidate_environment(&node, &guard, &profile, number, token, instance)?;
         let job = OwnedJob::new()?;
         drop(port);
         if listener_count(number, 0)? != 0 {
@@ -966,7 +1046,7 @@ pub(crate) mod spawned_fixture {
             }
             owned.job.initial_member(&owned.child)?;
             if listener_count(number, owned.child.pid)? == 1
-                && probe_identity(number, &instance, deadline)?
+                && probe_identity(number, instance, deadline)?
             {
                 break;
             }
@@ -976,22 +1056,28 @@ pub(crate) mod spawned_fixture {
         if listener_count(number, owned.child.pid)? != 1 {
             return Err(reject("windows-candidate-listener-lost"));
         }
-        owned.job.stop_and_confirm(&owned.child)?;
-        let mut code = 0;
-        if unsafe { GetExitCodeProcess(raw(&owned.child.process), &mut code) } == 0
-            || code != 127
-            || owned.job.active_count()? != 0
-        {
+        Ok(LiveCompatibleServer {
+            owned: Some(owned),
+            port: number,
+            instance: instance.to_owned(),
+            _node,
+            _guard,
+            _server_entry,
+        })
+    }
+    pub(crate) fn run_compatible_candidate_server(scratch: &Path) -> io::Result<()> {
+        let token = random_identity()?;
+        let instance = random_identity()?;
+        let mut owner = start_compatible_candidate_server(scratch, &token, &instance)?;
+        owner.verify_live()?;
+        if owner.try_wait()?.is_some() {
+            return Err(reject("windows-candidate-child-exited"));
+        }
+        owner.stop()?;
+        if owner.try_wait()?.is_none() {
             return Err(reject("windows-candidate-cleanup"));
         }
-        let stop = Instant::now() + Duration::from_secs(5);
-        while listener_count(number, owned.child.pid)? != 0 {
-            if Instant::now() >= stop {
-                return Err(reject("windows-candidate-listener-cleanup"));
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        owned.stop()?;
+        owner.stop()?;
         Ok(())
     }
     pub(crate) fn native_parent_protocol_self_check() {

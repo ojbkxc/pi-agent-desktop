@@ -6,7 +6,11 @@ rust-version = "1.85"
 license = "MIT"
 publish = false
 
+[lib]
+path = "src/platform.rs"
+
 [features]
+windows-native-workbench-rehearsal = []
 windows-custody-rehearsal = []
 windows-admission-rehearsal = []
 windows-lease-rehearsal = ["windows-custody-rehearsal", "windows-admission-rehearsal"]

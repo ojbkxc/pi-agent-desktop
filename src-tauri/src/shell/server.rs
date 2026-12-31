@@ -12,6 +12,8 @@ use std::{
 
 pub struct DesktopServer {
     child: Mutex<Option<Child>>,
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    windows_independent: Mutex<Option<independent_launcher::WindowsOwnedServer>>,
     #[cfg(feature = "independent-packaged-launch-rehearsal")]
     independent: Mutex<Option<independent_launcher::OwnedServer>>,
 }
@@ -29,6 +31,8 @@ impl DesktopServer {
     pub fn empty() -> Self {
         Self {
             child: Mutex::new(None),
+            #[cfg(feature = "independent-windows-workbench-rehearsal")]
+            windows_independent: Mutex::new(None),
             #[cfg(feature = "independent-packaged-launch-rehearsal")]
             independent: Mutex::new(None),
         }
@@ -37,6 +41,8 @@ impl DesktopServer {
     pub fn running(child: Child) -> Self {
         Self {
             child: Mutex::new(Some(child)),
+            #[cfg(feature = "independent-windows-workbench-rehearsal")]
+            windows_independent: Mutex::new(None),
             #[cfg(feature = "independent-packaged-launch-rehearsal")]
             independent: Mutex::new(None),
         }
@@ -46,10 +52,32 @@ impl DesktopServer {
     pub fn independent(server: independent_launcher::OwnedServer) -> Self {
         Self {
             child: Mutex::new(None),
+            #[cfg(feature = "independent-windows-workbench-rehearsal")]
+            windows_independent: Mutex::new(None),
             independent: Mutex::new(Some(server)),
         }
     }
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    pub fn windows_independent(server: independent_launcher::WindowsOwnedServer) -> Self {
+        Self {
+            child: Mutex::new(None),
+            windows_independent: Mutex::new(Some(server)),
+            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            independent: Mutex::new(None),
+        }
+    }
     pub fn try_wait_child(&self) -> io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(feature = "independent-windows-workbench-rehearsal")]
+        {
+            let mut guard = self
+                .windows_independent
+                .lock()
+                .map_err(|_| io::Error::other("Windows workbench owner poisoned"))?;
+            return match guard.as_mut() {
+                Some(server) => server.try_wait(),
+                None => Ok(None),
+            };
+        }
         #[cfg(feature = "independent-packaged-launch-rehearsal")]
         if let Ok(mut owned) = self.independent.lock() {
             if let Some(server) = owned.as_mut() {
@@ -66,6 +94,24 @@ impl DesktopServer {
     }
 
     pub fn stop(&self) {
+        #[cfg(feature = "independent-windows-workbench-rehearsal")]
+        {
+            let Ok(mut guard) = self.windows_independent.lock() else {
+                eprintln!("Independent Windows workbench owner unavailable");
+                return;
+            };
+            if let Some(server) = guard.as_mut() {
+                if server.stop().is_err() {
+                    eprintln!("Independent Windows workbench server cleanup refused");
+                } else {
+                    guard.take();
+                    eprintln!(
+                        "Independent Windows workbench native parent server cleanup verified"
+                    );
+                }
+            }
+            return;
+        }
         #[cfg(feature = "independent-packaged-launch-rehearsal")]
         if let Ok(mut owned) = self.independent.lock() {
             if let Some(server) = owned.as_mut() {

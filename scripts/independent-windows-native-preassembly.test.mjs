@@ -90,7 +90,7 @@ test("physical candidate consumes retained verified native tree only after fresh
   assert.ok(trace.indexOf("await assembleWindowsPrivateCandidate(")>trace.indexOf("const afterReadback=await readback(execution)"));assert.match(trace,/if\(platform==="win32"\)\{/);
 });
 
-test("Windows Job custody is a feature-only actual host test; no production spawn or Tauri admission",()=>{
+test("Windows Job custody remains feature-only; native workbench is compile-only",()=>{
   const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
   const y=read(".github/workflows/independent-checks.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
   const cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),code=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),test=read("src-tauri/crates/independent-launcher/tests/windows_job_custody.rs");
@@ -102,7 +102,7 @@ test("Windows Job custody is a feature-only actual host test; no production spaw
   assert.match(code,/fn query<T: JobInfo>/);
   assert.match(code,/fn exact_initial_member/);
   const spawnIndex=code.indexOf("pub(crate) mod spawned_fixture {");
-  assert.ok(spawnIndex>0&&code.slice(0,spawnIndex).trimEnd().endsWith("#[cfg(test)]"));
+  assert.ok(spawnIndex>0);assert.match(code.slice(0,spawnIndex),/#\[cfg\(any\(test,\s*feature\s*=\s*"windows-native-workbench-rehearsal"\)\)\]\s*#\[allow\(dead_code\)\]\s*$/);
   assert.doesNotMatch(code.slice(0,spawnIndex),/fn CreateProcessW|OpenProcess\(|Command::new/);
   const fixture=code.slice(spawnIndex);
   assert.doesNotMatch(fixture,/OpenProcess\(|Command::new|CREATE_BREAKAWAY_FROM_JOB/);
@@ -113,7 +113,7 @@ test("Windows Job custody is a feature-only actual host test; no production spaw
   assert.match(fixture,/job\s*\.admit_suspended\(child\)/);
   assert.match(fixture,/\.stop_and_confirm\(&owned\.child\)/);
   assert.match(fixture,/assert_eq!\(code,\s*127\)/);
-  assert.doesNotMatch(tauri,/windows-custody-rehearsal/);
+  assert.doesNotMatch(tauri,/windows-custody-rehearsal/);assert.match(tauri,/independent-windows-workbench-rehearsal = \["dep:independent-launcher",\s*"independent-launcher\/windows-native-workbench-rehearsal"\]/);
   assert.match(linux,/#!\[cfg\(all\(target_os = "linux", target_arch = "x86_64"\)\)\]/);
   assert.match(job,/--target x86_64-pc-windows-msvc --no-default-features --features windows-custody-rehearsal --test windows_job_custody/);
   assert.match(job,/windows-private-job-v1: unnamed kill-on-close job and empty membership verified; no child launched/);

@@ -2016,6 +2016,11 @@ fn independent_runtime_configured() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    if !windows_workbench_receipt_driver_ready() {
+        eprintln!("Independent Windows workbench receipt driver unavailable");
+        std::process::exit(2);
+    }
     // A dedicated materializer invocation must never start a browser,
     // daemon, stable profile or updater. Non-feature builds refuse this
     // explicit command/marker before touching an ordinary desktop instance.
@@ -2058,6 +2063,30 @@ pub fn run() {
         std::process::exit(1);
     }
 
+    #[cfg(not(feature = "independent-windows-workbench-rehearsal"))]
+    if env::var_os("PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL").is_some() {
+        eprintln!("Independent Windows workbench feature unavailable");
+        std::process::exit(1);
+    }
+    #[cfg(feature = "independent-windows-workbench-rehearsal")]
+    let windows_admission =
+        match independent_launcher::WindowsWorkbenchAdmission::from_current_process() {
+            Ok(admission)
+                if INDEPENDENT_DEV
+                    && independent_identifier
+                    && env::var_os("PI_INDEPENDENT_WINDOWS_WEBVIEW_REHEARSAL").is_none() =>
+            {
+                context.config_mut().app.app_directories_override =
+                    Some(tauri::utils::config::AppDirectoriesOverride::Root(
+                        admission.native_profile().to_path_buf(),
+                    ));
+                admission
+            }
+            _ => {
+                eprintln!("Independent Windows workbench admission refused");
+                std::process::exit(1);
+            }
+        };
     // Exact, explicitly synthetic Windows private WebView admission. This
     // runtime override covers native prefs, logs, window-state and WebView2
     // paths before any plugin/known-folder access. No ordinary launch fallback.
@@ -2103,9 +2132,15 @@ pub fn run() {
         .expect("failed to create desktop API authorization token");
     let desktop_instance_id =
         generate_random_hex().expect("failed to create desktop server instance id");
-    #[cfg(feature = "custom-protocol")]
+    #[cfg(any(
+        feature = "custom-protocol",
+        feature = "independent-windows-workbench-rehearsal"
+    ))]
     let server_api_token = desktop_api_token.clone();
-    #[cfg(feature = "custom-protocol")]
+    #[cfg(any(
+        feature = "custom-protocol",
+        feature = "independent-windows-workbench-rehearsal"
+    ))]
     let server_instance_id = desktop_instance_id.clone();
     let builder = tauri::Builder::default();
     // Must be the first plugin. Windows only: a later launch exits right after
@@ -2238,9 +2273,20 @@ pub fn run() {
                         let url = "http://127.0.0.1:30142".parse()?;
                         Ok((url, DesktopServer::independent(server)))
                     });
+            #[cfg(feature = "independent-windows-workbench-rehearsal")]
+            let started: Result<(Url, DesktopServer), Box<dyn std::error::Error>> =
+                windows_admission
+                    .start(&server_api_token, &server_instance_id)
+                    .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+                    .and_then(|server| {
+                        let port = server.port()?;
+                        let url = format!("http://127.0.0.1:{port}").parse()?;
+                        Ok((url, DesktopServer::windows_independent(server)))
+                    });
             #[cfg(all(
                 not(feature = "custom-protocol"),
-                not(feature = "independent-packaged-launch-rehearsal")
+                not(feature = "independent-packaged-launch-rehearsal"),
+                not(feature = "independent-windows-workbench-rehearsal")
             ))]
             let started = start_development_server(app.handle());
             // Returning the error from setup makes Tauri panic, which Windows
@@ -2248,13 +2294,19 @@ pub fn run() {
             let (url, server) = match started {
                 Ok(started) => started,
                 Err(error) => {
-                    #[cfg(feature = "independent-packaged-launch-rehearsal")]
+                    #[cfg(any(
+                        feature = "independent-packaged-launch-rehearsal",
+                        feature = "independent-windows-workbench-rehearsal"
+                    ))]
                     {
                         let _ = error;
                         eprintln!("Independent packaged launch rehearsal server startup refused");
                         app.handle().exit(1);
                     }
-                    #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
+                    #[cfg(not(any(
+                        feature = "independent-packaged-launch-rehearsal",
+                        feature = "independent-windows-workbench-rehearsal"
+                    )))]
                     report_startup_failure(app.handle(), &error.to_string());
                     return Ok(());
                 }
@@ -2269,7 +2321,10 @@ pub fn run() {
                 ),
             );
             app.manage(server);
-            #[cfg(feature = "independent-packaged-launch-rehearsal")]
+            #[cfg(any(
+                feature = "independent-packaged-launch-rehearsal",
+                feature = "independent-windows-workbench-rehearsal"
+            ))]
             {
                 let handle = app.handle().clone();
                 thread::spawn(move || loop {
@@ -2373,4 +2428,11 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(feature = "independent-windows-workbench-rehearsal")]
+fn windows_workbench_receipt_driver_ready() -> bool {
+    // Compile-only until a dedicated native PE, outer Job and real WebView
+    // receipt protocol have been admitted. No generic environment bypass.
+    false
 }

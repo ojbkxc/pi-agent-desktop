@@ -914,6 +914,70 @@ impl WindowsAdmission {
         Ok(())
     }
 
+    /// Fresh dedicated native Tauri profile, independent of server execution clone.
+    /// Caller cannot select an arbitrary writable OS/user path.
+    pub(crate) fn prepare_native_workbench_profile(&self) -> io::Result<PathBuf> {
+        let base = self.scratch_path()?;
+        let home = base.join("native-workbench-profile");
+        let root = home.join(PROFILE);
+        let supplied = PathBuf::from(
+            std::env::var_os("PI_INDEPENDENT_DATA_ROOT")
+                .ok_or_else(|| reject("windows-admission-native-profile"))?,
+        );
+        if ordinary_dir(&supplied)? != root {
+            return Err(reject("windows-admission-native-profile"));
+        }
+        let _home = checked_dir(&home)?;
+        let _root = checked_dir(&root)?;
+        fixed_ntfs(&root, &_root)?;
+        let inner_home = root.join("home");
+        let agent = inner_home.join(".pi").join("agent");
+        let expected_paths = [
+            ("HOME", inner_home.clone()),
+            ("USERPROFILE", inner_home.clone()),
+            ("PI_AGENT_HOME", inner_home.clone()),
+            ("PI_CODING_AGENT_DIR", agent.clone()),
+            ("PI_TEAM_DIR", agent.join("teams")),
+            ("APPDATA", inner_home.join("AppData/Roaming")),
+            ("LOCALAPPDATA", inner_home.join("AppData/Local")),
+            ("TMP", inner_home.join("tmp")),
+            ("TEMP", inner_home.join("tmp")),
+            ("TMPDIR", inner_home.join("tmp")),
+            ("XDG_CONFIG_HOME", inner_home.join(".config")),
+            ("XDG_DATA_HOME", inner_home.join(".local/share")),
+            ("XDG_STATE_HOME", inner_home.join(".local/state")),
+            ("XDG_CACHE_HOME", inner_home.join(".cache")),
+            ("XDG_RUNTIME_DIR", inner_home.join(".runtime")),
+            ("CARGO_TARGET_DIR", root.join("cargo-target")),
+        ];
+        for (name, expected) in expected_paths {
+            let value = PathBuf::from(
+                std::env::var_os(name)
+                    .ok_or_else(|| reject("windows-admission-native-profile-env"))?,
+            );
+            if !value.is_absolute()
+                || ordinary_dir(&value)? != expected
+                || ordinary_dir(&expected)? != expected
+            {
+                return Err(reject("windows-admission-native-profile-env"));
+            }
+        }
+        for path in [
+            inner_home.join(".pi"),
+            inner_home.join("AppData"),
+            inner_home.join(".local"),
+        ] {
+            if ordinary_dir(&path)? != path {
+                return Err(reject("windows-admission-native-profile-env"));
+            }
+        }
+
+        let directory = root.join("native-webview");
+        fs::create_dir(&directory)?;
+        let _directory = checked_dir(&directory)?;
+        Ok(directory)
+    }
+
     pub(crate) fn scratch_path(&self) -> io::Result<PathBuf> {
         self.root
             .parent()
@@ -1031,6 +1095,57 @@ impl WindowsAdmission {
         Ok(())
     }
 }
+pub(crate) fn current_admission() -> io::Result<WindowsAdmission> {
+    let get =
+        |key: &str| std::env::var(key).map_err(|_| reject("windows-admission-current-binding"));
+    if get("GITHUB_ACTIONS")? != "true"
+        || get("RUNNER_ENVIRONMENT")? != "github-hosted"
+        || get("PI_WINDOWS_ADMISSION_ACTUAL")? != "1"
+    {
+        return Err(reject("windows-admission-current-binding"));
+    }
+    let source = Source {
+        status: "clean".into(),
+        commit_sha: get("GITHUB_SHA")?,
+        tree_sha: get("PI_WINDOWS_ADMISSION_TREE_SHA")?,
+    };
+    let run = Run {
+        run_id: get("GITHUB_RUN_ID")?,
+        attempt: get("GITHUB_RUN_ATTEMPT")?,
+    };
+    let hashes = [
+        get("PI_WINDOWS_ADMISSION_MANIFEST_SHA")?,
+        get("PI_WINDOWS_ADMISSION_NATIVE_RECEIPT_SHA")?,
+        get("PI_WINDOWS_ADMISSION_NATIVE_READBACK_SHA")?,
+        get("PI_WINDOWS_ADMISSION_STANDALONE_SHA")?,
+        get("PI_WINDOWS_ADMISSION_ASSETS_SHA")?,
+        get("PI_WINDOWS_ADMISSION_NATIVE_SHA")?,
+        get("PI_WINDOWS_ADMISSION_NODE_SHA")?,
+        get("PI_WINDOWS_ADMISSION_SERVER_SHA")?,
+        get("PI_WINDOWS_ADMISSION_GUARD_SHA")?,
+    ];
+    let expected = Expected {
+        manifest_sha256: &hashes[0],
+        source: &source,
+        run: &run,
+        native_receipt_sha256: &hashes[1],
+        native_readback_sha256: &hashes[2],
+        standalone_manifest_sha256: &hashes[3],
+        asset_manifest_sha256: &hashes[4],
+        native_sha256: &hashes[5],
+        node_sha256: &hashes[6],
+        server_sha256: &hashes[7],
+        guard_sha256: &hashes[8],
+    };
+    let scratch = PathBuf::from(get("PI_WINDOWS_ADMISSION_SCRATCH")?);
+    let temp = PathBuf::from(get("RUNNER_TEMP")?);
+    let admission = WindowsAdmission::verify_private_scratch(&scratch, &temp, &expected)?;
+    if admission.files <= 4 || admission.bytes == 0 {
+        return Err(reject("windows-admission-current-binding"));
+    }
+    Ok(admission)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1261,51 +1376,7 @@ pub(crate) mod tests {
         println!("windows-private-admission-v2: held ordinary streams deny incompatible writes, exclusive lease, NTFS named streams and namespace change refusal verified; no launch");
     }
     pub(crate) fn same_run_admission() -> WindowsAdmission {
-        let get = |key: &str| std::env::var(key).expect("required candidate binding");
-        assert!(
-            get("GITHUB_ACTIONS") == "true"
-                && get("RUNNER_ENVIRONMENT") == "github-hosted"
-                && get("PI_WINDOWS_ADMISSION_ACTUAL") == "1"
-        );
-        let source = Source {
-            status: "clean".into(),
-            commit_sha: get("GITHUB_SHA"),
-            tree_sha: get("PI_WINDOWS_ADMISSION_TREE_SHA"),
-        };
-        let run = Run {
-            run_id: get("GITHUB_RUN_ID"),
-            attempt: get("GITHUB_RUN_ATTEMPT"),
-        };
-        let hashes = [
-            get("PI_WINDOWS_ADMISSION_MANIFEST_SHA"),
-            get("PI_WINDOWS_ADMISSION_NATIVE_RECEIPT_SHA"),
-            get("PI_WINDOWS_ADMISSION_NATIVE_READBACK_SHA"),
-            get("PI_WINDOWS_ADMISSION_STANDALONE_SHA"),
-            get("PI_WINDOWS_ADMISSION_ASSETS_SHA"),
-            get("PI_WINDOWS_ADMISSION_NATIVE_SHA"),
-            get("PI_WINDOWS_ADMISSION_NODE_SHA"),
-            get("PI_WINDOWS_ADMISSION_SERVER_SHA"),
-            get("PI_WINDOWS_ADMISSION_GUARD_SHA"),
-        ];
-        let expected = Expected {
-            manifest_sha256: &hashes[0],
-            source: &source,
-            run: &run,
-            native_receipt_sha256: &hashes[1],
-            native_readback_sha256: &hashes[2],
-            standalone_manifest_sha256: &hashes[3],
-            asset_manifest_sha256: &hashes[4],
-            native_sha256: &hashes[5],
-            node_sha256: &hashes[6],
-            server_sha256: &hashes[7],
-            guard_sha256: &hashes[8],
-        };
-        let scratch = PathBuf::from(get("PI_WINDOWS_ADMISSION_SCRATCH"));
-        let temp = PathBuf::from(get("RUNNER_TEMP"));
-        let admission = WindowsAdmission::verify_private_scratch(&scratch, &temp, &expected)
-            .expect("same-run private candidate admission");
-        assert!(admission.files > 4 && admission.bytes > 0);
-        admission
+        current_admission().expect("same-run private candidate admission")
     }
     #[test]
     #[ignore = "same-run actual candidate verifier; called only by bound producer"]

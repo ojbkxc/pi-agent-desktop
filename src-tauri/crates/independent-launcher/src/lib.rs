@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "install.rs"]
 pub mod install;
 
 pub const IDENTIFIER: &str = "com.ojbkxc.pi-agent-independent-dev";
