@@ -196,7 +196,11 @@ function fixture(){
     syntheticProfileSha256:sha(privateMaterializerSentinel),syntheticProfilePreserved:true,syntheticTranscriptBeforeSha256:"a".repeat(64),syntheticTranscriptAfterSha256:"b".repeat(64),runtimeTranscriptEvolution:"sdk-initial-thinking-metadata-appended",runtimeTranscriptAddedRecords:1,
     originalTranscriptPrefixPreserved:true,postLaunchRemoval:"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,exactRemovalVerified:false,sourceUnchanged:true,
     ownedLaunch:packagedLaunchProof(ownedManifest.manifestSha256,true),launchAudit:{...structuredClone(launcher.byteAudit),preLaunchLayoutSha256:ownedManifest.manifestSha256},actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true};
-  owned.ownedInstalledPrompt={...structuredClone(owned.ownedDirectoryMaterialization),schemaVersion:3,status:"verified-actual-private-owned-installed-prompt",scope:"owned-private-directory-composer-prompt-remove-rehearsal",
+  const ownedDebRows=privateDebInventory(ownedManifest.expected,ownedManifest.manifest);
+  const ownedDeb={...structuredClone(launcher.privateDeb),archive:{bytes:1100,sha256:"d".repeat(64)},bytes:ownedManifest.installedBytes,
+    files:ownedManifest.installedFiles,directories:ownedDebRows.filter(row=>row.type==="directory").length,
+    controlSha256:sha(privateDebControl(ownedManifest.installedBytes)),dataInventorySha256:sha(JSON.stringify(ownedDebRows)),packageManifestSha256:ownedManifest.manifestSha256};
+  owned.ownedInstalledPrompt={...structuredClone(owned.ownedDirectoryMaterialization),schemaVersion:4,ownedDeb,status:"verified-actual-private-owned-installed-prompt",scope:"owned-private-directory-composer-prompt-remove-rehearsal",
     syntheticTranscriptBeforeSha256:"c".repeat(64),syntheticTranscriptAfterSha256:"d".repeat(64),runtimeTranscriptEvolution:"fixed-composer-turn-appended",runtimeTranscriptAddedRecords:3,
     launchAudit:{...structuredClone(owned.ownedDirectoryMaterialization.launchAudit),generatedFiles:0,generatedBytes:0,outputInventorySha256:sha("[]"),categories:{"dependency-cache":0,"next-cache":0,"other-isolated-server-output":0}},
     postLaunchRemoval:"verified-exact-removal",exactRemovalVerified:true,
@@ -278,6 +282,10 @@ test("preassembly refuses mixed receipts, shared-original mismatch, absent attri
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.wrongSourceRefused=false],
     ["actual-owned-directory-materialization-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedDirectoryMaterialization.temporaryRootsRemoved=false],
     ["actual-owned-installed-prompt-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt],
+    ["actual-owned-installed-prompt-proof-missing",f=>delete f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.ownedDeb],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.ownedDeb=f.verifiedStandalone.developmentAssembly.packagedLauncher.privateDeb],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.ownedDeb.noMaintainerScripts=false],
+    ["actual-owned-installed-prompt-proof-missing",f=>f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt.ownedDeb.systemInstallationPerformed=true],
     ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;delete r.installedColdReadback;}],
     ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.ownedManifestSha256="e".repeat(64);}],
     ["actual-owned-installed-prompt-proof-missing",f=>{const r=f.verifiedStandalone.ownedSdkStartup.ownedInstalledPrompt;r.installedColdReadback.transcriptSha256="e".repeat(64);}],

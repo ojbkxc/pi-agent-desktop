@@ -42,6 +42,22 @@ export function privateDebInventory(expected,manifest){
   if(result.length>maxRows||bytes>maxBytes+maxManifest)throw fail("inventory-bound");
   return result;
 }
+/** Recompute all payload-dependent facts from the independent manifest, not
+ * the archive producer's summary. Only the observed tool version and digest
+ * of the actual compressed archive are not predictable from these inputs. */
+export function verifyPrivateDebReceipt(r,expected,manifest){
+  try{
+    const rows=privateDebInventory(expected,manifest),bytes=rows.reduce((sum,row)=>sum+row.bytes,0);
+    if(!/^\d+(?:\.\d+)+$/.test(r?.toolVersion??"")||!sha.test(r.archive?.sha256??"")||
+       !Number.isSafeInteger(r.archive?.bytes)||r.archive.bytes<1||r.archive.bytes>maxBytes+maxManifest+128*1024*1024)return false;
+    return equal(r,{schemaVersion:1,status:"verified-actual-private-linux-deb-extraction",scope:"private-deb-format-not-system-installer",
+      package:privateDebIdentity,version:privateDebVersion,architecture:"amd64",dataPath:privateDebDataPath,toolVersion:r.toolVersion,
+      archive:{bytes:r.archive.bytes,sha256:r.archive.sha256},controlSha256:digest(privateDebControl(bytes)),dataInventorySha256:digest(JSON.stringify(rows)),
+      files:expected.size+1,directories:rows.filter(row=>row.type==="directory").length,bytes,packageManifestSha256:digest(manifest),
+      actualArchiveBuilt:true,rootOwnedArchiveEntriesVerified:true,noMaintainerScripts:true,exactExtractedBytesVerified:true,extractionConsumedByMaterializer:true,
+      originalSourceMovedWithoutCopy:true,privateArchiveRemoved:true,systemInstallationPerformed:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked"});
+  }catch{return false;}
+}
 function modeFromText(text){
   let mode=0;
   for(let n=0;n<9;n++){const c=text[n],expect="rwx"[n%3];if(c===expect)mode|=1<<(8-n);else if(c!=="-")throw fail("archive-mode");}

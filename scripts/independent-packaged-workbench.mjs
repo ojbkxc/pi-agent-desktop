@@ -12,7 +12,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {independentDataRoot,independentEnvironment,independentIdentifier,independentPort,prepareIndependentStorage} from "./independent-dev.mjs";
 import {admitPixhRuntimeSource} from "./pixh-resource-stage.mjs";
 import {rehearsePrivateTauriBundle} from "./pixh-private-tauri-bundle.mjs";
-import {rehearsePrivateDeb} from "./pixh-private-deb.mjs";
+import {rehearsePrivateDeb,verifyPrivateDebReceipt} from "./pixh-private-deb.mjs";
 import {probeInstalledNpmRuntime} from "./independent-npm-runtime.mjs";
 import {seedCombinedSession,packagedDiagnosticPhases,diagnoseCombinedApi} from "./independent-combined-workbench.mjs";
 import {createOwnedInstalledPromptTrap,fixturePrompt,fixtureReply} from "./owned-sdk-loopback-fixture.mjs";
@@ -260,8 +260,9 @@ export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,r
     if(installedPrompt&&(!cold||!coldNavigationModes.has(cold.navigationMode)||!sha.test(cold.entryIdsSha256??"")||!sha.test(cold.leafIdSha256??"")||!equal(cold,{schemaVersion:1,status:"verified-real-installed-owned-cold-readback",ownedManifestSha256:layout.manifestSha256,transcriptSha256:r.syntheticTranscriptAfterSha256,entryIdsSha256:cold.entryIdsSha256,leafIdSha256:cold.leafIdSha256,verifiedMessages:4,
       sameInstalledDirectory:true,samePrivateProfile:true,freshTokenAndInstance:true,firstChildReaped:true,secondChildReaped:true,readOnly:true,navigationMode:cold.navigationMode,noLiveBeforeSelection:cold.navigationMode==="observer-selected",noComposerSend:true,transcriptBytesUnchanged:true,settingsUnchanged:true,modelsUnchanged:true,sentinelPreserved:true,
       noAdditionalProviderCalls:true,providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,externalProviderCalls:0,restartLaunch:packagedColdLaunchProof(layout.manifestSha256,cold.navigationMode),restartAudit:audit,productionExecutionAuthorized:false})))return false;
+    if(installedPrompt&&!verifyPrivateDebReceipt(r.ownedDeb,layout.expected,layout.manifest))return false;
     const exactRemoval=audit.generatedFiles===0;
-    return equal(r,{schemaVersion:installedPrompt?3:2,status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+    return equal(r,{schemaVersion:installedPrompt?4:2,...(installedPrompt?{ownedDeb:r.ownedDeb}:{}),status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,ownedResourceInventorySha256:physical.resourceInventorySha256,promptTranscriptSha256:stage.promptTranscriptSha256,
       compatibleManifestSha256,ownedManifestSha256:layout.manifestSha256,manifestBytes:layout.manifestBytes,installedFiles:layout.installedFiles,installedBytes:layout.installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
       sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
@@ -315,6 +316,10 @@ async function rehearseOwnedDirectoryMaterializationInternal({handle,stageRows,p
     const wrongBinary=join(sourceParent,"wrong-native");await copyFile(sourceBinary,wrongBinary,constants.COPYFILE_EXCL);await chmod(wrongBinary,0o700);
     if(!equal(await fileProof(wrongBinary),expected.get(binaryRel)))throw fail("owned-materializer-launcher");
     await writeFile(join(sourcePkg,guardRel),guardBytes,{flag:"wx",mode:0o600});await writeFile(join(sourcePkg,"manifest.json"),manifest,{flag:"wx",mode:0o600});
+    // The prompt/cold acceptance consumes an independent extraction of the
+    // actual owned .deb, not the loose input tree or the compatible archive.
+    const ownedDeb=installedPrompt?await rehearsePrivateDeb({sourceParent,expected,manifest,verifyFiles}):null;
+    if(installedPrompt&&!verifyPrivateDebReceipt(ownedDeb,expected,manifest))throw fail("owned-deb-inspection");
     const verifyMaterializerSource=async()=>{if(!equal(await ownedScratchIdentity(sourceParent),sourceIdentity)||!equal(await ownedScratchIdentity(base),targetIdentity))throw fail("owned-materializer-scratch-changed");await admitted.verifyStage();await verifySource();if(!equal(await fileProof(artifactBinary),originalLauncher))throw fail("owned-materializer-launcher");await verifyFiles(sourcePkg,expected,manifest);};
     const invoke=async(operation,options={})=>{await verifyMaterializerSource();return materializerCall({binary:sourceBinary,sourceParent,manifestSha256,operation,expected:materializerReceipt({operation,manifestSha256,files:installedFiles,bytes:installedBytes}),...options});};
     await invoke("install",{manifestSha256:compatibleManifestSha256,refusal:"materializer-refused"});await absent(pkg);await absent(independentDataRoot(base));
@@ -394,7 +399,7 @@ async function rehearseOwnedDirectoryMaterializationInternal({handle,stageRows,p
     else{await invoke("remove",{refusal:"unadmitted-file-set"});const unchanged=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});if(!equal(launchAudit,unchanged))throw fail("owned-launch-removal-mutated");postLaunchRemoval="refused-unadmitted-runtime-output";}
     await preserved();await verifyMaterializerSource();
     if(installedPrompt){verifyTrapCounts(trap);if(!equal(await profileIdentity(),priorProfile)||!equal(await readFile(transcript),transcriptAfter)||!equal(await fileProof(settingsPath),settingsProof)||!equal(await fileProof(modelsPath),modelsProof)||await countFixtureTranscripts(join(env.PI_CODING_AGENT_DIR,"sessions"))!==1)throw fail("installed-restart-final-profile");}
-    receipt={schemaVersion:installedPrompt?3:2,status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
+    receipt={schemaVersion:installedPrompt?4:2,...(installedPrompt?{ownedDeb:ownedDeb}:{}),status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:plannedStage.baseLayoutSha256,ownedLayoutSha256:plannedStage.overlayLayoutSha256,ownedResourceInventorySha256:plannedStage.resourceInventorySha256,promptTranscriptSha256:transcriptSha256,
       compatibleManifestSha256,ownedManifestSha256:manifestSha256,manifestBytes,installedFiles,installedBytes,sourceLauncherSha256:proof.binary.sha256,guardSha256:digest(guardBytes),guardBytes:guardBytes.length,
       sourceStageLiveVerified:true,installedExactBytesModesVerified:true,installedNonAliased:true,wrongCompatibleManifestRefused:true,wrongSourceRefused:true,optOutRefused:true,arbitraryTargetRefused:true,occupiedTargetRefused:true,
