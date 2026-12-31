@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { pinLocale } from "./helpers/locale.mjs";
 
 // Real React rendering, not a hosted WebView or a provider invocation.
 const observer=await readFile("src-tauri/src/packaged_workbench_observer.js","utf8");
@@ -15,7 +16,10 @@ const {outputFiles:[bundle]}=await build({stdin:{contents:`
  `,resolveDir:process.cwd(),loader:"tsx"},write:false,bundle:true,platform:"browser",format:"iife",jsx:"automatic",define:{"process.env.NODE_ENV":'"production"'},logLevel:"silent"});
 const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH}:{})});
 try {
- const page=await browser.newPage();await page.route("**/*",r=>r.abort());await page.setContent('<div id="root"></div>');await page.addScriptTag({content:bundle.text});
+ const page=await browser.newPage();await pinLocale(page,"en");
+ const fixtureUrl="http://127.0.0.1:30142/";
+ await page.route("**/*",r=>r.request().url()===fixtureUrl?r.fulfill({status:200,contentType:"text/html",body:'<div id="root"></div>'}):r.abort());
+ await page.goto(fixtureUrl);await page.addScriptTag({content:bundle.text});
  await page.waitForSelector(".message-user-bubble .markdown-user-message");
  const verify=()=>page.evaluate(({texts,ids,predicate})=>{
    const [title,reply,fixturePrompt,fixtureReply]=texts,visible=el=>el.getClientRects().length>0;
