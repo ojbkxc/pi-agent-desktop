@@ -161,3 +161,28 @@ test("packaged diagnostic phases include only their two additional fixed state c
   assert.deepEqual(packagedDiagnosticPhases.filter(p=>!combinedDiagnosticPhases.includes(p)).sort(),["session-state-rejected","session-state-verified"]);
   assert.equal(new Set(packagedDiagnosticPhases).size,packagedDiagnosticPhases.length);
 });
+
+test("pinned Next route-cache promotes six files only when disk flush is enabled",async()=>{
+ const {createRequire}=await import("node:module"),{createHash}=await import("node:crypto"),{mkdir,writeFile,readdir}=await import("node:fs/promises"),{relative}=await import("node:path");const require=createRequire(import.meta.url);
+ const {getRouteCacheKey}=require("next/dist/server/lib/route-cache-key"),{nodeFs}=require("next/dist/server/lib/node-fs-methods"),{default:Cache}=require("next/dist/server/lib/incremental-cache/file-system-cache");assert.equal(require("next/package.json").version,"16.4.6");
+ const wanted=["7c21a2a88228af7f6ca7f56a8ae8638d3b0c48ac87111bbfdf15ee25ff64d721","7979e88412d994bd86fb4f3ecd06fa8ea0ee40e7bfd2aeb1a1c34b41c4cdf887","5de8e660986c3818551bb6427d5fd3722e57c52ee897d78fc1d86aa35f115e14","439e36333a14f4585bc01f19e68a6f6a5a23896bcf3bc84f247b17ff4ce34abf","cfd05afd6867b5fed07d3c9d25ab82adcc9af9f99a32ba065b393f6c6a941c28","b0e1ea1956e45e4aa5daa4f2bbb5ba54870319b6afa37d55673ca0cb1717191d"].sort();
+ async function walk(root,dir=root){let out=[];for(const item of await readdir(dir,{withFileTypes:true})){const p=join(dir,item.name);if(item.isDirectory())out.push(...await walk(root,p));else out.push(relative(root,p).split("\\").join("/"));}return out.sort();}
+ const root=await mkdtemp(join(tmpdir(),"pixh-next-route-cache-"));try{
+  const owner={kind:"APP_PAGE",sourceRoute:"/page"},key=getRouteCacheKey("/",owner),segments=["/_tree","/_full","/__PAGE__"];
+  for(const flushToDisk of [true,false]){
+   const stage=join(root,flushToDisk?"disk":"memory"),server=join(stage,"resources/server/.next-desktop/server"),app=join(server,"app");await mkdir(join(app,"index.segments"),{recursive:true});await writeFile(join(app,"index.html"),"<html>fixed</html>");await writeFile(join(app,"index.rsc"),"fixed rsc");await writeFile(join(app,"index.meta"),JSON.stringify({routeCache:{key,owner,isFallback:false},segmentPaths:segments}));for(const p of segments)await writeFile(join(app,"index.segments",p+".segment.rsc"),"fixed segment");
+   const before=await walk(stage);let reads=0;const fs={...nodeFs,readFile:async(...a)=>{reads++;return nodeFs.readFile(...a);}};const cache=new Cache({fs,serverDistDir:server,flushToDisk,maxMemoryCacheSize:flushToDisk?0:10*1024*1024,revalidatedTags:[]});
+   const ctx={kind:"APP_PAGE",isFallback:false,isRoutePPREnabled:false},value=await cache.get(key,ctx);assert.equal(value.value.html,"<html>fixed</html>");assert.equal(value.value.rscData.toString(),"fixed rsc");const after=await walk(stage),added=after.filter(p=>!before.includes(p)),hashes=added.map(p=>createHash("sha256").update(p).digest("hex")).sort();
+   if(flushToDisk)assert.deepEqual(hashes,wanted);else{assert.deepEqual(added,[]);const at=reads;const again=await cache.get(key,ctx);assert.equal(again.value.html,value.value.html);assert.equal(reads,at);assert.deepEqual(await walk(stage),before);}
+  }
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test("only an independent desktop build disables Next disk cache persistence",()=>{
+ const repoRoot=fileURLToPath(new URL("../",import.meta.url));
+ for(const desktop of [false,true])for(const independent of [false,true]){
+  const env={PATH:process.env.PATH??"",PI_WEB_DESKTOP_BUILD:desktop?"1":"0",PI_AGENT_INDEPENDENT_DEV:independent?"1":"0"};
+  if(process.platform==="win32")for(const key of ["SystemRoot","WINDIR","ComSpec"])if(process.env[key])env[key]=process.env[key];
+  const result=spawnSync(process.execPath,["--input-type=module","-e",'import config from "./next.config.ts";console.log(JSON.stringify(config.experimental.isrFlushToDisk??null))'],{cwd:repoRoot,env,encoding:"utf8",timeout:15000,maxBuffer:8192});
+  assert.equal(result.status,0);assert.equal(JSON.parse(result.stdout.trim()),desktop&&independent?false:null);
+ }
+});

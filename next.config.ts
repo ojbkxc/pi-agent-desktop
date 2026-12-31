@@ -65,6 +65,12 @@ const nextConfig: NextConfig = {
     ],
   },
   experimental: {
+    // An independent installed desktop package is immutable. Next 16.4's
+    // route-cache seed promotion otherwise writes HTML/RSC/segments beside
+    // the server bundle. Preserve the in-memory cache, never mutate the
+    // verified installed resource set. The compatible and web builds keep
+    // their existing cache policy.
+    ...(isDesktopBuild && independentDev ? { isrFlushToDisk: false } : {}),
     ...(isDesktopBuild
       ? { webpackBuildWorker: true, webpackMemoryOptimizations: true }
       : {}),

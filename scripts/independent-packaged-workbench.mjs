@@ -235,6 +235,7 @@ export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,r
       audit?.schemaVersion!==1||audit.scope!=="disposable-execution-copy-not-admitted-payload"||audit.preLaunchLayoutSha256!==layout.manifestSha256||audit.admittedSourceUnchanged!==true||audit.admittedExecutionFilesUnchanged!==true||audit.generatedOutputAdmittedAsPayload!==false||audit.prohibitedContentFindings!==0||
       !Number.isSafeInteger(audit.generatedFiles)||audit.generatedFiles<0||audit.generatedFiles>2048||!Number.isSafeInteger(audit.generatedBytes)||audit.generatedBytes<0||audit.generatedBytes>128*1024*1024||!sha.test(audit.outputInventorySha256??"")||
       !equal(Object.keys(audit.categories??{}).sort(),["dependency-cache","next-cache","other-isolated-server-output"])||Object.values(audit.categories).some(n=>!Number.isSafeInteger(n)||n<0)||Object.values(audit.categories).reduce((a,b)=>a+b,0)!==audit.generatedFiles)return false;
+    if(installedPrompt&&(audit.generatedFiles!==0||audit.generatedBytes!==0||audit.outputInventorySha256!==digest(Buffer.from("[]"))))return false;
     const exactRemoval=audit.generatedFiles===0;
     return equal(r,{schemaVersion:installedPrompt?3:2,status:installedPrompt?"verified-actual-private-owned-installed-prompt":"verified-actual-private-owned-directory-launch",scope:installedPrompt?"owned-private-directory-composer-prompt-remove-rehearsal":"owned-private-directory-install-launch-remove-rehearsal",variant:"owned-pinned-unbundled-sdk",source,readbackRun:run,
       baseLayoutSha256:owned.baseLayoutSha256,ownedLayoutSha256:owned.ownedLayoutSha256,ownedResourceInventorySha256:physical.resourceInventorySha256,promptTranscriptSha256:stage.promptTranscriptSha256,
@@ -342,6 +343,7 @@ async function rehearseOwnedDirectoryMaterializationInternal({handle,stageRows,p
     const preserved=async()=>{await sentinelPreserved();if(!equal(transcriptAfterProof,await fileProof(transcript)))throw fail("owned-launch-transcript");};
     const auditExpected=new Map(expected);auditExpected.set("manifest.json",{bytes:manifest.length,sha256:manifestSha256,mode:0o600});
     const launchAudit=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});await verifyMaterializerSource();
+    if(installedPrompt&&(launchAudit.generatedFiles!==0||launchAudit.generatedBytes!==0||launchAudit.outputInventorySha256!==digest(Buffer.from("[]"))))throw fail("installed-prompt-generated-output");
     let postLaunchRemoval;
     if(launchAudit.generatedFiles===0){await invoke("remove");await absent(pkg);postLaunchRemoval="verified-exact-removal";}
     else{await invoke("remove",{refusal:"unadmitted-file-set"});const unchanged=await auditFiles({target:pkg,expected:auditExpected,layoutSha256:manifestSha256});if(!equal(launchAudit,unchanged))throw fail("owned-launch-removal-mutated");postLaunchRemoval="refused-unadmitted-runtime-output";}
