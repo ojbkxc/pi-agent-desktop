@@ -13,21 +13,9 @@ import { isChatWorkspacePath } from "./chat-workspace";
 import { readChatSettings, resolveChatStartDefaults } from "./chat-settings";
 import { projectSettingsPath, shadowingProjectKeys, writeDefaultPreferences } from "./default-preferences";
 import type { DefaultPreferencesEdit, DefaultPreferencesSaveOutcome, ProjectModelPreferences } from "./project-model-preferences";
+import { supportedThinkingLevels } from "./thinking-levels";
 
-const EXTENDED_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
-export function supportedThinkingLevels(model: {
-  reasoning?: boolean;
-  thinkingLevelMap?: Partial<Record<string, string | null>>;
-}): string[] {
-  if (!model.reasoning) return ["off"];
-  return EXTENDED_THINKING_LEVELS.filter((level) => {
-    const mapped = model.thinkingLevelMap?.[level];
-    if (mapped === null) return false;
-    if (level === "xhigh" || level === "max") return mapped !== undefined;
-    return true;
-  });
-}
+export { supportedThinkingLevels };
 
 async function loadServices(cwd: string) {
   const agentDir = defaultAgentDir();

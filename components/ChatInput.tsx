@@ -2030,7 +2030,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       area.style.height = "auto";
       area.style.height = `${Math.min(area.scrollHeight, 200)}px`;
     });
-  }, [setHashQuery, value]);
+  }, [setHashQuery]);
 
   const applyHistoryEntry = useCallback((entry: ComposerHistoryEntry, cursor: "start" | "end") => {
     const { text: restoredText, files: restoredFiles } = splitMessageForComposer(entry.text);
@@ -2072,7 +2072,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     historyDraftRef.current = null;
     applyComposerState(draft?.text ?? "", draft?.images ?? [], draft?.files ?? [], "end");
     return true;
-  }, [applyComposerState, inputHistory]);
+  }, [applyComposerState, applyHistoryEntry, inputHistory]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     const nextValue = `/${command.name} `;

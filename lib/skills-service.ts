@@ -1,4 +1,5 @@
-import { DefaultResourceLoader, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "@/lib/agent-dir";
 import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "@/lib/project-trust";
@@ -6,7 +7,7 @@ import { additionalForkSkillPaths } from "@/lib/fork-skill-paths";
 import { isBuiltinSkillPath } from "@/lib/builtin-skills";
 
 export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResponse> {
-  const agentDir = getAgentDir();
+  const agentDir = defaultAgentDir();
   // 面板与运行时会话加载同一批技能：额外接上 cc-haha 的用户级技能根与随应用打包的内置技能根
   // （面板从不关技能，故传 true），否则面板里看得到的技能与普通会话能用的技能会对不上。
   const loader = new DefaultResourceLoader({

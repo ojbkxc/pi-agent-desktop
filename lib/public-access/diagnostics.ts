@@ -165,7 +165,6 @@ export function sanitizeDiagnostic(event: PublicAccessDiagnostic, secrets: reado
 // ───────────────────────────── 进程内环形缓冲 ─────────────────────────────
 
 declare global {
-  // eslint-disable-next-line no-var
   var __piPublicAccessDiagnostics: PublicAccessDiagnostic[] | undefined;
 }
 

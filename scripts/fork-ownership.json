@@ -2317,7 +2317,9 @@
     "e2e/team-task-detail.mjs",
     "e2e/team-replay-controls.mjs",
     "e2e/team-workload-evidence.mjs",
-    "lib/pi-team-host.test.mjs"
+    "lib/pi-team-host.test.mjs",
+    "lib/thinking-levels.ts",
+    "lib/thinking-levels.test.mjs"
   ],
   "dispositions": {
     "accepted": "Reviewed and kept. The drift is either the fork's own interaction design or a generic improvement with no desktop coupling, so it cannot be extracted into components/desktop/. Removing it would mean deleting a feature. These files stay permanent review points; that is the running cost of a UI fork, not a backlog item. Do not reopen without new information.",

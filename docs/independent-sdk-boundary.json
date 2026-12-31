@@ -335,7 +335,7 @@
     {
       "path": "lib/prompt-optimize-server.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/provider-credential-store.ts",
@@ -420,7 +420,7 @@
     {
       "path": "lib/subagent-extension.ts",
       "specifier": "@earendil-works/pi-coding-agent",
-      "kind": "runtime"
+      "kind": "type"
     },
     {
       "path": "lib/subagent-runtime.ts",

@@ -1,10 +1,9 @@
 import { Type } from "typebox";
-import {
-  defineTool,
-  type ExtensionContext,
-  type InlineExtension,
-  type LoadExtensionsResult,
-  type ToolExposure,
+import type {
+  ExtensionContext,
+  InlineExtension,
+  LoadExtensionsResult,
+  ToolExposure,
 } from "@earendil-works/pi-coding-agent";
 import {
   SUBAGENT_CONTROL_TOOL_NAMES,
@@ -332,7 +331,7 @@ export function createSubagentExtension(
       const subagentTypeDescription = `Configured agent profile. Available types: ${availableTypesText(profileNames)}. ${
         defaultType ? `Default: ${defaultType}.` : "Required for a new subagent."
       }`;
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "Agent",
         label: "Agent",
         description: `Delegate a focused task to a configured subagent. Each subagent runs as a full, inspectable Pi session. Use background mode for independent work and foreground mode when the result is needed immediately. Foreground completion waits default to 30 minutes; set wait_timeout (seconds) for longer tasks. If the wait budget is exhausted, the child keeps running and reports its completion automatically.\n\nAvailable agent types:\n${agentTypeDescription(profiles)}`,
@@ -454,9 +453,9 @@ export function createSubagentExtension(
             signal?.removeEventListener("abort", onParentAbort);
           }
         },
-      }));
+      });
 
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "get_subagent_result",
         label: "Get agent result",
         description: "Retrieve a subagent session's latest result, such as a report no longer in the conversation. A background run's report arrives on its own when it completes.",
@@ -497,9 +496,9 @@ export function createSubagentExtension(
             ...(run.status === "failed" ? { isError: true } : {}),
           };
         },
-      }));
+      });
 
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "steer_subagent",
         label: "Steer agent",
         description: "Send a steering message to a currently running subagent session.",
@@ -516,7 +515,7 @@ export function createSubagentExtension(
             return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
           }
         },
-      }));
+      });
 
       // ── 编排工具：workflow（脚本编排）┄ ralph（fresh-agent 循环）───────────────
       //
@@ -524,7 +523,7 @@ export function createSubagentExtension(
       // 都是这里的 `runtime.start`，所以隔离、并发、配额、清理全部复用既有那套，不再
       // 另起一个「子 Agent 启动器」。工具暴露标 `model-only`（同 Agent）——避免
       // codemode 脚本间接拉起子会话，那条路径没有 transcript 关联。
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "workflow",
         label: "Workflow",
         description:
@@ -610,9 +609,9 @@ export function createSubagentExtension(
             return { content: [{ type: "text", text }], details: { kind: "pi-web-workflow", error: text }, isError: true };
           }
         },
-      }));
+      });
 
-      pi.registerTool(defineTool({
+      pi.registerTool({
         name: "ralph",
         label: "Ralph loop",
         description:
@@ -656,7 +655,7 @@ export function createSubagentExtension(
             return { content: [{ type: "text", text }], details: { kind: "pi-web-ralph", error: text }, isError: true };
           }
         },
-      }));
+      });
     },
   };
 }

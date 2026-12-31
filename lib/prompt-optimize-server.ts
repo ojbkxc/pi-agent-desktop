@@ -9,7 +9,8 @@
 
 import { join } from "path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { defaultAgentDir } from "@/lib/agent-dir";
 import {
   buildPromptOptimizeUserMessage,
   cleanOptimizedPrompt,
@@ -231,7 +232,7 @@ async function resolveSessionModel(
     }
   }
 
-  const agentDir = getAgentDir();
+  const agentDir = defaultAgentDir();
   const modelRuntime = await createAppModelRuntime({
     authPath: join(agentDir, "auth.json"),
     modelsPath: join(agentDir, "models.json"),

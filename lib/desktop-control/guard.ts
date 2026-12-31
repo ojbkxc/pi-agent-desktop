@@ -59,7 +59,7 @@ export type Signature = string | { action: string; x: number; y: number };
 export const safeKey =
   /^(?:tab|shift\+tab|escape|left|right|up|down|home|end|pageup|pagedown|primary\+[lfta=\-1-9]|ctrl\+(?:shift\+)?tab)$/i;
 
-export function needsReview(step: { action: string; text?: string }, _item?: ControlItem | null): boolean {
+export function needsReview(step: { action: string; text?: string }): boolean {
   // A control's name comes from the active app and cannot establish intent.
   if (step.action.includes("click")) return true;
   if (step.action === "press") return !safeKey.test(step.text ?? "");
