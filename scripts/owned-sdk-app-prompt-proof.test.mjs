@@ -31,3 +31,16 @@ test("fixed synthetic transcript validator refuses missing assistant terminal or
  await write(payload.slice(0,-1));await assert.rejects(verifyOwnedPromptTranscript({sessions,cwd},{id,sessionFile}),/transcript-message/);
  await write(payload);await writeFile(join(dir,"extra.jsonl"),"fixture");await assert.rejects(verifyOwnedPromptTranscript({sessions,cwd},{id,sessionFile}),/transcript-inventory/);
 });
+
+test("installed prompt transcript preserves exact old bytes and appends exactly one user and one successful assistant",async()=>{
+ const {verifyOwnedInstalledPromptTranscript}=await import("./owned-sdk-app-prompt-proof.mjs");
+ const encode=rows=>Buffer.from(rows.map(x=>JSON.stringify(x)).join("\n")+"\n");
+ const initial=[{type:"session",version:3,id,cwd:"/fixed"},{type:"message",message:{role:"user",content:"combined-workbench-fixed-synthetic-session"}},{type:"message",message:{role:"assistant",content:"combined-workbench-fixed-synthetic-reply"}}];
+ const suffix=[{type:"thinking_level_change",thinkingLevel:"off"},{type:"message",message:{role:"user",content:prompt}},{type:"message",message:assistant}];
+ const before=encode(initial),after=Buffer.concat([before,encode(suffix)]),verify=(b,a)=>verifyOwnedInstalledPromptTranscript({before:b,after:a,sessionId:id,cwd:"/fixed"});
+ assert.equal(verify(before,after).addedMessages,2);
+ assert.throws(()=>verify(before,Buffer.concat([before,encode([...suffix,{type:"message",message:{role:"toolResult"}}])])),/installed-transcript-message/);
+ assert.throws(()=>verify(before,Buffer.concat([before,encode(suffix.slice(0,-1))])),/installed-transcript-message/);
+ assert.throws(()=>verify(before,Buffer.concat([encode(initial.slice(0,-1)),encode(suffix)])),/installed-transcript-bytes/);
+ assert.throws(()=>verify(before,Buffer.concat([before,encode([{type:"compaction"},...suffix])])),/installed-transcript-scope/);
+});

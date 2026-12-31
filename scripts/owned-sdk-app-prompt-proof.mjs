@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {lstat,readFile,readdir,realpath} from "node:fs/promises";
 import {resolve,sep,join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
-import {fixturePrompt,fixtureReply,exactFixtureText} from "./owned-sdk-loopback-fixture.mjs";
+import {fixturePrompt,fixtureReply,exactFixtureText,installedFixtureTitle,installedFixtureReply} from "./owned-sdk-loopback-fixture.mjs";
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const fail=code=>Error("standalone-payload-owned-prompt-"+code);
 const object=x=>x&&typeof x==="object"&&!Array.isArray(x);
@@ -28,6 +28,22 @@ export async function verifyOwnedPromptTranscript(fixture,{id,sessionFile}){
  const messages=entries.filter(e=>e.type==="message").map(e=>e.message).filter(m=>m?.role!=="system");
  if(messages.length!==2||messages[0]?.role!=="user"||exactFixtureText(messages[0].content)!==fixturePrompt||!validFixtureAssistant(messages[1]))throw fail("transcript-message");
  return sha(raw);
+}
+/** Validate append-only fixed installed fixture after its one actual composer send.
+ * Input bytes must already have been read from the exact confined transcript. */
+export function verifyOwnedInstalledPromptTranscript({before,after,sessionId,cwd}){
+ if(!Buffer.isBuffer(before)||!Buffer.isBuffer(after)||before.length<1||before.length>16384||after.length<=before.length||after.length>before.length+16384||
+   before.at(-1)!==10||after.at(-1)!==10||!after.subarray(0,before.length).equals(before)||after.includes("synthetic-not-a-real-key"))throw fail("installed-transcript-bytes");
+ const decode=bytes=>{try{return new TextDecoder("utf-8",{fatal:true}).decode(bytes).slice(0,-1).split("\n").map(JSON.parse);}catch{throw fail("installed-transcript-json");}};
+ const initial=decode(before),appended=decode(after.subarray(before.length));
+ const h=initial[0],oldMessages=initial.filter(e=>e.type==="message");
+ if(h?.type!=="session"||h.version!==3||h.id!==sessionId||h.cwd!==cwd||oldMessages.length!==2||oldMessages[0]?.message?.role!=="user"||
+   exactFixtureText(oldMessages[0]?.message?.content)!==installedFixtureTitle||oldMessages[1]?.message?.role!=="assistant"||exactFixtureText(oldMessages[1]?.message?.content)!==installedFixtureReply||
+   appended.length>16||appended.some(e=>!object(e)||!(e.type==="message"||(e.type==="thinking_level_change"&&e.thinkingLevel==="off")||
+    (e.type==="model_change"&&e.provider==="synthetic"&&e.modelId==="plain"))))throw fail("installed-transcript-scope");
+ const messages=appended.filter(e=>e.type==="message").map(e=>e.message);
+ if(messages.length!==2||messages[0]?.role!=="user"||exactFixtureText(messages[0].content)!==fixturePrompt||!validFixtureAssistant(messages[1]))throw fail("installed-transcript-message");
+ return {beforeSha256:sha(before),afterSha256:sha(after),addedMessages:2,addedRecords:appended.length};
 }
 function idleOwned(live,id){
  const s=live?.state;return live?.running===true&&s?.sessionId===id&&s.ownedNativeQueueCaptureObserved===true&&s.isRunning===false&&s.isStreaming===false&&s.isAgentRunActive===false&&s.model?.provider==="synthetic"&&s.model?.id==="plain"&&s.pendingMessageCount===0&&s.queuedMessages?.steering?.length===0&&s.queuedMessages?.followUp?.length===0&&s.queuedMessages?.pending?.length===0;
