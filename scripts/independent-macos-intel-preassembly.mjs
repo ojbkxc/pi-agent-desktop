@@ -240,6 +240,9 @@ const profileNames=new Map([["sentinel.txt","sentinel"],[".npmrc","npm-config"],
 export function macProfileDiagnostic(phase,parent,name,kind,visited){
   return {phase:"macos-native-profile",step:profilePhases.has(phase)?phase:"other",parentClass:profileParents.get(parent)??"other",entryClass:profileNames.get(name)??"other",kind:["file","directory","link","other"].includes(kind)?kind:"other",visited:Number.isSafeInteger(visited)&&visited>=0&&visited<=4096?visited:null};
 }
+// npm 10.9.3 calls module.enableCompileCache() during CLI startup, even for
+// --version. Keep the offline CLI probe from populating the synthetic profile.
+export function macOfflineVersionEnv(env){return {...env,NODE_DISABLE_COMPILE_CACHE:"1"};}
 async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
   const home=join(root,"probe-home");await mkdir(home,{mode:0o700});const appRoot=independentDataRoot(home),launch={token:randomBytes(32).toString("hex"),instance:randomBytes(32).toString("hex")};
   const env=independentEnvironment(process.env,appRoot,{server:true,launch});await prepareIndependentStorage(appRoot,env);
@@ -247,7 +250,7 @@ async function offlineAndRefuse({root,packageRoot,native,node,npmVersion}){
   for(const [path,bytes] of [[guard,denyNetwork],[user,""],[global,""]])await writeFile(path,bytes,{flag:"wx",mode:0o600});
   const nodePath=join(packageRoot,nodeRel),nativePath=join(packageRoot,binaryRel),probeEnv={...env,PATH:dirname(nodePath),npm_config_offline:"true",npm_config_ignore_scripts:"true",npm_config_update_notifier:"false",npm_config_audit:"false",npm_config_fund:"false",npm_config_logs_max:"0",npm_config_userconfig:user,npm_config_globalconfig:global,npm_config_cache:join(home,"npm-cache")};
   const run=(exe,args,env)=>spawnSync(exe,args,{cwd:home,env,encoding:"utf8",maxBuffer:8192,timeout:20000});
-  const checkVersion=(exe,args,wanted)=>{const r=run(exe,args,probeEnv);if(r.error||r.signal||r.status!==0||r.stderr.trim()||r.stdout.trim()!==wanted)throw fail("offline-runtime");};
+  const checkVersion=(exe,args,wanted)=>{const r=run(exe,args,macOfflineVersionEnv(probeEnv));if(r.error||r.signal||r.status!==0||r.stderr.trim()||r.stdout.trim()!==wanted)throw fail("offline-runtime");};
   const sentinel=join(appRoot,"home","sentinel.txt");
   const profileSnapshot=async phase=>{
     const paths=[];let visited=0;

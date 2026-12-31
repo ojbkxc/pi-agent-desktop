@@ -2,11 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {lstat,mkdir,mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
+import {lstat,mkdir,mkdtemp,readFile,readdir,rm,writeFile} from "node:fs/promises";
 import {dirname,join} from "node:path";
 import {tmpdir} from "node:os";
 import {spawnSync} from "node:child_process";
-import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar,macNativePythonInvocation,plist,macProfileDiagnostic} from "./independent-macos-intel-preassembly.mjs";
+import {parseMachO64X64,macExecutionEvidence,macNativeSdkArgs,macTarInventory,privateMacParentPlist,privateMacHelperPlist,extractPrivateMacTar,macNativePythonInvocation,plist,macProfileDiagnostic,macOfflineVersionEnv} from "./independent-macos-intel-preassembly.mjs";
+test("offline Mac version probes suppress the compile cache even when the CLI explicitly enables it",{skip:process.platform==="win32"||Number(process.versions.node.split(".")[0])<22},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"pixh-cli-cache-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const home=join(dir,"home"),temp=join(home,"tmp"),fixture=join(dir,"module.cjs");
+  await mkdir(temp,{recursive:true});await writeFile(fixture,"module.exports=42;");
+  const base={HOME:home,TMPDIR:temp,NODE_DISABLE_COMPILE_CACHE:"0"};
+  const env=macOfflineVersionEnv(base);assert.equal(base.NODE_DISABLE_COMPILE_CACHE,"0");
+  const child=spawnSync(process.execPath,["-e",
+    'const m=require("node:module");if(m.enableCompileCache().status!==m.constants.compileCacheStatus.DISABLED||require(process.argv[1])!==42)process.exit(1)',fixture],{cwd:dir,env,encoding:"utf8",timeout:10000});
+  assert.equal(child.status,0,child.stderr);assert.equal(child.signal,null);assert.deepEqual(await readdir(temp),[]);
+});
 function macho(){
   const b=Buffer.alloc(72);b.writeUInt32LE(0xfeedfacf,0);b.writeUInt32LE(0x01000007,4);b.writeUInt32LE(2,12);
   b.writeUInt32LE(2,16);b.writeUInt32LE(40,20);b.writeUInt32LE(0x32,32);b.writeUInt32LE(24,36);b.writeUInt32LE(1,40);

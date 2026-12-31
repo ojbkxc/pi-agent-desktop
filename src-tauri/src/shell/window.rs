@@ -190,5 +190,8 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     Ok(window)
 }
 
+#[cfg(windows)]
+const DESKTOP_MARKER_SCRIPT: &str = include_str!("windows_desktop_marker.js");
+#[cfg(not(windows))]
 const DESKTOP_MARKER_SCRIPT: &str =
     r#"(function(){try{document.documentElement.classList.add("native-desktop");}catch(e){}})();"#;
