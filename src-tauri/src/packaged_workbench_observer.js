@@ -129,13 +129,17 @@ function createFixturePromptEvents(id){
   function coldVisibility(expected){
     const text=[title,reply,fixturePrompt,fixtureReply];return expected.entryIds.map((id,i)=>{
       const root='[data-entry-id="'+CSS.escape(id)+'"]';
-      if(document.querySelectorAll(root).length===0)return "entry-missing";
-      const selector=root+' '+(i%2===0?'.message-user-bubble':'.message-assistant-content');
+      // The real assistant view repeats the outer turn ID on its inner root.
+      // Count distinct turns, not nested metadata for the same turn.
+      const entries=[...document.querySelectorAll(root)].filter(el=>!el.parentElement?.closest(root));
+      if(entries.length===0)return "entry-missing";
+      if(entries.length!==1)return "content-multiple";
+      const selector=root+' '+(i%2===0?'.message-user-bubble .markdown-user-message':'.message-assistant-content');
       const all=[...document.querySelectorAll(selector)];
       if(all.length===0)return "content-missing";
+      if(all.length!==1)return "content-multiple";
       const rows=all.filter(visible);
       if(rows.length===0)return "content-hidden";
-      if(rows.length!==1)return "content-multiple";
       const actual=rows[0].textContent?.trim()??"";
       if(actual===text[i])return "ok";
       if(typeof rows[0].innerText==="string"&&rows[0].innerText.trim()===text[i])return "rendered-text-exact";

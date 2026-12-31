@@ -29,6 +29,7 @@
         "e2e/independent-conversation-activity.mjs",
         "e2e/independent-outage-wait-scope.mjs",
         "e2e/independent-message-presentation.mjs",
+        "e2e/independent-cold-history-content.mjs",
         "e2e/independent-thinking-disclosure.mjs",
         "e2e/independent-code-reading-controls.mjs",
         "e2e/independent-table-keyboard-reading.mjs",

@@ -97,12 +97,17 @@ test("cold visible history classifies fixed DOM mismatch without accepting parti
  const node=(textContent,innerText=textContent,shown=true)=>({textContent,innerText,getClientRects:()=>shown?[1]:[]});
  const document={querySelectorAll:selector=>{
   const i=ids.findIndex(id=>selector.includes(id)),expected=truth[i];const root=!selector.includes(" .");const mode=i===position?status:"ok";
-  if(root)return mode==="entry-missing"?[]:[{}];
+  if(root)return mode==="entry-missing"?[]:mode==="duplicate-entry"?[{},{}]:[{}];
+  assert.equal(selector,'[data-entry-id="'+ids[i]+'"] '+(i%2===0?".message-user-bubble .markdown-user-message":".message-assistant-content"));
+  if(mode==="hidden-duplicate")return [node(expected),node(expected,expected,false)];
   if(mode==="content-missing")return [];if(mode==="content-hidden")return [node(expected,expected,false)];if(mode==="content-multiple")return [node(expected),node(expected)];
   if(mode==="rendered-text-exact")return [node(expected+" sentinel",expected)];if(mode==="text-contains")return [node(expected+" sentinel")];if(mode==="text-mismatch")return [node("sentinel")];return [node(expected)];
  }};
  const {coldVisibility,visibleColdHistory,reportColdUiFailure}=runInNewContext(observer.slice(start,end)+"\n;({coldVisibility,visibleColdHistory,reportColdUiFailure})",{title:truth[0],reply:truth[1],fixturePrompt:truth[2],fixtureReply:truth[3],document,CSS:{escape:x=>x},visible:x=>x.getClientRects().length>0,checkpoint:x=>calls.push(x)});
  for(position=0;position<4;position++)for(status of ["entry-missing","content-missing","content-hidden","content-multiple","rendered-text-exact","text-contains","text-mismatch","ok"]){
   const expected={entryIds:ids},states=coldVisibility(expected);assert.equal(states[position],status);assert.equal(visibleColdHistory(expected),status==="ok");calls.length=0;reportColdUiFailure(states);assert.equal(calls.length,4);assert.ok(calls.includes("cold-ui-"+position+"-"+status));assert.doesNotMatch(JSON.stringify(calls),/sentinel|combined-user|new-user/);
+ }
+ for(position=0;position<4;position++)for(status of ["duplicate-entry","hidden-duplicate"]){
+  assert.equal(coldVisibility({entryIds:ids})[position],"content-multiple");assert.equal(visibleColdHistory({entryIds:ids}),false);
  }
 });
