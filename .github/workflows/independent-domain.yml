@@ -224,8 +224,9 @@ jobs:
           report="$(mktemp "$RUNNER_TEMP/pinned-sdk-overlay.XXXXXX")"
           trap 'rm -f -- "$report"' EXIT
           node --test --test-reporter=tap lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs | tee "$report"
-          grep -Fx '# tests 37' "$report"
-          grep -Fx '# pass 37' "$report"
+          grep -Fx '# tests 38' "$report"
+          grep -Fx '# pass 38' "$report"
+          grep -E '^ok [0-9]+ - actual owned SDK fixed installed history persists exactly one leading system metadata$' "$report"
           grep -Fx '# fail 0' "$report"
           grep -Fx '# skipped 0' "$report"
 

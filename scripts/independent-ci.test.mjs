@@ -391,7 +391,7 @@ test("pinned SDK before/after actual queue overlay fixture must pass with no ski
   assert.equal(step.if,"matrix.toolchain == 'stable'");
   assert.equal(step.env.NODE_ENV,"test");
   assert.equal(step["continue-on-error"],undefined);
-  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 37","# pass 37","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
+  for(const marker of ["lib/owned-sdk-queue-overlay.test.mjs lib/owned-native-queue-capture.test.mjs lib/private-owned-sdk-artifact.test.mjs","# tests 38","# pass 38","actual owned SDK fixed installed history persists exactly one leading system metadata","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });
 
 test("isolated SDK dependency proof is mandatory and never uses workspace npm install",()=>{
