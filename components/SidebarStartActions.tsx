@@ -33,8 +33,9 @@ export function SidebarStartActions({ chatCwd, project, onCreate, onChooseProjec
         title={t("sidebar.newChatTitle")}
       >
         <span className="sidebar-new-plus" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-            <path d="M6 1.5v9m-4.5-4.5h9" />
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+            <path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z" />
           </svg>
         </span>
         <span>{t("sidebar.newChatTitle")}</span>
