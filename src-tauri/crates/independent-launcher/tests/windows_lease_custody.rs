@@ -44,3 +44,11 @@ fn actual_same_run_candidate_lease_child() {
     drop(admission);
     println!("windows-private-candidate-server-v1: native test parent owns exact compatible candidate Node, loopback listener PID, closed identity and job cleanup verified; no Tauri app or model");
 }
+
+#[test]
+#[ignore = "same-run actual dormant owned SDK file snapshot; no execution"]
+fn actual_same_run_dormant_owned_stage() {
+    windows_admission::verify_actual_dormant_owned_stage()
+        .expect("dormant owned stage native byte snapshot");
+    println!("windows-private-owned-stage-v1: dormant owned bytes, native ordinal paths, held ordinary streams and exact snapshot readback verified; no launch");
+}

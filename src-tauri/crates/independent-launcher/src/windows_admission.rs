@@ -661,6 +661,188 @@ fn walk(
     }
     Ok(())
 }
+// Dormant, owned byte-stage snapshot. Test only; deliberately does not
+// construct WindowsAdmission or expose a runtime/launch capability.
+#[cfg(test)]
+pub(crate) fn verify_actual_dormant_owned_stage() -> io::Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct DormantManifest {
+        schema_version: u32,
+        scope: String,
+        source: Source,
+        candidate_run: Run,
+        base_manifest_sha256: String,
+        files: Vec<Row>,
+        production_execution_authorized: bool,
+        release_status: String,
+    }
+    let get = |key: &str| std::env::var(key).map_err(|_| reject("windows-owned-stage-scope"));
+    if get("GITHUB_ACTIONS")? != "true"
+        || get("RUNNER_ENVIRONMENT")? != "github-hosted"
+        || get("PI_WINDOWS_ADMISSION_ACTUAL")? != "1"
+        || get("PI_WINDOWS_DORMANT_OWNED_STAGE")? != "1"
+        || [
+            "PI_WINDOWS_CANDIDATE_SERVER",
+            "PI_WINDOWS_JOB_CHILD_FIXTURE",
+            "PI_INDEPENDENT_WINDOWS_WORKBENCH_REHEARSAL",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        return Err(reject("windows-owned-stage-scope"));
+    }
+    let temp = ordinary_dir(Path::new(&get("RUNNER_TEMP")?))?;
+    let scratch = ordinary_dir(Path::new(&get("PI_WINDOWS_ADMISSION_SCRATCH")?))?;
+    if scratch.parent() != Some(temp.as_path())
+        || !scratch
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|n| n.starts_with("pixh-windows-private-candidate-"))
+    {
+        return Err(reject("windows-owned-stage-scope"));
+    }
+    let _lease = acquire_lease(&scratch)?;
+    let _scratch = checked_dir(&scratch)?;
+    let root = scratch.join("owned-candidate");
+    let root_hold = checked_dir(&root)?;
+    fixed_ntfs(&root, &root_hold)?;
+    let manifest_path = scratch.join("owned-stage-manifest.json");
+    let (mut manifest_file, manifest_info) = locked_file(&manifest_path)?;
+    let manifest_sha = get("PI_WINDOWS_DORMANT_OWNED_STAGE_SHA")?;
+    if !lower_hex(&manifest_sha, 64)
+        || size(&manifest_info) == 0
+        || size(&manifest_info) > MAX_MANIFEST as u64
+    {
+        return Err(reject("windows-owned-stage-manifest"));
+    }
+    let mut raw = Vec::new();
+    Read::by_ref(&mut manifest_file)
+        .take(MAX_MANIFEST as u64 + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() as u64 != size(&manifest_info) || digest(&raw) != manifest_sha {
+        return Err(reject("windows-owned-stage-manifest"));
+    }
+    let m: DormantManifest =
+        serde_json::from_slice(&raw).map_err(|_| reject("windows-owned-stage-manifest"))?;
+    if m.schema_version != 1
+        || m.scope != "private-windows-dormant-owned-sdk-byte-stage-not-launch-authority"
+        || m.source.status != "clean"
+        || !git_hex(&m.source.commit_sha)
+        || !git_hex(&m.source.tree_sha)
+        || m.source.commit_sha != get("GITHUB_SHA")?
+        || m.source.tree_sha != get("PI_WINDOWS_ADMISSION_TREE_SHA")?
+        || !decimal(&m.candidate_run.run_id)
+        || !decimal(&m.candidate_run.attempt)
+        || m.candidate_run.run_id != get("GITHUB_RUN_ID")?
+        || m.candidate_run.attempt != get("GITHUB_RUN_ATTEMPT")?
+        || !lower_hex(&m.base_manifest_sha256, 64)
+        || m.base_manifest_sha256 != get("PI_WINDOWS_ADMISSION_MANIFEST_SHA")?
+        || m.production_execution_authorized
+        || m.release_status != "blocked"
+        || m.files.is_empty()
+        || m.files.len() > MAX_FILES
+        || m.files
+            .windows(2)
+            .any(|p| utf16_order(&p[0].path, &p[1].path) != Ordering::Less)
+    {
+        return Err(reject("windows-owned-stage-scope"));
+    }
+    check_aliases(&m.files)?; // also refuses any windows-launch-admission.json
+    let mut total = 0_u64;
+    for row in &m.files {
+        if row.bytes > MAX_FILE || !lower_hex(&row.sha256, 64) {
+            return Err(reject("windows-owned-stage-row"));
+        }
+        total = total
+            .checked_add(row.bytes)
+            .ok_or_else(|| reject("windows-owned-stage-bound"))?;
+        if total > MAX_TOTAL {
+            return Err(reject("windows-owned-stage-bound"));
+        }
+    }
+    // Pin the original compatible manifest independently, without converting
+    // it into owned admission. Named streams are rejected on both manifests.
+    let base_path = scratch.join("candidate").join(MANIFEST);
+    let (mut base_file, base_info) = locked_file(&base_path)?;
+    let base_row = Row {
+        path: MANIFEST.into(),
+        bytes: size(&base_info),
+        sha256: m.base_manifest_sha256,
+    };
+    if base_row.bytes == 0 || base_row.bytes > MAX_MANIFEST as u64 {
+        return Err(reject("windows-owned-stage-base"));
+    }
+    hash_held_file(&mut base_file, &base_row, &base_info)?;
+    let expected_files: BTreeSet<_> = m.files.iter().map(|r| r.path.clone()).collect();
+    let mut expected_dirs = BTreeSet::new();
+    for r in &m.files {
+        for (i, _) in r.path.match_indices('/') {
+            expected_dirs.insert(r.path[..i].to_owned());
+        }
+    }
+    if expected_files
+        .len()
+        .checked_add(expected_dirs.len())
+        .and_then(|n| n.checked_add(5))
+        .is_none_or(|n| n > MAX_LEASE_HANDLES)
+    {
+        return Err(reject("windows-owned-stage-bound"));
+    }
+    let snapshot = || -> io::Result<()> {
+        let (mut files, mut dirs) = (BTreeSet::new(), BTreeSet::new());
+        walk(&root, "", 0, &mut files, &mut dirs)?;
+        if files != expected_files || dirs != expected_dirs {
+            return Err(reject("windows-owned-stage-file-set"));
+        }
+        Ok(())
+    };
+    snapshot()?;
+    let mut directories = vec![HeldDirectory {
+        path: root.clone(),
+        info: file_info(&root_hold)?,
+        file: root_hold,
+    }];
+    for rel in &expected_dirs {
+        directories.push(hold_directory(root.join(rel))?);
+    }
+    let mut rows = Vec::with_capacity(m.files.len());
+    for row in m.files {
+        rows.push(hold_row(&root.join(&row.path), row)?);
+    }
+    snapshot()?;
+    for d in &directories {
+        let current = file_info(&d.file)?;
+        let reopened = checked_dir(&d.path)?;
+        if !same_directory_identity(&d.info, &current)
+            || !same_directory_identity(&d.info, &file_info(&reopened)?)
+        {
+            return Err(reject("windows-owned-stage-directory-changed"));
+        }
+        reject_named_streams(&d.file, &current)?;
+    }
+    for held in &mut rows {
+        let (reopened, info) = locked_file(&root.join(&held.row.path))?;
+        if !same_identity(&held.info, &info) {
+            return Err(reject("windows-owned-stage-file-changed"));
+        }
+        hash_held_file(&mut held.file, &held.row, &held.info)?;
+        drop(reopened);
+    }
+    hash_held_file(
+        &mut manifest_file,
+        &Row {
+            path: "owned-stage-manifest.json".into(),
+            bytes: raw.len() as u64,
+            sha256: manifest_sha,
+        },
+        &manifest_info,
+    )?;
+    hash_held_file(&mut base_file, &base_row, &base_info)?;
+    snapshot()?;
+    Ok(())
+}
+
 // Held ordinary stream lease plus boundary snapshots, not universal immutability.
 pub(crate) struct WindowsAdmission {
     root: PathBuf,

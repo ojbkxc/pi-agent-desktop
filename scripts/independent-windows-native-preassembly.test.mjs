@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {parsePeHeader,windowsPortablePath,verifyWindowsPortableRows,expectedWindowsArchiveRows,planWindowsCandidateRows} from "./independent-windows-native-preassembly.mjs";
+import {parsePeHeader,windowsPortablePath,verifyWindowsPortableRows,expectedWindowsArchiveRows,planWindowsCandidateRows,planWindowsDormantOwnedCandidate} from "./independent-windows-native-preassembly.mjs";
+import {PINNED_AGENT_SESSION_SHA256} from "./fixtures/pinned-owned-queue-sdk-overlay.mjs";
+import {OVERLAY_NATIVE_AGENT_SESSION_SHA256} from "./fixtures/pinned-owned-native-queue-sdk-overlay.mjs";
+import {PINNED_CORE_SHA256,OVERLAY_CORE_SHA256} from "./fixtures/pinned-owned-native-queue-core-overlay.mjs";
 import {independentIdentifier} from "./independent-dev.mjs";
 const digest=b=>createHash("sha256").update(b).digest("hex");
 function pe(){
@@ -132,7 +135,7 @@ test("Windows candidate Rust snapshot admission remains test-only and binds actu
   for(const marker of ["CompareStringOrdinal","GetFileInformationByHandle","GetVolumeInformationByHandleW",".share_mode(1)","windows-admission-case-collision","windows-admission-file-link","windows-admission-proof-binding","actual_same_run_windows_candidate","pi-compatible-standalone-not-owned-sdk"])assert.ok(rust.includes(marker),marker);
   for(const path of ["src-tauri/crates/independent-launcher/src/windows_admission.rs","src-tauri/crates/independent-launcher/tests/windows_admission.rs"])assert.ok(inventory.includes(path),path);
   const source=read("scripts/independent-windows-native-preassembly.mjs");
-  assert.ok(source.indexOf("windows-launch-admission.json")>source.indexOf('throw fail("candidate-byte-set")'));
+  assert.ok(source.indexOf('manifestName="windows-launch-admission.json"')>source.indexOf('throw fail("candidate-byte-set")'));
   assert.match(source,/scripts\/independent-standalone-network\.cjs/);assert.match(source,/PI_WINDOWS_ADMISSION_MANIFEST_SHA:manifestSha/);assert.match(source,/PI_WINDOWS_ADMISSION_GUARD_SHA:guard\.sha256/);
   assert.match(source,/"--ignored","--exact","actual_same_run_candidate_lease_child"/);assert.match(source,/markerCount!==1/);
   assert.match(source,/immutableLaunchLeaseVerified:false,alternateStreamsVerified:true,heldOrdinaryStreamLeaseVerified:true,treeRecheckedAcrossSyntheticChild:true/);assert.match(source,/ownedServerEnabled:false/);
@@ -153,4 +156,28 @@ test("same-run held ordinary stream lease and ADS refusal stay private and bound
 test("native test parent executes only fixed compatible candidate Node with actual listener ownership",()=>{
  const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8"),job=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),admission=read("src-tauri/crates/independent-launcher/src/windows_admission.rs"),wrapper=read("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"),source=read("scripts/independent-windows-native-preassembly.mjs");
  assert.match(job,/GetExtendedTcpTable/);assert.match(job,/BCryptGenRandom/);assert.match(job,/run_compatible_candidate_server/);assert.match(job,/PI_INDEPENDENT_STRICT_LOOPBACK/);assert.match(job,/PI_OFFLINE/);assert.match(job,/windows-candidate-foreign-listener/);assert.match(job,/windows-candidate-identity-mismatch/);assert.match(admission,/prepare_compatible_runtime_clone/);assert.match(wrapper,/native_parent_protocol_self_check/);assert.match(wrapper,/runtime\.finish\(\)/);assert.match(source,/serverMarkerCount!==1/);assert.match(source,/actualNativeAppOwnedServer:false/);assert.match(source,/immutableLaunchLeaseVerified:false/);
+});
+
+test("dormant Windows owned union admits only exact three pinned transforms and identical ordinary overlaps",()=>{
+  const prefix="resources/server/node_modules/",paths=["@earendil-works/pi-coding-agent/package.json","@earendil-works/pi-coding-agent/dist/core/agent-session.js","@earendil-works/pi-agent-core/dist/agent.js"].map(p=>prefix+p);
+  const original=[{bytes:12,sha256:"ab92bd8e2927d7e19cae49ab1193430cf8482f924b08aa6f2b670f9d79bfdd7f"},{bytes:14,sha256:PINNED_AGENT_SESSION_SHA256},{bytes:16,sha256:PINNED_CORE_SHA256}];
+  const rewritten={bytes:11,sha256:"016810de9087074b501a5b843ba13920e1cf966633672095d136944a26b100f5"};
+  const replacement=[original[0],{bytes:18,sha256:OVERLAY_NATIVE_AGENT_SESSION_SHA256},{bytes:20,sha256:OVERLAY_CORE_SHA256}];
+  const row=(path,text)=>({path,bytes:Buffer.byteLength(text),sha256:digest(text)});
+  const base=[row("resources/server/server.js","server"),{path:paths[0],...original[0]},{path:paths[1],...original[1]}];
+  const stage=paths.map((path,i)=>({path,sourcePath:path.slice("resources/server/".length),original:original[i],staged:i===0?rewritten:original[i],transform:i===0?"sdk-bundle-entry-rewrite":null}));
+  const added=row(prefix+"dependency/index.js","dependency");
+  stage.push({path:added.path,sourcePath:added.path.slice("resources/server/".length),original:{bytes:added.bytes,sha256:added.sha256},staged:{bytes:added.bytes,sha256:added.sha256},transform:null});
+  const plan=planWindowsDormantOwnedCandidate(base,stage,replacement);
+  assert.equal(plan.inventory.files,5);assert.equal(plan.changes.length,3);
+  for(let i=0;i<paths.length;i++)assert.deepEqual(plan.rows.find(r=>r.path===paths[i]),{path:paths[i],...replacement[i]});
+  assert.equal(plan.copies.filter(r=>r.origin==="transform").length,3);assert.equal(plan.copies.find(r=>r.path===added.path).origin,"stage");
+  for(const bad of [
+    ()=>planWindowsDormantOwnedCandidate([...base,row(added.path,"foreign")],stage,replacement),
+    ()=>planWindowsDormantOwnedCandidate([...base,row(prefix+"Dependency/other.js","case")],stage,replacement),
+    ()=>planWindowsDormantOwnedCandidate([...base,row("windows-launch-admission.json","forbidden")],stage,replacement),
+    ()=>planWindowsDormantOwnedCandidate(base,[...stage,stage[0]],replacement),
+    ()=>planWindowsDormantOwnedCandidate(base,stage.slice(1),replacement),
+    ()=>planWindowsDormantOwnedCandidate(base,stage,[replacement[0],replacement[1],{...replacement[2],sha256:digest("wrong")}]),
+  ])assert.throws(bad,/windows-native-preassembly-/);
 });
