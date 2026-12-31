@@ -8,11 +8,17 @@ publish = false
 
 [features]
 windows-custody-rehearsal = []
+windows-admission-rehearsal = []
 
 [[test]]
 name = "windows_job_custody"
 path = "tests/windows_job_custody.rs"
 required-features = ["windows-custody-rehearsal"]
+
+[[test]]
+name = "windows_admission"
+path = "tests/windows_admission.rs"
+required-features = ["windows-admission-rehearsal"]
 
 [dependencies]
 libc = "0.2"

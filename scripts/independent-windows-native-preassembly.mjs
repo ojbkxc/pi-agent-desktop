@@ -420,6 +420,7 @@ export async function assembleWindowsPrivateCandidate({isolated,trace,verifiedAs
   const assetTransport=[...a.files.map(x=>({path:x.path,bytes:x.bytes,sha256:x.sha256})),{path:"manifest.json",...assetManifest.proof}].sort((a,b)=>cmp(a.path,b.path));
   const plan=planWindowsCandidateRows(nativeRows,trace.files,a.files),server=join(isolated,"private-byte-readback");
   const scratch=await mkdtemp(join(temp,"pixh-windows-private-candidate-"));
+  let launchAdmission;
   try{
     const scriptPath=join(scratch,"ntfs.ps1"),candidate=join(scratch,"candidate");await writeFile(scriptPath,candidateNtfsScript,{flag:"wx"});await mkdir(candidate);
     const checkInputs=async()=>{
@@ -432,8 +433,34 @@ export async function assembleWindowsPrivateCandidate({isolated,trace,verifiedAs
     await admitCandidateNtfs(candidate,scriptPath);
     if(!equal(await inventory(candidate),plan.rows))throw fail("candidate-byte-set");
     await checkInputs();
+    const guardSource="scripts/independent-standalone-network.cjs",guardRel="resources/guard/independent-standalone-network.cjs",manifestName="windows-launch-admission.json";
+    const guard=before.inputs.find(row=>row.path===guardSource);
+    if(!guard||!equal(await fileProof(join(project,guardSource)),{bytes:guard.bytes,sha256:guard.sha256}))throw fail("candidate-guard-proof");
+    const admittedRows=[...plan.rows,{path:guardRel,bytes:guard.bytes,sha256:guard.sha256}].sort((a,b)=>cmp(a.path,b.path));verifyWindowsPortableRows(admittedRows);
+    await copyRow(join(project,guardSource),candidate,guardRel,{bytes:guard.bytes,sha256:guard.sha256});
+    const serverRow=plan.rows.find(row=>row.path==="resources/server/server.js");if(!serverRow)throw fail("candidate-server-proof");
+    const manifest={schemaVersion:1,scope:"private-windows-launch-admission-not-launcher-or-installer",source,candidateRun:run,platform:"win32",architecture:"x64",identifier:independentIdentifier,nodeVersion,runtimeAuthority:"pi-compatible-standalone-not-owned-sdk",nativeReceiptSha256,nativeReadbackSha256:readback.proof.sha256,standaloneManifestSha256:verifiedStandalone.manifestSha256,assetManifestSha256:verifiedAssets.manifestSha256,nativeSha256:native.value.native.sha256,nodeSha256:native.value.node.sha256,serverSha256:serverRow.sha256,guardSha256:guard.sha256,files:admittedRows,ownedServerEnabled:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+    const raw=Buffer.from(JSON.stringify(manifest)+"\n");if(raw.length>32*1024*1024)throw fail("candidate-admission-manifest-bound");const manifestSha=digest(raw);
+    const expectedRows=[...admittedRows,{path:manifestName,bytes:raw.length,sha256:manifestSha}].sort((a,b)=>cmp(a.path,b.path));verifyWindowsPortableRows(expectedRows);
+    await writeFile(join(candidate,manifestName),raw,{flag:"wx"});const profileHome=join(scratch,"profile-home");await mkdir(profileHome);await mkdir(join(profileHome,".pi-agent-independent-development"));
+    if(!equal(await inventory(candidate),expectedRows))throw fail("candidate-admission-inputs");
+    await admitCandidateNtfs(candidate,scriptPath);await admitCandidateNtfs(profileHome,scriptPath);
+    const env={...windowsCompilerEnvironment(),CARGO_TERM_COLOR:"never",GITHUB_ACTIONS:"true",RUNNER_ENVIRONMENT:"github-hosted",GITHUB_SHA:source.commitSha,GITHUB_RUN_ID:run.runId,GITHUB_RUN_ATTEMPT:run.attempt,RUNNER_TEMP:temp,PI_WINDOWS_ADMISSION_ACTUAL:"1",PI_WINDOWS_ADMISSION_SCRATCH:scratch,PI_WINDOWS_ADMISSION_TREE_SHA:source.treeSha,PI_WINDOWS_ADMISSION_MANIFEST_SHA:manifestSha,PI_WINDOWS_ADMISSION_NATIVE_RECEIPT_SHA:nativeReceiptSha256,PI_WINDOWS_ADMISSION_NATIVE_READBACK_SHA:readback.proof.sha256,PI_WINDOWS_ADMISSION_STANDALONE_SHA:verifiedStandalone.manifestSha256,PI_WINDOWS_ADMISSION_ASSETS_SHA:verifiedAssets.manifestSha256,PI_WINDOWS_ADMISSION_NATIVE_SHA:native.value.native.sha256,PI_WINDOWS_ADMISSION_NODE_SHA:native.value.node.sha256,PI_WINDOWS_ADMISSION_SERVER_SHA:serverRow.sha256,PI_WINDOWS_ADMISSION_GUARD_SHA:guard.sha256};
+    if(process.env.GITHUB_SHA!==source.commitSha)throw fail("candidate-checkout-sha");
+    const result=spawnSync("cargo",["test","--manifest-path","src-tauri/crates/independent-launcher/Cargo.toml","--locked","--offline","--target",targetTriple,"--no-default-features","--features","windows-admission-rehearsal","--test","windows_admission","--","--ignored","--exact","windows_admission::tests::actual_same_run_windows_candidate","--nocapture","--test-threads=1"],{cwd:project,env,encoding:"utf8",timeout:180000,maxBuffer:1024*1024,windowsHide:true});
+    const marker="windows-private-admission-v1: same-run actual candidate verified; no launch",markerCount=(result.stdout||"").split(marker).length-1;
+    const passed=(result.stdout||"").includes("test result: ok. 1 passed; 0 failed; 0 ignored");
+    if(result.error||result.signal||result.status!==0||markerCount!==1||!passed){
+      const allowed=new Set(["windows-admission-manifest-digest","windows-admission-manifest-schema","windows-admission-scope","windows-admission-proof-binding","windows-admission-case-compare","windows-admission-case-collision","windows-admission-file-link","windows-admission-file-path","windows-admission-file-bytes","windows-admission-ntfs","windows-admission-fixed-volume","windows-admission-profile","windows-admission-tree-changed","windows-admission-file-set"]);
+      const codes=[...new Set(((result.stdout||"")+"\n"+(result.stderr||"")).match(/\bwindows-admission-[a-z-]+\b/g)||[])].filter(code=>allowed.has(code)).slice(0,4);
+      console.error(JSON.stringify({phase:"windows-candidate-rust-admission",exitCode:Number.isInteger(result.status)?result.status:null,timeout:result.error?.code==="ETIMEDOUT",outputBound:result.error?.code==="ENOBUFS",markerCount,passed,codes}));throw fail("candidate-rust-admission");
+    }
+    await admitCandidateNtfs(candidate,scriptPath);
+    if(!equal(await inventory(candidate),expectedRows)||!equal(await readdir(profileHome),[".pi-agent-independent-development"])||(await readdir(join(profileHome,".pi-agent-independent-development"))).length!==0)throw fail("candidate-admission-mutation");
+    await checkInputs();
+    launchAdmission={schemaVersion:1,status:"verified-private-windows-candidate-snapshot-admission",manifestSha256:manifestSha,inventory:verifyWindowsPortableRows(expectedRows),runtimeAuthority:manifest.runtimeAuthority,nativeExecutionPerformed:false,ownedServerEnabled:false,immutableLaunchLeaseVerified:false,alternateStreamsVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked"};
   }finally{await rm(scratch,{recursive:true,force:false,maxRetries:10,retryDelay:150});}
-  return {schemaVersion:1,status:"verified-actual-windows-private-directory-assembly",scope:"private-windows-byte-candidate-not-launcher-or-installer",source,candidateRun:run,nativeReceiptSha256,nativeReadbackSha256:readback.proof.sha256,archiveInventory:native.value.archiveInventory,standalone:verifiedStandalone,assets:verifiedAssets,assemblyInventory:plan.inventory,identicalAssetOverlap:plan.identicalOverlap,ntfsOrdinaryTreeVerified:true,exactAssembledBytesVerified:true,privateAssemblyScratchRemoved:true,nativeExecutionPerformed:false,actualNativeAppOwnedServer:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  return {schemaVersion:1,status:"verified-actual-windows-private-directory-assembly",scope:"private-windows-byte-candidate-not-launcher-or-installer",source,candidateRun:run,nativeReceiptSha256,nativeReadbackSha256:readback.proof.sha256,archiveInventory:native.value.archiveInventory,standalone:verifiedStandalone,assets:verifiedAssets,assemblyInventory:plan.inventory,identicalAssetOverlap:plan.identicalOverlap,launchAdmission,ntfsOrdinaryTreeVerified:true,exactAssembledBytesVerified:true,privateAssemblyScratchRemoved:true,nativeExecutionPerformed:false,actualNativeAppOwnedServer:false,fullSdkOverlayVerified:false,systemInstallationPerformed:false,signedVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
   try{if(process.argv.length===2)await windowsNativePreassembly();else if(process.argv.length===3&&process.argv[2]==="--readback")await windowsNativePayloadReadback();else throw fail("arguments");}

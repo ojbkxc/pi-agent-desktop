@@ -123,3 +123,19 @@ test("Windows Job custody is a feature-only actual host test; no production spaw
   assert.ok(job.indexOf("--test windows_job_custody")<job.indexOf("Compile nonprobe Windows PE"));
   for(const path of ["src-tauri/crates/independent-launcher/src/windows_job.rs","src-tauri/crates/independent-launcher/tests/windows_job_custody.rs"])assert.ok(inventory.includes(path),path);
 });
+
+test("Windows candidate Rust snapshot admission remains test-only and binds actual same-run bytes",()=>{
+  const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
+  const cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),rust=read("src-tauri/crates/independent-launcher/src/windows_admission.rs"),wrapper=read("src-tauri/crates/independent-launcher/tests/windows_admission.rs"),tauri=read("src-tauri/Cargo.toml"),inventory=read("scripts/independent-release-inventory.mjs");
+  assert.match(cfg,/required-features = \["windows-admission-rehearsal"\]/);assert.match(wrapper,/cfg\(all\(target_os = "windows", target_arch = "x86_64"\)\)/);
+  assert.doesNotMatch(tauri,/windows-admission-rehearsal/);assert.doesNotMatch(rust,/CreateProcessW|Command::new|ResumeThread|OpenProcess\(/);
+  for(const marker of ["CompareStringOrdinal","GetFileInformationByHandle","GetVolumeInformationByHandleW",".share_mode(1)","windows-admission-case-collision","windows-admission-file-link","windows-admission-proof-binding","actual_same_run_windows_candidate","pi-compatible-standalone-not-owned-sdk"])assert.ok(rust.includes(marker),marker);
+  for(const path of ["src-tauri/crates/independent-launcher/src/windows_admission.rs","src-tauri/crates/independent-launcher/tests/windows_admission.rs"])assert.ok(inventory.includes(path),path);
+  const source=read("scripts/independent-windows-native-preassembly.mjs");
+  assert.ok(source.indexOf("windows-launch-admission.json")>source.indexOf('throw fail("candidate-byte-set")'));
+  assert.match(source,/scripts\/independent-standalone-network\.cjs/);assert.match(source,/PI_WINDOWS_ADMISSION_MANIFEST_SHA:manifestSha/);assert.match(source,/PI_WINDOWS_ADMISSION_GUARD_SHA:guard\.sha256/);
+  assert.match(source,/"--ignored","--exact","windows_admission::tests::actual_same_run_windows_candidate"/);assert.match(source,/markerCount!==1/);
+  assert.match(source,/immutableLaunchLeaseVerified:false,alternateStreamsVerified:false/);assert.match(source,/ownedServerEnabled:false/);
+  const y=read(".github/workflows/independent-checks.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  assert.match(job,/PI_WINDOWS_ADMISSION_FIXTURE:\s*"1"/);assert.match(job,/--features windows-admission-rehearsal --test windows_admission/);assert.ok(job.includes('test result: ok\\. 2 passed; 0 failed; 1 ignored'));assert.ok(job.indexOf("--test windows_admission")<job.indexOf("Compile nonprobe Windows PE"));
+});

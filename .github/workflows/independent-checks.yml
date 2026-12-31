@@ -260,6 +260,18 @@ jobs:
           $code = $LASTEXITCODE
           $lines | Write-Output
           if ($code -ne 0 -or @($lines | Where-Object { $_ -match 'windows-private-job-v1: unnamed kill-on-close job and empty membership verified; no child launched' }).Count -ne 1 -or @($lines | Where-Object { $_ -match 'windows-private-job-v2: fixed suspended child admitted before resume, exact live membership, explicit env, owned termination and clean root verified' }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 3 passed; 0 failed; 1 ignored')) { exit 1 }
+      - name: Verify isolated Windows candidate admission with synthetic NTFS files
+        shell: pwsh
+        env:
+          PI_WINDOWS_ADMISSION_FIXTURE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = & cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features windows-admission-rehearsal --test windows_admission -- --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $marker = @($lines | Where-Object { $_.ToString() -match 'windows-private-admission-v1: exact manifest and ordinary NTFS bytes, foreign runtime, hardlink, reparse and profile refusal verified; no launch' }).Count
+          $passed = @($lines | Where-Object { $_.ToString() -match 'test result: ok\. 2 passed; 0 failed; 1 ignored' }).Count
+          Write-Output "Windows private admission synthetic gate: exit=$code marker=$marker result=$passed"
+          if ($code -ne 0 -or $marker -ne 1 -or $passed -ne 1) { exit 1 }
       - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc
       - name: Compile nonprobe Windows PE and verify actual portable ZIP and isolated startup refusals
         run: node scripts/independent-windows-native-preassembly.mjs
