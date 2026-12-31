@@ -663,6 +663,93 @@ pub(crate) struct WindowsAdmission {
     bytes: u64,
     _lease: File,
 }
+
+// Runtime clone is disposable, never admitted as original payload.
+pub(crate) struct RuntimeClone {
+    root: PathBuf,
+    server: PathBuf,
+    rows: Vec<Row>,
+    expected_files: BTreeSet<String>,
+    expected_dirs: BTreeSet<String>,
+    entry_hold: Option<File>,
+    removed: bool,
+}
+fn runtime_cleanup_tree(root: &Path, depth: usize, count: &mut usize) -> io::Result<()> {
+    if depth > 64 {
+        return Err(reject("windows-admission-runtime-cleanup-bound"));
+    }
+    let st = fs::symlink_metadata(root)?;
+    if !st.is_dir() || st.file_attributes() & REPARSE != 0 || fs::canonicalize(root)? != root {
+        return Err(reject("windows-admission-runtime-cleanup-reparse"));
+    }
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        *count += 1;
+        if *count > 40000 {
+            return Err(reject("windows-admission-runtime-cleanup-bound"));
+        }
+        let st = fs::symlink_metadata(&path)?;
+        if st.file_attributes() & REPARSE != 0 {
+            return Err(reject("windows-admission-runtime-cleanup-reparse"));
+        }
+        if st.is_dir() {
+            runtime_cleanup_tree(&path, depth + 1, count)?;
+        } else if !st.is_file() {
+            return Err(reject("windows-admission-runtime-cleanup-reparse"));
+        }
+    }
+    Ok(())
+}
+impl RuntimeClone {
+    fn audit_and_remove(mut self) -> io::Result<()> {
+        let mut actual = BTreeSet::new();
+        let mut dirs = BTreeSet::new();
+        walk(&self.server, "", 0, &mut actual, &mut dirs)?;
+        if !self.expected_files.is_subset(&actual) || !self.expected_dirs.is_subset(&dirs) {
+            return Err(reject("windows-admission-runtime-clone-missing"));
+        }
+        for row in &self.rows {
+            let file = hold_row(
+                &self.server.join(&row.path),
+                Row {
+                    path: row.path.clone(),
+                    bytes: row.bytes,
+                    sha256: row.sha256.clone(),
+                },
+            )?;
+            drop(file);
+        }
+        let mut generated_bytes = 0u64;
+        let mut generated_files = 0;
+        for path in actual.difference(&self.expected_files) {
+            let (_file, info) = locked_file(&self.server.join(path))?;
+            generated_files += 1;
+            generated_bytes = generated_bytes
+                .checked_add(size(&info))
+                .ok_or_else(|| reject("windows-admission-runtime-output-bound"))?;
+            if generated_files > 4096 || generated_bytes > 64 * 1024 * 1024 {
+                return Err(reject("windows-admission-runtime-output-bound"));
+            }
+        }
+        drop(self.entry_hold.take());
+        runtime_cleanup_tree(&self.root, 0, &mut 0)?;
+        fs::remove_dir_all(&self.root)?;
+        self.removed = true;
+        Ok(())
+    }
+    pub(crate) fn finish(self) -> io::Result<()> {
+        self.audit_and_remove()
+    }
+}
+impl Drop for RuntimeClone {
+    fn drop(&mut self) {
+        drop(self.entry_hold.take());
+        if !self.removed && runtime_cleanup_tree(&self.root, 0, &mut 0).is_ok() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
 impl WindowsAdmission {
     fn verify_private_scratch(
         scratch: &Path,
@@ -826,6 +913,111 @@ impl WindowsAdmission {
         }
         Ok(())
     }
+
+    pub(crate) fn scratch_path(&self) -> io::Result<PathBuf> {
+        self.root
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| reject("windows-admission-runtime-root"))
+    }
+    pub(crate) fn prepare_compatible_runtime_clone(&mut self) -> io::Result<RuntimeClone> {
+        let base = self.scratch_path()?;
+        let root = base.join("candidate-runtime");
+        fs::create_dir(&root)?;
+        let server = root.join("server");
+        let mut runtime = RuntimeClone {
+            root,
+            server,
+            rows: Vec::new(),
+            expected_files: BTreeSet::new(),
+            expected_dirs: BTreeSet::new(),
+            entry_hold: None,
+            removed: false,
+        };
+        fs::create_dir(&runtime.server)?;
+        let profile = runtime.root.join("profile-home").join(PROFILE);
+        let home = profile.join("home");
+        let agent = home.join(".pi").join("agent");
+        for dir in [
+            &agent.join("teams"),
+            &agent.join("sessions"),
+            &agent.join("skills"),
+            &agent.join("extensions"),
+            &agent.join("pi-web"),
+            &home.join(".agents"),
+            &home.join(".claude"),
+            &home.join(".config"),
+            &home.join(".local/share"),
+            &home.join(".local/state"),
+            &home.join(".cache"),
+            &home.join(".runtime"),
+            &home.join("tmp"),
+            &home.join("AppData/Roaming"),
+            &home.join("AppData/Local"),
+            &profile.join("cargo-target"),
+        ] {
+            fs::create_dir_all(dir)?;
+        }
+        for held in &mut self.rows {
+            let Some(relative) = held.row.path.strip_prefix("resources/server/") else {
+                continue;
+            };
+            let row = Row {
+                path: relative.to_owned(),
+                bytes: held.row.bytes,
+                sha256: held.row.sha256.clone(),
+            };
+            let destination = runtime.server.join(relative);
+            fs::create_dir_all(
+                destination
+                    .parent()
+                    .ok_or_else(|| reject("windows-admission-runtime-root"))?,
+            )?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)?;
+            held.file.seek(SeekFrom::Start(0))?;
+            let copied = io::copy(
+                &mut Read::by_ref(&mut held.file).take(row.bytes + 1),
+                &mut output,
+            )?;
+            drop(output);
+            if copied != row.bytes {
+                return Err(reject("windows-admission-runtime-clone-bytes"));
+            }
+            let reread = hold_row(
+                &destination,
+                Row {
+                    path: row.path.clone(),
+                    bytes: row.bytes,
+                    sha256: row.sha256.clone(),
+                },
+            )?;
+            if relative == "server.js" {
+                runtime.entry_hold = Some(reread.file);
+            } else {
+                drop(reread);
+            }
+            runtime.expected_files.insert(relative.to_owned());
+            for (i, _) in relative.match_indices('/') {
+                runtime.expected_dirs.insert(relative[..i].to_owned());
+            }
+            runtime.rows.push(row);
+        }
+        if runtime.entry_hold.is_none() || runtime.rows.is_empty() {
+            return Err(reject("windows-admission-runtime-entry"));
+        }
+        let mut files = BTreeSet::new();
+        let mut dirs = BTreeSet::new();
+        walk(&runtime.server, "", 0, &mut files, &mut dirs)?;
+        if files != runtime.expected_files || dirs != runtime.expected_dirs {
+            return Err(reject("windows-admission-runtime-clone-set"));
+        }
+        self.check_state(false)?;
+        Ok(runtime)
+    }
+
     pub(crate) fn revalidate(&mut self) -> io::Result<()> {
         self.check_state(true)
     }

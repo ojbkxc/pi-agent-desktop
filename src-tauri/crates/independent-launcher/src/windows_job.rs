@@ -563,6 +563,462 @@ pub(crate) mod spawned_fixture {
         Ok(child)
     }
 
+    const SERVER_SCOPE: &str = "PI_WINDOWS_CANDIDATE_SERVER";
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(algorithm: Handle, buffer: *mut u8, length: u32, flags: u32) -> i32;
+    }
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetExtendedTcpTable(
+            table: *mut c_void,
+            size: *mut u32,
+            order: i32,
+            family: u32,
+            class: i32,
+            reserved: u32,
+        ) -> u32;
+    }
+    fn random_identity() -> io::Result<String> {
+        let mut bytes = [0u8; 32];
+        if unsafe { BCryptGenRandom(ptr::null_mut(), bytes.as_mut_ptr(), 32, 2) } != 0 {
+            return Err(reject("windows-candidate-random"));
+        }
+        Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+    fn inspect_listeners(bytes: &[u8], ipv6: bool, port: u16, pid: u32) -> io::Result<usize> {
+        if bytes.len() < 4 {
+            return Err(reject("windows-candidate-tcp-table"));
+        }
+        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let stride = if ipv6 { 56 } else { 24 };
+        let end = 4usize
+            .checked_add(
+                n.checked_mul(stride)
+                    .ok_or_else(|| reject("windows-candidate-tcp-table"))?,
+            )
+            .ok_or_else(|| reject("windows-candidate-tcp-table"))?;
+        if end > bytes.len() {
+            return Err(reject("windows-candidate-tcp-table"));
+        }
+        let mut found = 0;
+        for row in bytes[4..end].chunks_exact(stride) {
+            let offset = if ipv6 { 20 } else { 8 };
+            let actual = u16::from_be_bytes([row[offset], row[offset + 1]]);
+            if actual != port {
+                continue;
+            }
+            let (state, owner) = if ipv6 { (48, 52) } else { (0, 20) };
+            if u32::from_le_bytes(row[state..state + 4].try_into().unwrap()) != 2
+                || ipv6
+                || row[4..8] != [127, 0, 0, 1]
+                || u32::from_le_bytes(row[owner..owner + 4].try_into().unwrap()) != pid
+            {
+                return Err(reject("windows-candidate-foreign-listener"));
+            }
+            found += 1;
+        }
+        Ok(found)
+    }
+    fn listener_count(port: u16, pid: u32) -> io::Result<usize> {
+        let mut found = 0;
+        for (family, ipv6) in [(2, false), (23, true)] {
+            let mut size = 0u32;
+            let result =
+                unsafe { GetExtendedTcpTable(ptr::null_mut(), &mut size, 0, family, 3, 0) };
+            if result != 122 || size < 4 || size > 4 * 1024 * 1024 {
+                return Err(reject("windows-candidate-tcp-table"));
+            }
+            let mut words = vec![0u32; (size as usize + 3) / 4];
+            let capacity = words.len() * 4;
+            if unsafe { GetExtendedTcpTable(words.as_mut_ptr().cast(), &mut size, 0, family, 3, 0) }
+                != 0
+                || size as usize > capacity
+            {
+                return Err(reject("windows-candidate-tcp-table"));
+            }
+            let bytes =
+                unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), size as usize) };
+            found += inspect_listeners(bytes, ipv6, port, pid)?;
+        }
+        if found > 1 {
+            return Err(reject("windows-candidate-foreign-listener"));
+        }
+        Ok(found)
+    }
+    fn parse_identity(bytes: &[u8], instance: &str) -> io::Result<()> {
+        if bytes.len() > 8192 || !bytes.ends_with(b"\r\n\r\n") {
+            return Err(reject("windows-candidate-identity-framing"));
+        }
+        let headers = std::str::from_utf8(&bytes[..bytes.len() - 4])
+            .map_err(|_| reject("windows-candidate-identity-framing"))?;
+        let mut lines = headers.split("\r\n");
+        if !lines.next().is_some_and(|line| {
+            !line.bytes().any(|b| b.is_ascii_control())
+                && (line.starts_with("HTTP/1.1 204 ") || line.starts_with("HTTP/1.0 204 "))
+        }) {
+            return Err(reject("windows-candidate-identity-status"));
+        }
+        let mut identity = None;
+        for line in lines {
+            let (key, value) = line
+                .split_once(':')
+                .ok_or_else(|| reject("windows-candidate-identity-framing"))?;
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+                || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+            {
+                return Err(reject("windows-candidate-identity-framing"));
+            }
+            if key.eq_ignore_ascii_case("x-pi-desktop-instance") {
+                if identity.is_some() {
+                    return Err(reject("windows-candidate-identity-duplicate"));
+                }
+                identity = Some(value.trim_matches([' ', '\t']));
+            }
+        }
+        if identity != Some(instance) {
+            return Err(reject("windows-candidate-identity-mismatch"));
+        }
+        Ok(())
+    }
+    fn probe_identity(port: u16, instance: &str, deadline: Instant) -> io::Result<bool> {
+        use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let end = deadline.min(Instant::now() + Duration::from_secs(2));
+        let remain = || {
+            let r = end.saturating_duration_since(Instant::now());
+            if r.is_zero() {
+                Err(reject("windows-candidate-identity-timeout"))
+            } else {
+                Ok(r)
+            }
+        };
+        let mut stream = match TcpStream::connect_timeout(&address, remain()?) {
+            Ok(s) => s,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(false)
+            }
+            Err(_) => return Err(reject("windows-candidate-identity-connect")),
+        };
+        let request = format!(
+            "GET /api/desktop/identity HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        );
+        let mut pending = request.as_bytes();
+        while !pending.is_empty() {
+            stream.set_write_timeout(Some(remain()?))?;
+            let n = stream.write(pending)?;
+            if n == 0 {
+                return Err(reject("windows-candidate-identity-write"));
+            }
+            pending = &pending[n..];
+        }
+        let mut response = Vec::new();
+        let mut buf = [0u8; 512];
+        loop {
+            let limit = (8192usize.saturating_sub(response.len())).min(buf.len());
+            if limit == 0 {
+                return Err(reject("windows-candidate-identity-framing"));
+            }
+            stream.set_read_timeout(Some(remain()?))?;
+            let n = match stream.read(&mut buf[..limit]) {
+                Ok(0) => return Err(reject("windows-candidate-identity-framing")),
+                Ok(n) => n,
+                Err(e)
+                    if response.is_empty()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    return Ok(false)
+                }
+                Err(_) => return Err(reject("windows-candidate-identity-read")),
+            };
+            response.extend_from_slice(&buf[..n]);
+            if let Some(i) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+                if i + 4 != response.len() {
+                    return Err(reject("windows-candidate-identity-framing"));
+                }
+                break;
+            }
+        }
+        parse_identity(&response, instance)?;
+        Ok(true)
+    }
+    fn app_path(path: &Path) -> io::Result<OsString> {
+        let text = path
+            .to_str()
+            .ok_or_else(|| reject("windows-candidate-env-path"))?;
+        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+        let b = text.as_bytes();
+        if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+            return Err(reject("windows-candidate-env-path"));
+        }
+        Ok(OsString::from(text))
+    }
+    fn candidate_environment(
+        node: &Path,
+        guard: &Path,
+        profile: &Path,
+        port: u16,
+        token: &str,
+        instance: &str,
+    ) -> io::Result<Vec<u16>> {
+        let home = profile.join("home");
+        let agent = home.join(".pi").join("agent");
+        let windows = windows_directory()?;
+        let guard = app_path(guard)?;
+        let guard = guard
+            .to_str()
+            .ok_or_else(|| reject("windows-candidate-guard-path"))?
+            .replace('\\', "/");
+        if guard.contains('"') {
+            return Err(reject("windows-candidate-guard-path"));
+        }
+        let mut env: Vec<(&str, OsString)> = vec![
+            ("SystemRoot", windows.clone()),
+            ("WINDIR", windows),
+            (
+                "PATH",
+                app_path(
+                    node.parent()
+                        .ok_or_else(|| reject("windows-candidate-node-path"))?,
+                )?,
+            ),
+            ("HOSTNAME", "127.0.0.1".into()),
+            ("PORT", port.to_string().into()),
+            ("NODE_ENV", "production".into()),
+            ("NEXT_TELEMETRY_DISABLED", "1".into()),
+            ("PI_WEB_DESKTOP_BUILD", "1".into()),
+            ("PI_WEB_DISABLE_RELAY", "1".into()),
+            ("PI_WEB_DISABLE_SCHEDULER", "1".into()),
+            ("PI_WEB_DISABLE_KEEPALIVE", "1".into()),
+            ("PI_WEB_DISABLE_TEAMS_FALLBACK", "1".into()),
+            ("PI_WEB_TELEMETRY", "0".into()),
+            ("PI_WEB_DISABLE_TELEMETRY_UPLOAD", "1".into()),
+            ("PI_WEB_DISABLE_TUNNEL", "1".into()),
+            ("PI_INDEPENDENT_STRICT_LOOPBACK", "1".into()),
+            ("PI_OFFLINE", "1".into()),
+            ("PI_WEB_PARENT_PID", std::process::id().to_string().into()),
+            ("PI_DESKTOP_API_TOKEN", token.into()),
+            ("PI_DESKTOP_INSTANCE_ID", instance.into()),
+            ("NODE_OPTIONS", format!("--require=\"{guard}\"").into()),
+        ];
+        for (key, path) in [
+            ("PI_INDEPENDENT_DATA_ROOT", profile.to_path_buf()),
+            ("PI_AGENT_HOME", home.clone()),
+            ("PI_CODING_AGENT_DIR", agent.clone()),
+            ("PI_TEAM_DIR", agent.join("teams")),
+            ("CARGO_TARGET_DIR", profile.join("cargo-target")),
+            ("HOME", home.clone()),
+            ("USERPROFILE", home.clone()),
+            ("APPDATA", home.join("AppData/Roaming")),
+            ("LOCALAPPDATA", home.join("AppData/Local")),
+            ("TMP", home.join("tmp")),
+            ("TEMP", home.join("tmp")),
+            ("TMPDIR", home.join("tmp")),
+            ("XDG_CONFIG_HOME", home.join(".config")),
+            ("XDG_DATA_HOME", home.join(".local/share")),
+            ("XDG_STATE_HOME", home.join(".local/state")),
+            ("XDG_CACHE_HOME", home.join(".cache")),
+            ("XDG_RUNTIME_DIR", home.join(".runtime")),
+        ] {
+            env.push((key, app_path(&path)?));
+        }
+        env.sort_by_key(|(key, _)| key.to_ascii_uppercase());
+        let mut block = Vec::new();
+        for (key, value) in env {
+            block.extend(key.encode_utf16());
+            block.push(b'=' as u16);
+            block.extend(wide(&value)?);
+        }
+        block.push(0);
+        if block.len() > 32760 {
+            return Err(reject("windows-candidate-env-bound"));
+        }
+        Ok(block)
+    }
+    fn spawn_candidate_server(
+        node: &Path,
+        server: &Path,
+        block: &[u16],
+    ) -> io::Result<SuspendedChild> {
+        let exe = wide(node.as_os_str())?;
+        let cwd = wide(server.as_os_str())?;
+        if exe.contains(&(b'"' as u16)) {
+            return Err(reject("windows-candidate-node-path"));
+        }
+        let mut command = vec![b'"' as u16];
+        command.extend_from_slice(&exe[..exe.len() - 1]);
+        command.push(b'"' as u16);
+        command.extend(" server.js".encode_utf16());
+        command.push(0);
+        let mut startup: StartupInfo = unsafe { mem::zeroed() };
+        startup.cb = mem::size_of::<StartupInfo>() as u32;
+        let mut process: ProcessInfo = unsafe { mem::zeroed() };
+        if unsafe {
+            CreateProcessW(
+                exe.as_ptr(),
+                command.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                CREATE_SUSPENDED | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                block.as_ptr().cast(),
+                cwd.as_ptr(),
+                &startup,
+                &mut process,
+            )
+        } == 0
+        {
+            return Err(reject("windows-candidate-create-suspended"));
+        }
+        if process.process.is_null() || process.thread.is_null() {
+            unsafe {
+                if !process.process.is_null() {
+                    let _ = TerminateProcess(process.process, 127);
+                    let _ = WaitForSingleObject(process.process, STOP_MS);
+                    CloseHandle(process.process);
+                }
+                if !process.thread.is_null() {
+                    CloseHandle(process.thread);
+                }
+            }
+            return Err(reject("windows-candidate-child-handles"));
+        }
+        let child = SuspendedChild {
+            process: unsafe { OwnedHandle::from_raw_handle(process.process.cast()) },
+            thread: unsafe { OwnedHandle::from_raw_handle(process.thread.cast()) },
+            pid: process.pid,
+        };
+        if child.pid == 0
+            || process.tid == 0
+            || unsafe { GetProcessId(raw(&child.process)) } != child.pid
+            || unsafe { WaitForSingleObject(raw(&child.process), 0) } != WAIT_TIMEOUT
+        {
+            child.direct_stop()?;
+            return Err(reject("windows-candidate-child-identity"));
+        }
+        Ok(child)
+    }
+    pub(crate) fn run_compatible_candidate_server(scratch: &Path) -> io::Result<()> {
+        use std::net::{Ipv4Addr, TcpListener};
+        if env::var_os("GITHUB_ACTIONS").as_deref() != Some(OsStr::new("true"))
+            || env::var_os("RUNNER_ENVIRONMENT").as_deref() != Some(OsStr::new("github-hosted"))
+            || env::var_os(SERVER_SCOPE).as_deref() != Some(OsStr::new("1"))
+        {
+            return Err(reject("windows-candidate-runtime-scope"));
+        }
+        let temp = ordinary_dir(Path::new(
+            &env::var_os("RUNNER_TEMP").ok_or_else(|| reject("windows-candidate-runtime-scope"))?,
+        ))?;
+        let base = ordinary_dir(scratch)?;
+        let expected = ordinary_dir(Path::new(
+            &env::var_os("PI_WINDOWS_ADMISSION_SCRATCH")
+                .ok_or_else(|| reject("windows-candidate-runtime-scope"))?,
+        ))?;
+        if base != expected
+            || base.parent() != Some(temp.as_path())
+            || !base
+                .file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|n| n.starts_with("pixh-windows-private-candidate-"))
+        {
+            return Err(reject("windows-candidate-runtime-scope"));
+        }
+        let candidate = ordinary_dir(&base.join("candidate"))?;
+        let node = candidate.join("resources/node/node.exe");
+        let guard = candidate.join("resources/guard/independent-standalone-network.cjs");
+        let server = ordinary_dir(&base.join("candidate-runtime/server"))?;
+        let profile = ordinary_dir(
+            &base.join("candidate-runtime/profile-home/.pi-agent-independent-development"),
+        )?;
+        let _node = locked_file(&node)?;
+        let _guard = locked_file(&guard)?;
+        let _server_entry = locked_file(&server.join("server.js"))?;
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let number = port.local_addr()?.port();
+        let token = random_identity()?;
+        let instance = random_identity()?;
+        if token == instance {
+            return Err(reject("windows-candidate-random"));
+        }
+        let block = candidate_environment(&node, &guard, &profile, number, &token, &instance)?;
+        let job = OwnedJob::new()?;
+        drop(port);
+        if listener_count(number, 0)? != 0 {
+            return Err(reject("windows-candidate-foreign-listener"));
+        }
+        let child = spawn_candidate_server(&node, &server, &block)?;
+        let owned = job.admit_suspended(child)?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(reject("windows-candidate-startup-timeout"));
+            }
+            owned.job.initial_member(&owned.child)?;
+            if listener_count(number, owned.child.pid)? == 1
+                && probe_identity(number, &instance, deadline)?
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        owned.job.initial_member(&owned.child)?;
+        if listener_count(number, owned.child.pid)? != 1 {
+            return Err(reject("windows-candidate-listener-lost"));
+        }
+        owned.job.stop_and_confirm(&owned.child)?;
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(raw(&owned.child.process), &mut code) } == 0
+            || code != 127
+            || owned.job.active_count()? != 0
+        {
+            return Err(reject("windows-candidate-cleanup"));
+        }
+        let stop = Instant::now() + Duration::from_secs(5);
+        while listener_count(number, owned.child.pid)? != 0 {
+            if Instant::now() >= stop {
+                return Err(reject("windows-candidate-listener-cleanup"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        owned.stop()?;
+        Ok(())
+    }
+    pub(crate) fn native_parent_protocol_self_check() {
+        let nonce = "a".repeat(64);
+        let reply = format!("HTTP/1.1 204 No Content\r\nx-pi-desktop-instance: {nonce}\r\n\r\n");
+        assert!(parse_identity(reply.as_bytes(), &nonce).is_ok());
+        assert!(parse_identity(reply.as_bytes(), "wrong").is_err());
+        assert!(parse_identity(format!("HTTP/1.1 204 No Content\r\nx-pi-desktop-instance: {nonce}\r\nx-pi-desktop-instance: {nonce}\r\n\r\n").as_bytes(),&nonce).is_err());
+        let mut table = [0u8; 28];
+        table[..4].copy_from_slice(&1u32.to_le_bytes());
+        table[4..8].copy_from_slice(&2u32.to_le_bytes());
+        table[8..12].copy_from_slice(&[127, 0, 0, 1]);
+        table[12..14].copy_from_slice(&30142u16.to_be_bytes());
+        table[24..28].copy_from_slice(&42u32.to_le_bytes());
+        assert_eq!(inspect_listeners(&table, false, 30142, 42).unwrap(), 1);
+        assert!(inspect_listeners(&table, false, 30142, 43).is_err());
+        table[8] = 0;
+        assert!(inspect_listeners(&table, false, 30142, 42).is_err());
+        let mut table6 = [0u8; 60];
+        table6[..4].copy_from_slice(&1u32.to_le_bytes());
+        table6[24..26].copy_from_slice(&30142u16.to_be_bytes());
+        table6[52..56].copy_from_slice(&2u32.to_le_bytes());
+        table6[56..60].copy_from_slice(&42u32.to_le_bytes());
+        assert!(inspect_listeners(&table6, true, 30142, 42).is_err());
+        assert!(inspect_listeners(&table6[..59], true, 30142, 42).is_err());
+    }
+
     struct Scratch {
         root: PathBuf,
         temp: PathBuf,

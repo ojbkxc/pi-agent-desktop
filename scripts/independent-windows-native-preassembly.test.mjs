@@ -146,6 +146,11 @@ test("same-run held ordinary stream lease and ADS refusal stay private and bound
  for(const marker of ["GetFileInformationByHandleEx","FILE_FLAG_DELETE_ON_CLOSE","MAX_LEASE_HANDLES","hash_held_file","reject_named_streams","same_directory_identity","prove_critical_write_denial"])assert.ok(rust.includes(marker),marker);
  assert.match(cfg,/required-features = \["windows-lease-rehearsal"\]/);assert.doesNotMatch(tauri,/windows-lease-rehearsal/);
  assert.match(wrapper,/run_fixed_child_with_ready/);assert.match(wrapper,/admission\s*\.revalidate\(\)/);
- assert.match(source,/leaseMarkerCount!==1/);assert.match(source,/PI_WINDOWS_JOB_CHILD_FIXTURE:"1"/);assert.match(source,/candidateExecutableExecuted:false/);
+ assert.match(source,/leaseMarkerCount!==1/);assert.match(source,/PI_WINDOWS_JOB_CHILD_FIXTURE:"1"/);assert.match(source,/candidateExecutableExecuted:true,candidateNodeExecuted:true,nativeTestParentOwnedCompatibleServerVerified:true,actualNativeAppOwnedServer:false,compatibleStandaloneOnly:true/);assert.match(source,/serverMarkerCount!==1/);assert.match(source,/PI_WINDOWS_CANDIDATE_SERVER:"1"/);
  assert.ok(inventory.includes("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"));assert.match(workflow,/windows-private-admission-v2: held ordinary streams deny incompatible writes/);
+});
+
+test("native test parent executes only fixed compatible candidate Node with actual listener ownership",()=>{
+ const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8"),job=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),admission=read("src-tauri/crates/independent-launcher/src/windows_admission.rs"),wrapper=read("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"),source=read("scripts/independent-windows-native-preassembly.mjs");
+ assert.match(job,/GetExtendedTcpTable/);assert.match(job,/BCryptGenRandom/);assert.match(job,/run_compatible_candidate_server/);assert.match(job,/PI_INDEPENDENT_STRICT_LOOPBACK/);assert.match(job,/PI_OFFLINE/);assert.match(job,/windows-candidate-foreign-listener/);assert.match(job,/windows-candidate-identity-mismatch/);assert.match(admission,/prepare_compatible_runtime_clone/);assert.match(wrapper,/native_parent_protocol_self_check/);assert.match(wrapper,/runtime\.finish\(\)/);assert.match(source,/serverMarkerCount!==1/);assert.match(source,/actualNativeAppOwnedServer:false/);assert.match(source,/immutableLaunchLeaseVerified:false/);
 });

@@ -25,6 +25,22 @@ fn actual_same_run_candidate_lease_child() {
     admission
         .prove_critical_write_denial()
         .expect("held critical sharing after child");
-    drop(admission);
     println!("windows-private-admission-v2: same-run held ordinary streams, alternate stream and namespace recheck across fixed synthetic job child verified; no candidate execution");
+    windows_job::spawned_fixture::native_parent_protocol_self_check();
+    let runtime = admission
+        .prepare_compatible_runtime_clone()
+        .expect("exact disposable compatible server clone");
+    windows_job::spawned_fixture::run_compatible_candidate_server(
+        &admission.scratch_path().expect("private scratch"),
+    )
+    .expect("fixed native parent compatible Node startup");
+    runtime.finish().expect("exact runtime clone cleanup");
+    admission
+        .revalidate()
+        .expect("candidate proof after real compatible server exit");
+    admission
+        .prove_critical_write_denial()
+        .expect("held source after compatible server exit");
+    drop(admission);
+    println!("windows-private-candidate-server-v1: native test parent owns exact compatible candidate Node, loopback listener PID, closed identity and job cleanup verified; no Tauri app or model");
 }
