@@ -32,3 +32,17 @@ test("actual installed-history trap rejects missing, reordered, extra history an
   const trap=await createOwnedInstalledPromptTrap();try{trap.arm();const res=await sendInstalled(trap,input);assert.equal(res.status,400);await res.text();assert.equal(trap.counts().accepted,0);}finally{await trap.close();}
  }
 });
+test("actual pinned SDK sends the fixed installed history and exact new turn once",async t=>{
+ const trap=await createOwnedInstalledPromptTrap();t.after(()=>trap.close());trap.arm();
+ const model={id:"plain",name:"Fixture",api:"openai-completions",provider:"synthetic",baseUrl:trap.url,reasoning:false,input:["text"],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:8192,maxTokens:1024};
+ const messages=[
+   {role:"user",content:installedFixtureTitle,timestamp:1},
+   {role:"assistant",content:[{type:"text",text:installedFixtureReply}],api:"openai-completions",model:"plain",provider:"synthetic",usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:"stop",timestamp:2},
+   {role:"user",content:fixturePrompt,timestamp:3}
+ ];
+ const events=[];
+ for await(const e of stream(model,{messages},{apiKey:"synthetic-not-a-real-key",signal:AbortSignal.timeout(5000)}))events.push(e);
+ assert.deepEqual(events.map(e=>e.type),["start","text_start","text_delta","text_delta","text_end","done"]);
+ assert.equal(events.at(-1).message?.usage.totalTokens,14);
+ assert.deepEqual(trap.counts(),{connections:1,requests:1,accepted:1,invalid:0,finished:1});
+});

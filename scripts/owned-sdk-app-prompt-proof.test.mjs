@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {mkdir,mkdtemp,realpath,rm,writeFile} from "node:fs/promises";
+import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {runInNewContext} from "node:vm";
 import {createFixturePromptEvents,verifyOwnedPromptTranscript} from "./owned-sdk-app-prompt-proof.mjs";
 const id="fixture-id",prompt="fixture PIXH request",reply="fixture PIXH response";
 const assistant={role:"assistant",provider:"synthetic",model:"plain",stopReason:"stop",content:[{type:"text",text:reply}],usage:{input:11,output:3,totalTokens:14}};
@@ -43,4 +44,19 @@ test("installed prompt transcript preserves exact old bytes and appends exactly 
  assert.throws(()=>verify(before,Buffer.concat([before,encode(suffix.slice(0,-1))])),/installed-transcript-message/);
  assert.throws(()=>verify(before,Buffer.concat([encode(initial.slice(0,-1)),encode(suffix)])),/installed-transcript-bytes/);
  assert.throws(()=>verify(before,Buffer.concat([before,encode([{type:"compaction"},...suffix])])),/installed-transcript-scope/);
+});
+
+test("actual packaged composer observer uses the same strict stream reducer and one visible send",async()=>{
+ const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
+ const source=await readFile(new URL("./owned-sdk-app-prompt-proof.mjs",import.meta.url),"utf8");
+ const reducer=observer.slice(observer.indexOf("function createFixturePromptEvents"),observer.indexOf("  function promptIdle")).trim();
+ assert.equal(reducer,source.slice(source.indexOf("function createFixturePromptEvents"),source.indexOf("export function verifyTrapCounts")).trim());
+ const factory=runInNewContext(observer.slice(observer.indexOf("  const fixturePrompt="),observer.indexOf("  function promptIdle"))+"\n;createFixturePromptEvents");
+ const observe=values=>{const stream=factory(id);for(const event of values)stream.accept(event);return stream.proof().streamedTextDeltas;};
+ assert.equal(observe(events),2);
+ assert.throws(()=>observe(events.slice(0,-1)),/incomplete/);
+ assert.throws(()=>observe(events.map(e=>e.type==="agent_settled"?{...e,aborted:true}:e)),/settled/);
+ assert.throws(()=>observe([...events.slice(0,2),{type:"tool_execution_start",seq:2},...events.slice(2)]),/unexpected-event/);
+ assert.match(observer,/clicked=true;button\.click\(\)/);
+ assert.doesNotMatch(observer,/method:\s*["']POST|ensure_session|type:\s*["']prompt["']/);
 });

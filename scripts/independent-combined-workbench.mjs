@@ -26,8 +26,8 @@ async function hash(path){
   for await(const chunk of createReadStream(path)){bytes+=chunk.length;if(bytes>512*1024*1024)throw fail("binary-bound");h.update(chunk);}
   return {bytes,sha256:h.digest("hex")};
 }
-export async function seedCombinedSession(agent){
-  const cwd=join(agent,"chats","fixed-combined-fixture");
+export async function seedCombinedSession(agent,{installedPrompt=false}={}){
+  const cwd=installedPrompt?join(agent,"fixed-installed-prompt-workspace"):join(agent,"chats","fixed-combined-fixture");
   const dir=join(agent,"sessions","combined-workbench-fixture");
   await mkdir(cwd,{recursive:true,mode:0o700});
   await mkdir(dir,{recursive:true,mode:0o700});
@@ -35,9 +35,11 @@ export async function seedCombinedSession(agent){
   const rows=[
     {type:"session",version:3,id:session,timestamp,cwd},
     {type:"message",id:"combined-user",parentId:null,timestamp,message:{role:"user",content:"combined-workbench-fixed-synthetic-session",timestamp:Date.parse(timestamp)}},
-    {type:"message",id:"combined-assistant",parentId:"combined-user",timestamp,message:{role:"assistant",content:[{type:"text",text:"combined-workbench-fixed-synthetic-reply"}],timestamp:Date.parse(timestamp),stopReason:"stop",provider:"synthetic",model:"synthetic",api:"synthetic"}},
+    {type:"message",id:"combined-assistant",parentId:"combined-user",timestamp,message:{role:"assistant",content:[{type:"text",text:"combined-workbench-fixed-synthetic-reply"}],timestamp:Date.parse(timestamp),stopReason:"stop",provider:"synthetic",model:installedPrompt?"plain":"synthetic",api:installedPrompt?"openai-completions":"synthetic",...(installedPrompt?{usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}}:{})}},
   ];
+  if(installedPrompt)rows.push({type:"custom",customType:"pi-web:tool-selection",data:{version:1,tools:[]},id:"fixed-empty-tools",parentId:"combined-assistant",timestamp});
   await writeFile(join(dir,"2026-01-01T00-00-00.000Z_"+session+".jsonl"),rows.map(row=>JSON.stringify(row)).join("\n")+"\n",{flag:"wx",mode:0o600});
+  return cwd;
 }
 async function freePort(){
   const server=createServer();

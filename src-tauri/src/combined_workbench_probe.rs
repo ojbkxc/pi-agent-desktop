@@ -67,10 +67,19 @@ fn packaged_enabled(app: &AppHandle) -> bool {
 }
 
 #[cfg(feature = "independent-packaged-launch-rehearsal")]
+fn packaged_prompt_fixture() -> bool {
+    std::env::var("PI_INDEPENDENT_PACKAGED_PROMPT_FIXTURE").as_deref() == Ok("1")
+}
+
+#[cfg(feature = "independent-packaged-launch-rehearsal")]
 pub(crate) fn packaged_initialization_script(app: &AppHandle, url: &Url) -> Option<&'static str> {
     if packaged_enabled(app) && exact_url(url, false) {
         println!("INDEPENDENT_PACKAGED_OBSERVER_ADMITTED_V1");
-        Some(include_str!("packaged_workbench_observer.js"))
+        if packaged_prompt_fixture() {
+            Some(concat!(include_str!("packaged_workbench_observer.js"), "(true);"))
+        } else {
+            Some(concat!(include_str!("packaged_workbench_observer.js"), "(false);"))
+        }
     } else {
         None
     }
@@ -168,6 +177,61 @@ fn packaged_receipt_variant(serialized: &str, instance: &str) -> Option<bool> {
     Some(observed.owned_sdk_runtime_observed)
 }
 
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PackagedPromptReceiptV3 {
+    schema_version: u32,
+    kind: String,
+    native_marker: bool,
+    production_assets: bool,
+    sidebar: bool,
+    composer: bool,
+    synthetic_history: bool,
+    read_only_session: bool,
+    update_denied: bool,
+    idle_session_verified: bool,
+    owned_sdk_runtime_observed: bool,
+    instance_id: String,
+    initial_read_only_session_verified: bool,
+    actual_composer_send: bool,
+    actual_reply_visible: bool,
+    agent_settled: bool,
+    prompt_done: bool,
+    streamed_text_deltas: u32,
+}
+#[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
+fn packaged_prompt_receipt(serialized: &str, instance: &str) -> Option<u32> {
+    if serialized.len() > 1024
+        || instance.len() != 64
+        || !instance
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let observed: PackagedPromptReceiptV3 = serde_json::from_str(serialized).ok()?;
+    (observed.schema_version == 3
+        && observed.kind == "real-independent-packaged-workbench"
+        && observed.instance_id == instance
+        && observed.native_marker
+        && observed.production_assets
+        && observed.sidebar
+        && observed.composer
+        && observed.synthetic_history
+        && !observed.read_only_session
+        && observed.update_denied
+        && observed.idle_session_verified
+        && observed.owned_sdk_runtime_observed
+        && observed.initial_read_only_session_verified
+        && observed.actual_composer_send
+        && observed.actual_reply_visible
+        && observed.agent_settled
+        && observed.prompt_done
+        && (2..=512).contains(&observed.streamed_text_deltas))
+        .then_some(observed.streamed_text_deltas)
+}
+
 #[tauri::command]
 pub(crate) fn report_independent_packaged_workbench_receipt(
     webview: WebviewWindow,
@@ -181,8 +245,16 @@ pub(crate) fn report_independent_packaged_workbench_receipt(
         let Some(instance) = std::env::var("PI_DESKTOP_INSTANCE_ID").ok() else {
             return serde_json::json!({"status":"rejected"});
         };
-        let Some(owned) = packaged_receipt_variant(&serialized, &instance) else {
-            return serde_json::json!({"status":"rejected"});
+        let (owned, prompt_deltas) = if packaged_prompt_fixture() {
+            let Some(deltas) = packaged_prompt_receipt(&serialized, &instance) else {
+                return serde_json::json!({"status":"rejected"});
+            };
+            (true, Some(deltas))
+        } else {
+            let Some(owned) = packaged_receipt_variant(&serialized, &instance) else {
+                return serde_json::json!({"status":"rejected"});
+            };
+            (owned, None)
         };
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if REPORTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -193,6 +265,9 @@ pub(crate) fn report_independent_packaged_workbench_receipt(
             "INDEPENDENT_PACKAGED_RUNTIME_VARIANT_V2:{}",
             if owned { "owned" } else { "compatible" }
         );
+        if let Some(deltas) = prompt_deltas {
+            println!("INDEPENDENT_PACKAGED_OWNED_PROMPT_V3:{deltas}");
+        }
         serde_json::json!({"status":"verified"})
     }
     #[cfg(not(feature = "independent-packaged-launch-rehearsal"))]
@@ -359,6 +434,37 @@ mod tests {
             packaged_receipt_variant(&valid.to_string(), &instance),
             None
         );
+    }
+    #[test]
+    fn owned_prompt_receipt_requires_exact_scope_and_stream_completion() {
+        let instance = "a".repeat(64);
+        let valid = serde_json::json!({
+            "schemaVersion": 3, "kind":"real-independent-packaged-workbench",
+            "nativeMarker":true, "productionAssets":true, "sidebar":true, "composer":true,
+            "syntheticHistory":true, "readOnlySession":false, "updateDenied":true,
+            "idleSessionVerified":true, "ownedSdkRuntimeObserved":true, "instanceId":instance,
+            "initialReadOnlySessionVerified":true,"actualComposerSend":true,"actualReplyVisible":true,
+            "agentSettled":true,"promptDone":true,"streamedTextDeltas":2
+        });
+        assert_eq!(packaged_prompt_receipt(&valid.to_string(), &instance), Some(2));
+        assert_eq!(packaged_prompt_receipt(&valid.to_string(), &"b".repeat(64)), None);
+        assert_eq!(packaged_receipt_variant(&valid.to_string(), &instance), None);
+        for field in [
+            "ownedSdkRuntimeObserved",
+            "actualComposerSend",
+            "actualReplyVisible",
+            "agentSettled",
+            "promptDone",
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = serde_json::json!(false);
+            assert_eq!(packaged_prompt_receipt(&invalid.to_string(), &instance), None);
+        }
+        let duplicate = valid.to_string().replacen('{', "{\"promptDone\":true,", 1);
+        assert_eq!(packaged_prompt_receipt(&duplicate, &instance), None);
+        let mut invalid = valid;
+        invalid["streamedTextDeltas"] = serde_json::json!(513);
+        assert_eq!(packaged_prompt_receipt(&invalid.to_string(), &instance), None);
     }
     #[test]
     fn only_fixed_loopback_and_synthetic_selection() {
