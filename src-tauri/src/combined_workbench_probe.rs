@@ -128,7 +128,7 @@ pub(crate) fn report_independent_packaged_workbench_phase(
         if !packaged_window_admitted(&webview, false) {
             return serde_json::json!({"status":"unsupported"});
         }
-        if phase.len() > 64 {
+        if phase.len() > 64 || (phase.starts_with("cold-") && !packaged_restart_fixture()) {
             return serde_json::json!({"status":"rejected"});
         }
         let Some(index) = packaged_phase_index(&phase) else {
@@ -426,7 +426,43 @@ const PHASES: &[&str] = &[
 ];
 
 #[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
-const PACKAGED_ONLY_PHASES: &[&str] = &["session-state-verified", "session-state-rejected"];
+const PACKAGED_ONLY_PHASES: &[&str] = &[
+    "session-state-verified",
+    "session-state-rejected",
+    "cold-history-api-verified",
+    "cold-ui-0-entry-missing",
+    "cold-ui-0-content-missing",
+    "cold-ui-0-content-hidden",
+    "cold-ui-0-content-multiple",
+    "cold-ui-0-rendered-text-exact",
+    "cold-ui-0-text-contains",
+    "cold-ui-0-text-mismatch",
+    "cold-ui-0-ok",
+    "cold-ui-1-entry-missing",
+    "cold-ui-1-content-missing",
+    "cold-ui-1-content-hidden",
+    "cold-ui-1-content-multiple",
+    "cold-ui-1-rendered-text-exact",
+    "cold-ui-1-text-contains",
+    "cold-ui-1-text-mismatch",
+    "cold-ui-1-ok",
+    "cold-ui-2-entry-missing",
+    "cold-ui-2-content-missing",
+    "cold-ui-2-content-hidden",
+    "cold-ui-2-content-multiple",
+    "cold-ui-2-rendered-text-exact",
+    "cold-ui-2-text-contains",
+    "cold-ui-2-text-mismatch",
+    "cold-ui-2-ok",
+    "cold-ui-3-entry-missing",
+    "cold-ui-3-content-missing",
+    "cold-ui-3-content-hidden",
+    "cold-ui-3-content-multiple",
+    "cold-ui-3-rendered-text-exact",
+    "cold-ui-3-text-contains",
+    "cold-ui-3-text-mismatch",
+    "cold-ui-3-ok",
+];
 #[cfg(any(test, feature = "independent-packaged-launch-rehearsal"))]
 fn packaged_phase_index(phase: &str) -> Option<usize> {
     PHASES
@@ -517,6 +553,9 @@ mod tests {
             assert!(packaged_phase_index(phase).is_some());
         }
         assert_eq!(packaged_phase_index("unknown-phase"), None);
+        assert!(PHASES.len() + PACKAGED_ONLY_PHASES.len() <= 64);
+        assert!(packaged_phase_index("cold-ui-3-text-mismatch").is_some());
+        assert_eq!(packaged_phase_index("cold-ui-4-text-mismatch"), None);
         for phase in PHASES {
             assert!(packaged_phase_index(phase).is_some());
         }

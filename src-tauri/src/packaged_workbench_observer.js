@@ -124,12 +124,62 @@ function createFixturePromptEvents(id){
     if(!object(state)||Object.keys(state).length!==1||state.running!==false||await coldIdentity()!==instance||location.href!=="http://127.0.0.1:30142/"||!row.isConnected||row.getAttribute("aria-selected")==="true")throw fail("cold-before-selection");
     return {...expected,instance};
   }
-  function visibleColdHistory(expected){
-    const text=[title,reply,fixturePrompt,fixtureReply];return expected.entryIds.every((id,i)=>{
-      const selector='[data-entry-id="'+CSS.escape(id)+'"] '+(i%2===0?'.message-user-bubble':'.message-assistant-content');
-      const rows=[...document.querySelectorAll(selector)].filter(visible);
-      return rows.length===1&&rows[0].textContent.trim()===text[i];
+  // Safe diagnostic classification on the same strict predicate; neither
+  // rendered-only nor partial text, duplicate or hidden rows are accepted.
+  function coldVisibility(expected){
+    const text=[title,reply,fixturePrompt,fixtureReply];return expected.entryIds.map((id,i)=>{
+      const root='[data-entry-id="'+CSS.escape(id)+'"]';
+      if(document.querySelectorAll(root).length===0)return "entry-missing";
+      const selector=root+' '+(i%2===0?'.message-user-bubble':'.message-assistant-content');
+      const all=[...document.querySelectorAll(selector)];
+      if(all.length===0)return "content-missing";
+      const rows=all.filter(visible);
+      if(rows.length===0)return "content-hidden";
+      if(rows.length!==1)return "content-multiple";
+      const actual=rows[0].textContent?.trim()??"";
+      if(actual===text[i])return "ok";
+      if(typeof rows[0].innerText==="string"&&rows[0].innerText.trim()===text[i])return "rendered-text-exact";
+      if(actual.includes(text[i]))return "text-contains";
+      return "text-mismatch";
     });
+  }
+  function visibleColdHistory(expected){return coldVisibility(expected).every(status=>status==="ok");}
+  // Emit only the final, fixed four-position classifications; never pass
+  // raw DOM contents, IDs, paths, tokens, lengths or other values to IPC.
+  function reportColdUiFailure(states){
+    if(!states||states.length!==4)return;
+    if(states[0]==="entry-missing")checkpoint("cold-ui-0-entry-missing");
+    if(states[0]==="content-missing")checkpoint("cold-ui-0-content-missing");
+    if(states[0]==="content-hidden")checkpoint("cold-ui-0-content-hidden");
+    if(states[0]==="content-multiple")checkpoint("cold-ui-0-content-multiple");
+    if(states[0]==="rendered-text-exact")checkpoint("cold-ui-0-rendered-text-exact");
+    if(states[0]==="text-contains")checkpoint("cold-ui-0-text-contains");
+    if(states[0]==="text-mismatch")checkpoint("cold-ui-0-text-mismatch");
+    if(states[0]==="ok")checkpoint("cold-ui-0-ok");
+    if(states[1]==="entry-missing")checkpoint("cold-ui-1-entry-missing");
+    if(states[1]==="content-missing")checkpoint("cold-ui-1-content-missing");
+    if(states[1]==="content-hidden")checkpoint("cold-ui-1-content-hidden");
+    if(states[1]==="content-multiple")checkpoint("cold-ui-1-content-multiple");
+    if(states[1]==="rendered-text-exact")checkpoint("cold-ui-1-rendered-text-exact");
+    if(states[1]==="text-contains")checkpoint("cold-ui-1-text-contains");
+    if(states[1]==="text-mismatch")checkpoint("cold-ui-1-text-mismatch");
+    if(states[1]==="ok")checkpoint("cold-ui-1-ok");
+    if(states[2]==="entry-missing")checkpoint("cold-ui-2-entry-missing");
+    if(states[2]==="content-missing")checkpoint("cold-ui-2-content-missing");
+    if(states[2]==="content-hidden")checkpoint("cold-ui-2-content-hidden");
+    if(states[2]==="content-multiple")checkpoint("cold-ui-2-content-multiple");
+    if(states[2]==="rendered-text-exact")checkpoint("cold-ui-2-rendered-text-exact");
+    if(states[2]==="text-contains")checkpoint("cold-ui-2-text-contains");
+    if(states[2]==="text-mismatch")checkpoint("cold-ui-2-text-mismatch");
+    if(states[2]==="ok")checkpoint("cold-ui-2-ok");
+    if(states[3]==="entry-missing")checkpoint("cold-ui-3-entry-missing");
+    if(states[3]==="content-missing")checkpoint("cold-ui-3-content-missing");
+    if(states[3]==="content-hidden")checkpoint("cold-ui-3-content-hidden");
+    if(states[3]==="content-multiple")checkpoint("cold-ui-3-content-multiple");
+    if(states[3]==="rendered-text-exact")checkpoint("cold-ui-3-rendered-text-exact");
+    if(states[3]==="text-contains")checkpoint("cold-ui-3-text-contains");
+    if(states[3]==="text-mismatch")checkpoint("cold-ui-3-text-mismatch");
+    if(states[3]==="ok")checkpoint("cold-ui-3-ok");
   }
   // A true cold native WebView shares desktop localStorage. Do not race
   // AppShell's own desktop workspace restoration or erase its preferences.
@@ -143,7 +193,7 @@ function createFixturePromptEvents(id){
     if(workspace.sessionId!==session)throw fail("cold-workspace-session");
     return true;
   }
-  let coldExpected=null,coldNavigation=null;
+  let coldExpected=null,coldNavigation=null,coldUiState=null;
   let waitForAppRestore=false;
   let selected = false;
   let readyRow = null;
@@ -258,12 +308,16 @@ function createFixturePromptEvents(id){
             coldExpected={...restored,instance};
           }
           if(!coldExpected||instance!==coldExpected.instance)throw fail("cold-selected-instance");
-          if(!visibleColdHistory(coldExpected)){await pause();continue;}
+          checkpoint("cold-history-api-verified");
+          coldUiState=coldVisibility(coldExpected);
+          if(!coldUiState.every(status=>status==="ok")){await pause();continue;}
         }
         const common={kind:"real-independent-packaged-workbench",nativeMarker:true,productionAssets:true,sidebar:true,composer:true,syntheticHistory:true,updateDenied:true,idleSessionVerified:true,ownedSdkRuntimeObserved,instanceId:instance};
         let observed={schemaVersion:2,...common,readOnlySession:true};
         if(restartFixture===true){
           const retained=await coldHistory(headers);
+          coldUiState=coldVisibility(retained);
+          if(!coldUiState.every(status=>status==="ok")){reportColdUiFailure(coldUiState);throw fail("cold-selected-history");}
           if(!sameColdHistory(coldExpected,retained)||await identity()!==instance||!stillSelected(location.href,session,row)||!visibleColdHistory(retained)||!promptIdle(await readPromptState(session,headers),session)||await identity()!==instance||!stillSelected(location.href,session,row))throw fail("cold-selected-history");
           observed={schemaVersion:4,...common,readOnlySession:true,navigationMode:coldNavigation,noLiveBeforeSelection:coldNavigation==="observer-selected",persistedHistoryVerified:true,noComposerSend:true,entryIds:retained.entryIds,leafId:retained.leafId};
         }else if(promptFixture===true){
@@ -279,6 +333,7 @@ function createFixturePromptEvents(id){
       }
       await pause();
     }
+    if(restartFixture===true)reportColdUiFailure(coldUiState);
     checkpoint("observer-timeout");
   } catch { checkpoint("observer-error"); }
 })

@@ -6,7 +6,7 @@ import {spawnSync} from "node:child_process";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {seedCombinedSession,combinedDiagnosticPhases,packagedDiagnosticPhases} from "./independent-combined-workbench.mjs";
+import {seedCombinedSession,combinedDiagnosticPhases,packagedDiagnosticPhases,packagedColdDiagnosticPhases} from "./independent-combined-workbench.mjs";
 import {rehearsalEnvironment} from "./independent-standalone-probe.mjs";
 import {prepareIndependentStorage} from "./independent-dev.mjs";
 import {launcherManifest,materializerReceipt,classifySyntheticTranscriptEvolution,expectedPackagedVariant} from "./independent-packaged-workbench.mjs";
@@ -155,10 +155,14 @@ test("owned observer refuses malformed, active, wrong and late fixed session evi
  assert.match(fullObserver,/if\(await identity\(\)!==instance\|\|!stillSelected\(location\.href,session,row\)\)\{checkpoint\("session-state-rejected"\);return;\}\s*await pause\(\);\s*continue;/);
 });
 
-test("packaged diagnostic phases include only their two additional fixed state checks",async()=>{
+test("packaged diagnostic phases have exact bounded cold visibility classes",async()=>{
   const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
   assert.deepEqual([...new Set([...observer.matchAll(/checkpoint\("([^"]+)"\)/g)].map(m=>m[1]))].sort(),[...packagedDiagnosticPhases].sort());
-  assert.deepEqual(packagedDiagnosticPhases.filter(p=>!combinedDiagnosticPhases.includes(p)).sort(),["session-state-rejected","session-state-verified"]);
+  assert.deepEqual(packagedDiagnosticPhases.filter(p=>!combinedDiagnosticPhases.includes(p)).sort(),["session-state-rejected","session-state-verified",...packagedColdDiagnosticPhases].sort());
+  const expected=["cold-history-api-verified",...Array.from({length:4},(_,i)=>["entry-missing","content-missing","content-hidden","content-multiple","rendered-text-exact","text-contains","text-mismatch","ok"].map(kind=>"cold-ui-"+i+"-"+kind)).flat()];
+  assert.deepEqual(packagedColdDiagnosticPhases,expected);assert.ok(packagedDiagnosticPhases.length<=64);
+  const native=await readFile(new URL("../src-tauri/src/combined_workbench_probe.rs",import.meta.url),"utf8");
+  for(const phase of expected)assert.ok(native.includes(JSON.stringify(phase)),phase);
   assert.equal(new Set(packagedDiagnosticPhases).size,packagedDiagnosticPhases.length);
 });
 

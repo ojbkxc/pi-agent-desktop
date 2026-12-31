@@ -89,3 +89,20 @@ test("actual cold observer persisted history reducer refuses wrong or incomplete
  for(const mutate of [x=>x.hasMore=true,x=>x.entryIds[2]="combined-user",x=>x.messages[3].usage.input=99,x=>x.messages.pop(),x=>x.messages[2].content="wrong"]){const bad=structuredClone(ctx);mutate(bad);assert.throws(()=>coldContext(bad),/cold-history/);}
  assert.equal(sameColdHistory({entryIds:ctx.entryIds,leafId:"new-assistant"},{entryIds:ctx.entryIds,leafId:"wrong"}),false);
 });
+
+test("cold visible history classifies fixed DOM mismatch without accepting partial or rendered-only text",async()=>{
+ const observer=await readFile(new URL("../src-tauri/src/packaged_workbench_observer.js",import.meta.url),"utf8");
+ const start=observer.indexOf("  function coldVisibility("),end=observer.indexOf("  // A true cold native WebView",start);
+ const truth=["old user","old reply","new user","new reply"],ids=["combined-user","combined-assistant","new-user","new-assistant"];let status="ok",position=0;const calls=[];
+ const node=(textContent,innerText=textContent,shown=true)=>({textContent,innerText,getClientRects:()=>shown?[1]:[]});
+ const document={querySelectorAll:selector=>{
+  const i=ids.findIndex(id=>selector.includes(id)),expected=truth[i];const root=!selector.includes(" .");const mode=i===position?status:"ok";
+  if(root)return mode==="entry-missing"?[]:[{}];
+  if(mode==="content-missing")return [];if(mode==="content-hidden")return [node(expected,expected,false)];if(mode==="content-multiple")return [node(expected),node(expected)];
+  if(mode==="rendered-text-exact")return [node(expected+" sentinel",expected)];if(mode==="text-contains")return [node(expected+" sentinel")];if(mode==="text-mismatch")return [node("sentinel")];return [node(expected)];
+ }};
+ const {coldVisibility,visibleColdHistory,reportColdUiFailure}=runInNewContext(observer.slice(start,end)+"\n;({coldVisibility,visibleColdHistory,reportColdUiFailure})",{title:truth[0],reply:truth[1],fixturePrompt:truth[2],fixtureReply:truth[3],document,CSS:{escape:x=>x},visible:x=>x.getClientRects().length>0,checkpoint:x=>calls.push(x)});
+ for(position=0;position<4;position++)for(status of ["entry-missing","content-missing","content-hidden","content-multiple","rendered-text-exact","text-contains","text-mismatch","ok"]){
+  const expected={entryIds:ids},states=coldVisibility(expected);assert.equal(states[position],status);assert.equal(visibleColdHistory(expected),status==="ok");calls.length=0;reportColdUiFailure(states);assert.equal(calls.length,4);assert.ok(calls.includes("cold-ui-"+position+"-"+status));assert.doesNotMatch(JSON.stringify(calls),/sentinel|combined-user|new-user/);
+ }
+});
