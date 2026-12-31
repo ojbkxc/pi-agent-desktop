@@ -164,15 +164,15 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.9.6 (fork)
+            ## Pi Agent Desktop 0.9.7 (fork)
 
             ### 更新内容
 
-            - **全页面 ChatGPT 风格视觉打磨**：在 [app/native-theme.css] 统一优化侧栏导航与会话行、对话顶栏、欢迎页、气泡消息与代码块、输入区工具按钮与圆角停止/发送控制、浮层菜单、设置对话框与登录页的留白、圆角与过渡动画，完整兼顾浅色/深色主题、移动端布局与 AA 对比度。
-            - **启动解耦与交互可靠性提升**：将 23 个仅依赖 `getAgentDir` 的模块及 `CONFIG_DIR_NAME`（含 `mcp-config-read`/`mcp-host` 降级为 type-only）与 Pi SDK 运行时静态解耦；修复 `ChatInput` 斜杠/历史命令 `rAF` 过时焦点抢占竞态，对齐 `project-trust` 源码守卫。
-            - **Rust `language-service` LSP 3.17 能力持续完善**：新增有界只读 `textDocument/documentHighlight`、`textDocument/diagnostic`（pull 诊断）、`textDocument/prepareCallHierarchy`、`textDocument/prepareRename` 与 `textDocument/foldingRange`，真实 OS 管道 `synthetic-stdio` 夹具扩展至 18/16 帧。
-            - **CI 与发布流程加固**：修复 `relay-e2e` 欢迎标题选择器，延长 `main` 端到端测试超时与 macOS Intel 预组装解压超时，并新增签名草稿清单发布辅助工作流。
-            - **保持完全兼容**：继续沿用原有应用标识、签名更新通道与 `~/.pi/agent/` 数据目录；覆盖安装即可，现有配置、会话与任务记录不受影响。
+            - **独立 ChatGPT 风格 UI 重构**：脱离上游视觉基线，全面切入浅色（`#f9f9f9` 侧栏 / `#ffffff` 纯白对话主画布 / `#f4f4f4` 圆角用户气泡）与深色（`#171717` 侧栏 / `#212121` 深炭主画布 / `#2f2f2f`-`#303030` 浮层输入与气泡）双层中性色板；重构无边框侧栏「新对话」与凹陷搜索条、通透无硬底边顶栏、浮空阴影输入卡片、统一底栏药丸控件（修复深色审批指示与移动端展开按钮底色）、圆角代码块与 20px 设置弹窗，全量满足 WCAG AA 对比度与 320px–1280px 响应式布局；同步清理冗余 `app/native-theme.css-e` 备份文件。
+            - **Core WASM 隔离插件基础设施（Phase 1 & Phase 2，零新增外部依赖）**：参照 `ClashMetaForAndroid` 隔离模型新增独立 Rust crate `src-tauri/crates/plugin-contract`（规范 JSON 清单、`data_pack`/`core_wasm` 分层、能力协商与首期脱敏/摘要/审查 schema）与 `src-tauri/crates/plugin-package`（80 字节固定头 `.piwp` 封包、域分离 Ed25519 验签与单权威 Linux 内容寻址私有仓库），均通过 MSRV 1.85.0 与 stable 双矩阵验证。
+            - **Pi SDK 解耦与代码质量清理**：提取零 SDK 依赖的共享 `lib/thinking-levels.ts`，将 runtime Pi SDK 依赖边由 47 条持续收敛至 36 条；重构 `language-service/src/query.rs` LSP 查询解析并补齐 `callHierarchy` 来去调用；修复 16 项生产 React Hook 依赖与 lint 债（含切换语言后通知过时闭包与击键重建历史回调）。
+            - **Windows 原生托管与运行验证加固**：完善独立 Rust `independent-launcher` 的 Windows Job Object 挂起进程托管、NTFS 字节准入校验与冷启动历史恢复验证，并保留完整原版更新通道与 `~/.pi/agent/` 数据兼容。
+            - **直接覆盖安装即可**：沿用既有应用标识、签名更新通道与 `~/.pi/agent/` 数据目录，现有配置、会话与任务记录不受影响。
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
