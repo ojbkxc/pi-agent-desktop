@@ -6,6 +6,14 @@ rust-version = "1.85"
 license = "MIT"
 publish = false
 
+[features]
+windows-custody-rehearsal = []
+
+[[test]]
+name = "windows_job_custody"
+path = "tests/windows_job_custody.rs"
+required-features = ["windows-custody-rehearsal"]
+
 [dependencies]
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

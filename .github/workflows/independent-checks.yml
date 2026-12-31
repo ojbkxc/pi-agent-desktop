@@ -249,6 +249,15 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
+      - run: cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --target x86_64-pc-windows-msvc
+      - name: Verify isolated Windows Job custody foundation (no child launch)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = & cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features windows-custody-rehearsal --test windows_job_custody -- --nocapture --test-threads=1
+          $code = $LASTEXITCODE
+          $lines | Write-Output
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -match 'windows-private-job-v1: unnamed kill-on-close job and empty membership verified; no child launched' }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 2 passed; 0 failed')) { exit 1 }
       - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc
       - name: Compile nonprobe Windows PE and verify actual portable ZIP and isolated startup refusals
         run: node scripts/independent-windows-native-preassembly.mjs

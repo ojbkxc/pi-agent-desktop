@@ -89,3 +89,23 @@ test("physical candidate consumes retained verified native tree only after fresh
   const trace=readFileSync(new URL("./independent-standalone-trace.mjs",import.meta.url),"utf8");
   assert.ok(trace.indexOf("await assembleWindowsPrivateCandidate(")>trace.indexOf("const afterReadback=await readback(execution)"));assert.match(trace,/if\(platform==="win32"\)\{/);
 });
+
+test("Windows Job custody is a feature-only actual host test; no production spawn or Tauri admission",()=>{
+  const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
+  const y=read(".github/workflows/independent-checks.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),code=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),test=read("src-tauri/crates/independent-launcher/tests/windows_job_custody.rs");
+  const linux=read("src-tauri/crates/independent-launcher/src/lib.rs"),tauri=read("src-tauri/Cargo.toml"),inventory=read("scripts/independent-release-inventory.mjs");
+  assert.match(cfg,/required-features = \["windows-custody-rehearsal"\]/);
+  assert.match(test,/cfg\(all\(target_os = "windows", target_arch = "x86_64"\)\)/);
+  assert.match(code,/CreateJobObjectW\(ptr::null\(\), ptr::null\(\)\)/);
+  assert.match(code,/actual\.basic\.flags != KILL_ON_JOB_CLOSE/);
+  assert.match(code,/fn query<T: JobInfo>/);
+  assert.match(code,/fn exact_initial_member/);
+  assert.doesNotMatch(code,/fn CreateProcessW|OpenProcess\(|Command::new/);
+  assert.doesNotMatch(tauri,/windows-custody-rehearsal/);
+  assert.match(linux,/#!\[cfg\(all\(target_os = "linux", target_arch = "x86_64"\)\)\]/);
+  assert.match(job,/--target x86_64-pc-windows-msvc --no-default-features --features windows-custody-rehearsal --test windows_job_custody/);
+  assert.match(job,/windows-private-job-v1: unnamed kill-on-close job and empty membership verified; no child launched/);
+  assert.ok(job.indexOf("--test windows_job_custody")<job.indexOf("Compile nonprobe Windows PE"));
+  for(const path of ["src-tauri/crates/independent-launcher/src/windows_job.rs","src-tauri/crates/independent-launcher/tests/windows_job_custody.rs"])assert.ok(inventory.includes(path),path);
+});
