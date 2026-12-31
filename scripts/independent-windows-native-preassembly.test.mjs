@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
-import {parsePeHeader,windowsPortablePath,verifyWindowsPortableRows} from "./independent-windows-native-preassembly.mjs";
+import {parsePeHeader,windowsPortablePath,verifyWindowsPortableRows,expectedWindowsArchiveRows} from "./independent-windows-native-preassembly.mjs";
+import {independentIdentifier} from "./independent-dev.mjs";
 const digest=b=>createHash("sha256").update(b).digest("hex");
 function pe(){
   const b=Buffer.alloc(512),o=128;b.writeUInt16LE(0x5a4d,0);b.writeUInt32LE(o,0x3c);
@@ -49,4 +50,25 @@ test("offline version tools have separate HOME and guarded native profile is che
   assert.match(script,/await unchanged\(c\.name\)/);
   assert.match(script,/entryClass:known\.has\(entry\.name\)\?entry\.name:"other"/);
   assert.match(script,/throw fail\("unexpected-profile-output"\)/);
+});
+
+test("downloaded portable receipt reconstructs exact original private manifest and rejects cross-run or mutated membership",()=>{
+  const source={status:"clean",commit:"a".repeat(40),tree:"b".repeat(40)},run={runId:"123",attempt:"2"};
+  const row=(path,body)=>({path,bytes:Buffer.byteLength(body),sha256:digest(body)});
+  const payload=[row("bin/pi-agent-independent-dev.exe","native"),row("metadata/development-config.json","config"),row("resources/node/node.exe","node")];
+  const manifest={schemaVersion:1,scope:"actual-windows-private-portable-preassembly-not-installer",source,run,platform:"win32",architecture:"x64",identifier:independentIdentifier,nodeVersion:"22.19.0",native:{bytes:payload[0].bytes,sha256:payload[0].sha256},node:{bytes:payload[2].bytes,sha256:payload[2].sha256},configSha256:payload[1].sha256,payload,layout:verifyWindowsPortableRows(payload),fullNextSdkWindowsPayload:false,appOwnedLauncherSupported:false,systemInstallerVerified:false,releaseStatus:"blocked",licenseStatus:"unverified"};
+  const expected=[...payload,row("manifest.json",JSON.stringify(manifest)+"\n")].sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+  const receipt={...manifest,archive:{bytes:1,sha256:digest("z")},archiveInventory:verifyWindowsPortableRows(expected),execution:{nativeCustody:{webViewVerified:true},actualNativeWindowsWebViewLaunched:true,appOwnedWindowsServerLaunched:false,packageInstallPerformed:false},actualNativePeCompiled:true,actualPrivateZipBuilt:true,actualZipExtracted:true,exactExtractedBytesVerified:true,ntfsOrdinaryTreeVerified:true,privateScratchRemoved:true,systemInstallationPerformed:false,signedVerified:false,nativeV2Supported:false};
+  assert.deepEqual(expectedWindowsArchiveRows(JSON.parse(JSON.stringify(receipt)),source,run),expected);
+  assert.throws(()=>expectedWindowsArchiveRows(receipt,source,{...run,attempt:"1"}),/readback-source-run/);
+  assert.throws(()=>expectedWindowsArchiveRows(receipt,{...source,commit:"c".repeat(40)},run),/readback-source-run/);
+  for(const mutate of [r=>{r.payload[0].bytes++;},r=>{r.payload.push(r.payload[0]);},r=>{r.payload[0].path="../native.exe";},r=>{r.archiveInventory.inventorySha256="a".repeat(64);},r=>{r.execution.appOwnedWindowsServerLaunched=true;},r=>{r.releaseStatus="ready";},r=>{r.nativeV2Supported=true;}]){const value=structuredClone(receipt);mutate(value);assert.throws(()=>expectedWindowsArchiveRows(value,source,run),/windows-native-preassembly-/);}
+});
+test("Windows exact archive transport is same-run and readback precedes application dependency install",()=>{
+  const y=readFileSync(new URL("../.github/workflows/independent-checks.yml",import.meta.url),"utf8"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const marker="name: independent-windows-native-payload-${{ github.run_attempt }}";
+  const upload=job.indexOf(marker),download=job.lastIndexOf(marker),verify=job.indexOf("node scripts/independent-windows-native-preassembly.mjs --readback");
+  assert.ok(upload>=0&&download>upload&&verify>download&&job.indexOf("npm ci")>verify);assert.doesNotMatch(job,/run-id:|github-token:|continue-on-error:/);
+  const script=readFileSync(new URL("./independent-windows-native-preassembly.mjs",import.meta.url),"utf8");
+  assert.ok(script.indexOf("await copyRow(archive,payloadDir")>script.indexOf('throw fail("post-probe-mutation")'));assert.match(script,/if\(-not \$ReadbackOnly\)\{/);assert.match(script,/entry-overflow/);
 });

@@ -126,7 +126,7 @@ async function compile({target,config}){
 // Fixed script executes actual .NET ZipArchive on Windows, no system install.
 // Explicit members include hidden ordinary files; no glob/archive traversal.
 const zipScript=String.raw`
-param([string]$Source,[string]$Archive,[string]$Destination,[string]$Inventory)
+param([string]$Source,[string]$Archive,[string]$Destination,[string]$Inventory,[switch]$ReadbackOnly)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $rows=Get-Content -LiteralPath $Inventory -Raw | ConvertFrom-Json
@@ -139,10 +139,12 @@ function CheckTree([string]$root) {
     if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'reparse'}
   }
 }
+if(-not $ReadbackOnly){
 CheckTree $Source
 $stream=[IO.File]::Open($Archive,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
 $zip=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$false)
 try { foreach($r in $rows){$full=Join-Path $Source ([string]$r.path);[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$full,[string]$r.path,[IO.Compression.CompressionLevel]::Fastest)|Out-Null} } finally {$zip.Dispose();$stream.Dispose()}
+}else{CheckTree ([IO.Path]::GetDirectoryName($Archive))}
 [IO.Directory]::CreateDirectory($Destination)|Out-Null
 $read=[IO.Compression.ZipFile]::OpenRead($Archive)
 try {
@@ -156,7 +158,11 @@ try {
     if(-not $path.StartsWith(([IO.Path]::GetFullPath($Destination).TrimEnd('\')+'\'),[StringComparison]::OrdinalIgnoreCase)){throw 'entry-root'}
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))|Out-Null
     $output=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);$entryStream=$entry.Open()
-    try{$entryStream.CopyTo($output)}finally{$entryStream.Dispose();$output.Dispose()}
+    try{
+      $remaining=[long]$row.bytes;$buffer=[byte[]]::new(65536)
+      while($remaining -gt 0){$n=$entryStream.Read($buffer,0,[int][Math]::Min([long]$buffer.Length,$remaining));if($n -le 0){throw 'entry-truncated'};$output.Write($buffer,0,$n);$remaining-=$n}
+      if($entryStream.ReadByte() -ne -1){throw 'entry-overflow'}
+    }finally{$entryStream.Dispose();$output.Dispose()}
   }
 }finally{$read.Dispose()}
 CheckTree $Destination
@@ -305,12 +311,61 @@ export async function windowsNativePreassembly(){
       actualNativePeCompiled:true,actualPrivateZipBuilt:true,actualZipExtracted:true,exactExtractedBytesVerified:true,ntfsOrdinaryTreeVerified:true,
       privateScratchRemoved:true,systemInstallationPerformed:false,signedVerified:false,nativeV2Supported:false};
     const destination=join(temp,"independent-windows-native-preassembly.json");
+    const payloadDir=join(temp,"independent-windows-native-payload");
+    await mkdir(payloadDir);
+    await copyRow(archive,payloadDir,"pixh-windows-development-preassembly.zip",archiveBytes);
     await rm(root,{recursive:true,force:false,maxRetries:10,retryDelay:150});
     await writeFile(destination,JSON.stringify(receipt,null,2)+"\n",{flag:"wx"});
     console.log(JSON.stringify({status:"actual-windows-private-native-preassembly",source,run,nativeSha256:native.sha256,npmVersion:npmMeta.version,archive:archiveBytes,execution,releaseStatus:"blocked"}));
   }finally{await rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:150});}
 }
+export function expectedWindowsArchiveRows(receipt,source,run){
+  if(!receipt||!equal(receipt.source,source)||!equal(receipt.run,run)||source?.status!=="clean"||!run)throw fail("readback-source-run");
+  const {archive,archiveInventory,execution,actualNativePeCompiled,actualPrivateZipBuilt,actualZipExtracted,exactExtractedBytesVerified,ntfsOrdinaryTreeVerified,privateScratchRemoved,systemInstallationPerformed,signedVerified,nativeV2Supported,...manifest}=receipt;
+  if(![actualNativePeCompiled,actualPrivateZipBuilt,actualZipExtracted,exactExtractedBytesVerified,ntfsOrdinaryTreeVerified,privateScratchRemoved].every(x=>x===true)||![systemInstallationPerformed,signedVerified,nativeV2Supported].every(x=>x===false)||manifest.schemaVersion!==1||manifest.scope!=="actual-windows-private-portable-preassembly-not-installer"||manifest.platform!=="win32"||manifest.architecture!=="x64"||manifest.identifier!==independentIdentifier||manifest.nodeVersion!==nodeVersion||manifest.fullNextSdkWindowsPayload!==false||manifest.appOwnedLauncherSupported!==false||manifest.systemInstallerVerified!==false||manifest.releaseStatus!=="blocked"||manifest.licenseStatus!=="unverified"||execution?.nativeCustody?.webViewVerified!==true||execution.actualNativeWindowsWebViewLaunched!==true||execution.appOwnedWindowsServerLaunched!==false||execution.packageInstallPerformed!==false)throw fail("readback-scope");
+  if(!archive||!equal(Object.keys(archive).sort(),["bytes","sha256"])||!Number.isSafeInteger(archive.bytes)||archive.bytes<=0||archive.bytes>maxFile||!sha.test(archive.sha256))throw fail("readback-archive");
+  const payload=manifest.payload;
+  if(!Array.isArray(payload)||payload.some((r,i)=>!r||!equal(Object.keys(r).sort(),["bytes","path","sha256"])||r.path==="manifest.json"||(i>0&&cmp(payload[i-1].path,r.path)>=0)))throw fail("readback-rows");
+  if(!equal(verifyWindowsPortableRows(payload),manifest.layout))throw fail("readback-layout");
+  const find=path=>payload.find(r=>r.path===path);
+  for(const [path,proof] of [[binaryRel,manifest.native],[nodeRel,manifest.node]]){const row=find(path);if(!row||row.bytes!==proof?.bytes||row.sha256!==proof?.sha256)throw fail("readback-pe");}
+  if(find("metadata/development-config.json")?.sha256!==manifest.configSha256||!sha.test(manifest.configSha256))throw fail("readback-config");
+  const bytes=Buffer.from(JSON.stringify(manifest)+"\n");
+  const rows=[...payload,{path:"manifest.json",bytes:bytes.length,sha256:digest(bytes)}].sort((a,b)=>cmp(a.path,b.path));
+  if(!equal(verifyWindowsPortableRows(rows),archiveInventory))throw fail("readback-inventory");
+  return rows;
+}
+async function windowsNativePayloadReadback(){
+  if(process.platform!=="win32"||process.arch!=="x64"||process.versions.node!==nodeVersion||process.env.GITHUB_ACTIONS!=="true"||!process.env.RUNNER_TEMP)throw fail("runner-required");
+  const before=createIndependentInventory(),run=candidateRun(),temp=await realpath(process.env.RUNNER_TEMP);
+  if(before.sourceStatus!=="recorded"||before.source.status!=="clean")throw fail("source");
+  const receiptName="independent-windows-native-preassembly.json",zipName="pixh-windows-development-preassembly.zip";
+  const producerReceipt=join(temp,receiptName),producerDir=join(temp,"independent-windows-native-payload"),producerZip=join(producerDir,zipName);
+  const receiptDir=join(temp,"independent-windows-native-readback-receipt"),zipDir=join(temp,"independent-windows-native-readback-payload");
+  const receiptPath=join(receiptDir,receiptName),archive=join(zipDir,zipName);
+  const receiptProof=await fileProof(producerReceipt);
+  if(receiptProof.bytes>16*1024*1024)throw fail("readback-receipt-bound");
+  if(!equal(await inventory(receiptDir),[{path:receiptName,...receiptProof}]))throw fail("readback-receipt");
+  const receiptBytes=await readFile(receiptPath);
+  if(receiptBytes.length!==receiptProof.bytes||digest(receiptBytes)!==receiptProof.sha256)throw fail("readback-receipt");
+  const receipt=JSON.parse(receiptBytes),rows=expectedWindowsArchiveRows(receipt,before.source,run);
+  const checkInputs=async()=>{
+    if(!equal(await inventory(receiptDir),[{path:receiptName,...receiptProof}])||!equal(await fileProof(producerReceipt),receiptProof)||!equal(await inventory(zipDir),[{path:zipName,...receipt.archive}])||!equal(await inventory(producerDir),[{path:zipName,...receipt.archive}])||!equal(await fileProof(producerZip),receipt.archive)||digest(await readFile(join(project,configPath)))!==receipt.configSha256)throw fail("readback-input-mutation");
+    const after=createIndependentInventory();if(!equal(after.source,before.source)||!equal(after.inputs,before.inputs))throw fail("source-mutation");
+  };
+  await checkInputs();
+  const root=await mkdtemp(join(temp,"pixh-windows-private-readback-"));
+  try{
+    const extracted=join(root,"extracted"),inventoryPath=join(root,"rows.json"),scriptPath=join(root,"zip.ps1");
+    await writeFile(inventoryPath,JSON.stringify(rows),{flag:"wx"});await writeFile(scriptPath,zipScript,{flag:"wx"});
+    const zip=spawnSync("pwsh",["-NoLogo","-NoProfile","-NonInteractive","-File",scriptPath,root,archive,extracted,inventoryPath,"-ReadbackOnly"],{cwd:root,env:windowsCompilerEnvironment(),encoding:"utf8",maxBuffer:8192,timeout:180000,windowsHide:true});
+    if(zip.error||zip.signal||zip.status!==0||zip.stdout.trim()!=="PIXH_WINDOWS_PRIVATE_ZIP_EXTRACTED")throw fail("readback-extraction");
+    if(!equal(await inventory(extracted),rows))throw fail("readback-byte-mismatch");
+    await checkInputs();
+  }finally{await rm(root,{recursive:true,force:false,maxRetries:10,retryDelay:150});}
+  await writeFile(join(temp,"independent-windows-native-payload-readback.json"),JSON.stringify({schemaVersion:1,source:before.source,run,archive:receipt.archive,archiveInventory:receipt.archiveInventory,exactDownloadedBytesVerified:true,exactExtractedBytesVerified:true,privateScratchRemoved:true,nativeExecutionPerformed:false,systemInstall:false,fullAppVerified:false,releaseStatus:"blocked"},null,2)+"\n",{flag:"wx"});
+}
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
-  try{if(process.argv.length!==2)throw fail("arguments");await windowsNativePreassembly();}
+  try{if(process.argv.length===2)await windowsNativePreassembly();else if(process.argv.length===3&&process.argv[2]==="--readback")await windowsNativePayloadReadback();else throw fail("arguments");}
   catch(error){console.error(JSON.stringify({status:"windows-native-preassembly-failed",code:/^(?:windows-native-preassembly|compiler-output|portable-node-custody)-[a-z-]+$/.test(error?.message)?error.message:"windows-native-preassembly-unreadable",releaseStatus:"blocked"}));process.exitCode=1;}
 }

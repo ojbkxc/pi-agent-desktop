@@ -258,6 +258,29 @@ jobs:
           path: ${{ runner.temp }}/independent-windows-native-preassembly.json
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-native-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-payload/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-windows-native-preassembly-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-readback-receipt/
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-windows-native-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-readback-payload/
+      - name: Independently read back actual Windows native portable archive bytes
+        run: node scripts/independent-windows-native-preassembly.mjs --readback
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-native-payload-readback-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-payload-readback.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Install exact Windows x64 application dependencies
         run: npm ci
       - name: Build and read back actual private Windows x64 standalone bytes under native job custody
