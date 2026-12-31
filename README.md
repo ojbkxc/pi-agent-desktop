@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **PIXH has a new repository: [ojbkxc/PIXH](https://github.com/ojbkxc/PIXH).** Independent-edition development is moving there, starting with **v1.0.1**. Source migration and release preparation are in progress. This repository retains the upstream-compatible Pi Agent Desktop edition.
+
 # Pi Agent
 
 **English** | [简体中文](./README.zh-CN.md)
