@@ -15,7 +15,9 @@ const PROCESS_IDS: i32 = 3;
 const WAIT_OBJECT_0: u32 = 0;
 const WAIT_TIMEOUT: u32 = 258;
 const STOP_MS: u32 = 5000;
-fn reject(code: &'static str) -> io::Error { io::Error::other(code) }
+fn reject(code: &'static str) -> io::Error {
+    io::Error::other(code)
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -32,7 +34,9 @@ struct BasicLimit {
 }
 #[repr(C)]
 #[derive(Default)]
-struct IoCounters { values: [u64; 6] }
+struct IoCounters {
+    values: [u64; 6],
+}
 #[repr(C)]
 #[derive(Default)]
 struct ExtendedLimit {
@@ -57,19 +61,37 @@ struct Accounting {
 }
 #[repr(C)]
 #[derive(Default)]
-struct ProcessIdList { assigned: u32, reported: u32, ids: [usize; 8] }
+struct ProcessIdList {
+    assigned: u32,
+    reported: u32,
+    ids: [usize; 8],
+}
 
 // Information class and buffer layout cannot be selected independently.
-trait JobInfo: Default { const CLASS: i32; }
-impl JobInfo for ExtendedLimit { const CLASS: i32 = EXTENDED_LIMIT; }
-impl JobInfo for Accounting { const CLASS: i32 = BASIC_ACCOUNTING; }
-impl JobInfo for ProcessIdList { const CLASS: i32 = PROCESS_IDS; }
+trait JobInfo: Default {
+    const CLASS: i32;
+}
+impl JobInfo for ExtendedLimit {
+    const CLASS: i32 = EXTENDED_LIMIT;
+}
+impl JobInfo for Accounting {
+    const CLASS: i32 = BASIC_ACCOUNTING;
+}
+impl JobInfo for ProcessIdList {
+    const CLASS: i32 = PROCESS_IDS;
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: i32, data: *const c_void, size: u32) -> i32;
-    fn QueryInformationJobObject(job: Handle, class: i32, data: *mut c_void, size: u32, returned: *mut u32) -> i32;
+    fn QueryInformationJobObject(
+        job: Handle,
+        class: i32,
+        data: *mut c_void,
+        size: u32,
+        returned: *mut u32,
+    ) -> i32;
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
     fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
     fn GetProcessId(process: Handle) -> u32;
@@ -78,24 +100,36 @@ unsafe extern "system" {
     fn TerminateProcess(process: Handle, code: u32) -> i32;
     fn TerminateJobObject(job: Handle, code: u32) -> i32;
 }
-fn raw(value: &OwnedHandle) -> Handle { value.as_raw_handle().cast() }
+fn raw(value: &OwnedHandle) -> Handle {
+    value.as_raw_handle().cast()
+}
 fn exact_initial_member(list: &ProcessIdList, active: u32, pid: u32) -> bool {
-    pid != 0 && list.assigned == 1 && list.reported == 1 && active == 1 && list.ids[0] == pid as usize
+    pid != 0
+        && list.assigned == 1
+        && list.reported == 1
+        && active == 1
+        && list.ids[0] == pid as usize
 }
 
 // Fields deliberately private. No constructor accepting arbitrary process
 // handles. A later verified fixed launch plan may construct this only from
 // CreateProcessW(CREATE_SUSPENDED, inherit=FALSE, explicit private env).
-struct SuspendedChild { process: OwnedHandle, thread: OwnedHandle, pid: u32 }
+struct SuspendedChild {
+    process: OwnedHandle,
+    thread: OwnedHandle,
+    pid: u32,
+}
 impl SuspendedChild {
     fn direct_stop(&self) -> io::Result<()> {
         let h = raw(&self.process);
         match unsafe { WaitForSingleObject(h, 0) } {
             WAIT_OBJECT_0 => return Ok(()),
-            WAIT_TIMEOUT => {},
+            WAIT_TIMEOUT => {}
             _ => return Err(reject("windows-custody-child-wait")),
         }
-        if unsafe { TerminateProcess(h, 127) } == 0 && unsafe { WaitForSingleObject(h, 0) } != WAIT_OBJECT_0 {
+        if unsafe { TerminateProcess(h, 127) } == 0
+            && unsafe { WaitForSingleObject(h, 0) } != WAIT_OBJECT_0
+        {
             return Err(reject("windows-custody-child-terminate"));
         }
         if unsafe { WaitForSingleObject(h, STOP_MS) } != WAIT_OBJECT_0 {
@@ -105,21 +139,40 @@ impl SuspendedChild {
     }
 }
 impl Drop for SuspendedChild {
-    fn drop(&mut self) { let _ = self.direct_stop(); }
+    fn drop(&mut self) {
+        let _ = self.direct_stop();
+    }
 }
 
-struct OwnedJob { handle: OwnedHandle }
+struct OwnedJob {
+    handle: OwnedHandle,
+}
 impl OwnedJob {
     fn new() -> io::Result<Self> {
         let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-        if handle.is_null() { return Err(reject("windows-custody-create-job")); }
+        if handle.is_null() {
+            return Err(reject("windows-custody-create-job"));
+        }
         // SAFETY: successful CreateJobObjectW returns one owned non-inherited handle.
-        let job = Self { handle: unsafe { OwnedHandle::from_raw_handle(handle.cast()) } };
+        let job = Self {
+            handle: unsafe { OwnedHandle::from_raw_handle(handle.cast()) },
+        };
         let limit = ExtendedLimit {
-            basic: BasicLimit { flags: KILL_ON_JOB_CLOSE, ..Default::default() },
+            basic: BasicLimit {
+                flags: KILL_ON_JOB_CLOSE,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        if unsafe { SetInformationJobObject(raw(&job.handle), EXTENDED_LIMIT, (&limit as *const ExtendedLimit).cast(), mem::size_of::<ExtendedLimit>() as u32) } == 0 {
+        if unsafe {
+            SetInformationJobObject(
+                raw(&job.handle),
+                EXTENDED_LIMIT,
+                (&limit as *const ExtendedLimit).cast(),
+                mem::size_of::<ExtendedLimit>() as u32,
+            )
+        } == 0
+        {
             return Err(reject("windows-custody-set-job"));
         }
         let actual: ExtendedLimit = job.query()?;
@@ -130,18 +183,32 @@ impl OwnedJob {
     }
     fn query<T: JobInfo>(&self) -> io::Result<T> {
         let mut value = T::default();
-        if unsafe { QueryInformationJobObject(raw(&self.handle), T::CLASS, (&mut value as *mut T).cast(), mem::size_of::<T>() as u32, ptr::null_mut()) } == 0 {
+        if unsafe {
+            QueryInformationJobObject(
+                raw(&self.handle),
+                T::CLASS,
+                (&mut value as *mut T).cast(),
+                mem::size_of::<T>() as u32,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
             return Err(reject("windows-custody-query-job"));
         }
         Ok(value)
     }
-    fn active_count(&self) -> io::Result<u32> { Ok(self.query::<Accounting>()?.active) }
+    fn active_count(&self) -> io::Result<u32> {
+        Ok(self.query::<Accounting>()?.active)
+    }
     fn initial_member(&self, child: &SuspendedChild) -> io::Result<()> {
         let process = raw(&child.process);
         let mut member = 0;
-        if child.pid == 0 || unsafe { GetProcessId(process) } != child.pid ||
-            unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT ||
-            unsafe { IsProcessInJob(process, raw(&self.handle), &mut member) } == 0 || member == 0 {
+        if child.pid == 0
+            || unsafe { GetProcessId(process) } != child.pid
+            || unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT
+            || unsafe { IsProcessInJob(process, raw(&self.handle), &mut member) } == 0
+            || member == 0
+        {
             return Err(reject("windows-custody-direct-membership"));
         }
         let list: ProcessIdList = self.query()?;
@@ -158,7 +225,9 @@ impl OwnedJob {
         let deadline = Instant::now() + Duration::from_millis(STOP_MS as u64);
         loop {
             let wait = unsafe { WaitForSingleObject(raw(&child.process), 0) };
-            if wait == WAIT_OBJECT_0 && self.active_count()? == 0 { return Ok(()); }
+            if wait == WAIT_OBJECT_0 && self.active_count()? == 0 {
+                return Ok(());
+            }
             if ![WAIT_OBJECT_0, WAIT_TIMEOUT].contains(&wait) || Instant::now() >= deadline {
                 return Err(reject("windows-custody-job-cleanup-unconfirmed"));
             }
@@ -185,9 +254,14 @@ impl OwnedJob {
 
 // Drop closes Job first (kills descendants), then attempts direct process
 // termination using its original handle. Only explicit stop confirms cleanup.
-struct OwnedChild { job: OwnedJob, child: SuspendedChild }
+struct OwnedChild {
+    job: OwnedJob,
+    child: SuspendedChild,
+}
 impl OwnedChild {
-    fn stop(self) -> io::Result<()> { self.job.stop_and_confirm(&self.child) }
+    fn stop(self) -> io::Result<()> {
+        self.job.stop_and_confirm(&self.child)
+    }
 }
 
 #[cfg(test)]
@@ -199,7 +273,11 @@ mod tests {
         assert_eq!(mem::size_of::<ExtendedLimit>(), 144);
         assert_eq!(mem::size_of::<Accounting>(), 48);
         assert_eq!(mem::size_of::<ProcessIdList>(), 72);
-        let mut list = ProcessIdList { assigned: 1, reported: 1, ids: [42, 0, 0, 0, 0, 0, 0, 0] };
+        let mut list = ProcessIdList {
+            assigned: 1,
+            reported: 1,
+            ids: [42, 0, 0, 0, 0, 0, 0, 0],
+        };
         assert!(exact_initial_member(&list, 1, 42));
         assert!(!exact_initial_member(&list, 0, 42));
         assert!(!exact_initial_member(&list, 1, 43));

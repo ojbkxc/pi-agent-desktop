@@ -29,9 +29,17 @@ export async function verifyOwnedPromptTranscript(fixture,{id,sessionFile}){
  if(messages.length!==2||messages[0]?.role!=="user"||exactFixtureText(messages[0].content)!==fixturePrompt||!validFixtureAssistant(messages[1]))throw fail("transcript-message");
  return sha(raw);
 }
+// The pinned SDK emits one empty-content system metadata message on the
+// first turn of this exact history. It is not a third conversational message.
+function validInstalledSystemMetadata(m){
+ if(!object(m)||m.role!=="system"||m.content!==""||!object(m.sections)||!Number.isSafeInteger(m.timestamp)||m.timestamp<0||
+   Object.keys(m).some(key=>!["role","content","sections","timestamp"].includes(key)))return false;
+ const keys=Object.keys(m.sections).sort(),expected=["cwd","docs","model","preamble","rules","tools"];
+ return keys.length===expected.length&&keys.every((key,i)=>key===expected[i]&&typeof m.sections[key]==="string"&&m.sections[key].length>0&&m.sections[key].length<=16384);
+}
 /** Validate append-only fixed installed fixture after its one actual composer send.
  * Input bytes must already have been read from the exact confined transcript. */
-export function verifyOwnedInstalledPromptTranscript({before,after,sessionId,cwd}){
+export function verifyOwnedInstalledPromptTranscript({before,after,sessionId,cwd,onMessageMismatch=()=>{}}){
  if(!Buffer.isBuffer(before)||!Buffer.isBuffer(after)||before.length<1||before.length>16384||after.length<=before.length||after.length>before.length+16384||
    before.at(-1)!==10||after.at(-1)!==10||!after.subarray(0,before.length).equals(before)||after.includes("synthetic-not-a-real-key"))throw fail("installed-transcript-bytes");
  const decode=bytes=>{try{return new TextDecoder("utf-8",{fatal:true}).decode(bytes).slice(0,-1).split("\n").map(JSON.parse);}catch{throw fail("installed-transcript-json");}};
@@ -41,9 +49,20 @@ export function verifyOwnedInstalledPromptTranscript({before,after,sessionId,cwd
    exactFixtureText(oldMessages[0]?.message?.content)!==installedFixtureTitle||oldMessages[1]?.message?.role!=="assistant"||exactFixtureText(oldMessages[1]?.message?.content)!==installedFixtureReply||
    appended.length>16||appended.some(e=>!object(e)||!(e.type==="message"||(e.type==="thinking_level_change"&&e.thinkingLevel==="off")||
     (e.type==="model_change"&&e.provider==="synthetic"&&e.modelId==="plain"))))throw fail("installed-transcript-scope");
- const messages=appended.filter(e=>e.type==="message").map(e=>e.message);
- if(messages.length!==2||messages[0]?.role!=="user"||exactFixtureText(messages[0].content)!==fixturePrompt||!validFixtureAssistant(messages[1]))throw fail("installed-transcript-message");
- return {beforeSha256:sha(before),afterSha256:sha(after),addedMessages:2,addedRecords:appended.length};
+ const persistedMessages=appended.filter(e=>e.type==="message").map(e=>e.message);
+ const messages=persistedMessages.length===3&&validInstalledSystemMetadata(persistedMessages[0])?persistedMessages.slice(1):[];
+ if(messages.length!==2||messages[0]?.role!=="user"||exactFixtureText(messages[0].content)!==fixturePrompt||!validFixtureAssistant(messages[1])){
+   const roles=new Set(["user","assistant","system","toolResult"]);
+   const diagnostic={schemaVersion:1,messageCount:persistedMessages.length,recordCount:appended.length,messages:appended.flatMap((entry,recordIndex)=>{
+     if(entry.type!=="message")return [];
+     const m=entry.message,content=m?.content,role=roles.has(m?.role)?m.role:"other";
+     const contentShape=typeof content==="string"?"string":Array.isArray(content)?(content.length===0?"empty-array":content.every(v=>v?.type==="text"&&typeof v.text==="string")?"text-array":"other-array"):"other";
+     return [{recordIndex,role,contentShape,userTextMatches:role==="user"&&exactFixtureText(content)===fixturePrompt,assistantMatches:role==="assistant"&&validFixtureAssistant(m),systemMetadataMatches:role==="system"&&validInstalledSystemMetadata(m)}];
+   })};
+   try{onMessageMismatch(diagnostic);}catch{/* diagnosis cannot mask original refusal */}
+   throw fail("installed-transcript-message");
+ }
+ return {beforeSha256:sha(before),afterSha256:sha(after),addedMessages:2,systemMetadataRecords:1,addedRecords:appended.length};
 }
 function idleOwned(live,id){
  const s=live?.state;return live?.running===true&&s?.sessionId===id&&s.ownedNativeQueueCaptureObserved===true&&s.isRunning===false&&s.isStreaming===false&&s.isAgentRunActive===false&&s.model?.provider==="synthetic"&&s.model?.id==="plain"&&s.pendingMessageCount===0&&s.queuedMessages?.steering?.length===0&&s.queuedMessages?.followUp?.length===0&&s.queuedMessages?.pending?.length===0;

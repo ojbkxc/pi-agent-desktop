@@ -37,9 +37,18 @@ test("installed prompt transcript preserves exact old bytes and appends exactly 
  const {verifyOwnedInstalledPromptTranscript}=await import("./owned-sdk-app-prompt-proof.mjs");
  const encode=rows=>Buffer.from(rows.map(x=>JSON.stringify(x)).join("\n")+"\n");
  const initial=[{type:"session",version:3,id,cwd:"/fixed"},{type:"message",message:{role:"user",content:"combined-workbench-fixed-synthetic-session"}},{type:"message",message:{role:"assistant",content:"combined-workbench-fixed-synthetic-reply"}}];
- const suffix=[{type:"thinking_level_change",thinkingLevel:"off"},{type:"message",message:{role:"user",content:prompt}},{type:"message",message:assistant}];
+ const system={type:"message",message:{role:"system",content:"",timestamp:1,sections:Object.fromEntries(["cwd","docs","model","preamble","rules","tools"].map(k=>[k,"PRIVATE_FIXTURE_SENTINEL"]))}};
+ const suffix=[{type:"thinking_level_change",thinkingLevel:"off"},system,{type:"message",message:{role:"user",content:prompt}},{type:"message",message:assistant}];
  const before=encode(initial),after=Buffer.concat([before,encode(suffix)]),verify=(b,a)=>verifyOwnedInstalledPromptTranscript({before:b,after:a,sessionId:id,cwd:"/fixed"});
  assert.equal(verify(before,after).addedMessages,2);
+ assert.equal(verify(before,after).addedRecords,4);assert.equal(verify(before,after).systemMetadataRecords,1);
+ const mutate=fn=>{const rows=structuredClone(suffix);fn(rows);assert.throws(()=>verify(before,Buffer.concat([before,encode(rows)])),/installed-transcript-message/);};
+ mutate(rows=>rows.splice(1,1));mutate(rows=>rows.splice(1,0,structuredClone(rows[1])));mutate(rows=>rows.push(...rows.splice(1,1)));
+ mutate(rows=>rows[1].message.sections.unknown="rejected");mutate(rows=>delete rows[1].message.sections.tools);mutate(rows=>rows[1].message.content="nonempty");
+ mutate(rows=>rows[1].message.toolsAdded=[]);mutate(rows=>delete rows[1].message.timestamp);mutate(rows=>rows.at(-1).message.usage.input=99);
+ const diag=[];assert.throws(()=>verifyOwnedInstalledPromptTranscript({before,after:Buffer.concat([before,encode([...suffix,{type:"message",message:{role:"PRIVATE_FIXTURE_SENTINEL",content:"PRIVATE_FIXTURE_SENTINEL"}}])]),sessionId:id,cwd:"/fixed",onMessageMismatch:d=>diag.push(d)}),/installed-transcript-message/);
+ assert.equal(diag[0].messageCount,4);assert.deepEqual(diag[0].messages.map(m=>m.role),["system","user","assistant","other"]);assert.doesNotMatch(JSON.stringify(diag),/PRIVATE_FIXTURE_SENTINEL/);
+
  assert.throws(()=>verify(before,Buffer.concat([before,encode([...suffix,{type:"message",message:{role:"toolResult"}}])])),/installed-transcript-message/);
  assert.throws(()=>verify(before,Buffer.concat([before,encode(suffix.slice(0,-1))])),/installed-transcript-message/);
  assert.throws(()=>verify(before,Buffer.concat([encode(initial.slice(0,-1)),encode(suffix)])),/installed-transcript-bytes/);

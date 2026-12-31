@@ -227,7 +227,7 @@ export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,r
     const stage=owned.ownedResourceStage,physical=stage.physicalStage,layout=ownedDirectoryManifest({inventory:physical.inventory,proof,guardBytes,compatibleManifestSha256});
     const r=installedPrompt?owned.ownedInstalledPrompt:owned.ownedDirectoryMaterialization,audit=r?.launchAudit,sha=/^[a-f0-9]{64}$/,deltas=r?.ownedLaunch?.streamedTextDeltas;
     const evolutionVerified=installedPrompt?
-      r?.runtimeTranscriptEvolution==="fixed-composer-turn-appended"&&Number.isSafeInteger(r.runtimeTranscriptAddedRecords)&&r.runtimeTranscriptAddedRecords>=2&&r.runtimeTranscriptAddedRecords<=16&&r.syntheticTranscriptBeforeSha256!==r.syntheticTranscriptAfterSha256&&
+      r?.runtimeTranscriptEvolution==="fixed-composer-turn-appended"&&Number.isSafeInteger(r.runtimeTranscriptAddedRecords)&&r.runtimeTranscriptAddedRecords>=3&&r.runtimeTranscriptAddedRecords<=16&&r.syntheticTranscriptBeforeSha256!==r.syntheticTranscriptAfterSha256&&
       Number.isSafeInteger(deltas)&&deltas>=2&&deltas<=512&&owned.ownedDirectoryMaterialization?.ownedManifestSha256===layout.manifestSha256&&owned.ownedDirectoryMaterialization?.temporaryRootsRemoved===true&&equal(owned.ownedDirectoryMaterialization.ownedLaunch,packagedLaunchProof(layout.manifestSha256,true)):
       ((r?.runtimeTranscriptEvolution==="unchanged"&&r.runtimeTranscriptAddedRecords===0&&r.syntheticTranscriptBeforeSha256===r.syntheticTranscriptAfterSha256)||(r?.runtimeTranscriptEvolution==="sdk-initial-thinking-metadata-appended"&&r.runtimeTranscriptAddedRecords===1&&r.syntheticTranscriptBeforeSha256!==r.syntheticTranscriptAfterSha256));
     if(!r||!sha.test(r.syntheticTranscriptBeforeSha256??"")||!sha.test(r.syntheticTranscriptAfterSha256??"")||
@@ -244,7 +244,7 @@ export function verifyOwnedDirectoryMaterializationReceipt({owned,proof,source,r
       runtimeTranscriptEvolution:r.runtimeTranscriptEvolution,runtimeTranscriptAddedRecords:r.runtimeTranscriptAddedRecords,originalTranscriptPrefixPreserved:true,postLaunchRemoval:exactRemoval?"verified-exact-removal":"refused-unadmitted-runtime-output",runtimeOutputDeletedToPass:false,exactRemovalVerified:exactRemoval,sourceUnchanged:true,
       ownedLaunch:installedPrompt?packagedPromptLaunchProof(layout.manifestSha256,deltas):packagedLaunchProof(layout.manifestSha256,true),launchAudit:audit,
       ...(installedPrompt?{installedPromptExecution:{schemaVersion:1,status:"verified-real-installed-owned-composer-loopback-prompt",fixedPromptSha256:digest(fixturePrompt),fixedReplySha256:digest(fixtureReply),priorIdleManifestSha256:layout.manifestSha256,
-        providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:deltas,usage:{input:11,output:3,totalTokens:14},assistantStopReason:"stop",agentSettled:true,promptDone:true,actualComposerSend:true,actualReplyVisible:true,persistedTranscripts:1,transcriptSha256:r.syntheticTranscriptAfterSha256,productionExecutionAuthorized:false,externalProviderCalls:0}}:{}),actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
+        providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:deltas,usage:{input:11,output:3,totalTokens:14},assistantStopReason:"stop",agentSettled:true,promptDone:true,actualComposerSend:true,actualReplyVisible:true,persistedTranscripts:1,systemMetadataRecords:1,transcriptSha256:r.syntheticTranscriptAfterSha256,productionExecutionAuthorized:false,externalProviderCalls:0}}:{}),actualAppLaunched:true,systemInstallationPerformed:false,productionExecutionAuthorized:false,publicIdentityActivated:false,signedVerified:false,releaseStatus:"blocked",temporaryRootsRemoved:true});
   }catch{return false;}
 }
 async function ownedScratchIdentity(root){const meta=await lstat(root);if(await realpath(root)!==root||!meta.isDirectory()||meta.uid!==process.getuid()||(meta.mode&0o777)!==0o700)throw fail("owned-materializer-scratch");return {dev:meta.dev,ino:meta.ino};}
@@ -330,11 +330,11 @@ async function rehearseOwnedDirectoryMaterializationInternal({handle,stageRows,p
       if(transcriptBeforeProof.mode!==0o600||transcriptAfterProof.mode!==0o600||await countFixtureTranscripts(join(env.PI_CODING_AGENT_DIR,"sessions"))!==1||
         !equal(await fileProof(settingsPath),settingsProof)||!equal(await fileProof(modelsPath),modelsProof)||!equal(await readFile(settingsPath),settingsBytes)||!equal(await readFile(modelsPath),modelsBytes))throw fail("installed-prompt-profile");
       verifyTrapCounts(trap);
-      const appended=verifyOwnedInstalledPromptTranscript({before:transcriptBefore,after:transcriptAfter,sessionId:"independent-combined-workbench-fixture",cwd});
+      const appended=verifyOwnedInstalledPromptTranscript({before:transcriptBefore,after:transcriptAfter,sessionId:"independent-combined-workbench-fixture",cwd,onMessageMismatch:diagnostic=>console.error(JSON.stringify({phase:"installed-owned-prompt-transcript-mismatch",...diagnostic}))});
       evolution={status:"fixed-composer-turn-appended",addedRecords:appended.addedRecords};
       installedPromptExecution={schemaVersion:1,status:"verified-real-installed-owned-composer-loopback-prompt",fixedPromptSha256:digest(fixturePrompt),fixedReplySha256:digest(fixtureReply),priorIdleManifestSha256:priorIdleManifest,
         providerRequests:1,providerConnections:1,providerResponseFinished:1,toolCalls:0,streamedTextDeltas:ownedLaunch.streamedTextDeltas,usage:{input:11,output:3,totalTokens:14},assistantStopReason:"stop",agentSettled:true,promptDone:true,actualComposerSend:true,actualReplyVisible:true,
-        persistedTranscripts:1,transcriptSha256:appended.afterSha256,productionExecutionAuthorized:false,externalProviderCalls:0};
+        persistedTranscripts:1,systemMetadataRecords:appended.systemMetadataRecords,transcriptSha256:appended.afterSha256,productionExecutionAuthorized:false,externalProviderCalls:0};
     }else{
       evolution=classifySyntheticTranscriptEvolution({before:transcriptBefore,after:transcriptAfter,beforeMode:transcriptBeforeProof.mode,afterMode:transcriptAfterProof.mode});
       if(evolution.status==="refused")throw fail("owned-launch-transcript");
