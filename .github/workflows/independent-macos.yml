@@ -18,10 +18,9 @@ concurrency:
 
 jobs:
   macos-intel-native-preassembly:
-    # Real SDK26 macOS host, Intel target and x64 Node execution (Rosetta on
-    # Apple Silicon). No physical Intel, WebView, installer or signing claim.
+    # Standard hosted Intel runner; the gate still verifies SDK26 and x64 bytes.
     if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

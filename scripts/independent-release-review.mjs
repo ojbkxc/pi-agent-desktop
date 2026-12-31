@@ -26,7 +26,7 @@ export const platformDevelopmentChecks = Object.freeze({
     { workflow:".github/workflows/independent-checks.yml", job:"candidate-evidence-readback" },
   ],
   "windows-x64": [
-    { workflow:".github/workflows/independent-checks.yml", job:"windows-native-preassembly" },
+    { workflow:".github/workflows/independent-windows.yml", job:"windows-native-preassembly" },
     { workflow:".github/workflows/independent-domain.yml", job:"windows-v2-refusal-readback" },
     { workflow:".github/workflows/independent-domain.yml", job:"windows-owned-fixture" },
   ],

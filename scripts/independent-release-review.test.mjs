@@ -23,7 +23,7 @@ test("source publication review never treats source hashes or structurally ready
   assert.ok(windows.required.includes("secure-non-unix-storage-design-and-tests-before-enabling-v2"));
   const mac=report.platforms.find(row=>row.platform==="macos-x64");
   assert.deepEqual(mac.requiredWorkflowJobs,[{workflow:".github/workflows/independent-macos.yml",job:"macos-intel-native-preassembly"}]);
-  assert.ok(windows.requiredWorkflowJobs.some(row=>row.workflow===".github/workflows/independent-checks.yml"&&row.job==="windows-native-preassembly"));
+  assert.ok(windows.requiredWorkflowJobs.some(row=>row.workflow===".github/workflows/independent-windows.yml"&&row.job==="windows-native-preassembly"));
   assert.deepEqual(report.ciEvidencePolicy,{source,crossWorkflowBinding:"same-exact-commit-and-tree",withinWorkflowBinding:"exact-run-and-attempt",
     acceptedConclusion:"completed-success-only",missingQueuedCancelledFailedOrStale:"not-verified",priorRunSubstitution:false,sourceOnlyNoCiObservation:true,releaseAuthorization:false});
   assert.ok(report.platforms.every(row => row.developmentEvidence === "exact-candidate-ci-required" && row.installerStatus === "unverified" && row.releaseStatus === "blocked"));

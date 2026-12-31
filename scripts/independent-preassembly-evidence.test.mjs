@@ -219,6 +219,23 @@ test("preassembly verifies shared original not rewritten SDK bytes, committed so
   assert.equal(r.relationships.destinationCollisions.count,0);
   assert.deepEqual({...r.relationships.actualByteDestinationOverlap,inventorySha256:"digest"},{count:2,identical:1,sdkRewriteRequiresOverlay:1,unresolved:0,inventorySha256:"digest",overlayExecuted:false});
   assert.equal(r.components.attribution.actualTextReadback,true);
+  const f=fixture(),notice=f.attribution.files[0];
+  // A root declaration alone, or a nested duplicate of the same name/version,
+  // is not evidence of that physical package's original notice.
+  f.attribution.sourceAudit={npm:[
+    {packagePath:"node_modules/jiti",version:"1.2.3",installed:"matched-identity",notices:[notice]},
+    {packagePath:"node_modules/jiti/node_modules/@earendil-works/pi-coding-agent",version:"1.10.0",installed:"matched-identity",notices:[notice]}
+  ]};
+  const report=()=>createPreassemblyEvidence(f).components.attribution.linuxRuntimeNoticeCoverage;
+  const coverage=report();
+  assert.equal(coverage.packages,2);assert.equal(coverage.packagesWithOriginalNotices,1);
+  assert.equal(coverage.rows.find(p=>p.packagePath==="node_modules/jiti").files,1);
+  assert.equal(coverage.rows.find(p=>p.packagePath==="node_modules/@earendil-works/pi-coding-agent").status,"no-lock-entry");
+  assert.equal(coverage.completePlatformInventory,false);assert.equal(coverage.licenseStatus,"unverified");
+  f.attribution.sourceAudit.npm[0].notices=[{...notice,bytes:notice.bytes+1}];
+  assert.equal(report().rows.find(p=>p.packagePath==="node_modules/jiti").status,"notice-bytes-incomplete");
+  f.attribution.sourceAudit.npm[0].notices=[];
+  assert.equal(report().rows.find(p=>p.packagePath==="node_modules/jiti").status,"no-original-notice-observed");
   assert.equal(r.components.staticPublic.actualPayloadReadback,true);
   assert.equal(r.components.nodeExecutable.verifiedOfflineExecution,true);
   assert.equal(r.components.standalone.verifiedLoopbackStartup,true);

@@ -11,7 +11,7 @@ const refGuard = "github.ref == 'refs/heads/independent-dev' || (github.event_na
 const commandList = (job) => job.steps.flatMap((step) => step.run ? [step.run] : []);
 
 test("independent workflows have read-only permissions and branch-scoped triggers, including manual runs", () => {
-  for (const name of ["independent-checks", "independent-domain", "independent-macos"]) {
+  for (const name of ["independent-checks", "independent-domain", "independent-macos", "independent-windows"]) {
     const { text, config } = workflow(name);
     assert.deepEqual(config.on.push.branches, ["independent-dev"]);
     assert.deepEqual(config.on.pull_request.branches, ["independent-dev"]);
@@ -428,18 +428,27 @@ test("actual private RPC state boundary requires a real owned wrapper fixture",(
   for(const marker of ["lib/rpc-local-owned-start.integration.test.mjs","# tests 1","# pass 1","# fail 0","# skipped 0"])assert.ok(step.run.includes(marker));
 });
 
-test("SDK26 Mac queue is isolated from core CI without weakening mandatory platform checks",()=>{
+test("Windows and SDK26 Intel queues are isolated from core CI without weakening mandatory platform checks",()=>{
   const {config:core}=workflow("independent-checks"),{config:mac,text}=workflow("independent-macos");
   assert.equal(core.concurrency.group,"independent-core-checks-${{ github.ref }}");
   assert.equal(mac.concurrency.group,"independent-macos-platform-${{ github.ref }}");
   assert.equal(core.concurrency["cancel-in-progress"],false);
   assert.equal(mac.concurrency["cancel-in-progress"],false);
-  assert.ok(core.jobs["windows-native-preassembly"]);
+  const {config:win}=workflow("independent-windows");
+  assert.equal(win.concurrency.group,"independent-windows-platform-${{ github.ref }}");
+  assert.equal(win.concurrency["cancel-in-progress"],false);
+  assert.deepEqual(Object.keys(win.jobs),["windows-native-preassembly"]);
+  const windowsGate=win.jobs["windows-native-preassembly"];
+  assert.equal(windowsGate["runs-on"],"windows-latest");
+  assert.equal(windowsGate.needs,undefined);
+  assert.equal(windowsGate["continue-on-error"],undefined);
+  assert.ok(windowsGate.steps.every(step=>step.if===undefined&&step["continue-on-error"]===undefined));
+  assert.equal(core.jobs["windows-native-preassembly"],undefined);
   assert.ok(core.jobs["candidate-evidence-readback"]);
   assert.equal(core.jobs["macos-intel-native-preassembly"],undefined);
   assert.deepEqual(Object.keys(mac.jobs),["macos-intel-native-preassembly"]);
   const gate=mac.jobs["macos-intel-native-preassembly"];
-  assert.equal(gate["runs-on"],"macos-26");
+  assert.equal(gate["runs-on"],"macos-26-intel");
   assert.equal(gate["continue-on-error"],undefined);
   assert.deepEqual(commandList(gate),[
     "cargo fetch --manifest-path src-tauri/Cargo.toml --locked --target x86_64-apple-darwin",

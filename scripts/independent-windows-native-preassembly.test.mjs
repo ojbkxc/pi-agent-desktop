@@ -24,8 +24,8 @@ test("portable byte rows reject all path/device/case aliases and ancestor collis
   for(const rows of [[row("x/A"),row("X/b")],[row("a"),row("a/b")],[row("a"),row("a")],[row("resources/NUL.json")]])assert.throws(()=>verifyWindowsPortableRows(rows),/windows-native-preassembly-/);
 });
 test("private Windows CI compiles actual host and archives only isolated probe; no installer/signing/public claims",()=>{
-  const y=readFileSync(new URL("../.github/workflows/independent-checks.yml",import.meta.url),"utf8");
-  const job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const y=readFileSync(new URL("../.github/workflows/independent-windows.yml",import.meta.url),"utf8");
+  const job=y.slice(y.indexOf("  windows-native-preassembly:"));
   assert.match(job,/runs-on: windows-latest/);assert.match(job,/targets: x86_64-pc-windows-msvc/);
   assert.match(job,/cargo fetch --manifest-path src-tauri\/Cargo.toml --locked --target x86_64-pc-windows-msvc/);
   assert.match(job,/node scripts\/independent-windows-native-preassembly\.mjs/);
@@ -65,7 +65,7 @@ test("downloaded portable receipt reconstructs exact original private manifest a
   for(const mutate of [r=>{r.payload[0].bytes++;},r=>{r.payload.push(r.payload[0]);},r=>{r.payload[0].path="../native.exe";},r=>{r.archiveInventory.inventorySha256="a".repeat(64);},r=>{r.execution.appOwnedWindowsServerLaunched=true;},r=>{r.releaseStatus="ready";},r=>{r.nativeV2Supported=true;}]){const value=structuredClone(receipt);mutate(value);assert.throws(()=>expectedWindowsArchiveRows(value,source,run),/windows-native-preassembly-/);}
 });
 test("Windows exact archive transport is same-run and readback precedes application dependency install",()=>{
-  const y=readFileSync(new URL("../.github/workflows/independent-checks.yml",import.meta.url),"utf8"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const y=readFileSync(new URL("../.github/workflows/independent-windows.yml",import.meta.url),"utf8"),job=y.slice(y.indexOf("  windows-native-preassembly:"));
   const marker="name: independent-windows-native-payload-${{ github.run_attempt }}";
   const upload=job.indexOf(marker),download=job.lastIndexOf(marker),verify=job.indexOf("node scripts/independent-windows-native-preassembly.mjs --readback");
   assert.ok(upload>=0&&download>upload&&verify>download&&job.indexOf("npm ci")>verify);assert.doesNotMatch(job,/run-id:|github-token:|continue-on-error:/);
@@ -92,7 +92,7 @@ test("physical candidate consumes retained verified native tree only after fresh
 
 test("Windows Job custody remains feature-only; native workbench is compile-only",()=>{
   const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
-  const y=read(".github/workflows/independent-checks.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const y=read(".github/workflows/independent-windows.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"));
   const cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),code=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),test=read("src-tauri/crates/independent-launcher/tests/windows_job_custody.rs");
   const linux=read("src-tauri/crates/independent-launcher/src/lib.rs"),tauri=read("src-tauri/Cargo.toml"),inventory=read("scripts/independent-release-inventory.mjs");
   assert.match(cfg,/required-features = \["windows-custody-rehearsal"\]/);
@@ -136,13 +136,13 @@ test("Windows candidate Rust snapshot admission remains test-only and binds actu
   assert.match(source,/scripts\/independent-standalone-network\.cjs/);assert.match(source,/PI_WINDOWS_ADMISSION_MANIFEST_SHA:manifestSha/);assert.match(source,/PI_WINDOWS_ADMISSION_GUARD_SHA:guard\.sha256/);
   assert.match(source,/"--ignored","--exact","actual_same_run_candidate_lease_child"/);assert.match(source,/markerCount!==1/);
   assert.match(source,/immutableLaunchLeaseVerified:false,alternateStreamsVerified:true,heldOrdinaryStreamLeaseVerified:true,treeRecheckedAcrossSyntheticChild:true/);assert.match(source,/ownedServerEnabled:false/);
-  const y=read(".github/workflows/independent-checks.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"),y.indexOf("  source-inputs:"));
+  const y=read(".github/workflows/independent-windows.yml"),job=y.slice(y.indexOf("  windows-native-preassembly:"));
   assert.match(job,/PI_WINDOWS_ADMISSION_FIXTURE:\s*"1"/);assert.match(job,/--features windows-admission-rehearsal --test windows_admission/);assert.ok(job.includes('test result: ok\\. 2 passed; 0 failed; 1 ignored'));assert.ok(job.indexOf("--test windows_admission")<job.indexOf("Compile nonprobe Windows PE"));
 });
 
 test("same-run held ordinary stream lease and ADS refusal stay private and bounded",()=>{
  const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
- const rust=read("src-tauri/crates/independent-launcher/src/windows_admission.rs"),wrapper=read("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"),cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),tauri=read("src-tauri/Cargo.toml"),source=read("scripts/independent-windows-native-preassembly.mjs"),inventory=read("scripts/independent-release-inventory.mjs"),workflow=read(".github/workflows/independent-checks.yml");
+ const rust=read("src-tauri/crates/independent-launcher/src/windows_admission.rs"),wrapper=read("src-tauri/crates/independent-launcher/tests/windows_lease_custody.rs"),cfg=read("src-tauri/crates/independent-launcher/Cargo.toml"),tauri=read("src-tauri/Cargo.toml"),source=read("scripts/independent-windows-native-preassembly.mjs"),inventory=read("scripts/independent-release-inventory.mjs"),workflow=read(".github/workflows/independent-windows.yml");
  for(const marker of ["GetFileInformationByHandleEx","FILE_FLAG_DELETE_ON_CLOSE","MAX_LEASE_HANDLES","hash_held_file","reject_named_streams","same_directory_identity","prove_critical_write_denial"])assert.ok(rust.includes(marker),marker);
  assert.match(cfg,/required-features = \["windows-lease-rehearsal"\]/);assert.doesNotMatch(tauri,/windows-lease-rehearsal/);
  assert.match(wrapper,/run_fixed_child_with_ready/);assert.match(wrapper,/admission\s*\.revalidate\(\)/);

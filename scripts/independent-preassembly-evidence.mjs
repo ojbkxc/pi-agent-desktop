@@ -37,6 +37,36 @@ const keys=["attribution","native","runtime","trace"];
 // Resolve receipt names only through the committed tree's own ordinary-file
 // blob IDs. No receipt-selected path is opened in the checkout/filesystem.
 // Git receives no user config, credentials, raw path or shell evaluation.
+// Engineering inventory, not a license determination. Count only package bytes
+// physically present at their expected Linux stage destination. Do not infer
+// ownership from a basename, another copy of the package, or an SPDX label.
+export function linuxRuntimeNoticeCoverage(runtimeFiles,lockedPackages,stageRows){
+  const byRoot=new Map(lockedPackages.map(p=>[p.packagePath,p])),packages=new Map();
+  let unmappedSourceFiles=0,unmatchedStageFiles=0;
+  for(const row of runtimeFiles){
+    if(row.path==="resources/node/node")continue;
+    if(!sameBytes(stageRows.get(row.path),row.staged)){unmatchedStageFiles++;continue;}
+    const parts=row.sourcePath.split("/"),i=parts.lastIndexOf("node_modules");
+    if(i<0||!parts[i+1]){unmappedSourceFiles++;continue;}
+    const n=i+(parts[i+1].startsWith("@")?3:2);
+    if(n>=parts.length){unmappedSourceFiles++;continue;}
+    const root=parts.slice(0,n).join("/"),pkg=byRoot.get(root);
+    let item=packages.get(root);
+    if(!item){
+      const refs=pkg?.installed==="matched-identity"?pkg.notices??[]:[];
+      const mapped=refs.filter(ref=>ordinary(ref)&&sameBytes(stageRows.get("resources/notices/texts/"+ref.sha256+".txt"),ref));
+      const status=!pkg?"no-lock-entry":pkg.installed!=="matched-identity"?"installed-identity-unconfirmed":
+        !refs.length?"no-original-notice-observed":mapped.length!==refs.length?"notice-bytes-incomplete":"original-notice-bytes-present";
+      item={packagePath:root,version:pkg?.version??null,files:0,bytes:0,noticeRefs:refs.length,stagedNoticeRefs:mapped.length,status};
+      packages.set(root,item);
+    }
+    item.files++;item.bytes+=row.staged.bytes;
+  }
+  const rows=[...packages.values()].sort((a,b)=>compare(a.packagePath,b.packagePath));
+  return {scope:"linux-compatible-stage-runtime-package-files-only",packages:rows.length,unmappedSourceFiles,unmatchedStageFiles,
+    packagesWithOriginalNotices:rows.filter(r=>r.status==="original-notice-bytes-present").length,rows,
+    completePlatformInventory:false,licenseStatus:"unverified"};
+}
 export function createCommittedBlobReader(source){
   if(source?.status!=="clean"||!commit.test(source.commitSha)||!commit.test(source.treeSha))throw new Error("unavailable committed tree");
   const git=(args,maxBuffer=16*1024*1024)=>spawnSync("git",["-c","core.fsmonitor=false",...args],{cwd:root,env:sourceGitEnvironment(),encoding:"buffer",maxBuffer});
@@ -339,7 +369,7 @@ export function createPreassemblyEvidence({ candidate,run,attribution,runtime,tr
         nonprobeNative:{transport:"actual-independent-nonprobe-development-binary",actualPayloadReadback:true,proof:verifiedNonprobeNative},
         packagedLauncherNative:{transport:"actual-independent-packaged-launcher-rehearsal-binary",actualPayloadReadback:true,proof:verifiedPackagedNative},
         staticPublic:{transport:"actual-partial-asset-bytes",actualPayloadReadback:true,manifestSha256:verifiedAssets.manifestSha256,buildId:verifiedAssets.buildId,static:verifiedAssets.static,public:verifiedAssets.public},
-        attribution:{transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
+        attribution:{linuxRuntimeNoticeCoverage:linuxRuntimeNoticeCoverage(runtime.files,attribution.sourceAudit?.npm??[],stagedRows),transport:"original-text-bytes",files:verifiedAttribution.textFiles,bytes:verifiedAttribution.totalBytes,actualTextReadback:true,manifestSha256:verifiedAttribution.manifestSha256},
       },
       developmentAssembly:assembly,
       relationships:{sharedOriginalLockedFiles:summarize(shared),committedTraceSources:summarize(tracked),destinationCollisions:{count:collisions.length,unresolved:collisions.filter(x=>x.classification==="unresolved-assembly-order").length,inventorySha256:digest(Buffer.from(JSON.stringify(collisions)))},

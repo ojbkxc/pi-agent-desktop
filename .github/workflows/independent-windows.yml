@@ -1,0 +1,118 @@
+name: Independent Windows platform checks
+
+on:
+  push:
+    branches: [independent-dev]
+  pull_request:
+    branches: [independent-dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer Windows revision need not wait for Linux assembly or macOS.
+  group: independent-windows-platform-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-native-preassembly:
+    # Actual x64 nonprobe development PE and portable archive, not WebView,
+    # installer, public signing, or Windows native V2/app-owned server support.
+    if: github.ref == 'refs/heads/independent-dev' || (github.event_name == 'pull_request' && github.base_ref == 'independent-dev')
+    runs-on: windows-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - run: cargo fetch --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --target x86_64-pc-windows-msvc
+      - name: Verify isolated Windows Job custody with fixed synthetic child
+        shell: pwsh
+        env:
+          PI_WINDOWS_JOB_CHILD_FIXTURE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = & cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features windows-custody-rehearsal --test windows_job_custody -- --nocapture --test-threads=1
+          $code = $LASTEXITCODE
+          $lines | Write-Output
+          if ($code -ne 0 -or @($lines | Where-Object { $_ -match 'windows-private-job-v1: unnamed kill-on-close job and empty membership verified; no child launched' }).Count -ne 1 -or @($lines | Where-Object { $_ -match 'windows-private-job-v2: fixed suspended child admitted before resume, exact live membership, explicit env, owned termination and clean root verified' }).Count -ne 1 -or -not ($lines -match 'test result: ok\. 3 passed; 0 failed; 1 ignored')) { exit 1 }
+      - name: Verify isolated Windows candidate admission with synthetic NTFS files
+        shell: pwsh
+        env:
+          PI_WINDOWS_ADMISSION_FIXTURE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = & cargo test --manifest-path src-tauri/crates/independent-launcher/Cargo.toml --locked --offline --target x86_64-pc-windows-msvc --no-default-features --features windows-admission-rehearsal --test windows_admission -- --nocapture --test-threads=1 2>&1
+          $code = $LASTEXITCODE
+          $marker = @($lines | Where-Object { $_.ToString() -match 'windows-private-admission-v1: exact manifest and ordinary NTFS bytes, foreign runtime, hardlink, reparse and profile refusal verified; no launch' }).Count
+          $leaseMarker = @($lines | Where-Object { $_.ToString() -match 'windows-private-admission-v2: held ordinary streams deny incompatible writes, exclusive lease, NTFS named streams and namespace change refusal verified; no launch' }).Count
+          $passed = @($lines | Where-Object { $_.ToString() -match 'test result: ok\. 2 passed; 0 failed; 1 ignored' }).Count
+          Write-Output "Windows private admission synthetic gate: exit=$code marker=$marker leaseMarker=$leaseMarker result=$passed"
+          if ($code -ne 0 -or $marker -ne 1 -or $leaseMarker -ne 1 -or $passed -ne 1) { exit 1 }
+      - run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked --target x86_64-pc-windows-msvc
+      - name: Compile nonprobe Windows PE and verify actual portable ZIP and isolated startup refusals
+        run: node scripts/independent-windows-native-preassembly.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-native-preassembly-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-preassembly.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-native-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-payload/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-windows-native-preassembly-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-readback-receipt/
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: independent-windows-native-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-readback-payload/
+      - name: Independently read back actual Windows native portable archive bytes
+        run: node scripts/independent-windows-native-preassembly.mjs --readback
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-native-payload-readback-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-native-payload-readback.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install exact Windows x64 application dependencies
+        run: npm ci
+      - name: Build and read back actual private Windows x64 standalone bytes under native job custody
+        run: node scripts/independent-standalone-trace.mjs --windows-x64-private
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-x64-standalone-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-standalone-trace.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-x64-standalone-payload-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-next-standalone-payload/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: independent-windows-x64-web-assets-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-windows-web-asset-payload/
+          if-no-files-found: error
+          retention-days: 7

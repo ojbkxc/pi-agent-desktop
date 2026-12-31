@@ -26,7 +26,7 @@ test("owned Linux packaged launcher rehearsal is distinct from stable custom-pro
 });
 
 test("Windows workbench uses typed owner only in the exact hosted receipt driver",()=>{
-  const root=read("src-tauri/Cargo.toml"),launcher=read("src-tauri/crates/independent-launcher/Cargo.toml"),platform=read("src-tauri/crates/independent-launcher/src/platform.rs"),job=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),native=read("src-tauri/src/lib.rs"),build=read("src-tauri/build.rs"),server=read("src-tauri/src/shell/server.rs"),workflow=read(".github/workflows/independent-checks.yml");
+  const root=read("src-tauri/Cargo.toml"),launcher=read("src-tauri/crates/independent-launcher/Cargo.toml"),platform=read("src-tauri/crates/independent-launcher/src/platform.rs"),job=read("src-tauri/crates/independent-launcher/src/windows_job.rs"),native=read("src-tauri/src/lib.rs"),build=read("src-tauri/build.rs"),server=read("src-tauri/src/shell/server.rs"),workflow=read(".github/workflows/independent-windows.yml");
   assert.match(root,/independent-windows-workbench-rehearsal = \["dep:independent-launcher",\s*"independent-launcher\/windows-native-workbench-rehearsal"\]/);
   assert.match(launcher,/path = "src\/platform.rs"/);assert.match(platform,/pub use linux::\*/);assert.match(platform,/WindowsOwnedServer/);
   assert.match(job,/LiveCompatibleServer/);assert.match(job,/start_compatible_candidate_server/);

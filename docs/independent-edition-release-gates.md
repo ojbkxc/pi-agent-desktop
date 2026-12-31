@@ -82,18 +82,17 @@ push; GitHub's concurrency group can still consolidate pending runs, so the
 maintainer should wait for the current verified result before pushing another.
 Stable release workflows and the complete serial npm entry are unchanged.
 
-### Separate hosted macOS scheduling
+### Independent platform scheduling
 
-The actual SDK26 Intel-target macOS native and Next byte-readback job
-`macos-intel-native-preassembly` now runs unchanged in
-`.github/workflows/independent-macos.yml`, using the distinct
-`independent-macos-platform-${{ github.ref }}` concurrency group. Linux and
-Windows continue in `independent-checks.yml`, now using
-`independent-core-checks-${{ github.ref }}` so an earlier queued macOS runner
-cannot hold the new core group. Both groups keep `cancel-in-progress: false`;
-GitHub can still replace a pending run with a newer one. No prior run is
-cancelled by this change, no check is optional, and no fallback SDK or
-architecture is accepted.
+The Windows native + Next job runs in `.github/workflows/independent-windows.yml`,
+with its own per-ref concurrency group. Its artifact production, download, and
+independent readback stay in the same job, run and attempt. It no longer waits
+behind an earlier commit’s Linux candidate assembly. The Linux workflow keeps
+its existing per-ref group and job dependencies; the macOS Intel gate uses
+its own workflow and standard `macos-26-intel` runner (SDK26 and x64 remain
+mandatory). All three workflows preserve active runs. GitHub may coalesce
+pending commits, so pin the release candidate and verify that exact commit's
+required jobs. Runner availability and an actual speedup are not guaranteed.
 
 Core success is **not** full platform acceptance. For a development release
 candidate, the Windows native + Next job and Linux evidence must be verified
