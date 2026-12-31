@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **PIXH 独立版已启用新仓库：[ojbkxc/PIXH](https://github.com/ojbkxc/PIXH)。** 独立版后续开发与发布将在新仓库进行，首版从 **v1.0.1** 开始。目前正在迁移源码并准备发布；本仓库继续保留与上游兼容的 Pi Agent Desktop 版本。
+> **PIXH 独立版已启用新仓库：[ojbkxc/PIXH](https://github.com/ojbkxc/PIXH)。** 独立版后续开发与发布将在新仓库进行，首版从 **v1.0.1** 开始。PIXH 将独立实现，不整仓导入旧项目及其上游源码；首版正在准备中。本仓库继续保留与上游兼容的 Pi Agent Desktop 版本。
 
 # Pi Agent
 
